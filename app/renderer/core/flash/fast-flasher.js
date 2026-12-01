@@ -39,7 +39,7 @@ const FAST_FLASHER_EXT_CPU = 0xfff00000; // where the external chip is mapped
  * what carries the fast path. No version eras: there is one body, the
  * current one.
  */
-const FAST_FLASHER_VERSION = 28;
+const FAST_FLASHER_VERSION = 29;
 /**
  * Stamp flags bit 1: the body carries the boot-sector (AIF) window. (Bit 0
  * said a body could write the MPC; every body since v2 can.)
