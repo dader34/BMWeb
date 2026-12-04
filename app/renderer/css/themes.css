@@ -1,8 +1,6 @@
 /* skins. each overrides CSS vars + body background via <html data-theme="...">
    from Settings. no attribute = Instrument. */
 
-@import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@600;800&family=VT323&family=Press+Start+2P&family=Audiowide&family=Michroma&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap');
-
 /* FRUTIGER AERO: glossy Y2K glass, sky-blue to lime. */
 html[data-theme='aero'] {
   --bg: #0b3b6f;
