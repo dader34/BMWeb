@@ -6,8 +6,7 @@
 // order index.html loads them. The renderer still shares one global scope (the
 // full ESM migration is a later step), so this is a faithful concatenation, not
 // a module bundle: same globals, same order, identical behaviour -- but 50+
-// <script> tags collapse to one, and the offline exporter no longer needs its
-// hand-maintained OFFLINE_SHELL mirror.
+// <script> tags collapse to one.
 //
 //   node scripts/build/bundle-renderer.mjs [srcdir] [outfile] [--minify] [--split]
 //

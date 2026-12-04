@@ -11,7 +11,7 @@
  * has no screen of its own.
  */
 
-import { dispChassis, fflate, inlineDocs, renderTpChapter } from './shell.mjs';
+import { dispChassis, fflate, renderTpChapter } from './shell.mjs';
 import { wiringFetchArchive } from './archive.mjs';
 
 /**
@@ -131,18 +131,15 @@ export function docsTypeKind(type) {
 }
 
 /**
- * Load one car's .docs archive, once. The offline export inlines archives as
- * base64; that copy wins when present.
+ * Load one car's .docs archive, once.
  * @param {string} chassisId - chassis code, any case
  * @returns {Promise<DocsArchive>}
  */
 export async function loadDocs(chassisId) {
   const id = chassisId.toUpperCase();
   if (DOCS_CACHE.has(id)) return DOCS_CACHE.get(id);
-  const inline = (inlineDocs() || {})[id] || null;
   const data = await wiringFetchArchive(
     `docs/${id}.docs`,
-    inline,
     `no reference documents shipped for ${dispChassis(id)}`
   );
   DOCS_CACHE.set(id, data);

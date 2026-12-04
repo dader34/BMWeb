@@ -4,7 +4,7 @@
  * cached .chassis archives, job runs through the VM -- and routing every
  * genuine file read through the offline folder when one is picked.
  */
-/* exported WEB_API_BASE, WEB_BASE, installWebShim, webChassisPacked, webChassisArchive */
+/* exported WEB_API_BASE, WEB_BASE, installWebShim */
 
 /** The static API directory the exporter writes (tools/web_export.py). */
 const WEB_API_BASE = 'api';
@@ -78,17 +78,6 @@ const ECU_CACHE = new Map();
  */
 
 /**
- * The offline export's inlined data (data/inline.js), when this page is one.
- * A file:// page gets an opaque origin where fetch() is blocked, so the
- * exporter inlines each archive as base64 in a <script> instead -- which
- * file:// loads happily.
- * @returns {Record<string, any>|null} The BMWEB_INLINE map, or null.
- */
-function inlineData() {
-  return typeof BMWEB_INLINE === 'object' && BMWEB_INLINE ? BMWEB_INLINE : null;
-}
-
-/**
  * The ECU packs, when this build carries its ECUs that way.
  *
  * AN OFFLINE BUILD HOLDS EVERY CAR, and the per-car .chassis archives hold
@@ -147,52 +136,7 @@ function ecuPackMember(packs, at) {
 }
 
 /**
- * Whether this build has a car's ECUs in its packs (and so no .chassis
- * archive for it).
- * @param {string} chassisId - The chassis id (any case).
- * @returns {Promise<boolean>}
- */
-async function webChassisPacked(chassisId) {
-  const packs = await loadEcuPacks(window.webRealFetch);
-  return !!(packs && packs.index.chassis[String(chassisId).toUpperCase()]);
-}
-
-/**
- * A car's .chassis archive, made from the packs, for the one reader that
- * wants the FILE: the offline exporter, which hands a single car's archive
- * to a copy that has no packs. Built as web_export.py builds one (each ECU
- * deflated in its own archive, those stored in the outer one), so the copy
- * reads it like any other. Slow by design's standards (it re-deflates a
- * car's every ECU) and only ever run by an export.
- * @param {string} chassisId - The chassis id (any case).
- * @returns {Promise<Uint8Array|null>} null when this build has no packs or
- *   they do not hold the car.
- * @throws {Error} When a pack cannot be read or a member does not check.
- */
-async function webChassisArchive(chassisId) {
-  const packs = await loadEcuPacks(window.webRealFetch);
-  const packed = packs && packs.index.chassis[String(chassisId).toUpperCase()];
-  if (!packed) return null;
-  const files = {
-    'config.json': [await ecuPackMember(packs, packed.config), { level: 6 }],
-  };
-  // by name, which is the order the packs are in: each pack is opened once
-  for (const sgbd of Object.keys(packed.ecus).sort()) {
-    const stored = await ecuPackMember(
-      packs,
-      packs.index.ecus[packed.ecus[sgbd]]
-    );
-    files[`ecu/${sgbd}.ecu`] = [
-      fflate.zipSync(fflate.unzipSync(stored), { level: 6 }),
-      { level: 0 },
-    ];
-  }
-  return fflate.zipSync(files, { level: 0 });
-}
-
-/**
- * Load and unpack a chassis archive, from the inlined data when it is there
- * and only reaching for the network otherwise.
+ * Load and unpack a chassis archive.
  * @param {string} chassisId - The chassis id (any case).
  * @param {RealFetch} realFetch - The unshimmed fetch.
  * @returns {Promise<ChassisData>}
@@ -202,14 +146,6 @@ async function loadChassis(chassisId, realFetch) {
   const upperId = chassisId.toUpperCase();
   if (CHASSIS_CACHE.has(upperId)) return CHASSIS_CACHE.get(upperId);
   if (CHASSIS_LOADING.has(upperId)) return CHASSIS_LOADING.get(upperId);
-
-  const inline = inlineData();
-  if (inline && inline[upperId]) {
-    const bin = atob(inline[upperId]);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return cacheChassis(upperId, bytes);
-  }
 
   const fileUrl = `${WEB_BASE}/api/chassis/${upperId}.chassis`;
   const loading = (async () => {
@@ -301,8 +237,6 @@ async function loadChassisConfig(chassisId, realFetch) {
   const upperId = chassisId.toUpperCase();
   const cached = CHASSIS_CACHE.get(upperId);
   if (cached) return cached.config;
-  const inline = inlineData();
-  if (inline && inline._configs) return inline._configs[upperId] || null;
   if (!chassisConfigsP) {
     chassisConfigsP = realFetch(
       `${WEB_BASE}/${WEB_API_BASE}/chassis-configs.json`
@@ -318,13 +252,11 @@ async function loadChassisConfig(chassisId, realFetch) {
 }
 
 /**
- * The sgbd -> chassis owner index, inlined or fetched.
+ * The sgbd -> chassis owner index, fetched once.
  * @param {RealFetch} realFetch - The unshimmed fetch.
  * @returns {Promise<Record<string, string>|null>}
  */
 async function loadEcuIndex(realFetch) {
-  const inline = inlineData();
-  if (inline && inline._index) return inline._index;
   // one fetch for everyone: the index is asked for by every ECU read that
   // finds no open chassis holding its SGBD, and nine at once fetched it
   // nine times
@@ -797,13 +729,6 @@ async function routeStatic(rel, real, init) {
       // archives, and a static server answers with an index page -- 200,
       // text/html, and the renderer parses it as the chassis list. Name the
       // file explicitly.
-      const inline = inlineData();
-      if (inline) {
-        // _SGBD (the catch-all) IS a chassis here; only the side tables are not
-        return jsonResponse(
-          Object.keys(inline).filter((k) => k !== '_index' && k !== '_configs')
-        );
-      }
       return real(`${WEB_BASE}/${WEB_API_BASE}/chassis.json`, init);
     }
     const cid = m[1];
@@ -829,8 +754,6 @@ async function routeStatic(rel, real, init) {
   // then reported a CLEAN FAULT MEMORY, on a module holding two present
   // faults. Serve the file.
   if (m[0] === 'ecu-index.json') {
-    const inline = inlineData();
-    if (inline && inline._index) return jsonResponse(inline._index);
     return real(`${WEB_BASE}/${WEB_API_BASE}/ecu-index.json`, init);
   }
 
@@ -844,9 +767,8 @@ async function routeStatic(rel, real, init) {
 
 /**
  * Install over window.fetch so core.js's api() needs no change at all.
- * Also publishes window.webRealFetch: anything that needs the FILE rather
- * than the shim's answer (the offline exporter zips the archives
- * themselves) asks for this.
+ * Also publishes window.webRealFetch, for anything that needs the file rather
+ * than the shim's answer.
  */
 function installWebShim() {
   const nativeFetch = window.fetch.bind(window);

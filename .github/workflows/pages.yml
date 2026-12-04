@@ -71,7 +71,6 @@ jobs:
         with:
           python-version: '3.12'
 
-      # build_single.js runs the browser exporter in a VM context
       - uses: actions/setup-node@v4
         with:
           node-version: '20'

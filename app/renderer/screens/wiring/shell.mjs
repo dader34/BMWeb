@@ -16,7 +16,7 @@
  * from it, and this file shrinks. The list is the coupling, in one place.
  */
 
-/* global view, sbLeft, sbRight, WEB_BASE, CHASSIS_TAG, BMWEB_WIRING, BMWEB_DOCS, lastScreen:writable */
+/* global view, sbLeft, sbRight, WEB_BASE, CHASSIS_TAG, lastScreen:writable */
 
 /** The classic scripts' top-level names, as the global object holds them. */
 const g = /** @type {any} */ (globalThis);
@@ -46,14 +46,6 @@ export const webBase = () => (typeof WEB_BASE === 'string' ? WEB_BASE : '');
  */
 export const chassisTag = (id) =>
   typeof CHASSIS_TAG === 'object' && CHASSIS_TAG ? CHASSIS_TAG[id] || '' : '';
-
-/** @returns {Object<string, string>|null} the offline export's inline wiring archives, when there are any. */
-export const inlineWiring = () =>
-  typeof BMWEB_WIRING === 'object' && BMWEB_WIRING ? BMWEB_WIRING : null;
-
-/** @returns {Object<string, string>|null} the offline export's inline document archives, when there are any. */
-export const inlineDocs = () =>
-  typeof BMWEB_DOCS === 'object' && BMWEB_DOCS ? BMWEB_DOCS : null;
 
 /**
  * A folder of packed archives under data/ ('wiring', 'docs'), in an offline

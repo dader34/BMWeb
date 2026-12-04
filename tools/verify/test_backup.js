@@ -178,12 +178,6 @@ check(
     order('screens/flashing/dme-fast.js', 'screens/flashing/dme-backup.js') &&
     order('screens/flashing/dme-backup.js', 'screens/flashing/fast-page.js')
 );
-check(
-  'page: the offline export ships the screen',
-  read('app/renderer/core/offline-export.js').includes(
-    "'screens/flashing/dme-backup.js'"
-  )
-);
 const fastPage = read('app/renderer/screens/flashing/fast-page.js');
 check(
   'page: the fast page mounts the section and repaints it',
