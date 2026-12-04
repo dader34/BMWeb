@@ -752,10 +752,6 @@ const I = loadClassic('screens/ista/');
     path.join(ROOT, 'app', 'renderer', 'index.html'),
     'utf8'
   );
-  const off = fs.readFileSync(
-    path.join(ROOT, 'app', 'renderer', 'core', 'offline-export.js'),
-    'utf8'
-  );
   for (const f of [
     'screens/ista/model.js',
     'screens/ista/banner.js',
@@ -765,13 +761,8 @@ const I = loadClassic('screens/ista/');
     ...ISTA_SCREEN_PARTS,
   ]) {
     assert.ok(html.includes(f), `index.html loads ${f}`);
-    assert.ok(off.includes(f), `OFFLINE_SHELL carries ${f}`);
   }
   assert.ok(html.includes('css/ista-real.css'), 'index.html loads the skin');
-  assert.ok(
-    off.includes('css/ista-real.css'),
-    'OFFLINE_SHELL carries the skin'
-  );
   // (the topbar button this once looked for is gone: the hub tile below is
   // the one way in)
   const apps = fs.readFileSync(

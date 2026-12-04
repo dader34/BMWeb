@@ -13,7 +13,6 @@ import {
   fflate,
   hfFilesMirrors,
   hfFolderMirrors,
-  inlineWiring,
   packedFolder,
   realFetch,
   webBase,
@@ -95,19 +94,6 @@ export function wiringDataUrl(path) {
 }
 
 /**
- * Decode a base64 string into bytes. The offline export inlines archives this
- * way (window.BMWEB_WIRING / BMWEB_DOCS).
- * @param {string} b64 - base64 text
- * @returns {Uint8Array}
- */
-export function wiringBase64Bytes(b64) {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes;
-}
-
-/**
  * Where an archive is in an offline build's packs, if this build has packs.
  * @param {string} path - path under data/, e.g. 'wiring/E46.wiring'
  * @returns {{reader: any, name: string} | null}
@@ -150,33 +136,26 @@ export async function wiringNeed(data, paths) {
 }
 
 /**
- * Fetch a zipped data archive, preferring an inlined copy (offline export)
- * over the network, and unpack it into its tree plus a member map.
+ * Fetch a zipped data archive and unpack it into its tree plus a member map.
  * @param {string} path - path under data/, e.g. 'wiring/E46.wiring'
- * @param {string | null} inline - base64 archive from the offline export, or null
  * @param {string} missing - error message when the file is not shipped
  * @returns {Promise<{tree: any, files: Map<string, Uint8Array>}>}
  */
-export async function wiringFetchArchive(path, inline, missing) {
-  let bytes;
-  if (inline) {
-    bytes = wiringBase64Bytes(inline);
-  } else {
-    // an offline build's packs: the tree now, a document when it is opened
-    const packed = wiringPacked(path);
-    if (packed && (await packed.reader.has(packed.name))) {
-      const tree = await packed.reader.file(packed.name, 'tree.json');
-      if (!tree) throw new Error(missing);
-      return {
-        tree: JSON.parse(new TextDecoder().decode(tree.bytes)),
-        files: new Map(),
-        packed,
-      };
-    }
-    const r = await wiringRealFetch()(wiringDataUrl(path));
-    if (!r.ok) throw new Error(missing);
-    bytes = new Uint8Array(await r.arrayBuffer());
+export async function wiringFetchArchive(path, missing) {
+  // an offline build's packs: the tree now, a document when it is opened
+  const packed = wiringPacked(path);
+  if (packed && (await packed.reader.has(packed.name))) {
+    const tree = await packed.reader.file(packed.name, 'tree.json');
+    if (!tree) throw new Error(missing);
+    return {
+      tree: JSON.parse(new TextDecoder().decode(tree.bytes)),
+      files: new Map(),
+      packed,
+    };
   }
+  const r = await wiringRealFetch()(wiringDataUrl(path));
+  if (!r.ok) throw new Error(missing);
+  const bytes = new Uint8Array(await r.arrayBuffer());
   const unzipped = fflate.unzipSync(bytes);
   const tree = JSON.parse(new TextDecoder().decode(unzipped['tree.json']));
   return { tree, files: new Map(Object.entries(unzipped)) };
@@ -199,18 +178,15 @@ export async function wiringDataExists(path) {
 }
 
 /**
- * Load one car's .wiring archive, once. The offline export inlines archives
- * as base64; that copy wins when present.
+ * Load one car's .wiring archive, once.
  * @param {string} chassisId - chassis code, any case
  * @returns {Promise<WiringArchive>}
  */
 export async function loadWiring(chassisId) {
   const id = chassisId.toUpperCase();
   if (WIRING_CACHE.has(id)) return WIRING_CACHE.get(id);
-  const inline = (inlineWiring() || {})[id] || null;
   const data = await wiringFetchArchive(
     `wiring/${id}.wiring`,
-    inline,
     `no wiring data shipped for ${dispChassis(id)}`
   );
   WIRING_CACHE.set(id, data);
@@ -225,7 +201,6 @@ export async function loadWiring(chassisId) {
 export async function hasWiring(chassisId) {
   const id = chassisId.toUpperCase();
   if (WIRING_CACHE.has(id)) return true;
-  if (inlineWiring()) return !!inlineWiring()[id];
   return wiringDataExists(`wiring/${id}.wiring`);
 }
 

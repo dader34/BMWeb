@@ -151,8 +151,7 @@ needs "$SGDAT" run sh -c 'cd tools/decompile && python3 -m ir_build --check'
 # resolved. That is fixed by regenerating and republishing, not by a deploy.)
 needs "$SGDAT" run node tools/decompile/ipo_i18n.js --check
 
-section "== offline export mirrors index.html =="
-run node tools/verify/test_offline_shell.js
+section "== renderer chunks =="
 run node tools/verify/test_chunks.js
 
 section "== freeze-frame (Umwelt) dictionary is a pure lookup =="

@@ -152,14 +152,10 @@
    * @returns {{has: (archive: string) => Promise<boolean>,
    *   members: (archive: string) => Promise<string[]|undefined>,
    *   file: (archive: string, member: string) =>
-   *     Promise<{bytes: Uint8Array, gz: boolean}|null|undefined>,
-   *   zip: (archive: string, fflate: any) => Promise<Uint8Array|undefined>}}
-   *   `file`, `members` and `zip` answer undefined when this build does not
-   *   pack that archive (so the caller reads it the old way), and `file`
-   *   null when it does and the archive has no such member. `zip` is the
-   *   archive made whole again, for the one reader that wants the FILE (the
-   *   offline exporter): the same members under the same names, a gzipped
-   *   one gzipped again.
+   *     Promise<{bytes: Uint8Array, gz: boolean}|null|undefined>}}
+   *   `file` and `members` answer undefined when this build does not pack
+   *   that archive (so the caller reads it the old way), and `file` null
+   *   when it does and the archive has no such member.
    */
   function archives(o) {
     /** @type {Promise<{index: any, read: {member: Function}}|null>|null} */
@@ -231,30 +227,6 @@
           at.slice(1, 4)
         );
         return { bytes, gz: !!at[4] };
-      },
-      async zip(archive, fflate) {
-        const st = await open();
-        if (!st || !st.index.archives[archive]) return undefined;
-        const l = await list(st, archive);
-        // in the packs' own order, so each pack is unpacked once
-        const names = Object.keys(l).sort(
-          (a, b) => l[a][0] - l[b][0] || l[a][1] - l[b][1]
-        );
-        const files = {};
-        for (const name of names) {
-          const at = l[name];
-          const bytes = await st.read.member(
-            st.index.packs[at[0]],
-            st.index.raw[at[0]],
-            at.slice(1, 4)
-          );
-          // a gzipped member is stored (it will not deflate again), a plain
-          // one deflated, as the archives are built
-          files[name] = at[4]
-            ? [fflate.gzipSync(bytes, { level: 6 }), { level: 0 }]
-            : [bytes, { level: 6 }];
-        }
-        return fflate.zipSync(files);
       },
     };
   }

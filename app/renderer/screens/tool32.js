@@ -16,13 +16,13 @@
 // archive carries it). It's a STATIC FILE the webshim doesn't route (the shim
 // only handles /api/ecu/…), so fetch it raw — via webRealFetch in the web
 // build (bypassing the fetch override), or api() on desktop where it's a real
-// route. In the web build an inlined index may also be present.
+// route.
 /** The sorted runnable SGBD names, cached after the first load. @type {string[]|null} */
 let TOOL32_SGBDS = null;
 
 /**
- * Load the runnable SGBD list from the ECU index (inlined, static file, or
- * server route, in that order).
+ * Load the runnable SGBD list from the ECU index (static file, or server
+ * route).
  * @returns {Promise<string[]>} Sorted SGBD names; empty when no data ships.
  */
 async function tool32SgbdList() {
@@ -31,11 +31,7 @@ async function tool32SgbdList() {
     TOOL32_SGBDS = Object.keys(idx || {}).sort();
     return TOOL32_SGBDS;
   };
-  // 1) inlined offline index, if the single-file export baked one in
-  if (typeof BMWEB_INLINE === 'object' && BMWEB_INLINE && BMWEB_INLINE._index) {
-    return fromIndex(BMWEB_INLINE._index);
-  }
-  // 2) the static file — raw fetch so the shim's /api catch-all doesn't 404 it
+  // 1) the static file — raw fetch so the shim's /api catch-all doesn't 404 it
   const base = typeof WEB_BASE === 'string' ? WEB_BASE : '';
   const apiBase = typeof WEB_API_BASE === 'string' ? WEB_API_BASE : 'api';
   const real =
@@ -53,7 +49,7 @@ async function tool32SgbdList() {
       /* try next */
     }
   }
-  // 3) desktop: it's a real server route
+  // 2) desktop: it's a real server route
   try {
     return fromIndex(await api('/api/ecu-index.json'));
   } catch (e) {

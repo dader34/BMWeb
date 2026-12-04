@@ -57,8 +57,6 @@ if ls data/docs/*.docs >/dev/null 2>&1; then
   mkdir -p dist-web/data/docs
   cp data/docs/*.docs dist-web/data/docs/
 fi
-# the in-page exporter is what THIS replaces
-rm -f dist-web/core/offline-export.js
 
 # The version stamp (package.json is the one source; Settings and
 # OFFLINE-README both read it), the renderer scripts bundled into one
