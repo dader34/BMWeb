@@ -135,6 +135,7 @@ class Win32User {
     }
     const upd = w.upd;
     const erase = w.erase;
+    w.painting = upd;
     wm.validate(w, null);
     const co = wm.clientOrigin(w);
     const hdc = this.windowDC(w, {
@@ -159,6 +160,17 @@ class Win32User {
   endPaint(w, ps) {
     const hdc = this.host.mem.r32(ps);
     this.releaseDC(hdc);
+    // a window that does not clip its children has just painted over them
+    const wm = this.wm;
+    const box = w.painting && rgnBox(w.painting);
+    w.painting = null;
+    if (box && !(w.style & WS.clipChildren))
+      for (const c of w.children)
+        if (
+          wm.visible(c) &&
+          rcAnd(box, { l: c.x, t: c.y, r: c.x + c.w, b: c.y + c.h })
+        )
+          wm.invalidate(c, null, true, true);
     this.showCaret(w);
     this.wm.present();
     return 1;
@@ -951,6 +963,8 @@ class Win32User {
     for (;;) {
       const msg = yield* wm.take(0, 0, 0, true);
       if (!msg) {
+        // the page's own work in the program, as in WaitMessage
+        if (this.host.onIdle) yield* this.host.onIdle();
         yield wm.waitAny();
         continue;
       }

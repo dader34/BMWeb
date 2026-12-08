@@ -118,6 +118,7 @@ class Win32Modern {
         (Math.round(((d >> 16) & 0xff) * na + ((c >> 16) & 0xff) * a) << 16)
       );
     };
+    const alphas = new Float64Array(k * k);
     for (const cl of g.clip(dc)) {
       const a = rcAnd(cl, sr);
       if (!a) continue;
@@ -126,31 +127,39 @@ class Win32Modern {
       const r = Math.min(a.r, s.w);
       const b = Math.min(a.b, s.h);
       if (l >= r || t >= b) continue;
+      // only the pixels the shape covers change; the sharper copy elsewhere stays
+      const keep = s.keepFine;
+      s.keepFine = true;
       s.touch(l, t, r, b);
+      s.keepFine = keep;
+      s.forgetText(l, t, r, b);
       s.refine();
       const W = s.w * k;
       for (let y = t; y < b; y++)
         for (let x = l; x < r; x++) {
           const i = y * s.w + x;
           const at = y * k * W + x * k;
+          let sum = 0;
+          for (let dy = 0; dy < k; dy++)
+            for (let dx = 0; dx < k; dx++)
+              sum += alphas[dy * k + dx] = cover(
+                x - ox + (dx + 0.5) / k,
+                y - oy + (dy + 0.5) / k
+              );
+          if (sum <= 0) continue;
           if (!s.fine[i]) {
             const v = s.px[i];
             for (let dy = 0; dy < k; dy++)
               s.hi.fill(v, at + dy * W, at + dy * W + k);
             s.fine[i] = 1;
           }
-          let sum = 0;
           for (let dy = 0; dy < k; dy++)
             for (let dx = 0; dx < k; dx++) {
-              const al = cover(
-                x - ox + (dx + 0.5) / k,
-                y - oy + (dy + 0.5) / k
-              );
-              sum += al;
+              const al = alphas[dy * k + dx];
               if (al > 0)
                 s.hi[at + dy * W + dx] = mix(s.hi[at + dy * W + dx], al);
             }
-          if (sum > 0) s.px[i] = mix(s.px[i], sum / (k * k));
+          s.px[i] = mix(s.px[i], sum / (k * k));
         }
     }
   }

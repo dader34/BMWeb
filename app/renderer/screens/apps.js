@@ -137,10 +137,9 @@ const APP_REGISTRY = [
     short: 'Flash stock programs',
     desc: 'Flash stock programs',
     tag: 'WinKFP',
-    open: () => (typeof showWebKfp === 'function' ? showWebKfp() : null),
-    // the user supplies the SP-Daten
-    hasData: async () =>
-      typeof showWebKfp === 'function' && (await wkfpHasData()),
+    // the original WinKFP program; BMWeb's own WebKFP is a button inside
+    open: () => (typeof showWinKfp === 'function' ? showWinKfp() : null),
+    hasData: async () => typeof showWinKfp === 'function',
   },
   {
     id: 'coding',

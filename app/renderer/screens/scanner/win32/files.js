@@ -38,10 +38,13 @@ class Win32Files {
     if (s.startsWith('\\\\?\\')) s = s.slice(4);
     if (/^[A-Za-z]:\\/.test(s)) {
       // absolute
-    } else if (/^[A-Za-z]:$/.test(s)) s += '\\';
-    else if (s.startsWith('\\')) s = this.cwd.slice(0, 2) + s;
-    else if (/^[A-Za-z]:/.test(s)) s = s.slice(0, 2) + '\\' + s.slice(2);
-    else s = this.cwd + '\\' + s;
+    } else if (s.startsWith('\\')) s = this.cwd.slice(0, 2) + s;
+    else if (/^[A-Za-z]:/.test(s)) {
+      // "C:" and "C:name" are relative to the drive's current folder
+      const here =
+        this.cwd.slice(0, 2).toUpperCase() === s.slice(0, 2).toUpperCase();
+      s = (here ? this.cwd : s.slice(0, 2)) + '\\' + s.slice(2);
+    } else s = this.cwd + '\\' + s;
     const parts = [];
     for (const seg of s.slice(3).split('\\')) {
       if (!seg || seg === '.') continue;

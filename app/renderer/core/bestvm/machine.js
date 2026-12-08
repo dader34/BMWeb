@@ -166,6 +166,8 @@ class Best2Vm {
     this.results = [];
     /** @type {Map<string, number|string|number[]>} set being built */
     this.cur = new Map();
+    /** EDIABAS result format of each value in `cur` (APIFORMAT_*) */
+    this.curTypes = {};
     /** @type {?Set<string>} etag filter, null = everything */
     this.wanted = null;
     /** @type {?TableCursor} */
@@ -273,8 +275,12 @@ class Best2Vm {
    */
   flush() {
     if (this.cur.size) {
-      this.results.push(Object.fromEntries(this.cur));
+      const set = Object.fromEntries(this.cur);
+      // each result's EDIABAS format, for callers that ask (not enumerated)
+      Object.defineProperty(set, '$types', { value: this.curTypes });
+      this.results.push(set);
       this.cur = new Map();
+      this.curTypes = {};
     }
   }
 
@@ -283,14 +289,16 @@ class Best2Vm {
    * filters all but JOB_* results.
    * @param {string} name
    * @param {number|string|number[]} value
+   * @param {number} [format] - EDIABAS result format (APIFORMAT_*)
    * @returns {void}
    */
-  emit(name, value) {
+  emit(name, value, format) {
     const key = String(name).toUpperCase();
     if (this.wanted && !this.wanted.has(key) && !key.startsWith('JOB_')) {
       return;
     }
     this.cur.set(key, value);
+    if (format !== undefined) this.curTypes[key] = format;
   }
 
   // ---- codecs (see Best2Codec) ----

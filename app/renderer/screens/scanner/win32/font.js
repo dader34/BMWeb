@@ -262,14 +262,39 @@ const WIN_CHARSET_CODEPAGE = {
 /** Upper-half characters per code page, made on first use. */
 const winCharsetTables = new Map();
 
+/** Marlett's symbols, by the letter that draws each. */
+const WIN_MARLETT = {
+  0: '\u2013',
+  1: '\u25a1',
+  2: '\u2750',
+  3: '\u25c0',
+  4: '\u25b6',
+  5: '\u25b2',
+  6: '\u25bc',
+  7: '\u25c2',
+  8: '\u25b8',
+  a: '\u2713',
+  b: '\u2713',
+  h: '\u2022',
+  i: '\u2022',
+  n: '\u25cf',
+  r: '\u2715',
+  t: '\u25b4',
+  u: '\u25be',
+};
+
 /**
  * Text as a font of that character set shows it: the program's bytes, read
  * as Western, read again in the font's own code page.
  * @param {string} s
  * @param {number} charset
+ * @param {string} [face]
  * @returns {string}
  */
-function winCharsetText(s, charset) {
+function winCharsetText(s, charset, face = '') {
+  // Marlett draws window symbols from letters; macOS has no Marlett
+  if (/^marlett$/i.test(face))
+    return [...s].map((ch) => WIN_MARLETT[ch] || ch).join('');
   const cp = WIN_CHARSET_CODEPAGE[charset];
   if (!cp || !/[\u0080-\uffff]/.test(s)) return s;
   let table = winCharsetTables.get(cp);

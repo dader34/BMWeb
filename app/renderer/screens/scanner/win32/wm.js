@@ -177,6 +177,9 @@ const HT = {
   close: 20,
 };
 
+/** Window class style: save the screen under the window (CS_SAVEBITS). */
+const WIN_CS_SAVEBITS = 0x800;
+
 const SWP = {
   noSize: 1,
   noMove: 2,
@@ -663,7 +666,11 @@ class Win32Windows {
     );
   }
 
-  post(hwnd, msg, wp, lp) {
+  /**
+   * Queue a message for a window, or with no window for a thread (the
+   * current one unless `thread` is given).
+   */
+  post(hwnd, msg, wp, lp, thread) {
     this.queue.push({
       hwnd: hwnd >>> 0,
       msg: msg >>> 0,
@@ -671,8 +678,23 @@ class Win32Windows {
       lp: lp >>> 0,
       time: this.host.ticks(),
       pt: { ...this.cursorPos },
+      thread: hwnd ? undefined : (thread ?? this.threadId()),
     });
     this.wake();
+  }
+
+  /** The running thread's id; the main thread's when the program has no others. */
+  threadId() {
+    const t = this.host.threads;
+    return t ? t.current.id : 0x104;
+  }
+
+  /** @private Whether a queued message belongs to the running thread. */
+  mine(m) {
+    const me = this.threadId();
+    if (m.thread !== undefined) return m.thread === me;
+    const w = this.win(m.hwnd);
+    return (w ? w.thread || 0x104 : 0x104) === me;
   }
 
   /** Let a waiting GetMessage or WaitMessage look again. */
@@ -724,12 +746,15 @@ class Win32Windows {
   *take(hwnd, lo, hi, remove) {
     for (let i = 0; i < this.queue.length; i++) {
       const m = this.queue[i];
+      if (!this.mine(m)) continue;
       if (!Win32Windows.pass(m, hwnd, lo, hi, this)) continue;
       if (remove) this.queue.splice(i, 1);
       this.msgTime = m.time;
       this.msgPos = m.pt;
       return m;
     }
+    // input, timers and quitting are the main thread's
+    if (this.threadId() !== 0x104) return null;
     if (this.quit && (!lo || lo <= WM.QUIT) && (!hi || hi >= WM.QUIT)) {
       const q = this.quit;
       if (remove) this.quit = null;
@@ -1216,6 +1241,9 @@ class Win32Windows {
     cy = Math.max(cy, 0);
     const wasVisible = this.visible(w);
     const oldRect = this.windowRect(w);
+    // CS_SAVEBITS: keep the screen under a top-level window while it shows
+    const saveBits =
+      this.isTopLevel(w) && w.cls && w.cls.style & WIN_CS_SAVEBITS;
     const geomChange = !(flags & SWP.noMove && flags & SWP.noSize);
     let client = {
       l: w.cl.l,
@@ -1248,8 +1276,14 @@ class Win32Windows {
       if (
         wasVisible &&
         (geomChange || flags & SWP.hideWindow || !(flags & SWP.noZOrder))
-      )
+      ) {
+        // put back what was under it until the windows there repaint
+        if (w.under && !nowVisible) rasterRestore(this.screen, w.under);
+        w.under = null;
         this.invalidateScreen(oldRect);
+      }
+      if (saveBits && nowVisible && !wasVisible)
+        w.under = rasterSave(this.screen, this.windowRect(w));
       if (
         nowVisible &&
         (geomChange ||
@@ -1517,6 +1551,8 @@ class Win32Windows {
     const hwnd = this.nextHwnd;
     this.nextHwnd += 2;
     const w = new Win32Window(hwnd, cls);
+    // its messages go to the thread that made it
+    w.thread = this.threadId();
     w.style = a.style & ~WS.visible;
     w.ex = a.ex;
     w.inst = a.inst;

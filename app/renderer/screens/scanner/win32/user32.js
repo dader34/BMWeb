@@ -714,6 +714,8 @@ function win32User32(host, opts = {}) {
     WaitMessage: [
       0,
       function* () {
+        // the page's own work in the program, while it has nothing to do
+        if (this.onIdle) yield* this.onIdle();
         const q = yield* wm.take(0, 0, 0, false);
         if (!q) yield wm.waitAny();
         return 1;

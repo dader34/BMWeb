@@ -128,6 +128,8 @@ function win32Install(host, opts = {}) {
   if (typeof win32Look === 'function') win32Look(host, opts.look);
   for (const install of [
     typeof win32Kernel32 === 'function' && win32Kernel32,
+    typeof win32Threads === 'function' && win32Threads,
+    typeof win32Ediabas === 'function' && win32Ediabas,
     typeof win32Gdi32 === 'function' && win32Gdi32,
     typeof win32User32 === 'function' && win32User32,
     typeof win32IconApis === 'function' && win32IconApis,
@@ -139,6 +141,9 @@ function win32Install(host, opts = {}) {
     typeof win32OleAut32 === 'function' && win32OleAut32,
     typeof win32Shell === 'function' && win32Shell,
     typeof win32Ftd2xx === 'function' && win32Ftd2xx,
+    typeof win32Kernel32Ext === 'function' && win32Kernel32Ext,
+    typeof win32User32Ext === 'function' && win32User32Ext,
+    typeof win32SystemExt === 'function' && win32SystemExt,
   ])
     if (install) install(host, opts);
 }
@@ -194,6 +199,13 @@ const WIN_ERROR_TEXT = {
  * @returns {Promise<number>} the exit code
  */
 async function win32Run(host, eip, opts = {}) {
+  if (host.threads)
+    try {
+      return await host.threads.run(eip, opts);
+    } catch (err) {
+      if (err && err.kind === 'exit') return host.exitCode | 0;
+      throw err;
+    }
   const cpu = host.cpu;
   const stop = opts.stop ?? SCN_LAYOUT.stop;
   cpu.push(stop);
@@ -205,7 +217,10 @@ async function win32Run(host, eip, opts = {}) {
         const p = cpu.pauseWith;
         cpu.pauseWith = null;
         p.finish(await p.promise);
-      } else if (why === X86_BUDGET) await new Promise((r) => setTimeout(r, 0));
+      } else if (why === X86_BUDGET)
+        await (typeof winYield === 'function'
+          ? winYield()
+          : new Promise((r) => setTimeout(r, 0)));
       else return cpu.regs ? cpu.regs[0] : 0;
     }
   } catch (err) {

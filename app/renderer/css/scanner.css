@@ -725,6 +725,8 @@ body.scn-program-page #layout-toggle {
   justify-content: center;
   align-items: center;
   min-height: calc(100vh - 180px);
+  /* the canvas reaches past the window to the program's screen edge */
+  overflow: hidden;
 }
 
 .scn-program-window {

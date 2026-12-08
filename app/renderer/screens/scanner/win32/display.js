@@ -100,23 +100,17 @@ class Win32Display {
     this.host = host;
     this.wm = host.wm;
     this.canvas = canvas;
-    const s = this.wm.screen;
     /** canvas pixels per screen pixel, each way */
     this.k = RgbSurface.scale;
     /** the part of the screen shown */
-    this.ox = Math.max(0, Math.min(opts.x || 0, s.w - 1));
-    this.oy = Math.max(0, Math.min(opts.y || 0, s.h - 1));
-    this.vw = s.w - this.ox;
-    this.vh = s.h - this.oy;
     this.clear = !!opts.clearDesktop;
-    canvas.width = this.vw * this.k;
-    canvas.height = this.vh * this.k;
-    canvas.style.width = `${this.vw}px`;
-    canvas.style.height = `${this.vh}px`;
     canvas.tabIndex = 0;
     this.ctx = canvas.getContext('2d', { alpha: this.clear });
-    this.image = this.ctx.createImageData(this.vw * this.k, this.vh * this.k);
-    this.view = new Uint32Array(this.image.data.buffer);
+    /** where the view starts follows this, when set: () => {x, y} | null */
+    this.follow = null;
+    /** called after the view moved */
+    this.onMove = null;
+    this.origin(opts.x || 0, opts.y || 0);
     this.queued = false;
     /** wheel travel not yet turned into steps */
     this.wheel = { x: 0, y: 0 };
@@ -145,6 +139,23 @@ class Win32Display {
     this.schedule();
   }
 
+  /** @private Show the screen from (x, y) to its bottom right. */
+  origin(x, y) {
+    const s = this.wm.screen;
+    this.ox = Math.max(0, Math.min(x, s.w - 1));
+    this.oy = Math.max(0, Math.min(y, s.h - 1));
+    this.vw = s.w - this.ox;
+    this.vh = s.h - this.oy;
+    const c = this.canvas;
+    c.width = this.vw * this.k;
+    c.height = this.vh * this.k;
+    c.style.width = `${this.vw}px`;
+    c.style.height = `${this.vh}px`;
+    this.image = this.ctx.createImageData(this.vw * this.k, this.vh * this.k);
+    this.view = new Uint32Array(this.image.data.buffer);
+    this.full = true;
+  }
+
   /** Draw on the next animation frame. */
   schedule() {
     if (this.queued) return;
@@ -157,6 +168,13 @@ class Win32Display {
 
   /** Copy changed pixels to the canvas and draw the caret over them. */
   draw() {
+    if (this.follow) {
+      const at = this.follow();
+      if (at && (at.x !== this.ox || at.y !== this.oy)) {
+        this.origin(at.x, at.y);
+        if (this.onMove) this.onMove();
+      }
+    }
     const s = this.wm.screen;
     let d = this.full ? { l: 0, t: 0, r: s.w, b: s.h } : s.dirty;
     this.full = false;

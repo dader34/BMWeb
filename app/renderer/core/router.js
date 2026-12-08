@@ -18,7 +18,9 @@ const APPS_ROUTES = {
   'apps/parts/vin': () =>
     typeof showVinDecoder === 'function' ? showVinDecoder() : null,
   'apps/tool32': () => (typeof showTool32 === 'function' ? showTool32() : null),
-  'apps/webkfp': () => (typeof showWebKfp === 'function' ? showWebKfp() : null),
+  'apps/webkfp': () => (typeof showWinKfp === 'function' ? showWinKfp() : null),
+  'apps/webkfp/bmweb': () =>
+    typeof showWebKfp === 'function' ? showWebKfp() : null,
   scanner: () => (typeof showScanner === 'function' ? showScanner() : null),
   'apps/scanner': () =>
     typeof showScanner === 'function' ? showScanner() : null,
@@ -70,7 +72,8 @@ const ROUTE_FOR_SCREEN = {
   showEtk: 'apps/parts',
   showVinDecoder: 'apps/parts/vin',
   showTool32: 'apps/tool32',
-  showWebKfp: 'apps/webkfp',
+  showWinKfp: 'apps/webkfp',
+  showWebKfp: 'apps/webkfp/bmweb',
   showScanner: 'scanner',
   showScannerProgram: 'apps/scanner',
   showNcsExpert: 'apps/coding',

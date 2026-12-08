@@ -390,7 +390,7 @@ class Win32Gdi {
     if (!s) return;
     const f = host.obj(dc.font, 'font');
     const lf = f.lf;
-    str = winCharsetText(str, lf.charset);
+    str = winCharsetText(str, lf.charset, lf.face);
     const fonts = host.fonts;
     const tm = fonts.metrics(lf);
     let clip = this.clip(dc);
@@ -422,10 +422,31 @@ class Win32Gdi {
       );
     const x0 = px;
     const k = s.px ? RgbSurface.scale : 1;
+    // smooth glyphs blend into what is there: the same text drawn again on
+    // its own copy would thicken it, so a repeat leaves the sharper copy be
+    let smooth = k > 1;
+    if (smooth && dc.bkMode !== 2) {
+      const stamp = [
+        x0,
+        py,
+        str,
+        f.key || JSON.stringify(lf),
+        fg,
+        clip.map((c) => `${c.l},${c.t},${c.r},${c.b}`).join(';'),
+      ].join('|');
+      if (s.textStamps && s.textStamps.has(stamp)) smooth = false;
+      else
+        (s.textStamps || (s.textStamps = new Map())).set(stamp, {
+          l: x0,
+          t: py,
+          r: x0 + total,
+          b: py + tm.height,
+        });
+    }
     // the sharper copy takes the smooth glyphs; it is kept while the plain ones go in under it
     if (k > 1) s.keepFine = true;
     for (let i = 0; i < str.length; i++) {
-      const fine = k > 1 ? fonts.fineGlyph(lf, str[i], k) : null;
+      const fine = smooth ? fonts.fineGlyph(lf, str[i], k) : null;
       if (fine) rasterFineGlyph(s, clip, px, py, fine, fg);
       rasterGlyph(s, clip, px, py, fonts.glyph(lf, str[i]), fg);
       px += widths[i];
@@ -450,7 +471,10 @@ class Win32Gdi {
   extent(dc, str) {
     const f = this.host.obj(dc.font, 'font');
     return {
-      cx: this.host.fonts.extent(f.lf, str),
+      cx: this.host.fonts.extent(
+        f.lf,
+        winCharsetText(str, f.lf.charset, f.lf.face)
+      ),
       cy: this.host.fonts.metrics(f.lf).height,
     };
   }

@@ -36,15 +36,15 @@ const JUMP_TESTS = {
 };
 
 /**
- * Fixed width and signedness of each erg* opcode.
- * @type {Object<string, [number, boolean]>} opcode -> [width, signed]
+ * Fixed width, signedness and EDIABAS result format of each erg* opcode.
+ * @type {Object<string, [number, boolean, number]>} opcode -> [width, signed, format]
  */
 const ERG_SPECS = {
-  ergb: [1, false],
-  ergw: [2, false],
-  ergd: [4, false],
-  ergi: [2, true],
-  ergl: [4, true],
+  ergb: [1, false, 1],
+  ergw: [2, false, 3],
+  ergd: [4, false, 5],
+  ergi: [2, true, 2],
+  ergl: [4, true, 4],
 };
 
 /** Flag bits for `pushf`/`popf`. */
@@ -819,30 +819,30 @@ Object.assign(Best2Vm.prototype, {
       case 'ergd':
       case 'ergi':
       case 'ergl': {
-        const [w, signed] = ERG_SPECS[name];
+        const [w, signed, format] = ERG_SPECS[name];
         let v = this.val(B, w) % 2 ** (8 * w);
         if (signed && v >= 2 ** (8 * w - 1)) v -= 2 ** (8 * w);
-        this.emit(this.textOf(A), v);
+        this.emit(this.textOf(A), v, format);
         return;
       }
       case 'ergr': {
-        this.emit(this.textOf(A), this.floatOf(B));
+        this.emit(this.textOf(A), this.floatOf(B), 8);
         return;
       }
       case 'ergs': {
         const txt = this.textOf(B);
-        this.emit(this.textOf(A), txt);
+        this.emit(this.textOf(A), txt, 6);
         return;
       }
       case 'ergy': {
-        this.emit(this.textOf(A), Array.from(this.bytes(B)));
+        this.emit(this.textOf(A), Array.from(this.bytes(B)), 7);
         return;
       }
       case 'ergc': {
         // signed 8-bit number, not a character
         let v = this.val(B, 1) & 0xff;
         if (v >= 0x80) v -= 0x100;
-        this.emit(this.textOf(A), v);
+        this.emit(this.textOf(A), v, 0);
         return;
       }
       case 'enewset':

@@ -74,6 +74,44 @@ function scannerProgramSettings(reg) {
   return out;
 }
 
+/**
+ * A program's Open dialog: the browser's file picker; the chosen file is put
+ * on the program's disk and its path given back.
+ * @param {Win32Host} host
+ * @param {{filters: {spec: string}[], dir: string}} req
+ * @param {string} folder - where the file goes when the dialog names none
+ * @returns {Promise<{path: string}|null>}
+ */
+function scannerProgramPickFile(host, req, folder) {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    const exts = req.filters
+      .flatMap((f) => f.spec.split(';'))
+      .map((x) => x.trim().replace(/^\*/, ''))
+      .filter((x) => /^\.\w+$/.test(x));
+    if (exts.length) input.accept = exts.join(',');
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      input.remove();
+      resolve(v);
+    };
+    input.addEventListener('cancel', () => finish(null));
+    input.addEventListener('change', async () => {
+      const file = input.files && input.files[0];
+      if (!file) return finish(null);
+      const path = `${req.dir || folder}\\${file.name.replace(/[\\/:*?"<>|]/g, '_')}`;
+      host.files.writeFile(path, new Uint8Array(await file.arrayBuffer()));
+      finish({ path });
+    });
+    input.style.display = 'none';
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
 /** Put back the settings the user changed last time, over the bundled ones. */
 function scannerProgramLoadSettings(reg) {
   let saved;
@@ -775,44 +813,9 @@ class ScannerProgram {
     }, SCANNER_PROGRAM_SAVE_SETTLE_MS);
   }
 
-  /**
-   * The program's Open dialog: the browser's file picker; the chosen file
-   * is put on the program's disk and its path given back.
-   * @param {{filters: {spec: string}[], dir: string}} req
-   * @returns {Promise<{path: string}|null>}
-   * @private
-   */
+  /** @private The program's Open dialog: the browser's file picker. */
   pickFile(req) {
-    return new Promise((resolve) => {
-      const input = document.createElement('input');
-      input.type = 'file';
-      const exts = req.filters
-        .flatMap((f) => f.spec.split(';'))
-        .map((x) => x.trim().replace(/^\*/, ''))
-        .filter((x) => /^\.\w+$/.test(x));
-      if (exts.length) input.accept = exts.join(',');
-      let done = false;
-      const finish = (v) => {
-        if (done) return;
-        done = true;
-        input.remove();
-        resolve(v);
-      };
-      input.addEventListener('cancel', () => finish(null));
-      input.addEventListener('change', async () => {
-        const file = input.files && input.files[0];
-        if (!file) return finish(null);
-        const path = `${req.dir || 'C:\\BMWScan140'}\\${file.name.replace(/[\\/:*?"<>|]/g, '_')}`;
-        this.host.files.writeFile(
-          path,
-          new Uint8Array(await file.arrayBuffer())
-        );
-        finish({ path });
-      });
-      input.style.display = 'none';
-      document.body.appendChild(input);
-      input.click();
-    });
+    return scannerProgramPickFile(this.host, req, 'C:\\BMWScan140');
   }
 
   /**

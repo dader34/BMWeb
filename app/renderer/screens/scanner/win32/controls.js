@@ -338,8 +338,8 @@ function win32ButtonClass(kit) {
       return;
     }
     if (t === BS.group) {
+      // a group box draws its frame and caption only; what it encloses shows through
       const tm = kit.host.fonts.metrics(kit.host.obj(dc.font, 'font').lf);
-      draw.fillRect(dc, rc, brush);
       const frame = { l: 0, t: (tm.height >> 1) - 1, r: cw, b: ch };
       if (kit.host.modern) kit.host.modern.group(dc, frame);
       else draw.edge(dc, frame, 6, 15);
