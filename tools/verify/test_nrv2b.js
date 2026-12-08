@@ -1,18 +1,6 @@
 #!/usr/bin/env node
-// The NRV2B codec the fast flasher's payloads travel in
-// (app/renderer/core/flash/nrv2b.js). The DME's decoder is proven against
-// these streams on the emulator (ms45-emu tools/proofs/nrv2b_emu_test.py);
-// what this pins is the app's end:
-//   1. The format: a stream the reference (UCL-ported) encoder made still
-//      decodes, so the decoder here reads what the DME's does.
-//   2. Round trips over the shapes that have their own code paths: empty and
-//      tiny inputs, runs, matches around the 0xD00 offset step, a two-byte
-//      match past it at the very end (it has no code), random bytes.
-//   3. The parse earns its keep: never more than the all-literal stream, and
-//      no larger than the greedy-with-lazy parse it replaced on fixed inputs.
-//   4. A damaged stream is refused, not decoded into something else.
-//
-// Run: node tools/verify/test_nrv2b.js
+// Checks the NRV2B codec decodes reference streams, round-trips, never exceeds
+// the all-literal size, and refuses damage.
 const assert = require('assert');
 const { nrv2b } = require('../../app/renderer/core/flash/nrv2b.js');
 
@@ -77,9 +65,7 @@ const text = Uint8Array.from(
   }
   ok('matches at every offset class, either side of 0xD00');
 
-  // the last two bytes repeat only what stands 0xD01 back: the format has no
-  // code for that match, so they go as literals (a parse that took it for
-  // the end of the chunk never finished)
+  // a match 0xD01 back has no code, so it must go as literals
   const p = Uint8Array.from({ length: 0xd01 + 2 }, (_, i) =>
     i < 2 ? 0xa0 + i : (i * 7 + (i >> 8)) & 0x7f
   );
@@ -120,7 +106,7 @@ const text = Uint8Array.from(
     assert(trip(p).length <= literal(p.length), 'no worse than literals');
   ok('never more than the all-literal stream');
 
-  // what the greedy-with-lazy parse (UCL n2b_99, level 9 shape) made of them
+  // size bounds for the lazy parse
   assert(trip(text).length <= 62, `text: ${trip(text).length} bytes`);
   assert(
     trip(firmware).length <= 945,

@@ -1,34 +1,12 @@
-// WebKFP: WinKFP in the browser, laid out and worked the way WinKFP 5.3 is.
-// Its window: the menu bar, the module panel (address, VIN, ZB, hardware
-// number, interface, protocol), the message panel (Bootsectorupdate, PABD,
-// P-SGBD), the progress bar, the F-key panel and the status line. Comfort
-// mode's keys -- Enter ZUSB, Choose ZUSB, Update ZUSB, Enter VIN, Done -- and
-// its dialogs: Choose assembly identification number / integration
-// position, Ini Options, the Info box and the COAPI error list.
-//
-// What happens on Update ZUSB is WinKFP's (core/kfp/run.js): the module's
-// current ZB is read (SG_IDENT_LESEN's ID_BMW_NR) and looked up in the ZB
-// table; when its hardware number differs from the new ZB's, or the module
-// cannot say, the program is new (HWNR_IS_NEW); then BMW's programming
-// script programs what the module asks for.
-//
-// The scripts, their SGBDs and the COAPI error texts ship in data/kfp. The
-// SP-Daten come from bmw-files on Hugging Face, one loose file each
-// (tools/export/kfp_spdaten.py): its index.json, listing every file, is
-// fetched when the screen opens; a module's ZB table when its ZB numbers are
-// first shown; the program and data files only when a ZB is programmed.
-// Import/Export > Import reads the reader's own folder instead.
+// WebKFP: WinKFP 5.3 (ECU flash programming) in the browser, with its window,
+// modes, F-keys and dialogs. SP-Daten files are fetched only when needed.
 
 /* exported showWebKfp */
 
 /**
- * A programming outlives the screen: it keeps running when the reader goes
- * elsewhere in BMWeb, and coming back finds it. `state` is WebKFP's state
- * (one per page), `win` the window currently showing it (the newest render),
- * `pending` WinKFP's answer to a programming that ended while nobody was
- * looking, shown on the way back in.
- * `restored` is true once an earlier visit's choice has been brought back
- * ('restoring' while it is).
+ * Page-wide WebKFP state; a programming keeps running off-screen. `pending`
+ * is a result to show on return; `restored` is true once the saved choice is
+ * back ('restoring' meanwhile).
  * @type {{state: object|null, win: HTMLElement|null,
  *   pending: (() => void)|null, restored: boolean|string}}
  */
@@ -37,17 +15,15 @@ const wkfpLive = {
   win: null,
   pending: null,
   restored: false,
-  /** The current screen's painter: a flow from an earlier build paints through it. */
+  /** Current render's painter. */
   paint: null,
 };
-/** @returns {boolean} Whether WebKFP's window is the one on screen. */
+/** @returns {boolean} Whether WebKFP's window is on screen. */
 function wkfpOnScreen() {
   return !!(wkfpLive.win && document.body.contains(wkfpLive.win));
 }
 /**
- * The badge that follows a programming around BMWeb: on any other screen it
- * shows how far it is and takes the reader back; on WebKFP, or with nothing
- * running, it is gone.
+ * Show or hide the progress badge on other screens while programming.
  * @returns {void}
  */
 function wkfpBadge() {
@@ -70,7 +46,7 @@ function wkfpBadge() {
     : 'WebKFP finished: open';
 }
 if (typeof window !== 'undefined')
-  // a reload or a closed tab would cut the module off mid-flash
+  // warn before a reload or close mid-flash
   window.addEventListener('beforeunload', (e) => {
     if (wkfpLive.state) wkfpSaveLog(wkfpLive.state.log);
     if (wkfpLive.state && wkfpLive.state.running) {
@@ -93,23 +69,20 @@ function showWebKfp() {
   sbLeft.textContent = 'webkfp';
   view.innerHTML = '';
 
-  // one state per page: a programming started on an earlier visit is still it
+  // one state per page
   const state =
     wkfpLive.state ||
     (wkfpLive.state = {
       /** 'main' | 'comfort' | 'expert' | 'diag' | 'special' | 'vs20' | 'abgl' */
       mode: 'main',
-      /**
-       * expert mode's configuration: {pabd: KfpModule (the family whose PABD),
-       * sgbd, address, data, program, naab: {mod, name, file}}; null outside it
-       */
+      /** Expert setup: {pabd, sgbd, address, data, program, naab}, or null. */
       exp: null,
       ini: wkfpIni(),
       picked: [],
       folderName: '',
-      /** where the SP-Daten come from: 'hf' (bmw-files) or 'local' (imported) */
+      /** SP-Daten source: 'hf' or 'local' */
       source: 'hf',
-      /** per module id: {rows, files} once its table is read */
+      /** per module id: {rows, files} */
       tables: {},
       mod: null,
       row: null,
@@ -117,25 +90,22 @@ function showWebKfp() {
       running: false,
       ubattWaived: false,
       pct: null,
-      /** the last programming's steps and jobs: Display > ERROR.LOG */
+      /** last programming's log (ERROR.LOG) */
       log: wkfpLoadLog(),
-      /** the module and ZB being programmed, for the info panel meanwhile */
+      /** module and ZB being programmed */
       prog: null,
-      /** what the message panel and the status line say, kept for a return */
+      /** message panel and status line text */
       stage: '',
       status: '',
     });
 
-  // leaving is fine while programming: it goes on, and the badge follows it
+  // programming continues after leaving
   const leave = () => showApps();
   setActions([
     { key: 'Escape', keyLabel: 'Esc', label: 'Back', kind: 'back', fn: leave },
   ]);
 
-  // The INPA-style layout is WinKFP's own window; the modern one is the same
-  // flow -- the same keys, menus, dialogs and programming, bound to the same
-  // ids -- drawn as a BMWeb screen (styles.css: .ncs-modern is the modern
-  // skin NCS and WebKFP share, .wkfp-modern WebKFP's own panels)
+  // Classic is WinKFP's window; modern uses the same element ids.
   const modern = !inpaMode();
   const win = document.createElement('div');
   win.className = modern ? 'ncs-modern wkfp-modern' : 'wkfp-win';
@@ -210,20 +180,16 @@ function showWebKfp() {
   wkfpLive.win = win;
   wkfpLive.paint = paint;
   if (!modern) winMaximizable(win);
-  // the live window, not this render's: a programming started on an earlier
-  // visit paints here
+  // the live window, not this render's
   const $ = (id) => wkfpLive.win.querySelector('#' + id);
   const picker = $('wkfp-picker');
 
-  // ---- painting ----------------------------------------------------------------
+  // ---- painting ----
   function paint() {
-    // a flow that started on an earlier build of this screen (the reader
-    // went elsewhere during a programming and came back) paints THIS one
     if (wkfpLive.paint && wkfpLive.paint !== paint) return wkfpLive.paint();
-    // not before the earlier visit's choice is back: it would be overwritten
+    // save only after the saved choice is restored
     if (wkfpLive.restored === true) wkfpSaveChoice(state);
     const exp = state.exp;
-    // while a ZB is programmed, the panel names it, however it was picked
     const prog = state.running && state.prog;
     const mod = prog
       ? prog.mod
@@ -269,8 +235,6 @@ function showWebKfp() {
     $('wkfp-stage').textContent = state.stage;
     $('wkfp-status').textContent = state.status || 'Ready';
     if (modern) {
-      // which of WinKFP's modes the keys belong to: its window says it only
-      // by the keys themselves
       const names = {
         main: 'Choose a mode',
         comfort: 'Comfort mode · program by assembly number (ZUSB)',
@@ -297,10 +261,10 @@ function showWebKfp() {
     wkfpBadge();
   }
 
-  // ---- the F-keys ----------------------------------------------------------------
+  // ---- F-keys ----
   function keys() {
     const idle = !state.running;
-    // WinKFP fills the keys in order, each in the next free slot
+    // pad to eight slots
     const fill = (list) => [
       ...list,
       ...Array.from({ length: 8 - list.length }, () => ['', false]),
@@ -329,12 +293,7 @@ function showWebKfp() {
       ];
     if (state.mode === 'special')
       return [
-        // WinKFP's Special keys (winkfpt.exe FUN_0042ede0). Its
-        // EWS-Alignment key sets the job name SG_EWS_ABGLEICH and then shows
-        // "not implemented" (FUN_004310c0), so this does the same. HDDownload
-        // and HDD-Test appear there only with a download server configured
-        // (no SP-Daten set carries the HDDownload script), so they are not
-        // offered here.
+        // HDDownload and HDD-Test need a download server: not offered
         ['Read UIF', idle, specialAif],
         ['ECU baudrates', idle, specialBaud],
         ['Calibration values', idle, () => setMode('abgl')],
@@ -347,7 +306,7 @@ function showWebKfp() {
     if (state.mode === 'abgl')
       return [
         ['Read Calib.', idle, specialAbglRead],
-        // WinKFP offers Write Calib. once a read has left its file behind
+        // only after a read has stored values
         ['Write Calib.', idle && abglStored() != null, specialAbglWrite],
         ['', false],
         ['', false],
@@ -388,7 +347,7 @@ function showWebKfp() {
     ];
     const e = state.exp;
     if (e && expReady()) {
-      // NAAB files (boot sector updates) WebKFP does not program
+      // NAAB (boot sector) files are not programmed
       if (e.naab) list.push(['Prog. NAAB', false]);
       if (e.program)
         list.push(['Prog. Program', idle, () => expProgram('program')]);
@@ -399,8 +358,7 @@ function showWebKfp() {
         () => expProgram(null),
       ]);
     } else {
-      // a ZB set in comfort mode is programmed as it is; none, and the
-      // module's own is updated
+      // a chosen ZB, else update the module's own
       list.push(
         state.row
           ? ['Program', idle, () => programZb(state.mod, state.row)]
@@ -417,8 +375,7 @@ function showWebKfp() {
     const box = $('wkfp-fkeys');
     box.innerHTML = '';
     if (modern) {
-      // the same eight keys as buttons, their F-key beside the name; the
-      // writes stand out, WinKFP's blank slots are left out
+      // buttons; writes highlighted, blanks skipped
       keys().forEach(([label, on, fn], i) => {
         if (!label) return;
         const b = document.createElement('button');
@@ -444,7 +401,7 @@ function showWebKfp() {
     });
   }
   function setMode(mode) {
-    // one configuration at a time: a ZB number, or the expert's own choice
+    // expert setup and a chosen ZB exclude each other
     if (mode === 'expert' && !state.exp) {
       state.exp = {
         pabd: null,
@@ -474,7 +431,7 @@ function showWebKfp() {
   };
   document.addEventListener('keydown', onKey);
 
-  // ---- the menu bar --------------------------------------------------------------
+  // ---- menu bar ----
   function menus() {
     const idle = !state.running;
     const display = [['ERROR.LOG', true, showLog]];
@@ -511,7 +468,7 @@ function showWebKfp() {
     for (const [name, items] of menus()) {
       const b = document.createElement('button');
       b.className = modern ? 'btn ncsm-menu' : 'wkfp-menu';
-      // an entry that acts at once (no list) carries no drop-down arrow
+      // arrow only on entries with a list
       b.textContent =
         modern && typeof items !== 'function' ? `${name} ▾` : name;
       b.onclick = (e) => {
@@ -547,7 +504,7 @@ function showWebKfp() {
   }
   win.addEventListener('click', closeMenu);
 
-  // ---- Import: the SP-Daten folder -------------------------------------------------
+  // ---- import SP-Daten folder ----
   function importData() {
     picker.click();
   }
@@ -561,7 +518,7 @@ function showWebKfp() {
     state.tables = {};
     state.mod = null;
     state.row = null;
-    // expert file picks name files of the source being left
+    // clear expert file picks from the old source
     if (state.exp) state.exp.data = state.exp.program = state.exp.naab = null;
     setStatus('Reading the assembly line data...');
     const found = [];
@@ -588,7 +545,7 @@ function showWebKfp() {
         );
       }
     }
-    // a folder with nothing WebKFP programs leaves the online SP-Daten in place
+    // nothing usable: stay online
     if (!Object.keys(state.tables).length) state.source = 'hf';
     setStatus('');
     paint();
@@ -606,8 +563,7 @@ function showWebKfp() {
   };
 
   /**
-   * The modules there are SP-Daten for: the imported folder's, or the
-   * online index's. Asks to import a folder when there are none.
+   * Modules with SP-Daten available; offers an import when none.
    * @returns {Promise<KfpModule[]>}
    */
   async function families() {
@@ -634,23 +590,16 @@ function showWebKfp() {
     return [];
   }
 
-  /** @returns {boolean} Whether a file is the family's history (<family>.HIS). */
+  /** @returns {boolean} Whether a file is the family's .HIS history. */
   function isHistory(mod, name) {
     return name.toUpperCase() === `${mod.folder.toUpperCase()}.HIS`;
   }
 
   /**
-   * A family's online files, from every chassis that ships it. A family
-   * sold for several chassis (MDS450: E60, E65, E83, E85) has a folder per
-   * chassis, and a module carries a ZB only its own chassis's table lists,
-   * so one chassis's folder is not the family. Each folder names its ZB
-   * table and its history the same (MDS450.DAT, MDS450.HIS), so those two
-   * are kept per chassis; the program and data files go by name.
-   * @param {KfpModule} mod - The family.
+   * A family's online files across chassis; ZB tables and histories per chassis.
+   * @param {KfpModule} mod
    * @returns {Promise<{files: Map<string, object>, tables: object[],
-   *   histories: object[]}|null>} The program and data files by name, and
-   *   each chassis's ZB table and history; null when the online index does
-   *   not list the family.
+   *   histories: object[]}|null>} null if the index lacks the family.
    */
   async function familyOnline(mod) {
     const idx = await wkfpSpdIndex();
@@ -672,13 +621,10 @@ function showWebKfp() {
   }
 
   /**
-   * A module's ZB table, fetched the first time it is needed (imported
-   * folders have theirs already). The program and data files it names are
-   * listed, not fetched.
-   * @param {KfpModule} mod - The module.
-   * @param {boolean} [quiet] - a failure is not shown (a lookup across
-   *   many tables, where one missing table is no error).
-   * @returns {Promise<boolean>} whether its table is there.
+   * Fetch a module's ZB table on first need.
+   * @param {KfpModule} mod
+   * @param {boolean} [quiet] - Don't show failures.
+   * @returns {Promise<boolean>} Whether the table is there.
    */
   async function ensureTable(mod, quiet) {
     if (state.tables[mod.id]) return true;
@@ -710,16 +656,16 @@ function showWebKfp() {
     state.tables = {};
     state.mod = null;
     state.row = null;
-    // expert file picks name files of the source being left
+    // clear expert file picks from the old source
     if (state.exp) state.exp.data = state.exp.program = state.exp.naab = null;
     paint();
   }
 
-  // ---- comfort mode ----------------------------------------------------------------
+  // ---- comfort mode ----
   /**
-   * Make a ZB number the one Update ZUSB programs.
-   * @param {KfpModule} mod - Its module.
-   * @param {object} row - Its ZB table row.
+   * Choose the ZB number to program.
+   * @param {KfpModule} mod
+   * @param {object} row - ZB table row.
    * @returns {void}
    */
   function choose(mod, row) {
@@ -786,7 +732,7 @@ function showWebKfp() {
     choose(mod, state.tables[mod.id].rows[Number(zb.value)]);
   }
 
-  /** Enter ZUSB: the ZB number typed, looked up in every imported table. */
+  /** Enter ZUSB: look up a typed ZB number in every table. */
   async function enterZusb() {
     const fams = await families();
     if (!fams.length) return;
@@ -806,10 +752,7 @@ function showWebKfp() {
       const t = state.tables[mod.id];
       return t && t.rows.find((r) => r.zb === want);
     };
-    // WinKFP looks the number up in tables on disk; here they come from
-    // Hugging Face, so look where it most likely is first -- the family in
-    // use, then the ones at its address -- and fetch the rest a few at a
-    // time, stopping at the first table that has it. Fetched tables stay.
+    // Likeliest families first; fetch the rest in batches until found.
     const cur = state.mod && fams.includes(state.mod) ? state.mod : null;
     const order = [
       ...(cur ? [cur] : []),
@@ -846,12 +789,11 @@ function showWebKfp() {
 
   /**
    * Enter VIN: 17 characters, or the last 7.
-   * @param {string} [suggested] - What the box holds when no VIN has been
-   *   entered yet (the module's own record's, before a programming).
+   * @param {string} [suggested] - Prefill when no VIN is set.
    * @returns {Promise<boolean>} Whether one was entered.
    */
   async function enterVin(suggested) {
-    // (the key hands its click event in, which is not a suggestion)
+    // a key press passes its event, not a string
     const start = state.vin || (typeof suggested === 'string' ? suggested : '');
     const body = document.createElement('div');
     body.className = 'wkfp-form';
@@ -872,18 +814,13 @@ function showWebKfp() {
     return true;
   }
 
-  // ---- programming a ZB --------------------------------------------------------------
-  // WinKFP's main window: with a ZB set in comfort mode, F3 is Program (that
-  // ZB); with none, Prog. ZB-Update (the module says which ZB it carries,
-  // the family's history says what replaced it, and the operator is asked).
-  // Comfort mode's own keys only set the job up.
+  // ---- programming a ZB ----
 
   /**
-   * The module's identification, the way WinKFP reads it
-   * (coapiKfGetHwNrFromSgD2: SG_IDENT_LESEN's ID_BMW_NR and ID_HW_NR).
+   * Read the module's ZB and hardware numbers.
    * @param {object} exec - The script.
-   * @param {object} base - The job options.
-   * @returns {Promise<{zb: string, hw: string}>} '' where the module cannot say.
+   * @param {object} base - Job options.
+   * @returns {Promise<{zb: string, hw: string}>} '' where unknown.
    */
   async function identifyModule(exec, base) {
     try {
@@ -898,12 +835,12 @@ function showWebKfp() {
     }
   }
 
-  /** @returns {Promise<string>} The module's current ZB, '' when it cannot say. */
+  /** @returns {Promise<string>} The module's ZB, or ''. */
   async function identify(exec, base) {
     return (await identifyModule(exec, base)).zb;
   }
 
-  /** The job options every WebKFP job runs with, as on an EDIC. */
+  /** Job options for a module (EDIC interface). */
   function jobBase(mod) {
     return {
       sgbd: mod.sgbd,
@@ -913,7 +850,7 @@ function showWebKfp() {
     };
   }
 
-  /** Choose ECU family / integration position (WinKFP's dialog 120). */
+  /** Choose ECU family / integration position. */
   async function chooseFamily() {
     const fams = await families();
     if (!fams.length) return null;
@@ -938,14 +875,10 @@ function showWebKfp() {
   }
 
   /**
-   * What the module carries and what replaced it, the way WinKFP's
-   * Prog. ZB-Update works it out: the ZB in its programming record
-   * (SG_AIF_LESEN's AIF_ZB_NR, "ZBNr. from UIF"), or, with none there, the
-   * one its identification names; then the family's history (<family>.HIS)
-   * to the newest ZB the table lists.
-   * @param {KfpModule} mod - The family.
-   * @returns {Promise<{uif: string, row: object|null}|null>} null when it
-   *   could not be asked (no table, no script).
+   * The module's current ZB and its newest replacement from the history file.
+   * @param {KfpModule} mod
+   * @returns {Promise<{uif: string, row: object|null}|null>} null if it
+   *   could not be asked.
    */
   async function findUpdate(mod) {
     if (!(await ensureTable(mod))) return null;
@@ -962,7 +895,7 @@ function showWebKfp() {
         });
         if (r.ok) uif = String(r.params.AIF_ZB_NR || '').trim();
       } catch (e) {
-        /* no record: WinKFP shows the field empty */
+        /* no record: field stays empty */
       }
       setStatus('Identifying the module...');
       const id = await identifyModule(exec, base);
@@ -982,7 +915,7 @@ function showWebKfp() {
     }
   }
 
-  /** WinKFP's result text: the record's ZB, and the update ("0" for none). */
+  /** Result text: the record's ZB and the update ("0" for none). */
   function updateText(found) {
     return (
       `ECU -> ZBNr. from UIF: ${found.uif}\n` +
@@ -990,7 +923,7 @@ function showWebKfp() {
     );
   }
 
-  /** Comfort mode's Update ZUSB: the ZUSB becomes the module's newest ZB. */
+  /** Update ZUSB: select the module's newest ZB. */
   async function comfortUpdate() {
     const mod = state.mod || (await chooseFamily());
     if (!mod) return;
@@ -1006,13 +939,13 @@ function showWebKfp() {
     );
   }
 
-  /** Main window, no ZB set: Prog. ZB-Update. */
+  /** Prog. ZB-Update (no ZB chosen). */
   async function progZbUpdate() {
     const mod = state.mod || (await chooseFamily());
     if (!mod) return;
     const found = await findUpdate(mod);
     if (!found) return;
-    // asked whatever was found, as WinKFP asks: "0" when nothing was
+    // always asked, even when nothing was found
     const b = await wkfpMessage(
       wkfpLive.win,
       'question',
@@ -1027,10 +960,10 @@ function showWebKfp() {
   }
 
   /**
-   * Program one ZB: its program and data files, as the script asks for them.
-   * @param {KfpModule} mod - The family.
-   * @param {object} row - The ZB's table row.
-   * @param {{okText?: string}} [o] - WinKFP's answer when it is done.
+   * Program one ZB's program and data files.
+   * @param {KfpModule} mod
+   * @param {object} row - ZB table row.
+   * @param {{okText?: string}} [o] - Success message.
    */
   async function programZb(mod, row, o = {}) {
     if (!mod || !row || state.running) return;
@@ -1055,7 +988,7 @@ function showWebKfp() {
         mod,
         what: `ZB ${row.zb} into the ${mod.label}`,
         files: pick,
-        // WinKFP: a module that cannot say, or one on other hardware, takes the program
+        // program is new if the current ZB is unknown or on other hardware
         programIsNew: async (exec, base, log) => {
           const cur = await identify(exec, base);
           const curRow =
@@ -1084,10 +1017,9 @@ function showWebKfp() {
   }
 
   /**
-   * The module's newest programming record (SG_AIF_LESEN, record 0).
-   * @param {KfpModule} mod - The module.
-   * @returns {Promise<Object<string, *>|null>} Its fields, or null when the
-   *   module cannot be asked.
+   * The module's newest programming record.
+   * @param {KfpModule} mod
+   * @returns {Promise<Object<string, *>|null>}
    */
   async function moduleRecord(mod) {
     setStatus('Reading the user info field...');
@@ -1105,10 +1037,9 @@ function showWebKfp() {
   }
 
   /**
-   * How many more programming records the module takes, for WinKFP's
-   * UIF-Info question.
-   * @param {KfpModule} mod - The module.
-   * @returns {Promise<number|null>} AIF_ANZ_FREI, or null when it cannot say.
+   * How many more programming records the module takes.
+   * @param {KfpModule} mod
+   * @returns {Promise<number|null>}
    */
   async function freeRecords(mod) {
     const record = await moduleRecord(mod);
@@ -1117,14 +1048,9 @@ function showWebKfp() {
   }
 
   /**
-   * The VIN a programming record is written with: the one entered, or,
-   * with none entered yet, asked for with the module's own record's VIN in
-   * the box. A record names the car to every tool that reads the module
-   * afterwards, so the VIN it already carries is offered rather than left
-   * to be typed again (and mistyped); another car's module still gets its
-   * new VIN by typing over it.
-   * @param {KfpModule} mod - The module.
-   * @returns {Promise<boolean>} Whether there is a VIN to write.
+   * Ensure a VIN for the programming record, prefilled from the module.
+   * @param {KfpModule} mod
+   * @returns {Promise<boolean>} Whether there is a VIN.
    */
   async function vinForRecord(mod) {
     if (state.vin) return true;
@@ -1136,12 +1062,7 @@ function showWebKfp() {
   }
 
   /**
-   * The cable's KL15 line before a programming. WinKFP refuses outright when
-   * EDIABAS reads the ignition off (its 2022 / UbattHandling); here it is a
-   * warning the reader can wave through, because a clone cable that never
-   * wired the line reads off on a car whose ignition is on. A cable that
-   * cannot report the line at all, or no cable, passes silently: no reading
-   * is not evidence of ignition off.
+   * Warn if the cable reads the ignition off before programming.
    * @returns {Promise<boolean>} Whether to go on.
    */
   async function ignitionPreflight() {
@@ -1153,8 +1074,7 @@ function showWebKfp() {
     }
     if (!st || !st.connected || st.derived || st.ignition !== false)
       return true;
-    // the reader said this cable's KL15 reading means nothing (Ini Options,
-    // or "don't ask again" below): a programming is not held up by it
+    // check turned off by the user
     if (state.ini.UBATT_PRUEFEN === false) {
       state.ubattWaived = true;
       return true;
@@ -1181,18 +1101,14 @@ function showWebKfp() {
   }
 
   /**
-   * Program a module: the confirmation, the files fetched, BMW's script run,
-   * WinKFP's answer. The main window's Program and Prog. ZB-Update and
-   * expert mode's Prog. Program / Prog. Data / Program all come here.
+   * Program a module: confirm, fetch files, run the script, show the result.
    * @param {{mod: KfpModule, what: string,
    *   files: {program?: {name: string, file: object},
    *     data?: {name: string, file: object}},
    *   only?: 'program'|'data', forceProgram?: boolean,
    *   programIsNew: boolean|((exec: object, base: object,
    *     log: (s: string) => void) => Promise<boolean>),
-   *   aif: KfpAif|null, okText: string, expert?: boolean}} job - `expert`
-   *   for expert mode's keys, where the after-data / after-program record
-   *   options apply.
+   *   aif: KfpAif|null, okText: string, expert?: boolean}} job
    */
   async function runProgramming(job) {
     const mod = job.mod;
@@ -1205,12 +1121,8 @@ function showWebKfp() {
       );
       return;
     }
-    // WinKFP's question before it programs: how many more records the
-    // module takes (SG_AIF_LESEN's AIF_ANZ_FREI), then Program ECU?
     const free = await freeRecords(mod);
-    // a record is asked for and the module has no room for one: WinKFP
-    // refuses, and so does the script. Said here, before anything is
-    // fetched or sent, with the way on
+    // Refuse before sending anything if no record can be written.
     if (job.aif && free === 0) {
       await wkfpMessage(
         wkfpLive.win,
@@ -1228,8 +1140,6 @@ function showWebKfp() {
       (free != null
         ? `The user info field can still be programmed ${free} times\n\n`
         : '') +
-        // with no record the module goes on naming the ZB it named before,
-        // and a later ZB update or recovery starts from that one
         (job.aif
           ? ''
           : 'No user info field entry is written: the module keeps the VIN and assembly number of its last entry.\n\n') +
@@ -1276,10 +1186,7 @@ function showWebKfp() {
           file: kfpDaten.parseFile(await wkfpText(f)),
         };
       }
-      // as on an EDIC: the flash SGBDs move the wire to the module's fast
-      // rate (SET_EDIC_BAUDRATE) only on BMW's programming interface
-      // the whole cable, until the end: nothing else in BMWeb may put a
-      // telegram between two of the flash's
+      // Hold the cable to the end: nothing else may send between flash telegrams.
       claim = await webClaimBus('WebKFP');
       const exchange = claim.exchange;
       const runJob = async (sgbd, job, arg) =>
@@ -1315,9 +1222,7 @@ function showWebKfp() {
         fast: state.ini.SCHNELLE_BAUDRATE,
         testChecksum: state.ini.TEST_CHECKSUMME,
         forceProgram: !!job.forceProgram,
-        // WinKFP's comfort mode writes one record, after the last file
-        // ("UIF write in comfort mode" decides whether); the after-data and
-        // after-program options are expert mode's
+        // comfort mode writes one record after the last file
         aifLastOnly: !job.expert,
         aifAfterData: job.expert ? state.ini.AIF_SCHREIBEN_NACH_DATEN : true,
         aifAfterProgram: job.expert
@@ -1357,7 +1262,7 @@ function showWebKfp() {
     setStage('');
     setStatus('');
     paint();
-    // WinKFP's answer, now or, when the reader is elsewhere, on the way back
+    // show the result now, or on return
     const answer = () =>
       result.ok
         ? wkfpMessage(wkfpLive.win, 'info', job.okText)
@@ -1369,18 +1274,15 @@ function showWebKfp() {
     }
   }
 
-  // ---- expert mode -----------------------------------------------------------------
-  // WinKFP's expert mode: no ZB number, the operator names everything --
-  // the PABD, the P-SGBD, the ECU address, the data and program files --
-  // and then programs one file (Prog. Data, Prog. Program) or lets the
-  // script decide (Program).
+  // ---- expert mode ----
+  // The user picks PABD, P-SGBD, address and files instead of a ZB number.
 
   /** @returns {boolean} whether the PABD and P-SGBD are set. */
   function expReady() {
     return !!(state.exp && state.exp.pabd && state.exp.sgbd);
   }
 
-  /** @returns {KfpModule} the module the expert configuration programs. */
+  /** @returns {KfpModule} the module expert mode programs. */
   function expModule() {
     const e = state.exp;
     return {
@@ -1391,10 +1293,10 @@ function showWebKfp() {
   }
 
   /**
-   * WinKFP's Choose list (TITLE_LISTBOX).
-   * @param {string} label - What is chosen.
-   * @param {string[]} items - The choices.
-   * @param {string} [current] - The one selected.
+   * Pick one item from a list.
+   * @param {string} label
+   * @param {string[]} items
+   * @param {string} [current]
    * @returns {Promise<string|null>}
    */
   async function chooseOne(label, items, current) {
@@ -1436,7 +1338,7 @@ function showWebKfp() {
   async function expSgbd() {
     const fams = await wkfpFamilies();
     const names = [...new Set(fams.map((m) => `${m.sgbd.toUpperCase()}.PRG`))];
-    // the PABD's own P-SGBD is offered first, as KFCONF pairs them
+    // preselect the PABD's own P-SGBD
     const cur = state.exp.sgbd
       ? `${state.exp.sgbd.toUpperCase()}.PRG`
       : state.exp.pabd && `${state.exp.pabd.sgbd.toUpperCase()}.PRG`;
@@ -1465,9 +1367,8 @@ function showWebKfp() {
   }
 
   /**
-   * A family's files by name, without its ZB table: the imported folder's,
-   * or the online index's (fetched only when one is programmed).
-   * @param {KfpModule} mod - The family.
+   * A family's files by name, imported or online.
+   * @param {KfpModule} mod
    * @returns {Promise<Map<string, object>|null>}
    */
   async function familyFiles(mod) {
@@ -1478,7 +1379,7 @@ function showWebKfp() {
   }
 
   /**
-   * Data file / Program file / NAAB file: a family, then one of its files.
+   * Choose a family, then one of its files.
    * @param {'data'|'program'|'naab'} kind
    */
   async function expFile(kind) {
@@ -1536,19 +1437,9 @@ function showWebKfp() {
   }
 
   /**
-   * The record for an expert-mode programming: WinKFP writes it there only
-   * with "UIF write in expert mode", and it needs the ZB the files belong to.
-   *
-   * THE ZB IS NEVER GUESSED FROM A FILE SEVERAL ZBs SHARE. One program file
-   * serves many assembly numbers (every MS45.1 ZB names 7561382A.0PA), and
-   * the record's ZB is what a later ZB update or recovery picks the car's
-   * DATA by: taking the first row that names the program wrote some other
-   * car's assembly number into the module. The files being programmed must
-   * single one ZB out; where they leave several, the module's own record
-   * decides when it names one of them (a program alone leaves its data as
-   * it was), and otherwise the record is refused, not invented.
-   * @param {{program?: {name: string}, data?: {name: string}}} files - The
-   *   files this programming writes.
+   * The programming record for expert mode, if enabled.
+   * Never guess the ZB when several share the files; refuse instead.
+   * @param {{program?: {name: string}, data?: {name: string}}} files
    * @returns {Promise<KfpAif|null|false>} null for none, false to stop.
    */
   async function expAif(files) {
@@ -1619,7 +1510,6 @@ function showWebKfp() {
       files,
       only,
       expert: true,
-      // with a program file chosen, the script may ask for it
       programIsNew: !!files.program,
       aif,
       okText:
@@ -1631,7 +1521,7 @@ function showWebKfp() {
     });
   }
 
-  /** Just the bar and the title, so a flash does not repaint the window per block. */
+  /** Repaint only the progress bar and title. */
   function paintProgress() {
     wkfpBadge();
     $('wkfp-title').textContent = `WebKFP (${state.pct}%)`;
@@ -1641,8 +1531,7 @@ function showWebKfp() {
   }
 
   /**
-   * WinKFP's Error box: its own error, then the COAPI error entries -- the
-   * script's (PABD), then where WinKFP stopped (Error).
+   * Show the error box with its COAPI error entries.
    * @param {{step: string, info: string, errors: KfpError[]}} r
    */
   async function showError(r) {
@@ -1707,32 +1596,26 @@ function showWebKfp() {
     });
   }
 
-  // ---- Diagnosis mode ------------------------------------------------------------------
-  // WinKFP's F5: ECU Status, ECU Ident, ECU intern. Temp. Each runs the
-  // programming script's own read jobs and shows what it wrote (REF.OUT,
-  // IDENT.OUT, INNENTMP.OUT), labelled as winkfpt.eng labels it.
+  // ---- diagnosis mode ----
 
   const DIAG_RULE = '--------------------------------------';
 
-  /** @returns {KfpModule|null} The module Diagnosis talks to: the expert's, or the chosen family's. */
+  /** @returns {KfpModule|null} The module Diagnosis talks to. */
   function diagModule() {
     if (state.exp) return expReady() ? expModule() : null;
     return state.mod;
   }
 
   /**
-   * Run the script's read jobs, in order, as on an EDIC.
-   * @param {KfpModule} mod - The module.
-   * @param {Array<string|[string, object]>} jobs - The script's jobs (its
-   *   cabimain JOBNAMEs), each alone or with its parameters.
-   * @returns {Promise<Array<object|null>>} Each job's result; null for one
-   *   the script does not have.
+   * Run the script's read jobs in order.
+   * @param {KfpModule} mod
+   * @param {Array<string|[string, object]>} jobs - Job names, optionally with params.
+   * @returns {Promise<Array<object|null>>} null for jobs the script lacks.
    */
   async function diagJobs(mod, jobs) {
     const exec = await wkfpScript(mod);
     const base = jobBase(mod);
-    // the jobs the script's dispatcher (cabimain) names: one it does not
-    // know only fails, so it is not run
+    // only jobs the script's dispatcher names
     const known = new Set(
       ((exec.procs && exec.procs.cabimain) || [])
         .map((t) => t && t.v)
@@ -1755,7 +1638,7 @@ function showWebKfp() {
     return out;
   }
 
-  /** "label: value" for each result the job set, skipping the ones it did not. */
+  /** "label: value" lines for the results that were set. */
   function diagLines(params, fields) {
     const lines = [];
     for (const f of fields) {
@@ -1778,7 +1661,7 @@ function showWebKfp() {
   const hex = (n) => (v) =>
     Number(v).toString(16).toUpperCase().padStart(n, '0');
 
-  /** Show what a Diagnosis key read, the way WinKFP shows its .OUT file. */
+  /** Show a Diagnosis result as text. */
   function diagShow(text) {
     const pre = document.createElement('pre');
     pre.className = 'wkfp-logview';
@@ -1792,13 +1675,11 @@ function showWebKfp() {
   }
 
   /**
-   * Run a Diagnosis or Special key: the jobs, then the text, or WinKFP's
-   * errors.
+   * Run a Diagnosis or Special key and show its text or errors.
    * @param {string[]|((mod: KfpModule) => Promise<Array<object|null>>)} jobs -
-   *   The script's jobs, or a run of them that decides as it reads (each
-   *   result carrying its `job`).
-   * @param {(results: Array<object|null>) => string|null} render - The
-   *   text, or null when none of the jobs is the script's.
+   *   Job names, or a function running them (results carry `job`).
+   * @param {(results: Array<object|null>) => string|null} render - null if
+   *   the script has none of the jobs.
    */
   async function diagRun(jobs, render) {
     const mod = diagModule();
@@ -1842,7 +1723,7 @@ function showWebKfp() {
     return diagShow(text);
   }
 
-  /** ECU Status: the references, the ZIF and its backup, the status byte (REF.OUT). */
+  /** ECU Status: references, ZIF, ZIF backup, status byte. */
   function diagStatus() {
     const blocks = [
       ['Entries of data reference', 'DATEN_REF'],
@@ -1882,14 +1763,14 @@ function showWebKfp() {
     );
   }
 
-  /** ECU Ident: the identification, then the physical hardware number (IDENT.OUT). */
+  /** ECU Ident: identification and physical hardware number. */
   function diagIdent() {
     return diagRun(['SG_IDENT_LESEN', 'SG_PHYS_HWNR_LESEN'], ([id, phys]) => {
       if (!id && !phys) return null;
       const out = ['Entries of ECU identification:', DIAG_RULE];
       if (id && id.ok) {
         const p = { ...id.params };
-        // the KWP scripts give the date; the DS2 ones give its parts
+        // build the date from its parts if needed
         if (p.ID_DATUM === undefined && p.ID_DATUM_TAG !== undefined)
           p.ID_DATUM = `${p.ID_DATUM_TAG}.${p.ID_DATUM_MONAT}.${p.ID_DATUM_JAHR}`;
         if (p.ID_DATUM === undefined && p.ID_DATUM_KW !== undefined)
@@ -1931,7 +1812,7 @@ function showWebKfp() {
     });
   }
 
-  /** ECU intern. Temp. (INNENTMP.OUT). */
+  /** ECU internal temperature. */
   function diagTemp() {
     return diagRun(['SG_INNENTEMP_LESEN'], ([t]) => {
       if (!t) return null;
@@ -1951,14 +1832,9 @@ function showWebKfp() {
     });
   }
 
-  // ---- Special mode --------------------------------------------------------------------
-  // WinKFP's F4: the user info field, the baudrates and VS20/DS2 mode, each
-  // one of the programming script's own jobs (AIF.OUT, BDR.OUT). A script
-  // without the job answers as WinKFP does. EWS adjustment is WinKFP's own
-  // "not implemented" box and nothing more; adjustment values and HD
-  // download go through BMW's programming library, which WebKFP lacks.
+  // ---- special mode ----
 
-  /** WinKFP's answer for a function the script (or WebKFP) does not have. */
+  /** Message for an unavailable function. */
   function notImplemented() {
     return wkfpMessage(
       wkfpLive.win,
@@ -1968,15 +1844,12 @@ function showWebKfp() {
   }
 
   /**
-   * Read numbered records, 1 up, until the script refuses one or `more`
-   * says there are no others.
-   * @param {KfpModule} mod - The module.
-   * @param {string} job - The script's job.
-   * @param {string} arg - The record-number parameter.
-   * @param {(r: object) => boolean} more - Whether to read the next one.
-   * @returns {Promise<Array<object|null>>} The records read (a refusal of
-   *   the first included, so it is reported); [null] when the script has
-   *   no such job.
+   * Read numbered records from 1 until refused or `more` says stop.
+   * @param {KfpModule} mod
+   * @param {string} job
+   * @param {string} arg - Record-number parameter.
+   * @param {(r: object) => boolean} more
+   * @returns {Promise<Array<object|null>>} [null] if the script lacks the job.
    */
   async function specialRecords(mod, job, arg, more) {
     const out = [];
@@ -1993,7 +1866,7 @@ function showWebKfp() {
     return out;
   }
 
-  /** Read UIF: every entry of the user info field (AIF.OUT). */
+  /** Read UIF: every user info field entry. */
   function specialAif() {
     return diagRun(
       (mod) =>
@@ -2032,7 +1905,7 @@ function showWebKfp() {
     );
   }
 
-  /** ECU baudrates: each baudrate the module can talk at (BDR.OUT). */
+  /** ECU baudrates the module supports. */
   function specialBaud() {
     return diagRun(
       (mod) =>
@@ -2055,10 +1928,10 @@ function showWebKfp() {
   }
 
   /**
-   * Run one of the script's writing jobs after asking, and say how it went.
-   * @param {string} job - The script's job.
-   * @param {string} question - What is asked first.
-   * @param {string} done - What is said when it worked.
+   * Confirm, then run a writing job and report the result.
+   * @param {string} job - Job name, or [name, params].
+   * @param {string} question
+   * @param {string} done - Success message.
    */
   async function specialWrite(job, question, done) {
     const name = Array.isArray(job) ? job[0] : job;
@@ -2097,18 +1970,17 @@ function showWebKfp() {
     return wkfpMessage(wkfpLive.win, 'info', done);
   }
 
-  /** Where Read Calib. keeps a module's values between visits (WinKFP: KFCO<family>.DAT beside the exe). */
+  /** Storage key prefix for calibration values. */
   const WKFP_ABGL_STORE = 'bmweb.webkfp.abgleich.';
 
-  /** @returns {string} The store key of a module's calibration values. */
+  /** @returns {string} Storage key for a module's calibration values. */
   function abglKey(mod) {
     return WKFP_ABGL_STORE + String(mod.folder || mod.id).toUpperCase();
   }
 
   /**
-   * The calibration values Read Calib. kept for the module Special talks
-   * to, or null when none were read.
-   * @param {KfpModule} [mod] - The module (the Special one by default).
+   * Stored calibration values for a module, or null.
+   * @param {KfpModule} [mod] - Defaults to the Diagnosis module.
    * @returns {string|null}
    */
   function abglStored(mod) {
@@ -2121,13 +1993,7 @@ function showWebKfp() {
     }
   }
 
-  /**
-   * Read Calib. (coapikfDDeAbgleichwerteLesen): the script's
-   * ABGLEICHWERTE_LESEN, whose ABGLEICHWERTE_LESEN_WERT WinKFP writes to a
-   * file for Write Calib. to send back after a programming -- the diesel
-   * DDE scripts keep injector and sensor calibration this way. The value
-   * is kept here per module; WinKFP's file holds at most 1023 characters.
-   */
+  /** Read Calib.: read and store calibration values for Write Calib. */
   function specialAbglRead() {
     return diagRun(['ABGLEICHWERTE_LESEN'], ([r]) => {
       if (!r) return null;
@@ -2138,17 +2004,14 @@ function showWebKfp() {
       try {
         localStorage.setItem(abglKey(mod), v);
       } catch (e) {
-        /* storage unavailable: the values last for this visit's dialog only */
+        /* storage unavailable */
       }
       paint();
       return ['Calibration values:', DIAG_RULE, v || '(none)'].join('\n');
     });
   }
 
-  /**
-   * Write Calib. (coapikfDDeAbgleichwerteSchreiben): the kept values back
-   * into the module, as the script's ABGLEICHWERTE_SCHREIBEN_WERT.
-   */
+  /** Write Calib.: write the stored values back to the module. */
   function specialAbglWrite() {
     const v = abglStored();
     if (v == null) return notImplemented();
@@ -2160,9 +2023,9 @@ function showWebKfp() {
   }
 
   /**
-   * VS20 mode / DS2 mode: switch the module's diagnosis protocol.
+   * Switch the module's diagnosis protocol.
    * @param {string} job - VS20_MODE or D2_MODE.
-   * @param {string} name - The mode, as the keys say it.
+   * @param {string} name
    */
   function specialMode(job, name) {
     return specialWrite(
@@ -2172,8 +2035,8 @@ function showWebKfp() {
     );
   }
 
-  // ---- the menus' other dialogs ----------------------------------------------------
-  /** Display > ERROR.LOG: every step and job of the last programming. */
+  // ---- menu dialogs ----
+  /** Show the last programming's log. */
   function showLog() {
     const pre = document.createElement('pre');
     pre.className = 'wkfp-logview';
@@ -2186,12 +2049,7 @@ function showWebKfp() {
     });
   }
 
-  /** Configuration > Ini Options, laid out as WinKFP's. */
-  /**
-   * Configuration > Clear fields: no ZB, no VIN, no expert setup, back to
-   * the main window -- and the cleared choice is what a reload brings back.
-   * The Ini Options, ERROR.LOG and the SP-Daten already read stay.
-   */
+  /** Clear the ZB, VIN and expert setup; return to the main window. */
   function clearFields() {
     if (state.running) return;
     state.mod = null;
@@ -2204,6 +2062,7 @@ function showWebKfp() {
     paint();
   }
 
+  /** Ini Options dialog. */
   async function iniOptions() {
     const ini = state.ini;
     const cb = (key, label, off) =>
@@ -2280,9 +2139,7 @@ function showWebKfp() {
   }
 
   /**
-   * Bring back what was chosen on an earlier visit (wkfpSaveChoice): the
-   * ZB's table and the expert's files come from the online SP-Daten (the
-   * cache, mostly); an imported folder has to be imported again.
+   * Restore the saved choice; an imported folder must be imported again.
    * @returns {Promise<void>}
    */
   async function restoreChoice() {
@@ -2334,7 +2191,7 @@ function showWebKfp() {
     wkfpLive.pending = null;
     answer();
   }
-  // once a page: what an earlier visit chose
+  // once per page
   if (!wkfpLive.restored) {
     wkfpLive.restored = 'restoring';
     const done = () => {
@@ -2343,6 +2200,6 @@ function showWebKfp() {
     };
     restoreChoice().then(done, done);
   }
-  // the list only: what is online, so Choose ZUSB opens without a wait
+  // prefetch the index
   wkfpSpdIndex();
 }

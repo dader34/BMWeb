@@ -1,15 +1,7 @@
 /**
- * @file The Apps hub: reference tools ported from BMW's own dealer software,
- * each its own self-contained screen with its own data bundle. WDS wiring was
- * the first; this section is where the rest land. A port here is always the
- * wiring shape: raw BMW data stripped of its viewer, packed into archives the
- * renderer inflates, drawn by a dedicated screen.
+ * @file The Apps hub (home screen): one card per tool.
  *
- * APP_REGISTRY is the single list. To add a ported app: give it an id, the
- * card copy, the screen function to open, and (optionally) an async check for
- * whether its data actually shipped in this build -- an app with no data is
- * shown greyed with a "not in this build" note rather than hidden, so the
- * section reads the same whether or not the heavy bundles are present.
+ * Add apps to APP_REGISTRY. An app whose data did not ship is greyed, not hidden.
  */
 
 /* exported showApps */
@@ -17,14 +9,14 @@
 /**
  * One ported app on the hub.
  * @typedef {object} AppEntry
- * @property {string} id - stable id; also the card's data-app, which the guided tour spotlights
- * @property {string} icon - a single glyph for the card
- * @property {string} title - card title
- * @property {string} desc - one-line description (the classic status line, the card's tooltip, search)
- * @property {string} [short] - a few words that fit a home row
- * @property {string} tag - the BMW tool it was ported from ("ETK", "WDS · ISTA"); kept on the entry, not drawn
- * @property {() => void} open - opens the app's screen
- * @property {() => Promise<boolean>} [hasData] - did the app's data ship in this build? Absent = always
+ * @property {string} id - stable id, also the card's data-app
+ * @property {string} icon - single glyph
+ * @property {string} title
+ * @property {string} desc - one-line description
+ * @property {string} [short] - a few words for a home row
+ * @property {string} tag - source BMW tool; not drawn
+ * @property {() => void} open
+ * @property {() => Promise<boolean>} [hasData] - data shipped? Absent = always
  */
 
 /** Stagger step (ms) of the app cards. */
@@ -33,8 +25,7 @@ const APPS_STAGGER = 20;
 /** @type {AppEntry[]} */
 const APP_REGISTRY = [
   {
-    // what the app used to open on: the vehicle picker, then a car's
-    // modules, fault memory and live values the way INPA lays them out
+    // INPA: vehicle picker, then modules, faults and live values.
     id: 'inpa',
     icon: '▣',
     title: 'Diagnostics',
@@ -52,14 +43,11 @@ const APP_REGISTRY = [
     desc: "Every read on one vehicle behind one set of tabs, ISTA's way",
     tag: 'ISTA',
     open: () => (typeof showIsta === 'function' ? showIsta() : null),
-    // a shell over screens this build already has -- ready whenever its own
-    // code shipped. What each tab can actually do is decided per car, on the
-    // shell's own home, where it can say why a tab is dark.
+    // tab availability is decided per car inside the app
     hasData: async () => typeof showIsta === 'function',
   },
   {
-    // the reference scanner's full car scan (BMW Scanner 1.4.0.7), rebuilt
-    // on this cable: every module identified, its faults counted, one log
+    // Full car scan: every module identified with its fault count.
     id: 'scanner',
     icon: '⌖',
     title: 'BMWeb Scanner',
@@ -88,10 +76,7 @@ const APP_REGISTRY = [
     desc: "Find any screen or key in INPA's scripts by what it does, and open it",
     tag: 'IPO',
     open: () => (typeof showJobSearch === 'function' ? showJobSearch() : null),
-    // the index is an export artifact; a build without it shows the card
-    // greyed rather than opening a screen that can only say "no index".
-    // Asks whether the file is THERE -- downloading 2 MB to draw a hub card
-    // would make opening Apps cost as much as opening the app.
+    // Only check the index exists; do not download it.
     hasData: async () =>
       typeof showJobSearch === 'function' &&
       typeof searchIndexPresent === 'function' &&
@@ -105,7 +90,7 @@ const APP_REGISTRY = [
     desc: 'Interactive wiring and documents search',
     tag: 'WDS · ISTA',
     open: () => wiring.showWiringChassis(),
-    // present if any chassis carries wiring data (same probe the card used)
+    // present if any chassis has wiring data
     hasData: async () => {
       try {
         const ids =
@@ -124,9 +109,7 @@ const APP_REGISTRY = [
     desc: 'Interactive parts search',
     tag: 'ETK',
     open: () => etk.showEtk(),
-    // present only if at least one chassis actually has an .etk bundle in this
-    // build. A "no-parts" offline build sets window.BMWEB_NO_PARTS to hide the
-    // catalogue outright -- it ships without ETK support on purpose.
+    // Present if any chassis has an .etk bundle; BMWEB_NO_PARTS hides it.
     hasData: async () => {
       if (typeof window !== 'undefined' && window.BMWEB_NO_PARTS) return false;
       if (typeof etk === 'undefined') return false;
@@ -145,7 +128,6 @@ const APP_REGISTRY = [
     desc: 'Read/Write control units, tune files, and log data',
     tag: 'FLASH',
     open: () => (typeof showFlashing === 'function' ? showFlashing() : null),
-    // the engines ship with the app shell; the car's SGBDs come with the ECU data
     hasData: async () => typeof showFlashing === 'function',
   },
   {
@@ -156,7 +138,7 @@ const APP_REGISTRY = [
     desc: 'Flash stock programs',
     tag: 'WinKFP',
     open: () => (typeof showWebKfp === 'function' ? showWebKfp() : null),
-    // the scripts ship in data/kfp; the SP-Daten are the reader's own
+    // the user supplies the SP-Daten
     hasData: async () =>
       typeof showWebKfp === 'function' && (await wkfpHasData()),
   },
@@ -167,10 +149,7 @@ const APP_REGISTRY = [
     short: 'Change car configuration',
     desc: 'Change car configurations',
     tag: 'NCS',
-    // NCS Expert's flow either way; it draws its own window in the INPA-style
-    // layout and a BMWeb screen in the modern one (ncs.js)
     open: () => (typeof showNcsExpert === 'function' ? showNcsExpert() : null),
-    // ships with the coding screens; the car decides which modules it reads
     hasData: async () =>
       typeof showNcsExpert === 'function' &&
       (typeof codingReady !== 'function' || codingReady()),
@@ -183,7 +162,7 @@ const APP_REGISTRY = [
     desc: 'Run any SGBD job directly and read its raw result registers',
     tag: 'SGBD',
     open: () => (typeof showTool32 === 'function' ? showTool32() : null),
-    // present if the ECU index shipped (its keys are the runnable SGBDs)
+    // present if the ECU index shipped
     hasData: async () => {
       if (
         typeof showTool32 !== 'function' ||
@@ -215,32 +194,20 @@ const APP_REGISTRY = [
     tag: 'INPA',
     open: () =>
       typeof showScriptRunner === 'function' ? showScriptRunner() : null,
-    // reads the file the user supplies -- nothing to ship, so it is ready
-    // whenever its code and the live runtime did
+    // works on a file the user supplies
     hasData: async () =>
       typeof showScriptRunner === 'function' &&
       typeof ipoProgramOpen === 'function',
   },
 ];
 
-/**
- * How long an availability probe may take before the card is drawn as
- * absent. A probe that goes to the internet (the parts catalogue's) never
- * answers on an adapter's own WiFi, and the hub must not wait on it.
- */
+/** Time (ms) a data probe may take before its card is drawn absent. */
 const APP_PROBE_MS = 2500;
 
 /**
- * Whether an app's data is there, within the time the hub will wait.
- *
- * A PROBE THAT RUNS OUT OF TIME HAS NOT ANSWERED "NO". On a first visit
- * with nothing cached, the wiring probe's index can take longer than the
- * wait, and the card was drawn "not in this build" for good, until a
- * refresh found the index already in the cache. So a probe that is still
- * running when the wait ends is drawn as absent for now, and `late` is told
- * if it then answers yes, so the caller can draw the card as it should be.
- * @param {AppEntry} app - the app
- * @param {() => void} [late] - called when a timed-out probe answers yes
+ * Whether an app's data is there, within APP_PROBE_MS.
+ * @param {AppEntry} app
+ * @param {() => void} [late] - called if a timed-out probe later answers yes
  * @returns {Promise<boolean>}
  */
 async function appIsReady(app, late) {
@@ -264,11 +231,7 @@ async function appIsReady(app, late) {
   }
 }
 
-/**
- * The home's line icons, one per app id (24 px grid, drawn for this page):
- * the inner markup of an <svg>. Both the modern and the classic home draw
- * them (appIconSvg).
- */
+/** Line icons per app id: inner <svg> markup on a 24 px grid. */
 const APP_ICONS = {
   inpa: '<path d="M4 13a8 8 0 0 1 16 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1.2"/><path d="M5 18h14"/>',
   ista: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 9.5h17"/><path d="M8 5v4.5"/><path d="M13 5v4.5"/>',
@@ -294,13 +257,7 @@ const APP_ICONS = {
     '<path d="M8 5l-5 7 5 7"/><path d="M16 5l5 7-5 7"/><path d="M13.5 4l-3 16"/>',
 };
 
-/**
- * AN EXPERIMENT: the classic home's icons in the BMWeb Scanner's own style --
- * small colour pictures with a black outline, as Windows programs of its day
- * drew them (24 px grid, one screen pixel a unit, edges left crisp). The
- * inner markup of an <svg>, one per app id. Taking this table away puts the
- * line icons back (appIconClassic).
- */
+/** Classic home's colour icons per app id: inner <svg> markup, 24 px grid. */
 const APP_ICONS_RETRO = {
   inpa: '<circle cx="12" cy="13" r="9.5" fill="#c0c0c0" stroke="#000"/><circle cx="12" cy="13" r="7" fill="#fff" stroke="#808080"/><rect x="6" y="12" width="2" height="1"/><rect x="12" y="7" width="1" height="2"/><rect x="17" y="12" width="2" height="1"/><path d="M12 13l4-5" stroke="#e00000" stroke-width="2"/><rect x="11" y="12" width="2" height="2"/>',
   ista: '<rect x="2.5" y="3.5" width="19" height="17" fill="#fff" stroke="#000"/><rect x="3" y="4" width="18" height="3" fill="#000080"/><rect x="18" y="5" width="2" height="1" fill="#c0c0c0"/><rect x="5" y="9" width="3" height="2" fill="#e00000"/><rect x="9" y="9" width="10" height="2" fill="#808080"/><rect x="5" y="13" width="3" height="2" fill="#008000"/><rect x="9" y="13" width="10" height="2" fill="#808080"/><rect x="5" y="17" width="3" height="2" fill="#ffcc00"/><rect x="9" y="17" width="7" height="2" fill="#808080"/>',
@@ -328,8 +285,7 @@ const APP_ICONS_RETRO = {
 };
 
 /**
- * The classic home's icon for an app: its colour picture, or its line icon
- * when no picture is drawn for it.
+ * Classic icon for an app, falling back to its line icon.
  * @param {{id: string, icon: string}} app
  * @returns {string} Markup.
  */
@@ -339,8 +295,7 @@ const appIconClassic = (app) =>
     : appIconSvg(app);
 
 /**
- * An app's line icon as an <svg>, or its single glyph when no icon is drawn
- * for it.
+ * An app's line icon as an <svg>, else its glyph.
  * @param {{id: string, icon: string}} app
  * @returns {string} Markup.
  */
@@ -349,10 +304,7 @@ const appIconSvg = (app) =>
     ? `<svg viewBox="0 0 24 24" aria-hidden="true">${APP_ICONS[app.id]}</svg>`
     : esc(app.icon);
 
-/**
- * The modern home's sections, in reading order. An app not named here lands
- * in the last one.
- */
+/** Modern home sections; unlisted apps go in the last. */
 const APPS_HOME_GROUPS = [
   { title: 'Diagnose', ids: ['inpa', 'ista', 'scanner', 'lookup'] },
   { title: 'Reference', ids: ['wiring', 'etk', 'job-search'] },
@@ -361,10 +313,8 @@ const APPS_HOME_GROUPS = [
 ];
 
 /**
- * One home card: icon tile, title and description. An absent app renders
- * greyed and disabled with a "not in this build" note. (.app-entry / data-app are what the guided
- * tour spotlights.)
- * @param {AppEntry} app - the app
+ * One home card; greyed and disabled when its data did not ship.
+ * @param {AppEntry} app
  * @param {boolean} ready - its data shipped
  * @returns {HTMLButtonElement}
  */
@@ -393,10 +343,8 @@ function appCard(app, ready) {
 }
 
 /**
- * The modern home: a search box over the tools, then the tools in labelled
- * sections. Typing filters the cards as it goes ("/" puts the cursor in the
- * box, Enter opens the first match, Escape clears it).
- * @param {HTMLElement} list - The .apps-list container.
+ * The modern home: a search box over the tools in labelled sections.
+ * @param {HTMLElement} list - the .apps-list container
  * @param {{app: AppEntry, ready: boolean}[]} states
  * @returns {void}
  */
@@ -493,10 +441,7 @@ function appsHome(list, states) {
   filter();
 }
 
-/**
- * The classic launcher's group boxes, WinKFP / NCS Expert style. An app not
- * named here lands in the last group.
- */
+/** Classic launcher groups; unlisted apps go in the last. */
 const APPS_CLASSIC_GROUPS = [
   {
     title: 'Diagnose',
@@ -507,7 +452,7 @@ const APPS_CLASSIC_GROUPS = [
 ];
 
 /**
- * The apps sorted into the classic launcher's group boxes, in reading order.
+ * Sort the apps into the classic launcher's groups.
  * @param {{app: AppEntry, ready: boolean}[]} states
  * @returns {{title: string, members: {app: AppEntry, ready: boolean}[]}[]}
  */
@@ -527,12 +472,9 @@ function appsClassicGroups(states) {
 }
 
 /**
- * The Apps hub as a classic Windows launcher, for the INPA-style layout: a
- * window in Web32's grey (.t32-win), group boxes of raised buttons, and a
- * status bar that reads out the focused app the way Windows status lines did.
- * Arrow keys walk the buttons.
+ * The Apps hub as a classic Windows launcher (INPA-style layout).
  * @param {{title: string, members: {app: AppEntry, ready: boolean}[]}[]} groups
- * @param {number} openable - how many of them can be opened in this build
+ * @param {number} openable - how many can be opened
  * @returns {HTMLElement}
  */
 function appsClassicWindow(groups, openable) {
@@ -580,7 +522,7 @@ function appsClassicWindow(groups, openable) {
     }
     body.appendChild(box);
   }
-  // arrow keys walk the buttons in reading order, as a dialog's tab order did
+  // arrow keys move between buttons in reading order
   body.addEventListener('keydown', (e) => {
     const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[
       e.key
@@ -597,37 +539,29 @@ function appsClassicWindow(groups, openable) {
 }
 
 /**
- * Show the home screen: every BMWeb tool, INPA among them. The app boots
- * here; it is the root every screen's crumbs lead back to.
+ * Show the home screen.
  * @returns {Promise<void>}
  */
 async function showApps() {
   lastScreen = showApps;
   setCrumbs([{ label: 'Home' }]);
-  // the reader may leave while this screen loads (screenOwner)
   const _mine = screenOwner();
   document.body.classList.add('apps-section'); // hides the F-key bar on mobile (touch nav)
   sbLeft.textContent = 'home';
-  // the classic launcher's title bar names the screen: no page heading over it
   view.innerHTML = '';
-  // the root: nothing to go back to
   setActions([]);
 
   const list = document.createElement('div');
   list.className = 'apps-list';
   view.appendChild(list);
 
-  // availability checks may hit the network (ETK probes Hugging Face), so show
-  // a spinner instead of a blank pane while they resolve.
+  // Availability checks may hit the network, so show a spinner meanwhile.
   const loading = document.createElement('div');
   loading.className = 'wiring-loading etk-loading';
   loading.innerHTML = `<span class="wiring-spinner"></span><span>Loading apps…</span>`;
   view.appendChild(loading);
 
-  // A PROBE THAT ANSWERS YES AFTER THE WAIT PUTS ITS CARD RIGHT, in place:
-  // the home is painted from `states`, so a late yes flips its entry and
-  // paints again. Nothing is fetched twice and nothing else on the page
-  // waits; the reader's search text is the one thing carried across.
+  // A late yes repaints the home, keeping the search text.
   /** @type {{app: AppEntry, ready: boolean}[]} */
   let states = [];
   let host = list;
@@ -637,7 +571,6 @@ async function showApps() {
     const typed = host.querySelector('.home-search input');
     let next;
     if (inpaMode()) {
-      // the INPA-style layout: the hub as a classic launcher window
       next = appsClassicWindow(appsClassicGroups(states), openable);
     } else {
       next = document.createElement('div');
@@ -661,12 +594,10 @@ async function showApps() {
     entry.ready = true;
     paint();
   };
-  // resolve availability once, in parallel
   const probes = APP_REGISTRY.map((app) => {
     const entry = { app, ready: false };
     states.push(entry);
     return appIsReady(app, () => {
-      // before the first paint the answer simply lands in the entry
       if (painted) late(app);
       else entry.ready = true;
     }).then((ok) => {
@@ -678,7 +609,5 @@ async function showApps() {
   if (!_mine()) return;
   paint();
 
-  // the home has no keys of its own: its tools are opened by click, by the
-  // search box, or (classic) by walking the buttons
   if (_mine()) setActions([]);
 }

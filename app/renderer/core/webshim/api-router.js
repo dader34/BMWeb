@@ -1,20 +1,14 @@
 /**
- * @file The fetch shim: installs over window.fetch so core.js's api() needs
- * no change at all, answering /api/* locally -- static routes from the
- * cached .chassis archives, job runs through the VM -- and routing every
- * genuine file read through the offline folder when one is picked.
+ * @file The fetch shim over window.fetch: answers /api/* in the page (static
+ * files from the chassis archives, job runs through the VM) and routes real
+ * file reads through the offline folder or packs.
  */
 /* exported WEB_API_BASE, WEB_BASE, installWebShim, webChassisPacked, webChassisArchive */
 
-/** The static API directory the exporter writes (tools/web_export.py). */
+/** The static API directory. */
 const WEB_API_BASE = 'api';
 
-/**
- * WHERE THIS PAGE LIVES. A project site served from a subpath (/BMWeb/), not
- * the domain root, would resolve "/api/chassis" to the host's root -- off the
- * site entirely. Derive the base from the document's own URL and hang every
- * static path off it. Empty at a domain root.
- */
+/** The page's base path, for sites served from a subpath; empty at a domain root. */
 const WEB_BASE = (
   typeof location !== 'undefined'
     ? location.pathname.replace(/\/[^/]*$/, '')
@@ -22,13 +16,12 @@ const WEB_BASE = (
 ).replace(/\/$/, '');
 
 /**
- * One chassis's ECUs: an unpacked .chassis archive, or, in a build that
- * carries its ECUs packed (see loadEcuPacks), where each is in the packs.
+ * One chassis's ECUs: from its archive, or by number in the ECU packs.
  * @typedef {object} ChassisData
  * @property {any} config - Its config.json.
- * @property {Map<string, Uint8Array|number>} ecuZips - sgbd (lowercased) ->
+ * @property {Map<string, Uint8Array|number>} ecuZips - sgbd (lowercased) to
  *   .ecu bytes, or the ECU's number in the packs' index.
- * @property {EcuPacks} [packs] - The packs those numbers are in.
+ * @property {EcuPacks} [packs]
  */
 
 /**
@@ -36,72 +29,55 @@ const WEB_BASE = (
  * @typedef {object} EcuPacks
  * @property {{packs: string[], raw: number[], ecus: number[][],
  *   chassis: Record<string, {config: number[], ecus: Record<string, number>}>}} index
- *   - api/ecu-packs/index.json: each ECU as [pack, offset, length, crc32].
+ *   - each ECU as [pack, offset, length, crc32].
  * @property {{member: (name: string, rawLength: number, at: number[]) =>
  *   Promise<Uint8Array>}} read - The pack reader (core/packs.js).
  */
 
 /**
- * Cache of chassis configs and their ECU zip buffers, keyed by chassis id.
+ * Loaded chassis by id.
  * @type {Map<string, ChassisData>}
  */
 const CHASSIS_CACHE = new Map();
 
 /**
- * Chassis archives on their way in, keyed by chassis id: the SECOND caller
- * of a 20 MB (or, for the catch-all, 112 MB) archive waits on the first
- * fetch rather than starting its own. Nine ECU reads that arrived together
- * on opening a chassis each found the cache empty and each pulled the
- * whole catch-all -- a gigabyte for one click.
+ * Chassis archives being fetched, by id, so callers share one fetch.
  * @type {Map<string, Promise<ChassisData>>}
  */
 const CHASSIS_LOADING = new Map();
 
-/** The sgbd -> chassis index, fetched once. @type {Promise<Record<string,string>|null>|null} */
+/** The sgbd to chassis index, fetched once. @type {Promise<Record<string,string>|null>|null} */
 let ECU_INDEX_LOADING = null;
 
 /** The ECU packs, looked for once. @type {Promise<EcuPacks|null>|null} */
 let ECU_PACKS_LOADING = null;
 
 /**
- * Cache of parsed ECU files: sgbd (lowercased) -> Map(filename -> content).
+ * Parsed ECU files: sgbd (lowercased) to Map(filename to content).
  * @type {Map<string, Map<string, any>>}
  */
 const ECU_CACHE = new Map();
 
 /**
- * A fetch that reaches the FILE rather than the shim's answer.
+ * A fetch that reaches the file rather than the shim's answer.
  * @callback RealFetch
- * @param {RequestInfo|string} input - The URL.
- * @param {RequestInit} [init] - Fetch options.
+ * @param {RequestInfo|string} input
+ * @param {RequestInit} [init]
  * @returns {Promise<Response>}
  */
 
 /**
- * The offline export's inlined data (data/inline.js), when this page is one.
- * A file:// page gets an opaque origin where fetch() is blocked, so the
- * exporter inlines each archive as base64 in a <script> instead -- which
- * file:// loads happily.
- * @returns {Record<string, any>|null} The BMWEB_INLINE map, or null.
+ * The offline export's inlined base64 archives, when this page has them.
+ * @returns {Record<string, any>|null}
  */
 function inlineData() {
   return typeof BMWEB_INLINE === 'object' && BMWEB_INLINE ? BMWEB_INLINE : null;
 }
 
 /**
- * The ECU packs, when this build carries its ECUs that way.
- *
- * AN OFFLINE BUILD HOLDS EVERY CAR, and the per-car .chassis archives hold
- * the same ECU once per car that has it: 4,081 files of which 1,415 are
- * distinct, 486 MB of a 1 GB download. scripts/build/pack_offline.py stores
- * each ECU once, like beside like, in zstd packs (core/packs.js) at about a
- * sixth of that, and leaves api/ecu-packs/index.json saying which car has
- * which. An ECU is then read out of its pack when it is opened.
- *
- * Only an offline build is asked: the hosted site serves one car's archive
- * to a reader who wants one car, and would answer this with a 404 on every
- * visit. Null means "no packs here", and the .chassis archives are used.
- * @param {RealFetch} realFetch - The unshimmed fetch.
+ * The offline build's ECU packs (each ECU stored once); null means use the
+ * chassis archives.
+ * @param {RealFetch} realFetch
  * @returns {Promise<EcuPacks|null>}
  */
 function loadEcuPacks(realFetch) {
@@ -136,10 +112,10 @@ function loadEcuPacks(realFetch) {
 
 /**
  * One member of the ECU packs.
- * @param {EcuPacks} packs - The packs.
+ * @param {EcuPacks} packs
  * @param {number[]} at - [pack, offset, length, crc32].
  * @returns {Promise<Uint8Array>}
- * @throws {Error} When the pack cannot be read or the member does not check.
+ * @throws {Error} When the pack is unreadable or fails its check.
  */
 function ecuPackMember(packs, at) {
   const { index } = packs;
@@ -147,9 +123,8 @@ function ecuPackMember(packs, at) {
 }
 
 /**
- * Whether this build has a car's ECUs in its packs (and so no .chassis
- * archive for it).
- * @param {string} chassisId - The chassis id (any case).
+ * Whether this build has a car's ECUs in its packs.
+ * @param {string} chassisId - any case
  * @returns {Promise<boolean>}
  */
 async function webChassisPacked(chassisId) {
@@ -158,16 +133,10 @@ async function webChassisPacked(chassisId) {
 }
 
 /**
- * A car's .chassis archive, made from the packs, for the one reader that
- * wants the FILE: the offline exporter, which hands a single car's archive
- * to a copy that has no packs. Built as web_export.py builds one (each ECU
- * deflated in its own archive, those stored in the outer one), so the copy
- * reads it like any other. Slow by design's standards (it re-deflates a
- * car's every ECU) and only ever run by an export.
- * @param {string} chassisId - The chassis id (any case).
- * @returns {Promise<Uint8Array|null>} null when this build has no packs or
- *   they do not hold the car.
- * @throws {Error} When a pack cannot be read or a member does not check.
+ * Rebuild a car's .chassis archive from the packs, for the offline exporter. Slow.
+ * @param {string} chassisId - any case
+ * @returns {Promise<Uint8Array|null>} null when the packs do not hold the car
+ * @throws {Error} When a pack is unreadable or fails its check.
  */
 async function webChassisArchive(chassisId) {
   const packs = await loadEcuPacks(window.webRealFetch);
@@ -176,7 +145,7 @@ async function webChassisArchive(chassisId) {
   const files = {
     'config.json': [await ecuPackMember(packs, packed.config), { level: 6 }],
   };
-  // by name, which is the order the packs are in: each pack is opened once
+  // By name (the packs' order), so each pack is opened once.
   for (const sgbd of Object.keys(packed.ecus).sort()) {
     const stored = await ecuPackMember(
       packs,
@@ -191,10 +160,9 @@ async function webChassisArchive(chassisId) {
 }
 
 /**
- * Load and unpack a chassis archive, from the inlined data when it is there
- * and only reaching for the network otherwise.
- * @param {string} chassisId - The chassis id (any case).
- * @param {RealFetch} realFetch - The unshimmed fetch.
+ * Load a chassis: inlined data, then the packs, then the network.
+ * @param {string} chassisId - any case
+ * @param {RealFetch} realFetch
  * @returns {Promise<ChassisData>}
  * @throws {Error} When the archive cannot be fetched.
  */
@@ -213,8 +181,7 @@ async function loadChassis(chassisId, realFetch) {
 
   const fileUrl = `${WEB_BASE}/api/chassis/${upperId}.chassis`;
   const loading = (async () => {
-    // a build with its ECUs packed: the car's list, and nothing fetched
-    // until an ECU is opened
+    // Packed ECUs are fetched only when opened.
     const packs = await loadEcuPacks(realFetch);
     const packed = packs && packs.index.chassis[upperId];
     if (packed) {
@@ -246,9 +213,8 @@ async function loadChassis(chassisId, realFetch) {
 }
 
 /**
- * Unpack one .chassis and remember it. Shared by the inline and network
- * paths, which differ only in where the bytes came from.
- * @param {string} upperId - The chassis id, upper-cased.
+ * Unpack one .chassis archive and cache it.
+ * @param {string} upperId
  * @param {Uint8Array} bytes - The zip archive.
  * @returns {ChassisData}
  * @throws {Error} Without fflate, or when config.json is missing.
@@ -277,25 +243,16 @@ function cacheChassis(upperId, bytes) {
 }
 
 /**
- * Every chassis config by id, from the export's one small file, cached
- * for the page. Null when the file is not there (an export older than it,
- * or an offline copy without it), in which case a config still comes from
- * its archive. The promise is cached so concurrent askers (car detection
- * asks for all 26 at once) share one fetch; a failed fetch is forgotten.
+ * Every chassis config by id, from one small shared fetch; a failed fetch is forgotten.
  * @type {Promise<Record<string, any>|null>|null}
  */
 let chassisConfigsP = null;
 
 /**
- * A chassis config WITHOUT its archive. A config is a few KB and is what
- * nav, the module screen, the tour and car detection want; the archive
- * behind it is 20-37 MB and only an ECU load needs it. Before this every
- * config read fetched and unzipped the archive, and detection -- which
- * reads all 26 to see which cars list the module that answered -- pulled
- * ~400 MB to answer a question a 280 KB file settles.
- * @param {string} chassisId - The chassis id (any case).
- * @param {RealFetch} realFetch - The unshimmed fetch.
- * @returns {Promise<any|null>} The config, or null when only the archive has it.
+ * A chassis config without downloading its large archive.
+ * @param {string} chassisId - any case
+ * @param {RealFetch} realFetch
+ * @returns {Promise<any|null>} null when only the archive has it
  */
 async function loadChassisConfig(chassisId, realFetch) {
   const upperId = chassisId.toUpperCase();
@@ -318,39 +275,34 @@ async function loadChassisConfig(chassisId, realFetch) {
 }
 
 /**
- * The sgbd -> chassis owner index, inlined or fetched.
- * @param {RealFetch} realFetch - The unshimmed fetch.
+ * The sgbd to owning chassis index, inlined or fetched once.
+ * @param {RealFetch} realFetch
  * @returns {Promise<Record<string, string>|null>}
  */
 async function loadEcuIndex(realFetch) {
   const inline = inlineData();
   if (inline && inline._index) return inline._index;
-  // one fetch for everyone: the index is asked for by every ECU read that
-  // finds no open chassis holding its SGBD, and nine at once fetched it
-  // nine times
   if (!ECU_INDEX_LOADING)
     ECU_INDEX_LOADING = realFetch(`${WEB_BASE}/${WEB_API_BASE}/ecu-index.json`)
       .then((r) => r.json())
       .catch(() => {
-        ECU_INDEX_LOADING = null; // a failed fetch may be retried
+        ECU_INDEX_LOADING = null; // allow a retry
         return null;
       });
   return ECU_INDEX_LOADING;
 }
 
 /**
- * Load one ECU's files from its chassis archive (fetching the chassis that
- * owns it when none open has it), parsed as JSON where they are JSON.
- * @param {string} sgbd - The SGBD name (any case).
- * @param {RealFetch} realFetch - The unshimmed fetch.
- * @returns {Promise<Map<string, any>>} filename -> parsed JSON or text.
+ * Load one ECU's files, loading its owning chassis when needed.
+ * @param {string} sgbd - any case
+ * @param {RealFetch} realFetch
+ * @returns {Promise<Map<string, any>>} filename to parsed JSON or text
  * @throws {Error} When no archive holds the SGBD, or fflate is absent.
  */
 async function loadEcu(sgbd, realFetch) {
   const lowerSgbd = sgbd.toLowerCase();
   if (ECU_CACHE.has(lowerSgbd)) return ECU_CACHE.get(lowerSgbd);
 
-  // Search cached chassis first
   let ecuZipBytes = null;
   let from = null;
   for (const chassisData of CHASSIS_CACHE.values()) {
@@ -361,10 +313,7 @@ async function loadEcu(sgbd, realFetch) {
     }
   }
 
-  // Not in a chassis we have open yet. ECUs ship only inside their chassis
-  // archive -- loose copies duplicated all 310 for 47 MB and nothing read
-  // them -- so find the car that owns this SGBD and load that. Costs one
-  // chassis download, after which every ECU in the same car is already here.
+  // Not loaded yet: load the chassis that owns it.
   if (ecuZipBytes === null) {
     const idx = await loadEcuIndex(realFetch);
     const cid = idx && idx[lowerSgbd];
@@ -376,7 +325,7 @@ async function loadEcu(sgbd, realFetch) {
       from = data;
     }
   }
-  // packed: the map held the ECU's number, and its bytes are in a pack
+  // A number means the bytes are in a pack.
   if (typeof ecuZipBytes === 'number')
     ecuZipBytes = await ecuPackMember(
       from.packs,
@@ -410,7 +359,7 @@ async function loadEcu(sgbd, realFetch) {
 
 /**
  * A 200 JSON Response.
- * @param {any} body - Serialised as JSON.
+ * @param {any} body
  * @returns {Response}
  */
 function jsonResponse(body) {
@@ -422,8 +371,8 @@ function jsonResponse(body) {
 
 /**
  * An error Response with a {error} JSON body.
- * @param {string} msg - The error text.
- * @param {number} [status] - HTTP status (503 by default).
+ * @param {string} msg
+ * @param {number} [status]
  * @returns {Response}
  */
 function errorResponse(msg, status = 503) {
@@ -435,7 +384,7 @@ function errorResponse(msg, status = 503) {
 
 /**
  * The SGBD a data/<kind>/<sgbd>.json path names, lowercased.
- * @param {string} rel - The site-relative path (query allowed).
+ * @param {string} rel - query allowed
  * @returns {string}
  */
 function sgbdOfDataPath(rel) {
@@ -448,14 +397,8 @@ function sgbdOfDataPath(rel) {
 }
 
 /**
- * Build the fetch every genuine file read funnels through. OFFLINE FOLDER
- * (file:// double-click): the shim passes non-/api/ paths straight here, and
- * chassis.json, ecu-index.json and the .chassis/.ecu archives load through
- * it too. So routing THIS one function through the picked directory handle
- * covers all data -- chassis, ECU, groups, coding-dispatch, sgbd-tables,
- * job-code, ISTA -- with no other change. offlineFsActive() is false on
- * http(s), where this is exactly nativeFetch.
- * @param {RealFetch} nativeFetch - The browser's own fetch, bound to window.
+ * A fetch that reads same-origin files from the picked offline folder when one is active.
+ * @param {RealFetch} nativeFetch - bound to window
  * @returns {RealFetch}
  */
 function offlineAwareFetch(nativeFetch) {
@@ -468,11 +411,7 @@ function offlineAwareFetch(nativeFetch) {
     ) {
       const url =
         typeof input === 'string' ? input : (input && input.url) || '';
-      // ONLY same-origin paths belong to the folder. A genuine remote URL (the
-      // ETK/faults HF fallback) must still go to the network -- rerouting it to
-      // a folder read would 404 a file that was meant to come from the internet.
-      // An http(s):// URL to another host is remote; a file:// URL or a bare
-      // relative path is ours.
+      // Remote URLs still go to the network.
       const isRemote = /^https?:\/\//i.test(url);
       if (!isRemote) {
         let rel = url.replace(/^file:\/\/[^/]*/, '');
@@ -487,20 +426,9 @@ function offlineAwareFetch(nativeFetch) {
 }
 
 /**
- * Answer this site's own data files out of an offline build's packs.
- *
- * AN OFFLINE BUILD CARRIES ITS PLAIN DATA FILES PACKED
- * (scripts/build/pack_offline.py: the WinKFP scripts, the coding data, the
- * group files, ISTA's tables), each once, in zstd packs under data/packs,
- * with one list ("site") keyed by the path each had. This wraps the fetch
- * every genuine file read funnels through, so a reader asks for
- * data/kfp/ms450.json exactly as before and gets its bytes. A file that
- * was gzipped is handed back gzipped (stored, which costs nothing to make
- * or undo), so whoever gunzips it gets what it always got.
- *
- * Anything not in the list -- every file of a build without packs, a remote
- * URL, the packs themselves -- goes on to the real fetch untouched.
- * @param {RealFetch} inner - The fetch that reaches the files.
+ * A fetch that serves this site's data/ files from an offline build's packs;
+ * anything not packed goes to `inner`.
+ * @param {RealFetch} inner
  * @returns {RealFetch}
  */
 function packedFilesFetch(inner) {
@@ -515,7 +443,6 @@ function packedFilesFetch(inner) {
     )
       return inner(input, init);
     const url = typeof input === 'string' ? input : (input && input.url) || '';
-    // this site's own files only: another host's URL is somebody else's
     const here = typeof location !== 'undefined' ? `${location.origin}/` : '';
     if (/^https?:\/\//i.test(url) && !(here && url.startsWith(here)))
       return inner(input, init);
@@ -524,8 +451,6 @@ function packedFilesFetch(inner) {
       .slice(1);
     if (!rel.startsWith('data/') || rel.includes('/packs/'))
       return inner(input, init);
-    // the parts catalogue's side files are packed with the catalogue (so a
-    // build without it carries none of them); everything else together
     const dir = rel.startsWith('data/etk/') ? 'data/etk/packs' : 'data/packs';
     const folder = bmwebPacks.folder(
       `${WEB_BASE}/${dir}`,
@@ -536,8 +461,7 @@ function packedFilesFetch(inner) {
     try {
       hit = await folder.file('site', rel);
     } catch (e) {
-      // a pack that cannot be read, or gave back other bytes than were
-      // packed: the fetch fails, it does not answer with the wrong file
+      // Fail rather than answer with the wrong file.
       console.error(`${rel}: ${e.message}`);
       return errorResponse(`${rel}: ${e.message}`);
     }
@@ -551,9 +475,8 @@ function packedFilesFetch(inner) {
 }
 
 /**
- * A fetched URL as a site-relative path: origin and WEB_BASE stripped, with
- * a leading slash.
- * @param {RequestInfo|string} input - What fetch was given.
+ * A fetched URL as a site-relative path with a leading slash.
+ * @param {RequestInfo|string} input
  * @returns {string}
  */
 function siteRelativePath(input) {
@@ -567,12 +490,11 @@ function siteRelativePath(input) {
 }
 
 /**
- * Serve one file out of an ECU's archive (the VM bytecode / sgbd-tables
- * interception for data/job-code/* and data/sgbd-tables/*).
- * @param {string} rel - The requested path.
- * @param {RealFetch} real - The unshimmed fetch.
- * @param {string} file - The archive member, e.g. 'job-code.json'.
- * @param {string} what - The label for the 404 ('Job code', 'SGBD tables').
+ * Serve one file out of an ECU's archive.
+ * @param {string} rel
+ * @param {RealFetch} real
+ * @param {string} file - e.g. 'job-code.json'
+ * @param {string} what - label for the 404
  * @returns {Promise<Response>}
  */
 async function serveEcuMember(rel, real, file, what) {
@@ -588,7 +510,7 @@ async function serveEcuMember(rel, real, file, what) {
 }
 
 /**
- * /api/state: the cable's modem lines carry KL15; ask the bus that owns them.
+ * /api/state: battery and ignition from the cable.
  * @returns {Promise<Response>}
  */
 async function routeState() {
@@ -607,7 +529,7 @@ async function routeState() {
             : null,
       });
     } catch {
-      /* adapter went away; report disconnected below */
+      /* report disconnected below */
     }
   }
   return jsonResponse({
@@ -618,31 +540,22 @@ async function routeState() {
   });
 }
 
-/** a group SGBD's name: D_ + the diagnostic address or a family (D_MOTOR) */
+/** A group SGBD name (D_0044, D_MOTOR). */
 const GROUP_SGBD_RE = /^d_[a-z0-9_]+$/i;
 
 /**
  * /api/ecu/<sgbd>/run/<job>?arg=...: run the job in the VM over the bus.
- *
- * EDIABAS answers every job with a SYNTHETIC result set 0 the runtime
- * itself fills: OBJECT (the loaded SGBD), VARIANTE (its variant name),
- * JOBNAME and SAETZE. It never comes from the wire and no job declares
- * it -- inpainit's variant check reads VARIANTE from set 0 to ask "which
- * ECU file is loaded?", and without it the check compared against '' and
- * stopped every module whose .ipo gates on it. bestvm returns data sets
- * only (its set 0 is the engine's set 1), so carry the system record beside
- * them rather than renumbering every consumer.
- * @param {string} rel - The requested path with its query.
- * @param {string} sgbd - The SGBD from the path.
- * @param {string} jobRaw - The job name from the path, still URL-encoded.
+ * Returns the data sets plus the system record (OBJECT, VARIANTE, ...) beside them.
+ * @param {string} rel - with its query
+ * @param {string} sgbd
+ * @param {string} jobRaw - still URL-encoded
  * @returns {Promise<Response>}
  */
 async function routeRun(rel, sgbd, jobRaw) {
   const q = new URLSearchParams(rel.split('?')[1] || '');
   const arg = q.get('arg');
   const job = decodeURIComponent(jobRaw);
-  // OBJECT is what the caller loaded, VARIANTE what answered: for a group
-  // SGBD (D_0044) the two differ, exactly as EDIABAS reports them
+  // OBJECT is what was loaded, VARIANTE what answered.
   const systemSet = (sets, variant) => ({
     OBJECT: sgbd.toLowerCase(),
     VARIANTE: String(variant || sgbd).toUpperCase(),
@@ -654,14 +567,7 @@ async function routeRun(rel, sgbd, jobRaw) {
     return errorResponse(pa ? pa.message : 'no cable connected', 503);
   }
   try {
-    // One SGBD is "loaded" at a time, like the engine: moving to a
-    // different ECU ends the previous session (ENDE) before the new
-    // one initialises.
-    // A group SGBD is how INPA's whole-vehicle scripts address a module:
-    // EDIABAS runs the group's IDENTIFIKATION on the wire, loads the variant
-    // it names and hands the job to that. Same here (the variant is what
-    // gets loaded, so a run of jobs on one module keeps its session), and
-    // a silent address is a job error the script reports as such.
+    // A group SGBD resolves to the variant that answers on the wire.
     let variant = null;
     if (GROUP_SGBD_RE.test(sgbd)) {
       variant = await webResolveVariant(sgbd);
@@ -670,13 +576,7 @@ async function routeRun(rel, sgbd, jobRaw) {
         return errorResponse(`${sgbd}: no module answered on the wire`);
       }
     }
-    // The session switch and the job are ONE critical section. The bus
-    // lock is per telegram, so two jobs on different SGBDs issued together
-    // used to interleave telegram by telegram, each start ending the
-    // other's session and re-running its INITIALISIERUNG (with the probe
-    // timeout that carries). Hold the lock across both and run on the raw
-    // exchange, as the coding write does, so nothing else reaches the wire
-    // until this job has its answer.
+    // Hold the bus lock across the session switch and the job.
     const r = await withBusLock(async () => {
       const exchange = (out, comm) => webBusRawExchange(out, comm);
       await switchSession(variant || sgbd, exchange);
@@ -696,47 +596,35 @@ async function routeRun(rel, sgbd, jobRaw) {
     });
   } catch (e) {
     apiTrace.add({ sgbd, job, arg, error: e.message });
-    // A WIRE error (IFH-*) that reaches the user is where the telegram
-    // trace is worth seeing -- auto-dump the recent ring buffer so the
-    // failing exchange is on the console with no busTrace.start() needed.
+    // On a wire error, dump the recent telegrams to the console.
     if (e && e.ifh) busTrace.dumpRecent(`${e.ifh} on ${sgbd}/${jobRaw}`);
     return errorResponse(e.message);
   }
 }
 
-/**
- * The per-ECU static kinds served straight from the archive.
- * 'ipoexec' is the runnable execution-derived twin ({procs,byid}) the live
- * .IPO interpreter (ipovm.js) executes, shipped beside ir.json. An ECU
- * without one (an orphan, or a pre-phase-1 archive) 404s and the renderer
- * falls back to the frozen IR -- so it is optional, not fatal.
- */
+/** The per-ECU files served from the archive. */
 const ECU_FILE_KINDS = new Set([
   'jobs',
   'ir',
   'tables',
   'ipoexec',
-  // the decoded screens, whose gauges carry the min/max/okMin/okMax band the
-  // script's author declared per result key. The garage reads those bands to
-  // say whether a freeze-frame value is outside what the script calls normal.
   'screens',
 ]);
-/** The per-ECU kinds that take a sub-name: results/<JOB>, arguments/<JOB>, table/<NAME>. */
+/** The per-ECU kinds that take a sub-name. */
 const ECU_SUB_KINDS = new Set(['results', 'arguments', 'table']);
 
 /**
  * /api/ecu/<sgbd>/<kind>[/<name>]: one file from the ECU's archive.
- * @param {string} sgbd - The SGBD (lowercased).
- * @param {string[]} m - The path segments after /api/.
- * @param {RealFetch} real - The unshimmed fetch.
+ * @param {string} sgbd - lowercased
+ * @param {string[]} m - path segments after /api/
+ * @param {RealFetch} real
  * @returns {Promise<Response|null>} null when the kind is unknown.
  */
 async function routeEcuFile(sgbd, m, real) {
   const kind = m[2];
   try {
     const ecu = await loadEcu(sgbd, real);
-    // the variant's own config record (label, section, group): the sweep
-    // names an identified variant by it when the menu lists no such row
+    // The variant's own config record.
     if (kind === 'ecu') {
       const info = ecu.get('ecu.json');
       return info
@@ -759,27 +647,17 @@ async function routeEcuFile(sgbd, m, real) {
       return jsonResponse(res);
     }
   } catch (e) {
-    // loadEcu THREW -- the archive is missing or failed to load, which
-    // is not the same as a healthy archive with no jobs.json. Answering
-    // ok([]) here made a broken export indistinguishable from an ECU
-    // that genuinely has no jobs.
+    // A missing or broken archive, not an empty job list.
     return errorResponse(e.message, 404);
   }
   return null;
 }
 
 /**
- * Everything under /api/ that is a static file route, served from the zip
- * archives.
- *
- * SPLIT THE PATH, NOT THE QUERY. ecu.js asks for "/api/ecu/msv80/ir?code=
- * MSV80" so the server can match a layout by INPA code, and splitting the
- * whole string leaves the last segment as "ir?code=MSV80", which matches
- * no kind. Every ECU then fell through to "no screen definition" while its
- * archive sat there holding 161 screens.
- * @param {string} rel - The requested path.
- * @param {RealFetch} real - The unshimmed fetch.
- * @param {RequestInit|undefined} init - The caller's fetch options.
+ * Every /api/ static file route, served from the archives.
+ * @param {string} rel
+ * @param {RealFetch} real
+ * @param {RequestInit|undefined} init
  * @returns {Promise<Response>}
  */
 async function routeStatic(rel, real, init) {
@@ -792,14 +670,10 @@ async function routeStatic(rel, real, init) {
 
   if (m[0] === 'chassis') {
     if (m.length === 1) {
-      // The LIST, not the directory. Passing the bare /api/chassis through
-      // asks the host for a path that is now a directory of .chassis
-      // archives, and a static server answers with an index page -- 200,
-      // text/html, and the renderer parses it as the chassis list. Name the
-      // file explicitly.
+      // The bare path is a directory, so name the list file.
       const inline = inlineData();
       if (inline) {
-        // _SGBD (the catch-all) IS a chassis here; only the side tables are not
+        // _SGBD counts as a chassis; only the side tables are skipped.
         return jsonResponse(
           Object.keys(inline).filter((k) => k !== '_index' && k !== '_configs')
         );
@@ -808,8 +682,7 @@ async function routeStatic(rel, real, init) {
     }
     const cid = m[1];
     try {
-      // the config alone when the export ships it; the archive only
-      // when nothing else has it
+      // The archive only when no separate config exists.
       const config = await loadChassisConfig(cid, real);
       if (config) return jsonResponse(config);
       const data = await loadChassis(cid, real);
@@ -819,15 +692,7 @@ async function routeStatic(rel, real, init) {
     }
   }
 
-  // THE OWNER INDEX IS A STATIC FILE, NOT A ROUTE. Every /api/* path that
-  // matches nothing below falls to the catch-all error at the end, which
-  // answers a 404 whose BODY is {"error": ...} -- one key. loadEcu reads
-  // that as the index, finds no owner for the SGBD, and every job on a
-  // variant the page has not already cached fails with "archive not found".
-  //
-  // On a real E46 that meant the climate unit identified as ihka46_3 and
-  // then reported a CLEAN FAULT MEMORY, on a module holding two present
-  // faults. Serve the file.
+  // The owner index is a static file, not a route.
   if (m[0] === 'ecu-index.json') {
     const inline = inlineData();
     if (inline && inline._index) return jsonResponse(inline._index);
@@ -843,10 +708,7 @@ async function routeStatic(rel, real, init) {
 }
 
 /**
- * Install over window.fetch so core.js's api() needs no change at all.
- * Also publishes window.webRealFetch: anything that needs the FILE rather
- * than the shim's answer (the offline exporter zips the archives
- * themselves) asks for this.
+ * Install the shim over window.fetch; window.webRealFetch reaches the real files.
  */
 function installWebShim() {
   const nativeFetch = window.fetch.bind(window);
@@ -855,7 +717,7 @@ function installWebShim() {
   window.fetch = async (input, init) => {
     const rel = siteRelativePath(input);
 
-    // --- VM bytecode / sgbd-tables files interception (from cached ECUs)
+    // VM bytecode and SGBD tables come from the ECU archives.
     if (
       rel.startsWith('/data/job-code/') &&
       rel !== '/data/job-code/index.json'
@@ -866,10 +728,8 @@ function installWebShim() {
       return serveEcuMember(rel, real, 'sgbd-tables.json', 'SGBD tables');
     }
 
-    // Only route to API if prefix matches /api/
     if (!rel.startsWith('/api/')) return real(input, init);
 
-    // --- endpoints the server computed, answered locally
     if (/^\/api\/health/.test(rel))
       return jsonResponse({ ok: true, web: true });
     if (/^\/api\/port/.test(rel)) {
@@ -879,12 +739,10 @@ function installWebShim() {
     }
     if (/^\/api\/state/.test(rel)) return routeState();
 
-    // --- job execution. Clear/write/flash jobs run, so actuator tests work;
-    // they pass through the VM's own write gate (see Best2Vm.allowWrites).
+    // Write jobs pass through the VM's write gate.
     const run = /^\/api\/ecu\/([^/]+)\/run\/([^/?]+)/.exec(rel);
     if (run) return routeRun(rel, run[1], run[2]);
 
-    // --- everything else is a static file route (served from the zip archives)
     return routeStatic(rel, real, init);
   };
 }

@@ -1,9 +1,5 @@
 #!/usr/bin/env node
-// Read Vin/ZCS from car (screens/coding/ncs-key.js) as NCS Expert does it:
-// the SGFAM key holders in order, through their coding scripts' read jobs,
-// passing over a holder whose key is erased (all F) as coapiReadFgNr does.
-//
-// Run: node tools/verify/test_ncs_key.js
+// Checks Read Vin/ZCS from car asks the key holders in order and skips erased keys.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -13,8 +9,7 @@ const R = path.join(__dirname, '..', '..', 'app', 'renderer');
 
 /**
  * Run ncsReadKeyFromCar against stub modules.
- * @param {Record<string, Record<string, object>>} answers - module -> job ->
- *   result pars.
+ * @param {Record<string, Record<string, object>>} answers - module -> job -> results
  */
 async function read(answers) {
   const calls = [];

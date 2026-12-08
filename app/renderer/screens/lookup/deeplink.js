@@ -1,10 +1,6 @@
 /**
- * @file Shareable fault links. An open fault detail puts ?dtc=HEX (plus
- * &sgbd= and &n=, the module and the row's label) in the URL, preserving the
- * #apps/diagnostics hash; paste the URL to anyone and it reopens the same
- * fault, on the same module, under the same name. Also the one rule for
- * picking a fault's ECU-variant record by module, shared by the modal and the
- * link resolver so the two can't drift.
+ * @file Shareable fault links (?dtc=, &sgbd=, &n= in the URL) and the rule
+ * for picking a fault's ECU-variant record by module.
  */
 
 /* exported setDtcParam, getDtcParam, lookupVariantsFor, lookupPickVariant */
@@ -18,12 +14,10 @@
  */
 
 /**
- * Reflect an open fault in the URL, or strip it when `hex` is null.
- * replaceState keeps it out of the history stack (browsing faults shouldn't
- * spam Back).
+ * Put an open fault in the URL without a history entry, or clear it.
  * @param {string|null} hex - the fault code, or null to clear
- * @param {string} [sgbd] - the module the fault was opened on
- * @param {string} [name] - the row's own label
+ * @param {string} [sgbd] - the module
+ * @param {string} [name] - the row's label
  * @returns {void}
  */
 function setDtcParam(hex, sgbd, name) {
@@ -33,11 +27,7 @@ function setDtcParam(hex, sgbd, name) {
       u.searchParams.set('dtc', String(hex).toUpperCase());
       if (sgbd) u.searchParams.set('sgbd', String(sgbd));
       else u.searchParams.delete('sgbd');
-      // Carry the row's own label too. It comes from the per-chassis fault
-      // file ("Outside temperature"), not the ISTA variant metadata
-      // ("IHKA: Automatic heater - A/C system: fault stored"), so it cannot be
-      // recovered from dtc+sgbd alone -- without it a shared link opens the
-      // right fault under a different name than the sender saw.
+      // the label cannot be rebuilt from dtc and sgbd
       if (name) u.searchParams.set('n', String(name));
       else u.searchParams.delete('n');
     } else {
@@ -47,7 +37,7 @@ function setDtcParam(hex, sgbd, name) {
     }
     history.replaceState(history.state, '', u.href);
   } catch (e) {
-    /* URL API missing: shareable link is best-effort */
+    /* best effort */
   }
 }
 
@@ -72,9 +62,8 @@ function getDtcParam() {
 }
 
 /**
- * The ISTA variant records of a fault code, or [] when the metadata isn't
- * loaded.
- * @param {string} code - the fault code
+ * The ISTA variant records of a fault code; [] when not loaded.
+ * @param {string} code
  * @returns {FaultMetaVariant[]}
  */
 function lookupVariantsFor(code) {
@@ -84,13 +73,12 @@ function lookupVariantsFor(code) {
 }
 
 /**
- * Pick the ONE variant record for a module -- never a fan-out. In order:
- * exact sgbd, sgbd-family prefix (ms_s65 -> ms_s65_2), exact name (when a
- * name is given), else the first record.
- * @param {FaultMetaVariant[]} variants - the code's variant records
+ * Pick the one variant record for a module: exact sgbd, sgbd-family prefix
+ * (ms_s65 -> ms_s65_2), exact name (when given), else the first record.
+ * @param {FaultMetaVariant[]} variants
  * @param {string} sgbd - the wanted module ('' = any)
- * @param {string|null} [name] - the row label to fall back to, or null to skip that step
- * @returns {FaultMetaVariant|null} null only when there are no records at all
+ * @param {string|null} [name] - row label to match, or null to skip
+ * @returns {FaultMetaVariant|null} null only when there are no records
  */
 function lookupPickVariant(variants, sgbd, name) {
   const wantSgbd = (sgbd || '').toLowerCase();

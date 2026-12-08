@@ -1,43 +1,33 @@
 /**
- * @file Curated feature-toggle coding: a hand-picked shortlist of owner-facing
- * E46 options, the friendly tier over the expert tree.
- *
- * NOT a write tool. It reads the module, shows each option as a toggle at the
- * car's current value, and stages changes -- the send path for this tier does
- * not exist (the expert tree is the only screen that writes, through the four
- * write gates; see screens/coding/write-review.js).
- *
- * E46-first. Values come from the DATEN map at runtime, so an entry only shows
- * when the car's module actually carries it.
+ * @file Curated feature toggles: a short list of owner-facing E46 options.
+ * Reads and stages only; the expert tree does the writing.
  */
 
 /**
  * One curated feature, resolved against the DATEN map.
  * @typedef {Object} CuratedItem
- * @property {string} sgbd - the module.
- * @property {string} name - the DATEN keyword.
- * @property {string} label - the display label.
- * @property {number} on - the mask-normalised "on" value.
- * @property {number} off - the mask-normalised "off" value.
+ * @property {string} sgbd - module
+ * @property {string} name - DATEN keyword
+ * @property {string} label
+ * @property {number} on - mask-normalised "on" value
+ * @property {number} off - mask-normalised "off" value
  */
 
 /**
  * A named group of curated features.
  * @typedef {Object} CuratedGroup
- * @property {string} group - the group heading.
- * @property {CuratedItem[]} items - the features.
+ * @property {string} group - heading
+ * @property {CuratedItem[]} items
  */
 
 /**
- * group -> ordered [coding file, FSW keyword], the file under NCS's own name
- * (SGET's SGNAME: GM5, LSZ, KMB_E46). A feature shows when the car's scan
- * found a module on that file and the keyword is in it; else it is skipped.
+ * Group -> [NCS coding file, keyword] pairs; shown only if the car has them.
  * @type {Record<string, Array<[string, string]>>}
  */
 const CURATED_E46 = {
   Mirrors: [
     ['GM5', 'BEIKLAPPEN_GM'], // folding outside mirrors
-    ['GM5', 'BEIKLAPP_B_KOMFORTSCHL_GM'], // fold on comfort-close
+    ['GM5', 'BEIKLAPP_B_KOMFORTSCHL_GM'], // fold on comfort close
     ['GM5', 'SPIEGELMEMORY_GM'], // mirror memory
     ['GM5', 'SPIEGELABKLAPPEN_GM'], // passenger curb tilt in reverse
   ],
@@ -71,52 +61,46 @@ const CURATED_E46 = {
 };
 
 /**
- * Per-chassis curated maps (only E46 for now; others fall back to none).
+ * Curated maps per chassis.
  * @type {Record<string, Record<string, Array<[string, string]>>>}
  */
 const CURATED = { E46: CURATED_E46 };
 
-/** Value names meaning "off" -- tested FIRST: "nicht_aktiv" also ends in "aktiv". */
+/** Value names meaning "off", tested first ("nicht_aktiv" also ends in "aktiv"). */
 const CURATED_OFF_RE = /nicht_aktiv|^inaktiv$|^aus$|^nein$|^nicht_|^ohne_/;
 /** Value names meaning "on". */
 const CURATED_ON_RE = /^aktiv$|^ein$|^ja$|^mit_/;
 
 /**
  * Does this chassis have a curated feature list?
- * @param {string} chassisId - chassis id (any case).
- * @returns {boolean} true when a curated map exists.
+ * @param {string} chassisId - any case
+ * @returns {boolean}
  */
 function hasCurated(chassisId) {
   return !!CURATED[String(chassisId || '').toUpperCase()];
 }
 
 /**
- * Resolve one curated entry against the DATEN map. on/off are the
- * mask-normalised numbers, read from DATEN so a flipped enum (LICHTWARNUNG is
- * aktiv=00) is handled.
- * @param {string} sgbd - the module.
- * @param {string} kw - the DATEN keyword.
- * @returns {Promise<CuratedItem|null>} the item, or null if not all present.
+ * Resolve one curated entry against the DATEN map; on/off come from DATEN.
+ * @param {string} sgbd - module
+ * @param {string} kw - DATEN keyword
+ * @returns {Promise<CuratedItem|null>} null if not all present
  */
 async function curatedResolve(sgbd, kw) {
   const daten = typeof datenFor === 'function' ? await datenFor(sgbd) : null;
-  // (sgbd is the scanned module's key; its coding file was registered by
-  // the scan -- see curatedFeatures)
   if (!daten) return null;
   const ch = daten.chassis.E46 || daten.chassis[Object.keys(daten.chassis)[0]];
   if (!ch) return null;
   for (const variant of Object.values(ch)) {
     const f = variant.find((x) => x.name.toUpperCase() === kw.toUpperCase());
     if (!f) continue;
-    // find the aktiv / nicht_aktiv pair by name (value is the mask-normalised
-    // hex in DATEN), handling both polarities
     let on = null,
       off = null;
     for (const [n, v] of f.values || []) {
       const num = parseInt(v, 16);
       if (Number.isNaN(num)) continue;
       const nl = String(n).toLowerCase();
-      // OFF first: "nicht_aktiv" also ends in "aktiv", so match negatives first
+      // off first: "nicht_aktiv" also ends in "aktiv"
       if (CURATED_OFF_RE.test(nl)) {
         off = num;
       } else if (CURATED_ON_RE.test(nl)) {
@@ -132,14 +116,13 @@ async function curatedResolve(sgbd, kw) {
 
 /**
  * Build the resolved, grouped feature list for a chassis.
- * @param {string} chassisId - chassis id.
- * @returns {Promise<CuratedGroup[]>} the groups that resolved to at least
- *   one feature.
+ * @param {string} chassisId
+ * @returns {Promise<CuratedGroup[]>} non-empty groups only
  */
 async function curatedFeatures(chassisId, scan) {
   const map = CURATED[String(chassisId || '').toUpperCase()];
   if (!map) return [];
-  // coding file -> the scanned module on it (GM5 -> "gm5", LSZ -> "alsz")
+  // coding file -> scanned module key
   const onFile = new Map();
   for (const m of (scan && scan.mods) || [])
     if (m.file) onFile.set(String(m.file).split('.')[0].toUpperCase(), m.sgbd);
@@ -158,14 +141,13 @@ async function curatedFeatures(chassisId, scan) {
 }
 
 /**
- * The curated feature screen: reads each module once, shows every option as
- * a toggle at the car's current value, and stages changes -- nothing is sent.
- * @param {string} chassisId - chassis id.
- * @param {HTMLElement} [container] - where to draw (default: the main view).
- * @param {(() => void)|null} [back] - the Back action.
- * @param {ScanCache|null} [scan] - the hub's scan, when opened from it.
- * @param {(() => Promise<void>)|null} [reScan] - the hub's re-read, when any.
- * @returns {Promise<void>} resolves once drawn and read.
+ * The curated feature screen: toggles at the car's values; stages, never sends.
+ * @param {string} chassisId
+ * @param {HTMLElement} [container] - default: the main view
+ * @param {(() => void)|null} [back]
+ * @param {ScanCache|null} [scan] - the hub's scan
+ * @param {(() => Promise<void>)|null} [reScan] - the hub's re-read
+ * @returns {Promise<void>}
  */
 async function showCuratedCoding(chassisId, container, back, scan, reScan) {
   const cont = container || view;
@@ -174,16 +156,10 @@ async function showCuratedCoding(chassisId, container, back, scan, reScan) {
   };
   if (typeof loadDatenMap === 'function') await loadDatenMap();
 
-  // the features are found on the modules the car has: read it first when
-  // opened on its own (the hub hands its scan over)
+  // Opened on its own: scan the car first.
   if (!scan) scan = await scanCoding(chassisId, document.createElement('div'));
   let groups = await curatedFeatures(chassisId, scan);
-  // Drop features whose module the car did not answer. The curated list is
-  // written per chassis, not per car, so it names hardware this one may not
-  // carry (on a real E46 eight of fifteen codeable modules never answered --
-  // SMG2, RDC, DWA, mirror memory...). A feature for a module that is not
-  // there is not a setting the user can have. The hub's scan is what knows;
-  // opened standalone there is no scan and the list stays as written.
+  // Drop features whose module did not answer.
   const seenStatus = (scan && scan.status) || null;
   if (seenStatus && seenStatus.size) {
     const live = (sg) => {
@@ -214,7 +190,7 @@ async function showCuratedCoding(chassisId, container, back, scan, reScan) {
   }
 
   const sgbds = [...new Set(groups.flatMap((g) => g.items.map((i) => i.sgbd)))];
-  // BMW's description of each module's coding: where every setting lives
+  // DATEN description per module
   const datenCache = new Map();
   if (typeof datenFor === 'function') {
     for (const sg of sgbds) {
@@ -222,7 +198,7 @@ async function showCuratedCoding(chassisId, container, back, scan, reScan) {
         const d = await datenFor(sg);
         if (d) datenCache.set(sg, d);
       } catch {
-        /* no description for this module: its features stay unknown */
+        /* no description: features stay unknown */
       }
     }
   }
@@ -233,10 +209,7 @@ async function showCuratedCoding(chassisId, container, back, scan, reScan) {
   const key = (it) => `${it.sgbd}:${it.name}`;
   let readOk = false;
 
-  // Each feature's setting, read from its own address in the module's coding
-  // image (the hub's scan read the images). The address is the one the
-  // module's own coding index selects; a feature whose module or address was
-  // not read stays unknown and draws as unknown.
+  // Read each setting from the coding image; unread stays unknown.
   const applyScan = (cache) => {
     for (const g of groups)
       for (const it of g.items) {
@@ -256,7 +229,6 @@ async function showCuratedCoding(chassisId, container, back, scan, reScan) {
   };
 
   const readAll = async () => {
-    // opened on its own: read the car the way the hub does
     applyScan(
       scan || (await scanCoding(chassisId, document.createElement('div')))
     );
@@ -329,8 +301,7 @@ async function showCuratedCoding(chassisId, container, back, scan, reScan) {
 
   const setKeys = () => {
     const acts = [];
-    // Re-read: re-scan the whole car if the hub provided it, else just these
-    // modules. kind:'navAction' surfaces it top-right on mobile.
+    // Re-read: the whole car via the hub, else these modules.
     acts.push({
       key: '1',
       keyLabel: 'F1',
@@ -382,12 +353,11 @@ async function showCuratedCoding(chassisId, container, back, scan, reScan) {
 }
 
 /**
- * The staged-changes review: what WOULD be sent. It says the write is not
- * sent.
- * @param {string} chassisId - chassis id (unused; kept for the call shape).
- * @param {CuratedGroup[]} groups - the features.
- * @param {Map<string, number>} staged - "sgbd:name" -> staged value.
- * @param {Map<string, number>} current - "sgbd:name" -> current value.
+ * Review of staged changes (not sent).
+ * @param {string} chassisId - unused
+ * @param {CuratedGroup[]} groups
+ * @param {Map<string, number>} staged - "sgbd:name" -> value
+ * @param {Map<string, number>} current - "sgbd:name" -> value
  * @returns {void}
  */
 function curatedReview(chassisId, groups, staged, current) {

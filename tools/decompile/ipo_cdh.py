@@ -1,30 +1,12 @@
 #!/usr/bin/env python3
-"""The CDH / CABI host-callback table used by the NCS coding dispatchers
-(the A_<cabd>.IPO files under NCSEXPER/SGDAT and their INPA twins).
+"""The host-callback table (CDH / CABI) the NCS coding dispatchers' `call` opcodes index.
 
-These IPOs are ordinary INPA bytecode -- ipo_disasm.py already decodes every
-token of A_KMB46's Cod proc with zero unknown bytes -- but their `call`
-opcodes index a DIFFERENT host function table than the screen IPOs. A screen
-IPO's `call 0x0d` is a normal builtin; a coding dispatcher's `call 0x0d` is
-CDHapiJob. So naming is a per-file-class choice, not a global rename: this
-module holds the coding table, and ipo_disasm names against it only when the
-caller asks for the coding dialect.
-
-SLOT ID == the `CALL sys N` index. The table (id -> name -> CABI.H signature)
-is the CABI host-function interface Softing shipped in NCSEXPER's C runtime;
-the slot ordering is the runtime's own keyword block. Every entry a coding
-WRITE touches is marked observed in the corpus of A_* dispatchers. Parameter
-directions come straight from CABI.H: `in` = value pushed on the operand
-stack, `out`/`inout` = a reference pushed (the callback writes back through
-it). We record them so the derived-JSON pass (ipo_coding_dispatch.py) knows
-which stack slots are inputs and which receive results.
-
-Each row: id -> (name, [(dir, type, argname), ...]).
+Differs from the screen IPOs' table. Each row: `CALL sys N` index ->
+(name, [(dir, type, argname), ...]); `in` is a value, `out`/`inout` a reference.
 """
 
-# in = value arg, out = result ref, inout = both.
 CDH_SLOTS = {
-    # timer / flow / convert / string (shared with screen IPOs, same slots)
+    # timer / flow / convert / string (same slots as screen IPOs)
     0x00: ("settimer", [("in", "int", "timernum"), ("in", "int", "timeval")]),
     0x01: ("testtimer", [("in", "int", "timernum"), ("out", "bool", "expired")]),
     0x02: ("exit", []),
@@ -61,7 +43,7 @@ CDH_SLOTS = {
                                   ("in", "int", "set"), ("out", "int", "retVal")]),
     0x15: ("CDHapiCheckJobStatus", [("in", "string", "ref")]),
 
-    # raw EDIABAS (bypasses CDH); coding rarely uses these
+    # raw EDIABAS (bypasses CDH)
     0x16: ("apiInit", [("out", "bool", "rc")]),
     0x17: ("apiEnd", []),
     0x18: ("apiJob", [("in", "string", "ecu"), ("in", "string", "job"),
@@ -101,8 +83,7 @@ CDH_SLOTS = {
                                      ("in", "string", "vn"), ("out", "string", "br"),
                                      ("out", "int", "retVal")]),
 
-    # coding worklist (activate/inactivate FSW/GRP). This port resolves netto
-    # host-side, so these become no-ops -- but they must still be named/decoded.
+    # coding worklist; no-ops here, but still decoded
     0x35: ("CDHActivateFsw", [("in", "string", "fsw"), ("out", "int", "retVal")]),
     0x36: ("CDHInactivateFsw", [("in", "string", "fsw"), ("out", "int", "retVal")]),
     0x37: ("CDHActivateGrp", [("in", "string", "grp"), ("out", "int", "retVal")]),
@@ -130,7 +111,7 @@ CDH_SLOTS = {
     0x46: ("CDHGetFswPswFromNettoData", [("in", "string", "outFile"),
                                          ("out", "int", "retVal")]),
 
-    # the write engine's data pump: netto region <-> BinBuf <-> the wire
+    # data pump: netto region <-> BinBuf <-> the wire
     0x47: ("CDHResetApiJobData", []),
     0x48: ("CDHGetApiJobData", [("in", "int", "maxData"), ("in", "int", "bufHandle"),
                                 ("out", "int", "bufSize"), ("out", "int", "nrOfData"),
@@ -150,7 +131,7 @@ CDH_SLOTS = {
     0x51: ("CDHBinBufToStr", [("in", "int", "bufHandle"), ("out", "string", "s"),
                               ("out", "int", "retVal")]),
 
-    # error scratchpad (the sentinel dance the dispatcher does on entry/exit)
+    # error state
     0x52: ("CDHResetError", []),
     0x53: ("CDHSetError", [("in", "int", "errNr"), ("in", "string", "modul"),
                            ("in", "string", "proc"), ("in", "int", "line"),
@@ -167,18 +148,13 @@ CDH_SLOTS = {
                                  ("out", "int", "retVal")]),
     0x58: ("CDHGetReferenzProgramm", []),
     0x59: ("CDHGetReferenzDaten", []),
-    # Milliseconds. Not in the coding corpus; the WinKFP programming scripts
-    # (PABD 12MDS451) call it as CDHDelay(ResetZeit * 1000 + 500) and
-    # CDHDelay(500) after a reset.
+    # milliseconds; used by the programming scripts
     0x5a: ("CDHDelay", [("in", "int", "d")]),
     0x5b: ("CDHSetDataOrg", [("in", "int", "wortBreite"), ("in", "int", "byteFolge"),
                              ("in", "int", "adrMode"), ("out", "int", "retVal")]),
     0x5c: ("CDHIdReady", [("out", "bool", "ready")]),
 
-    # authentication (SecurityAccess). Seed/key tables (SAUTH.DAT) are not in
-    # the data dump, so the runtime stubs these as honest no-ops: the ECU
-    # declines at the wire rather than us faking an unlock. E46 body/kombi
-    # coding does not gate on this.
+    # authentication: stubbed as no-ops; never fake an unlock
     0x5d: ("CDHCallAuthenticate", [("in", "string", "sgFamilie"), ("in", "string", "userId"),
                                    ("in", "string", "stgId"), ("in", "string", "type"),
                                    ("in", "int", "sgrndHdl"), ("in", "string", "level"),
@@ -195,12 +171,12 @@ CDH_SLOTS = {
                               ("out", "int", "retVal")]),
 }
 
-# name -> id, for the derive pass and tests.
+# name -> id
 CDH_ID = {v[0]: k for k, v in CDH_SLOTS.items()}
 
 
 def cdh_name(op):
-    """Callback name for a coding-dispatcher call opcode, or builtin_XX."""
+    """Callback name for a call opcode, or builtin_XX."""
     row = CDH_SLOTS.get(op)
     return row[0] if row else f"builtin_{op:02x}"
 
@@ -211,9 +187,7 @@ def cdh_sig(op):
     return row[1] if row else None
 
 
-# The subset a coding WRITE actually drives, for the runtime to implement and
-# for a coverage assertion in the derive pass. Everything else a dispatcher
-# calls is either a read helper, a no-op worklist op, or shared with screens.
+# The callbacks a coding write uses; the runtime must implement these.
 WRITE_CALLBACKS = frozenset([
     "CDHapiInit", "CDHapiEnd", "CDHapiJob", "CDHapiJobData",
     "CDHapiResultText", "CDHapiResultInt", "CDHapiResultSets",

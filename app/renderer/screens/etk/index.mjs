@@ -1,12 +1,6 @@
 /**
- * @file The parts catalogue (BMW ETK) as the rest of the renderer sees it.
- *
- * This directory is ES modules; scripts/build/bundle-modules.mjs builds it
- * into core/generated/etk.js, a classic script defining the global `etk`
- * whose members are the exports below. The router and the Apps hub open
- * the screens (`etk.showEtk()`), the garage and the vehicle-identity screen
- * decode VINs (`etk.decodeVin(await etk.loadVinIndex(), vin)`). What the
- * catalogue needs from the classic shell is listed in shell.mjs.
+ * @file Parts catalogue exports. Bundled into core/generated/etk.js as the
+ * global `etk`.
  */
 
 export {

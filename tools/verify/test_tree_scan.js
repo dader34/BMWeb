@@ -1,12 +1,5 @@
 #!/usr/bin/env node
-// The tree-driven whole-car scan: the target list it builds from ISTA's tree
-// (deduped by group, hidden buses skipped, script-only groups unioned in),
-// the fault-read job it picks, and the walk itself against a fake bus --
-// that a silent group is recorded rather than guessed, that the report folds
-// through ipoProtocolReport exactly as the .IPO path's does, and that an
-// all-silent car is called out as a missing cable rather than a clean scan.
-//
-//   node tools/verify/test_tree_scan.js
+// Checks the tree-driven whole-car scan picks targets and fault reads and reports silence honestly.
 
 const assert = require('assert');
 const { loadClassic } = require('./lib/load_classic.js');
@@ -21,10 +14,8 @@ global.window = global.window || {};
 const T = loadClassic('screens/tree/');
 const P = loadClassic('screens/ipo-runtime/');
 
-// ---- a tree in ISTA's real shape -------------------------------------------
-// ZKE carries the alias pair the chassis configs disagree about; SM/SPM is the
-// single box whose pair only the INPA script reaches; DDE sits on a bus ISTA
-// never draws, so the walk must skip it.
+// ---- a sample tree ----
+// ZKE has two alias groups; SM/SPM sits on a hidden bus.
 const tree = {
   series: 'T46',
   mainSgbd: 'zcs_all',
@@ -67,7 +58,7 @@ const deps = {
   extras: async () => extras,
 };
 
-// ---- the target list --------------------------------------------------------
+// ---- target list ----
 (async () => {
   const got = await T.ecuTreeWalkTargets('E46', deps);
   const groups = got.map((t) => t.group);
@@ -82,8 +73,6 @@ const deps = {
   );
   ok('every drawn group is a target, extras last');
 
-  // THE UNION IS THE POINT: without it the xenon pair is never read, because
-  // ISTA draws them as one LWR box and INPA addresses them as two groups.
   assert.ok(
     groups.includes('d_xen_l') && groups.includes('d_xen_r'),
     'the groups only the INPA script names are unioned in'
@@ -100,7 +89,6 @@ const deps = {
   assert.strictEqual(xen.addr, -1, 'an extra has no tree address to claim');
   ok('an extra carries the script label and no invented address');
 
-  // one group must never be addressed twice, however many boxes share it
   const dupTree = {
     ecus: [
       { name: 'A', addr: 1, groups: ['d_0012'], bus: 'KBUS' },
@@ -115,9 +103,9 @@ const deps = {
   assert.strictEqual(once[0].label, 'A', 'the first entry names it');
   ok('a group two boxes share is read once');
 
-  // ---- the fault-read job, and the argument it wants --------------------
+  // ---- fault-read job and argument ----
   const names = (map) => async (s) => map[s] || [];
-  /** the arguments route: {sgbd: {JOB: [{ARG}]}}, absent meaning none */
+  /** job arguments: {sgbd: {JOB: [{ARG}]}} */
   const argsOf = (map) => async (s, j) => (map[s] || {})[j] || [];
 
   assert.deepStrictEqual(
@@ -140,11 +128,6 @@ const deps = {
   );
   ok('the narrowest prefixed read is taken when FS_LESEN is absent');
 
-  // THE REGRESSION THIS GUARDS. E46's light switch centre stores faults in
-  // eight blocks and declares FS_LESEN(ALL_BLOCKS); called bare it answers
-  // F_ZAHL 0, which counts only blocks 1-3, so a real fault in block 5 reads
-  // as a clean module. A current "Fernlicht rechts defekt" on the car was
-  // invisible exactly this way. The ARG field is the route's own spelling.
   assert.deepStrictEqual(
     await T.ecuTreeFaultJobFor(
       'lsz_2',
@@ -157,8 +140,6 @@ const deps = {
   );
   ok('a declared single argument is sent by name (ALL_BLOCKS)');
 
-  // a read wanting values nothing here can supply is passed over for one
-  // that needs none, rather than being called bare and half-answering
   assert.deepStrictEqual(
     await T.ecuTreeFaultJobFor(
       'c',
@@ -169,7 +150,6 @@ const deps = {
   );
   ok('a multi-argument read is skipped for one that needs none');
 
-  // no lookup at all (an older build): every job is called bare, as before
   assert.deepStrictEqual(
     await T.ecuTreeFaultJobFor('d', names({ d: ['FS_LESEN'] })),
     { job: 'FS_LESEN', arg: '' }
@@ -192,12 +172,11 @@ const deps = {
   );
   ok('a module declaring no fault read reports none');
 
-  // ---- the walk -------------------------------------------------------------
+  // ---- the walk ----
   const faultSets = [{}, { F_HEX_CODE: '27C3', F_ORT_TEXT: 'misfire' }];
   const walkDeps = {
     ...deps,
-    // d_0012 answers with a variant and one fault; d_0080 is silent; the rest
-    // answer clean. A silent group is an option the car does not have.
+    // d_0012 has one fault, d_0080 is silent, the rest are clean
     resolve: async (g) =>
       ({
         d_0000: 'zke5',
@@ -226,8 +205,6 @@ const deps = {
   assert.strictEqual(dme.codes.length, 1, 'its one fault');
   ok('a module is keyed by the variant that answered, via its group');
 
-  // THE SILENT GROUP IS RECORDED, NOT INVENTED: a car without a cluster option
-  // and a dead cluster both answer nothing, and only a read can tell them apart.
   assert.ok(
     report.silent.some((s) => s.target === 'd_0080'),
     'a group nothing answered on is recorded silent'
@@ -238,7 +215,6 @@ const deps = {
   );
   ok('a silent group is recorded, never guessed at');
 
-  // the xenon pair -- the whole reason for the union -- really got read
   assert.ok(
     report.modules.some((m) => m.via === 'd_xen_l') &&
       report.modules.some((m) => m.via === 'd_xen_r'),
@@ -246,11 +222,7 @@ const deps = {
   );
   ok('the unioned groups are read on the wire');
 
-  // ---- an alias pair is one module, read once ------------------------------
-  // ZKE is both d_0000 and d_zke_gm in ISTA's own tree, and both reach the
-  // same module. The second must not be sent: ipoProtocolReport keys by the
-  // variant that answered, so a duplicate read folds into the first record
-  // and the scan would just be slower for nothing.
+  // ---- an alias pair is read once ----
   const sent = [];
   const aliasReport = (
     await T.ecuTreeWalkStart(
@@ -278,7 +250,7 @@ const deps = {
   );
   ok('a skipped alias is not mistaken for a module that did not answer');
 
-  // ---- an all-silent car is a missing cable, not a clean scan ---------------
+  // ---- all silent means no cable ----
   let threw = '';
   try {
     await T.ecuTreeWalkStart(
@@ -295,7 +267,7 @@ const deps = {
   assert.match(threw, /No adapter connected/);
   ok('every address failing reads as no cable, not a clean car');
 
-  // ---- a chassis ISTA has no tree for ---------------------------------------
+  // ---- chassis without a tree ----
   threw = '';
   try {
     await T.ecuTreeWalkStart(

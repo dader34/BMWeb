@@ -1,18 +1,12 @@
 #!/usr/bin/env python3
 """IPS/disassembly -> .IPO compiler, the inverse of ipo_disasm.py.
 
-ipo_disasm.py reads an .IPO and prints what it *does*. This reads a textual
-disassembly and writes the .IPO *back*, byte-for-byte. The text is a faithful,
-lossless rendering of the file's structure -- header, every block header, every
-4-byte instruction, the global-slot type table and the constant pool -- in the
-INPA v5.x vocabulary (opcode / ValueType / scope names from ipo_disasm.py's
-own tables). Because it is lossless, the pair
+Reads a lossless text disassembly (header, block headers, every 4-byte
+instruction, the global-slot types and the constant pool, in ipo_disasm.py's
+vocabulary) and writes the .IPO back byte for byte, so an edited listing
+assembles into a file INPA loads:
 
     .IPO  --(disassemble)-->  .ipsasm text  --(assemble)-->  .IPO
-
-reproduces the original bytes exactly, which is what makes it a real compiler
-and not a pretty-printer: hand-edit the text -- rename a proc, add an
-instruction, change a literal -- assemble it, and INPA loads the result.
 
     python3 tools/decompile/ipo_compile.py --disasm foo.IPO           # -> stdout
     python3 tools/decompile/ipo_compile.py --disasm foo.IPO -o foo.ipsasm
@@ -26,10 +20,8 @@ Text format (ipsasm 1):
         <one payload line per instruction / constant / global / table row>
     .end
 Blank lines and lines starting with '#' or ';' are ignored. Instruction lines
-are `<MNEMONIC> 0x<op1> <op2>`; the mnemonic maps 1:1 to the opcode byte, so the
-three fields reconstruct the 4-byte word exactly. Everything that is not a plain
-opcode (unknown bytes, raw literals) has an explicit escape hatch so no input is
-un-representable.
+are `<MNEMONIC> 0x<op1> <op2>` (one mnemonic per opcode byte). Unknown bytes
+and raw literals have explicit escapes, so every input is representable.
 
 Read-only against cars: files only.
 """
@@ -106,7 +98,7 @@ def _kv(line, key):
     if i < 0:
         return b""
     i += len(key) + 1
-    # find the matching closing quote, honouring backslash escapes
+    # closing quote, skipping escapes
     j = i + 1
     while j < len(line):
         if line[j] == "\\":
@@ -165,7 +157,7 @@ def disassemble(data):
 
 
 def _instr_comment(op, a, c):
-    """The trailing comment for one instruction: what its operands mean."""
+    """A note on what one instruction's operands mean."""
     mn = OPCODES.get(op)
     if mn in ("LOAD", "PUSHREF", "LOADINOUTREF", "PUSHR", "PUSHREFSTORE"):
         sc = {0x00: "global", 0x01: "const", 0x02: "local", 0x40: "screen",
@@ -195,8 +187,7 @@ def _const_line(t, v):
     if t == C.VT_BOOL:
         return f"bool {1 if v else 0}"
     if t == C.VT_REAL:
-        # repr() round-trips IEEE754 exactly in CPython; keep a hex fallback
-        # so a value that somehow does not re-pack identically is still exact.
+        # hex when repr() would not re-pack identically
         if struct.pack("<d", float(repr(v))) == struct.pack("<d", v):
             return f"real {v!r}"
         return f"real# {struct.pack('<d', v).hex()}"
@@ -210,10 +201,10 @@ def assemble(text):
     ver_hi = ver_lo = 0
     magic = C.MAGIC_DEFAULT
     blocks = []
-    cur = None          # (header dict, payload accumulator list)
+    cur = None          # (header dict, payload lines)
 
     def flush():
-        """Close the block being collected and append it to `blocks`."""
+        """Finish the current block and append it to `blocks`."""
         nonlocal cur
         if cur is None:
             return
@@ -258,7 +249,6 @@ def assemble(text):
 
 def _strip_comment(s: str) -> str:
     """A listing line without its `;` note (a quoted `;` is data)."""
-    # a ';' inside a quoted string is data; only an unquoted ';' starts a note
     q = False
     for i, ch in enumerate(s):
         if ch == '"':
@@ -269,15 +259,14 @@ def _strip_comment(s: str) -> str:
 
 
 def _assemble_payload(btype, lines):
-    """Encode one block's listing lines back to bytes.
+    """Encode one block's listing lines to bytes.
 
     Args:
-        btype: The block type byte, which picks the payload grammar.
-        lines: The listing lines between this header and the next.
+        btype: The block type byte.
+        lines: The block's listing lines.
 
     Returns:
-        ``(payload_bytes, size)`` -- `size` is the header's count field
-        (instructions, constants, globals or table rows).
+        ``(payload_bytes, size)``, `size` being the header's count field.
 
     Raises:
         ipo_codec.IpoError: On an unknown mnemonic.
@@ -357,10 +346,10 @@ def _parse_const(x):
 # ---------------------------------------------------------------- main ------
 
 def main():
-    """CLI entry: compile a listing, or ``--disasm`` / ``--roundtrip`` an .IPO.
+    """Compile a listing, or ``--disasm`` / ``--roundtrip`` an .IPO.
 
     Returns:
-        The process exit code (1 when a round-trip is not byte-identical).
+        The exit code, 1 when a round-trip differs.
     """
     ns = parse_args(__doc__,
                     positional=("source", "?", "an .ipsasm listing to compile"),

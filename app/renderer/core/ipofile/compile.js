@@ -1,19 +1,11 @@
 /**
- * @file Compiling an INPA source script (.IPS / .SRC) to a runnable exec.
+ * @file Compiles an INPA source script (.IPS / .SRC) to a runnable exec.
  *
- * The front door over lex / parse / emit: it resolves `#include`s from the
- * files the user dropped alongside the script, builds the builtin-number table
- * the emitter needs, and reports what it could not do with the line to look at.
- *
- * INCLUDES ARE THE USER'S TO SUPPLY. A header declares the builtins
- * (`extern name(in: type a, out: type b)`) and the .SRC libraries carry
- * function bodies the compiled file must contain, but those are BMW's files:
- * they are not in this repo and never ship with it. A script that needs one it
- * did not get is a clear error naming the missing include, not a silent
- * half-compile.
+ * Includes come from the files the user drops with the script; they are not
+ * shipped here. A missing include is an error.
  */
 
-/** Builtin name -> number, inverted from the walker's table. */
+/** Builtin name -> number. */
 const IPOF_BUILTIN_NUMS = (() => {
   const out = {};
   for (const k of Object.keys(IPOF_BUILTINS)) out[IPOF_BUILTINS[k]] = Number(k);
@@ -21,10 +13,7 @@ const IPOF_BUILTIN_NUMS = (() => {
 })();
 
 /**
- * The aliases the decompiler prints for builtins the walker leaves numbered.
- *
- * A round trip has to accept its own output, so every name the decompiler can
- * emit must compile back to the number it came from.
+ * Names the decompiler prints for otherwise numbered builtins.
  * @type {Object<string, number>}
  */
 const IPOF_ALIAS_NUMS = {
@@ -61,28 +50,20 @@ const IPOF_ALIAS_NUMS = {
 };
 
 /**
- * Every builtin name the compiler can place, name -> number.
- * @returns {Object<string, number>} The table.
+ * Every builtin name the compiler knows, name -> number.
+ * @returns {Object<string, number>}
  */
 function ipofBuiltinTable() {
   const out = Object.assign({}, IPOF_BUILTIN_NUMS, IPOF_ALIAS_NUMS);
-  // a `builtin_2a` spelling is what the decompiler prints for anything with no
-  // name at all, and it has to compile back to its own number
+  // `builtin_2a` style names too
   for (let n = 0; n < 256; n += 1) out[ipofBuiltinName(n)] = n;
   return out;
 }
 
 /**
- * The parameter modes of every prototype an include declares.
- *
- * A builtin's `out:` / `inout:` parameters are passed BY REFERENCE, and the
- * bytecode says so with a different opcode: an out argument compiles to a
- * procref carrying the slot, not to an ordinary push. Without the prototypes
- * there is no way to know which argument that is, so a script whose headers
- * were not supplied cannot be compiled faithfully -- which is the other reason
- * the includes are required rather than optional.
- *
- * @param {Object<string, string>} files The dropped files, name -> text.
+ * The parameter modes (in/out/inout) of every prototype the includes declare;
+ * out and inout are passed by reference.
+ * @param {Object<string, string>} files Name -> text.
  * @returns {Object<string, string[]>} Function name -> parameter modes.
  */
 function ipofScanPrototypes(files) {
@@ -109,37 +90,23 @@ function ipofScanPrototypes(files) {
 }
 
 /**
- * The DLL functions the includes import, in declaration order.
- *
- * `import32 "C" lib "kernel32::GetPrivateProfileStringA" GetPrivateProfileString`
- * binds a Windows entry point to a name the script may call. The compiled file
- * numbers these per file and calls them by index, so the order they are
- * declared in IS the numbering -- a name the script calls but no include
- * imports has no number, and cannot be compiled.
- *
- * @param {Object<string, string>} files The dropped files, name -> text.
- * @returns {string[]} The imported names by index, carrying an `alias` map of
- *   DLL entry-point names to the script-side name that holds each slot.
+ * The DLL functions the includes import (`import32 ... lib "dll::Entry" Name`),
+ * in declaration order; calls use that index.
+ * @param {Object<string, string>} files Name -> text.
+ * @returns {string[]} Names by index, with an `alias` map from DLL entry name
+ *   to script name.
  */
 function ipofScanImports(files) {
   const out = [];
-  // entry-point name -> the script-side name that holds the slot
   out.alias = {};
   for (const name of Object.keys(files || {})) {
     const text = String(files[name])
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/\/\/[^\n]*/g, '');
-    // `import32 "C" lib "kernel32::Entry" Name (...)`: the name is what follows
-    // the LIB string, so the calling convention's own quoted "C" has to be
-    // stepped over rather than matched non-greedily past.
     const re = /import32\b[^\n]*?\blib\s+"([^"]*)"\s+(\w+)/g;
     let m = re.exec(text);
     while (m) {
-      // Each import takes ONE slot -- the index is the number the call carries.
-      // The DLL's own entry point is recorded as an alias of that slot, not as
-      // a second one: a source the user wrote calls the script-side name, while
-      // a source recovered from a compiled file names the entry point, because
-      // that is all the import table holds. Both must reach the same number.
+      // one slot per import; the entry name is an alias, as decompiled source uses it
       const entry = m[1].indexOf('::') >= 0 ? m[1].split('::')[1] : '';
       if (out.indexOf(m[2]) < 0) {
         if (entry && entry !== m[2]) out.alias[entry] = m[2];
@@ -152,10 +119,9 @@ function ipofScanImports(files) {
 }
 
 /**
- * The include names a source text asks for, in order.
- *
- * @param {string} src The source text.
- * @returns {string[]} The include names.
+ * The include names a source asks for, in order.
+ * @param {string} src
+ * @returns {string[]}
  */
 function ipofScanIncludes(src) {
   const out = [];
@@ -169,44 +135,27 @@ function ipofScanIncludes(src) {
 }
 
 /**
- * Whether an include only declares things (no bodies to compile in).
- *
- * A `.h` is prototypes and globals; a `.SRC` library carries function bodies
- * the compiled file must contain, so it is concatenated instead.
- *
- * @param {string} name The include name.
- * @returns {boolean} True for a declarations-only header.
+ * Whether an include is a declarations-only `.h` header.
+ * @param {string} name
+ * @returns {boolean}
  */
 function ipofIsDeclOnly(name) {
   return /\.h$/i.test(name);
 }
 
 /**
- * Resolve a script and its includes into one source text.
- *
- * `.h` headers contribute their globals (so slot numbering matches) and their
- * prototypes; `.SRC` libraries contribute everything, bodies included, ahead of
- * the main file -- which is the order the compiled artifacts show.
- *
- * @param {string} src The main script's text.
- * @param {Object<string, string>} files The dropped files, name -> text; names
- *   are matched case-insensitively, as INPA's own tooling matches them.
- * @returns {{text: string, used: string[], missing: string[]}} The combined
- *   source, the includes that resolved, and the ones that did not.
+ * Join a script and its includes into one source, includes first.
+ * @param {string} src The main script.
+ * @param {Object<string, string>} files Name -> text; names match case-insensitively.
+ * @returns {{text: string, used: string[], missing: string[]}}
  */
 function ipofResolveIncludes(src, files) {
   const lower = {};
   for (const k of Object.keys(files || {})) lower[k.toLowerCase()] = files[k];
   /**
-   * An include's text, matching on its base name.
-   *
-   * Scripts include their headers by relative path (`..\sgdat\inpa.h`), and a
-   * dropped file has no path at all -- only its name. Matching the base name
-   * is what lets the user drop the header next to the script, which is the
-   * only way they can supply it.
-   *
-   * @param {string} name The include name as written.
-   * @returns {string|undefined} The text, or undefined.
+   * An include's text, matched by full name or base name.
+   * @param {string} name
+   * @returns {string|undefined}
    */
   const find = (name) => {
     const key = name.toLowerCase();
@@ -219,8 +168,8 @@ function ipofResolveIncludes(src, files) {
   const seen = {};
   const parts = [];
   /**
-   * Pull one include in, depth first, so a nested include's globals land first.
-   * @param {string} name The include name.
+   * Pull one include in, nested includes first.
+   * @param {string} name
    * @returns {void}
    */
   const pull = (name) => {
@@ -242,21 +191,13 @@ function ipofResolveIncludes(src, files) {
 }
 
 /**
- * Drop the `extern` prototype lines from an include.
- *
- * A prototype declares a builtin's signature for the real compiler; this one
- * numbers builtins from its own tables, so the lines are noise the parser
- * would reject. A declarations-only header keeps its globals, which do matter:
- * they occupy the leading slots.
- *
- * @param {string} text The include's text.
- * @param {boolean} declOnly Whether the include is a `.h`.
- * @returns {string} The text the parser can take.
+ * Blank out prototype declarations and includes, which the parser doesn't take.
+ * @param {string} text
+ * @param {boolean} declOnly - Unused.
+ * @returns {string}
  */
 function ipofStripPrototypes(text, declOnly) {
-  // Newlines are preserved so a later error still names the line the user has
-  // in front of them. A prototype runs to its semicolon and may span lines --
-  // the import32 declarations put one parameter per line.
+  // keep newlines so error lines stay right
   let out = text.replace(
     /^[ \t]*(?:extern|import32|import)\b[\s\S]*?;/gm,
     (m) => m.replace(/[^\n]/g, ' ')
@@ -268,16 +209,13 @@ function ipofStripPrototypes(text, declOnly) {
 
 /**
  * Compile an INPA source script into a runnable exec.
- *
- * @param {string} src The script's text.
- * @param {Object} [opts] Options.
- * @param {string} [opts.name] The stem to report as the exec's ecu.
- * @param {Object<string, string>} [opts.files] Includes the user supplied,
- *   name -> text.
+ * @param {string} src
+ * @param {Object} [opts]
+ * @param {string} [opts.name] The exec's ecu name.
+ * @param {Object<string, string>} [opts.files] Includes, name -> text.
  * @param {string[]} [opts.imports] DLL import names by index, when known.
  * @returns {{ok: boolean, exec: Object|null, errors: Object[], includes:
- *   string[], missing: string[]}} The result; `errors` carries a `line` and a
- *   ready-to-show `text` for each problem.
+ *   string[], missing: string[]}} Each error has a `line` and display `text`.
  */
 function ipofCompileSource(src, opts) {
   const o = opts || {};
@@ -315,8 +253,7 @@ function ipofCompileSource(src, opts) {
   }
   const c = new IpofCompiler(ast, {
     builtins: ipofBuiltinTable(),
-    // the caller's table (a compiled file's own) wins; failing that, what the
-    // includes declare, which is the only source a bare .IPS has
+    // the caller's table wins over the includes'
     imports:
       o.imports && o.imports.length
         ? o.imports

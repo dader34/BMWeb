@@ -1,34 +1,5 @@
 #!/usr/bin/env node
-// The live-tune client (app/renderer/core/ms45/livetune.js): the tester's side of
-// the MS45's own 2C-6C service, driven against a faithful stub of that
-// service. The stub models what ms45emu/transport.py does on the DME -- the
-// descriptor table at 0x3F9E10, the state block at 0x3F9E74, first-fit over
-// four mirror pools, the five ops, and read-by-address -- so the client is
-// held to the same contract the emulator proves on the DME side.
-//
-// WHAT THIS PROVES
-//   1. A DME without the build (no state-block magic) is reported absent.
-//   2. open seeds a mirror from the calibration and is found by its base in
-//      the descriptors, not by a trusted count; a second open of the same
-//      range returns the same entry.
-//   3. sync sends only the differing bytes, aligned to the cell size so a
-//      16-bit cell is never half-written, and the shadow tracks the mirror.
-//   4. A write refused for range, and an open refused for room, surface as
-//      LtError with the right code.
-//   5. save: engine turning refuses (turning); engine stopped, the stub goes
-//      silent and the client takes the null as a successful save+reset.
-//   6. The client places the mirrors (op 07) and can
-//      program them into blank flash, op 06): RAM running out parks the table
-//      edited longest ago on the shelf and the DME still reads its edit;
-//      editing it again brings it back; a reloaded page takes shelved tables
-//      over; what an earlier session left on the shelf is never written over;
-//      a save folds shelved and RAM tables alike.
-//   7. The single values are live: the client reads the
-//      DME's table of them, edits a value that has RAM of its own in place,
-//      opens any other as a small mirror, never parks the first kind, and
-//      says which values still wait for a save.
-//
-// Run: node tools/verify/test_livetune.js
+// The live-tune client drives a stub of the DME's live-tune service correctly.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -43,9 +14,7 @@ const {
   LiveTune,
 } = require('../../app/renderer/core/ms45/livetune.js');
 
-// Load ms45.js's send-path in a context with the webshim globals it reaches,
-// so the one seam the client itself cannot see -- the KWP2000* framing -- is
-// held to the DME's telegram shape (B8 12 F1 len data xor).
+// ms45.js's send path, so the KWP2000* framing is checked too
 function loadSender(onTx, answerData) {
   const ctx = { module: { exports: {} }, console, Uint8Array, Math, Date };
   ctx.globalThis = ctx;
@@ -87,19 +56,14 @@ const ok = (m) => {
   console.log(`  ok    ${m}`);
 };
 
-// ---- the DME stub ----------------------------------------------------------
+// ---- the DME stub ----
 const CAL_BASE = 0xffe40000;
 const CAL_LENGTH = 0x1d000;
 const DESC_MAGIC = 0x6c690000;
 const STATE = 0x3f9e74;
 const STATE_MAGIC = 0x4c54554e;
 
-// A tiny sparse memory: calibration (a known pattern) and the RAM the state
-// block, descriptors and mirrors live in.
-// ms45emu/transport.py as built: thirty-six slots at 0x3F9C48, op 06
-// programs blank flash on the shelf (whole words, 32 bytes a request, only
-// over blank), op 07 places a slot's mirror in a RAM pool (seeding it from
-// where the range reads now) or on the shelf, op 02 refuses a shelved mirror.
+// Sparse calibration and RAM, following ms45emu/transport.py.
 
 const SINGLES_POOL = [0x3ff580, 0x3ff900];
 
@@ -136,8 +100,7 @@ function makeDme2(opts = {}) {
     ops: [],
     watch: null, // build 6: the range on the data breakpoint {base, end, mirror}
   };
-  // the single-value table in the external flash, and the pool
-  // it describes, filled from the calibration as the DME does at start-up
+  // single-value table and its pool, filled from the calibration
   const table = [];
   const pooled = new Map(); // calibration offset -> [length, address]
   if (opts.singles) {
@@ -188,7 +151,14 @@ function makeDme2(opts = {}) {
   dme.single = (offset, i = 0) => {
     const w = dme.watch;
     const a = (CAL_BASE + offset + i) >>> 0;
-    if (w && a >= w.base && a < w.end) return any(w.mirror + (a - w.base));
+    if (w && a >= w.base && a < w.end) {
+      if (V < 7) return any(w.mirror + (a - w.base));
+      // build 7: the breakpoint resolves the address through the descriptors
+      for (let s = 0; s < dme.count; s++) {
+        const d = slotAt(s);
+        if (a >= d.base && a < d.end) return any(d.mirror + (a - d.base));
+      }
+    }
     if (pooled.has(offset)) return rd(pooled.get(offset)[1] + i);
     // in a run every reader goes through the mirrors; elsewhere it is flash
     const runs = opts.singles ? opts.singles.runs : [];
@@ -276,6 +246,41 @@ function makeDme2(opts = {}) {
       return finish(LT_STATUS.OK);
     }
     if (op === 0x04) return finish(LT_STATUS.OK);
+    if (op === 0x0b && V >= 7) {
+      const lo = (data[3] << 16) | (data[4] << 8) | data[5];
+      const hi = (data[6] << 16) | (data[7] << 8) | data[8];
+      if (lo >= hi || hi > CAL_LENGTH) return finish(LT_STATUS.RANGE);
+      dme.watch = { base: (CAL_BASE + lo) >>> 0, end: (CAL_BASE + hi) >>> 0 };
+      putBe32(STATE + 0x24, dme.watch.base);
+      putBe32(STATE + 0x28, dme.watch.end);
+      return finish(LT_STATUS.OK);
+    }
+    if (op === 0x0c && V >= 7) {
+      const slot = data[3];
+      if (slot >= dme.count) return finish(LT_STATUS.SLOT);
+      const d = slotAt(slot);
+      if (d.mirror >= SINGLES_POOL[0] && d.mirror < SINGLES_POOL[1])
+        for (let i = 0; i < d.end - d.base; i++)
+          wr(d.mirror + i, cal(d.base - CAL_BASE + i));
+      const last = dme.count - 1;
+      if (slot !== last)
+        for (let k = 0; k < 12; k++)
+          wr(DESC2 + 4 + slot * 12 + k, rd(DESC2 + 4 + last * 12 + k));
+      putBe32(DESC2 + 4 + last * 12, 0);
+      dme.count = last;
+      putBe32(STATE + 8, dme.count);
+      return finish(LT_STATUS.OK);
+    }
+    if (op === 0x0d && V >= 7) {
+      if (!opts.singles) return finish(LT_STATUS.OP);
+      const at = (data[3] << 8) | data[4];
+      const nn = data[5];
+      if (!nn || at + nn > SINGLES_POOL[1] - SINGLES_POOL[0])
+        return finish(LT_STATUS.RANGE);
+      for (let i = 0; i < nn; i++) wr(SINGLES_POOL[0] + at + i, data[6 + i]);
+      dme.pokes = (dme.pokes || 0) + 1;
+      return finish(LT_STATUS.OK);
+    }
     if (op === 0x09 && V >= 6) {
       // the slot's descriptor, as it is now, on the breakpoint; 0xFF takes it off
       const slot = data[3];
@@ -297,9 +302,18 @@ function makeDme2(opts = {}) {
     }
     if (op === 0x05) {
       if (dme.turning) return finish(LT_STATUS.TURNING);
-      if (dme.count === 0) return finish(LT_STATUS.OK);
       const img = new Uint8Array(CAL_LENGTH);
       for (let i = 0; i < CAL_LENGTH; i++) img[i] = cal(i);
+      // build 7 folds in pooled values edited in place
+      let differs = dme.count > 0;
+      if (V >= 7)
+        for (const [off, [len, addr]] of pooled)
+          for (let i = 0; i < len; i++)
+            if (rd(addr + i) !== img[off + i]) {
+              img[off + i] = rd(addr + i);
+              differs = true;
+            }
+      if (!differs) return finish(LT_STATUS.OK);
       for (let s = dme.count - 1; s >= 0; s--) {
         const d = slotAt(s);
         for (let i = 0; i < d.end - d.base; i++)
@@ -394,8 +408,7 @@ async function fill(lt, offset, length, value) {
     ok('a DME without the build is reported absent');
   }
 
-  // 1b. ping is the build probe: null on a fresh DME without the build,
-  //     a state on a fresh build DME (whose block is zero until op 04 runs)
+  // 1b. ping: null without the build, a state with it
   {
     const absent = new LiveTune(makeDme2({ built: false }).send);
     assert.strictEqual(await absent.ping(), null, 'ping sees no build');
@@ -433,8 +446,7 @@ async function fill(lt, offset, length, value) {
     ok('open seeds the mirror and is found by base, idempotently');
   }
 
-  // 2b. a range the DME already holds open is adopted, not opened twice:
-  //     a second client (a reloaded page) lands on the same slot and mirror
+  // 2b. a range already open is adopted, not opened twice
   {
     const dme = makeDme2();
     const first = await new LiveTune(dme.send).open(0x1624, 1);
@@ -612,8 +624,7 @@ async function fill(lt, offset, length, value) {
     ok('the mirrors are placed by the client');
   }
 
-  // 8. RAM runs out: the table edited longest ago moves to the shelf, still
-  //    read by the DME; editing it again swaps them
+  // 8. RAM runs out: the oldest-edited table moves to the shelf; editing it swaps back
   {
     const dme = makeDme2();
     const lt = new LiveTune(dme.send);
@@ -659,7 +670,7 @@ async function fill(lt, offset, length, value) {
     );
   }
 
-  // 9. small tables: twenty of them, the twenty-first is refused as full
+  // 9. small tables: thirty-six fit, the thirty-seventh is refused as full
   {
     const dme = makeDme2();
     const lt = new LiveTune(dme.send);
@@ -712,8 +723,7 @@ async function fill(lt, offset, length, value) {
     ok('a reloaded page adopts shelved tables and never writes over them');
   }
 
-  // 11. what an earlier session left on the shelf (closed, never saved) is
-  //     found by the search, and a blank-looking hole in it by the DME
+  // 11. an earlier session's leftovers on the shelf are skipped
   {
     const dme = makeDme2();
     for (let i = 0; i < 0x700; i++) dme.flash.set(LT_SHELF[0] + i, 0x33);
@@ -837,7 +847,7 @@ async function fill(lt, offset, length, value) {
       'a range that only part-matches a pooled value too'
     );
 
-    // the speed limit: a byte with RAM of its own -- edited where the program reads it
+    // a value with its own RAM is edited in place
     const vmax = await lt.open(0x1944, 1);
     assert(
       vmax.fixed && vmax.mirror === SINGLES_POOL[0],
@@ -879,8 +889,8 @@ async function fill(lt, offset, length, value) {
       'close-all puts the calibration back'
     );
 
-    // thirty-six slots; and a DME without the table sends single values as before
-    const many = new LiveTune(makeDme2().send);
+    // thirty-six slots; a DME without the table sends single values as before
+    const many = new LiveTune(makeDme2({ version: 6 }).send);
     for (let i = 0; i < 36; i++) await many.open(0x3000 + 4 * i, 2);
     let err = null;
     try {
@@ -896,15 +906,14 @@ async function fill(lt, offset, length, value) {
     );
   }
 
-  // 13b. build 6: a single value no pool holds goes on the data breakpoint,
-  //      the last one edited; the one before it waits for a save again
+  // 13b. build 6: the last-edited unpooled value goes on the data breakpoint
   {
     const singles = { pool: [[0x1944, 1]], runs: [] };
-    const dme = makeDme2({ singles });
+    const dme = makeDme2({ singles, version: 6 });
     const lt = new LiveTune(dme.send);
     await lt.ping();
     await lt.loadSingles();
-    assert(lt.canWatch() && !lt.liveSingle(0x5b46, 2));
+    assert(lt.canWatch() && !lt.canSpan() && !lt.liveSingle(0x5b46, 2));
     const a = await lt.open(0x5b46, 2);
     await lt.sync(a, Uint8Array.of(0x0b, 0xb8), 2);
     await lt.watch(a);
@@ -929,7 +938,7 @@ async function fill(lt, offset, length, value) {
       (0x5b46 * 7 + 0x11) & 0xff,
       'the first waits for a save'
     );
-    // RAM filling up parks the watched value: the breakpoint follows it to the shelf
+    // a parked watched value keeps the breakpoint
     await fill(lt, 0x1000, 500, 0xaa);
     await fill(lt, 0x2100, 500, 0xbb);
     assert(lt.shelved(b) && dme.watch.mirror >= CAL_BASE);
@@ -954,6 +963,93 @@ async function fill(lt, offset, length, value) {
     ok(
       'build 6 keeps the last single value edited live on the data breakpoint'
     );
+  }
+
+  // 13c. build 7: pooled values need no slot; one breakpoint range serves many;
+  //      slots close alone and stock-only slots are reclaimed
+  {
+    const singles = {
+      pool: [
+        [0x1944, 1],
+        [0x1950, 2],
+      ],
+      runs: [],
+    };
+    const dme = makeDme2({ singles });
+    const lt = new LiveTune(dme.send);
+    await lt.ping();
+    await lt.loadSingles();
+    assert(lt.canSpan());
+    await lt.adopt();
+    assert.strictEqual(await lt.poke(0x1950, Uint8Array.of(0x12, 0x34)), 2);
+    assert.strictEqual(dme.count, 0, 'no slot taken');
+    assert.strictEqual(
+      (dme.single(0x1950) << 8) | dme.single(0x1950, 1),
+      0x1234
+    );
+    assert.strictEqual(
+      await lt.poke(0x1950, Uint8Array.of(0x12, 0x34)),
+      0,
+      'nothing sent again'
+    );
+    await assert.rejects(lt.poke(0x2000, Uint8Array.of(1)), /RAM of its own/);
+    // two values outside the pool, one range on the breakpoint
+    const a = await lt.open(0x5b46, 2);
+    await lt.sync(a, Uint8Array.of(0x0b, 0xb8), 2);
+    const b = await lt.open(0x5b50, 1);
+    await lt.sync(b, Uint8Array.of(0x42), 1);
+    await lt.watchRange(0x5b46, 0x5b51);
+    assert(
+      lt.watched(0x5b46, 2) && lt.watched(0x5b50, 1) && !lt.watched(0x5b4a, 1)
+    );
+    assert.strictEqual(dme.single(0x5b46, 1), 0xb8);
+    assert.strictEqual(dme.single(0x5b50), 0x42);
+    assert.strictEqual(
+      dme.single(0x5b4a),
+      (0x5b4a * 7 + 0x11) & 0xff,
+      'unopened: flash'
+    );
+    // still served when parked on the shelf
+    await fill(lt, 0x1000, 500, 0xaa);
+    await fill(lt, 0x2100, 500, 0xbb);
+    assert(lt.shelved(a) || lt.shelved(b));
+    assert.strictEqual(dme.single(0x5b46, 1), 0xb8);
+    // close one: the last slot moves into its place and the client follows
+    const c = await lt.open(0x6000, 4);
+    await lt.closeOne(a);
+    assert.strictEqual(dme.count, 4);
+    assert.strictEqual(c.slot, a.slot, 'the last table took the freed slot');
+    await lt.sync(c, Uint8Array.of(1, 2, 3, 4), 1);
+    assert.strictEqual(dme.lookup(0x6000, 3), 4);
+    assert.strictEqual(
+      dme.single(0x5b46),
+      (0x5b46 * 7 + 0x11) & 0xff,
+      'closed: flash'
+    );
+    // a save folds the pooled edit in
+    await lt.save();
+    assert.strictEqual((dme.saved[0x1950] << 8) | dme.saved[0x1951], 0x1234);
+    ok(
+      'build 7: pool edits take no slot, one range serves several values, one slot closes alone'
+    );
+  }
+  {
+    // slots holding nothing but stock values are given back when all are taken
+    const dme = makeDme2();
+    const lt = new LiveTune(dme.send);
+    await lt.ping();
+    for (let i = 0; i < 36; i++) await lt.open(0x100 + 4 * i, 2);
+    assert.strictEqual(dme.count, 36);
+    const t = await lt.open(0x900, 2);
+    assert.strictEqual(dme.count, 36, 'the oldest stock slot was reclaimed');
+    assert(t.slot < 36 && !lt.tables.some((x) => x.offset === 0x100));
+    // all of them edited: nothing to reclaim, and the refusal says what to do
+    for (const x of lt.tables) await lt.sync(x, Uint8Array.of(0, 0), 1);
+    await assert.rejects(
+      lt.open(0xa00, 2),
+      (e) => e.code === 'full' && /save them/.test(e.message)
+    );
+    ok('build 7: a full DME gives back slots that hold only stock values');
   }
 
   // 14. the key-off keeps a tune only when asked
@@ -999,9 +1095,7 @@ async function fill(lt, offset, length, value) {
     ok('a DME on an earlier build is refused with its version');
   }
 
-  // 16. no pool may overlap the DME's own buffers: the request buffer
-  //     (0x3F9A44-0x3F9B42) and the value-list store (0x3F9B43-0x3F9C42)
-  //     that a tester's 2C F0 define writes, which once smashed pool B
+  // 16. no pool overlaps the DME's request buffer or value-list store
   {
     for (const [lo, hi] of LT_POOLS)
       assert(

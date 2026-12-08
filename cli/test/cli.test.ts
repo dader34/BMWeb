@@ -1,5 +1,4 @@
-// The binary's front door: help, version, command resolution, exit codes,
-// and the table printer every command lays its output out with.
+// Help, version, command resolution, exit codes and the table printer.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -105,12 +104,11 @@ test('the sgbd group and the flags job gained resolve without a cable', async ()
   const text = help.out.join('\n');
   assert.match(text, /--results <value>/);
   assert.match(text, /--info\b/);
-  // --info reads a declaration, so a job argument beside it means the user
-  // expected something to be sent; that is refused before any port is opened
+  // --info with a job argument is refused before any port opens
   const withArg = await run(['job', 'probe', 'PROBE_LESEN', '7', '--info']);
   assert.equal(withArg.code, 1);
   assert.match(withArg.err[0] as string, /--info takes no job argument/);
-  // and neither offline command takes --port: it never reaches the cable
+  // offline commands take no --port
   const port = await run(['sgbd', 'jobs', 'probe', '--port', '/dev/null']);
   assert.equal(port.code, 1);
   assert.match(port.err[0] as string, /unknown option --port/);

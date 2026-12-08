@@ -37,13 +37,12 @@ OUT = os.path.join(HERE, "..", "..", "app", "renderer", "data", "kfp")
 
 SRC = os.path.join(HERE, "..", "..", "data", "ecu-src")
 
-# The diagnosis protocol WinKFP shows, where it is known; KFCONF does not say
+# diagnosis protocol per family, where known
 PROTOCOLS = {"GD20": "DS2", "MDS451": "KWP2000*"}
 
 
 def families(spd):
-    """Every module family WinKFP programs, from KFCONF10.DA2, whose folder
-    the SP-Daten carry: its ZB table, PABD, P-SGBD and diagnosis address."""
+    """Every family in KFCONF10.DA2 whose folder the SP-Daten carry."""
     conf = os.path.join(spd, "data", "gdaten", "KFCONF10.DA2")
     out = []
     with open(conf, encoding="latin-1") as f:
@@ -67,7 +66,7 @@ def families(spd):
 
 
 def find(sgdat, stem):
-    """The .IPO in `sgdat` named `stem`, whatever case it was shipped in."""
+    """The .IPO in `sgdat` named `stem`, any case."""
     for name in os.listdir(sgdat):
         if name.lower() == f"{stem.lower()}.ipo":
             return os.path.join(sgdat, name)

@@ -1,11 +1,6 @@
 /**
- * @file NCS Expert's flow: the F-key and menu actions, bound to one render's
- * context (ncs.js passes `ctx`). The window and painting are ncs.js; the files
- * and FSW_PSW format are ncs-files.js.
- *
- * This runs the coding engine: a car's key (ZCS/FA) decides equipment, a
- * module is read through its own coding script and decoded with BMW's DATEN,
- * and a write goes back through treeWriteModule (backup, then prove-by-re-read).
+ * @file NCS Expert flow: the F-key and menu actions, bound to one render's
+ * context from ncs.js. Writes go through treeWriteModule.
  */
 
 /* exported ncsBindActions */
@@ -16,19 +11,19 @@
  * Bind NCS's actions to a render.
  * @param {object} ctx - {state, profile, win, $, paint, setStatus, say,
  *   setMode, log, keys}
- * @returns {object} the named actions the keys and menu call.
+ * @returns {object} named actions
  */
 function ncsBindActions(ctx) {
   const { state, win, paint, setStatus, say, log } = ctx;
 
-  /** NCS's error box: a warning over the window, logged to ERROR.LOG. */
+  /** Error box, also logged to ERROR.LOG. */
   function ncsError(text) {
     log(`ERROR ${text.replace(/\n+/g, ' | ')}`);
     return wkfpMessage(win, 'warn', text, ['OK'], 'Error');
   }
 
   /**
-   * A list to pick from, NCS's selection box.
+   * Selection box.
    * @param {string} title
    * @param {Array<{label: string, value: any}>} items
    * @param {string} [prompt]
@@ -95,7 +90,7 @@ function ncsBindActions(ctx) {
     );
   }
 
-  /** The equipment a coding key stands for, for module selection. */
+  /** The equipment codes a coding key stands for. */
   function codesFromKey(chassis, keys) {
     try {
       if (
@@ -121,7 +116,7 @@ function ncsBindActions(ctx) {
     state.mode = 'main';
   }
 
-  // ---- VIN/ZCS/FA -----------------------------------------------------------
+  // ---- VIN/ZCS/FA ----
   async function pickChassisOnly() {
     const ch = await pickChassis();
     if (!ch) return;
@@ -136,8 +131,7 @@ function ncsBindActions(ctx) {
     say(`CHASSIS ${ch} chosen. Process car, or Process ECU.`);
   }
 
-  // NCS's "Enter ZCS" dialog (DIALOG 105): Vin, then GM/SA/VN, with a
-  // "Calculate checksum" box that appends each key's Mod-36 check character.
+  // "Enter ZCS": VIN, then GM/SA/VN with optional Mod-36 check characters
   async function enterZcs() {
     const body = document.createElement('div');
     body.className = 'ncs-form';
@@ -187,8 +181,6 @@ function ncsBindActions(ctx) {
     setStatus('Reading the coding key from the car...');
     paint();
     try {
-      // NCS's own procedure: the modules SGFAM marks as key / order holders,
-      // through their coding scripts' read jobs (ncs-key.js)
       const got = await ncsReadKeyFromCar(state.chassis);
       for (const t of got.tried)
         log(
@@ -283,8 +275,7 @@ function ncsBindActions(ctx) {
     picker.click();
   }
 
-  // the rest of the flow (ECU pick, read, code, files, profile) is added by
-  // ncsBindActions2 so no one file grows too large.
+  // the rest of the flow comes from ncsBindActions2
   const base = {
     ncsError,
     choose,

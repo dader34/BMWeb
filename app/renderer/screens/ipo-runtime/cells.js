@@ -1,46 +1,44 @@
 /**
- * @file The cells both skins draw: caption text through the exact-dictionary
- * translation, and INPA's two instrument cells -- the lamp (digitalout) and
- * the bar (analogout).
+ * @file Cells both skins draw: translated text, the lamp (digitalout) and the
+ * bar gauge (analogout).
  */
 
 /** Words a lamp reads as "on" when its declared TrueText is unknown. */
 const IPO_LAMP_ON_RE = /^(1|ein|on|an|ja|yes|aktiv|true)$/i;
 
-/** The width a bar takes on the text grid, in columns. */
+/** A bar's width on the text grid, in columns. */
 const IPO_GAUGE_COLS = 34;
 
-/** A band edge within this many percent of a scale end collides with its number. */
+/** Band edge labels within this percent of a scale end are hidden. */
 const IPO_GAUGE_EDGE_MARGIN = 8;
 
 /**
- * A painted cell of the program's grid (see IpoProgram.takeCells).
+ * A painted cell of the program's grid.
  * @typedef {object} IpoCell
- * @property {number} row - absolute screen row
- * @property {number} col - screen column
- * @property {string} text - the cell's text
- * @property {string|null} key - the result key it is bound to
- * @property {'text'|'value'|'lamp'|'gauge'} kind - what drew it
- * @property {IpoCellMeta|null} meta - what analogout/digitalout declared
+ * @property {number} row - Absolute screen row.
+ * @property {number} col
+ * @property {string} text
+ * @property {string|null} key - Bound result key.
+ * @property {'text'|'value'|'lamp'|'gauge'} kind
+ * @property {IpoCellMeta|null} meta
  */
 
 /**
- * What analogout/digitalout declared for a cell: the scale, the good band,
- * the format, the two words -- the painter draws INPA's bar and lamp from it.
+ * What analogout/digitalout declared for a cell.
  * @typedef {object} IpoCellMeta
- * @property {number} [min] - scale minimum
- * @property {number} [max] - scale maximum
- * @property {number} [lo] - valid-band low edge
- * @property {number} [hi] - valid-band high edge
- * @property {string} [fmt] - display format
- * @property {string} [on] - the lamp's TrueText
- * @property {string} [off] - the lamp's FalseText
+ * @property {number} [min] - Scale minimum.
+ * @property {number} [max] - Scale maximum.
+ * @property {number} [lo] - Valid-band low edge.
+ * @property {number} [hi] - Valid-band high edge.
+ * @property {string} [fmt]
+ * @property {string} [on] - The lamp's TrueText.
+ * @property {string} [off] - The lamp's FalseText.
  */
 
 /**
- * A key's caption for the bar: its own label, else the legend's, translated.
- * @param {IpoProgram} program - the running program (unused; kept for callers)
- * @param {IpoMenuItem} it - the key
+ * A key's translated caption: its label, else the legend's.
+ * @param {IpoProgram} program - Unused.
+ * @param {IpoMenuItem} it
  * @returns {string}
  */
 function ipoKeyLabel(program, it) {
@@ -49,9 +47,8 @@ function ipoKeyLabel(program, it) {
 }
 
 /**
- * A printed string through the exact-dictionary translation; blank text
- * passes through untouched so padding survives.
- * @param {*} s - the text
+ * Printed text, translated; blank text is kept as is.
+ * @param {*} s
  * @returns {string}
  */
 function ipoText(s) {
@@ -61,8 +58,8 @@ function ipoText(s) {
 }
 
 /**
- * A scale number for the bar's foot, rounded to two decimals.
- * @param {number|null|undefined} v - the number
+ * A scale number rounded to two decimals.
+ * @param {number|null|undefined} v
  * @returns {string}
  */
 function ipoScaleLabel(v) {
@@ -72,9 +69,8 @@ function ipoScaleLabel(v) {
 }
 
 /**
- * Is a lamp lit? The word the script printed against its declared TrueText /
- * FalseText, else the usual on-words.
- * @param {{text: string, meta: IpoCellMeta|null}} c - the lamp cell
+ * Whether a lamp is lit, by its TrueText/FalseText, else common on-words.
+ * @param {{text: string, meta: IpoCellMeta|null}} c
  * @returns {boolean}
  */
 function ipoLampOn(c) {
@@ -88,10 +84,8 @@ function ipoLampOn(c) {
 }
 
 /**
- * digitalout(val, row, col, TrueText, FalseText) is a lamp: a filled circle
- * with the TrueText beside it when the value is set, an empty circle with
- * the FalseText otherwise.
- * @param {IpoCell} c - the cell
+ * A lamp cell: a filled or empty circle with its word.
+ * @param {IpoCell} c
  * @returns {string} HTML
  */
 function ipoLampHtml(c) {
@@ -106,12 +100,8 @@ function ipoLampHtml(c) {
 }
 
 /**
- * analogout(val, row, col, min, max, minvalid, maxvalid, fmt) is a bar: the
- * declared scale min..max, the valid band green and the rest red, a black
- * fill from the left up to the reading, the scale ends and band edges
- * printed under it, the number beside it. With no declared scale, or a
- * state word where a number was expected, the value shows as text.
- * @param {IpoCell} c - the cell
+ * A bar gauge cell with its valid band; plain text when there is no scale or number.
+ * @param {IpoCell} c
  * @returns {string} HTML
  */
 function ipoGaugeHtml(c) {

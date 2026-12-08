@@ -1,13 +1,10 @@
 /* exported winMaximizable */
-// The maximise button on the classic-Windows windows (Web32, WebKFP, BMWeb
-// Coding): the window goes fullscreen, and back. Double-clicking the title bar
-// does the same, as on Windows. Where the browser cannot put an element
-// fullscreen (iPhone Safari), the window fills the page instead (.win-max).
-// Their dialogs are drawn inside the window, so they still show.
+// Maximise button for classic Windows-style windows: fullscreen, or fill the
+// page where fullscreen is unavailable.
 
 /**
- * Give a window its maximise button.
- * @param {HTMLElement} win the window (.t32-win or .wkfp-win)
+ * Add a maximise button; double-clicking the title bar also toggles.
+ * @param {HTMLElement} win .t32-win or .wkfp-win
  */
 function winMaximizable(win) {
   const btn = document.createElement('button');
@@ -33,7 +30,7 @@ function winMaximizable(win) {
   btn.onclick = toggle;
   const bar = win.querySelector('.t32-titlebar, .wkfp-titlebar');
   if (bar) bar.ondblclick = toggle;
-  // Esc leaves fullscreen without the button: follow the browser's state
+  // follow Esc exits
   if (native) {
     const onChange = () => {
       if (!win.isConnected)

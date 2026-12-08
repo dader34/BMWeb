@@ -1,10 +1,4 @@
-// A pane of the Workspace (or a popped-out window) drives the SHELL's cable:
-// core/webshim/bus.js adopts the shell's bus instance and delegates every
-// lock function to it, and never wraps the shell's bus a second time. A
-// document that is nobody's pane keeps its own bus and lock, and a parent
-// that is not ours (cross-origin, which throws on touch) counts as none.
-//
-// Run: node tools/verify/test_workspace_bus.js
+// Checks panes and popped-out windows share the shell's cable bus and lock.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -24,7 +18,7 @@ const src = fs.readFileSync(
   'utf8'
 );
 
-/** bus.js evaluated against a given `window`. */
+/** Load bus.js against a given `window`. */
 function load(win) {
   const ctx = {
     window: win,
@@ -56,7 +50,7 @@ const ok = (name) => {
 };
 
 (async () => {
-  // ---- a document on its own: its own bus, its own queue -------------------
+  // ---- standalone document ----
   const own = load({});
   assert.strictEqual(own.webBus.constructor.name, 'WebSerialBus');
   const order = [];
@@ -71,7 +65,7 @@ const ok = (name) => {
   assert.deepStrictEqual(order, ['a1', 'a2', 'b']);
   ok('no shell: own WebSerialBus, exchanges queue one after another');
 
-  // ---- a pane: the shell's bus, the shell's lock ------------------------------
+  // ---- pane ----
   const calls = [];
   const shellBus = { shell: true };
   const shell = {
@@ -110,12 +104,12 @@ const ok = (name) => {
   assert.deepStrictEqual(await pane.webBusRawExchange([1, 2, 3], {}), [3]);
   ok('pane: claim, claimed-by and the raw exchange all go to the shell');
 
-  // ---- a popped-out window: the opener is the shell -----------------------------
+  // ---- popped-out window ----
   const popped = load({ opener: shell });
   assert.strictEqual(popped.webBus, shellBus);
   ok("popped-out window: the opener's bus");
 
-  // ---- a parent that is not ours -----------------------------------------------
+  // ---- foreign parent ----
   const hostile = new Proxy(
     {},
     {
@@ -128,7 +122,7 @@ const ok = (name) => {
   assert.strictEqual(framed.webBus.constructor.name, 'WebSerialBus');
   ok('a foreign parent (throws on touch) is no shell: own bus');
 
-  // ---- the shell side: a pane's hook runs on disconnect ---------------------
+  // ---- shell disconnect ----
   const shellSide = load({});
   const forgot = [];
   const bus = shellSide.webBus;

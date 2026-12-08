@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Extract the trees ISTA's structure pages browse, as the tool builds them.
 
-EVERY STRUCTURE PAGE IN THE TOOL IS ONE MECHANISM. Product structure,
-Operating fluids, Workshop equipment and Mobile service (and the function
-and component structures, which diag_structure_extract.py ships with their
-document bodies) are all a DiagnosisObjectsTree over XEP_DIAGNOSISOBJECTS,
-told apart only by the root they start from and the document types the
-page shows (InfoBrowserTreeFactory, DiagnosisObjectsTree, InfoObjFilter):
+Every structure page is a DiagnosisObjectsTree over XEP_DIAGNOSISOBJECTS,
+told apart by its root and the document types shown (the function and
+component structures ship with diag_structure_extract.py):
 
     function  DiagnosticObjectFunctionalRoot        Function structure
     component DiagnosticObjectComponentRoot         Component structure
@@ -20,27 +17,16 @@ page shows (InfoBrowserTreeFactory, DiagnosisObjectsTree, InfoObjFilter):
     mob       DiagnosticObjectRegisterStructure     Mobile service
               named "MOB"
 
-WHAT THE TOOL DOES, step for step (DiagnosisObjectsTreeNode):
+As the tool builds them (DiagnosisObjectsTreeNode): children are the
+XEP_REFDIAGNOSISTREE rows under the node's control id; a node is shown when
+it and every ancestor pass their validity rule and none is hidden
+(VERSTECKT); product-tree titles lead with the group number; order is by
+SortingTag with digit runs padded; a node's documents are its own valid
+links plus those of every shown child, each once.
 
-  children   the rows XEP_REFDIAGNOSISTREE files under the node's control
-             id (a root has none, so its own id stands in)
-  shown      a node whose every ancestor and itself passes its validity
-             rule for the car (IsNodePathValid) and none of which is hidden
-             (VERSTECKT, IsNodePathHidden)
-  title      under the product root a main group is "<HG number> <title>"
-             and a subgroup "<HG/UG number> <title>" (TitleMode)
-  order      by SortingTag: the group number, else the sort order and the
-             title, with every run of digits padded so "2" sorts before
-             "10" (PadNumberInString)
-  documents  the info objects XEP_REFINFOOBJECTS links to the node's
-             control id, each passing its own rule and not hidden, and then
-             the same of every shown child, each document once
-
-VALIDITY IS DECIDED TWICE, as everywhere in these extracts. Here a rule is
-run against the chassis, which is the union of its builds, and what it
-rules out is dropped. What passes ships with its rule, and the app asks it
-again of the one car. A rule that does not decode keeps its node or
-document, as the tool keeps what it cannot rule out.
+Validity is checked here against the whole chassis; what passes ships with
+its rule for the app to check against the one car. A rule that does not
+decode keeps its node or document.
 
     python3 tools/ista/info_tree_extract.py              # every mapped chassis
     python3 tools/ista/info_tree_extract.py --chassis E46
@@ -55,22 +41,10 @@ Writes data/ista/infotree/<CHASSIS>.json.gz:
     node = {"id": control id, "t": title, "r": rule?, "d": [doc id, ...],
             "k": [node, ...]}
 
-THE BODIES of the documents no other extract carries go with it. The
-repair extract holds the repair instructions (REP) and the workshop
-reference extract holds TED, AZD, SBS, SWZ and SWS; the product tree also
-lists service information, repair notes, function descriptions and more
-(SIT, REH, FTD, FEB, COM, MSM ...), and a document that lists but cannot
-be opened is half a page. With --content those are parsed by the same
-reader the diagnosis structures use and written beside the trees:
-
-    data/ista/infotree/<CHASSIS>/docs/<id>.json.gz
-
-and types.json, the names the Filters dialog gives each document type
-(XEP_WSCONFIGFILTERS, as DatabaseProvider.GetInfoTypeByAbbreviation reads
-it): {"REP": "Repair Instructions (REP)", ...}.
-
-The output is BMW-derived data: data/ista/ is gitignored and hosted like
-the rest of the ISTA extracts.
+With --content, bodies of the document types no other extract carries are
+written to data/ista/infotree/<CHASSIS>/docs/<id>.json.gz, plus types.json
+(the Filters dialog's type names, from XEP_WSCONFIGFILTERS). data/ista/ is
+gitignored.
 """
 import argparse
 import json
@@ -105,13 +79,10 @@ from validity_rules import (  # noqa: E402
 
 BMWFILES = os.environ.get("BMWFILES", os.path.expanduser("~/Development/code/BMWFILES"))
 
-# Types whose bodies another extract already ships (repair_extract.py and
-# technical_data_extract.py); everything else is written here.
+# types whose bodies another extract writes
 BODY_ELSEWHERE = {"REP", "TED", "AZD", "SBS", "SWZ", "SWS"}
 
-# How a root's node class titles the nodes under it
-# (DiagnosisObjectsTreeNode.Children): under the product root by group
-# number, under the component root by the component's code letters.
+# how a root's node class titles the nodes under it
 CONSTRUCTIVE_ROOT_CLASS = 5215490
 COMPONENT_ROOT_CLASS = 5216642
 
@@ -128,25 +99,7 @@ _HEADINGS = ("TITLE", "HEADLINE", "HEADING", "SUBJECT", "LEAD-TITLE")
 
 
 def parse_generic(xml):
-    """Any document body as headed sections of paragraphs and tables.
-
-    The diagnosis reader knows the service and repair schemas. The product
-    tree also lists overviews (technical data, tightening torques, operating
-    fluids), repair notes and mobile-service pages, each in a schema of its
-    own. Rather than a reader per schema, this reads them by SHAPE, which
-    they share:
-
-      a heading element   starts a section (the first one titles the page)
-      a TABLE             is a table, row by row, entry by entry
-      a GRAPHIC           is a figure
-      a RECORD            an element whose children are all short plain
-                          values (a name, a value, a unit) is one table
-                          row, and consecutive records make one table;
-                          sibling sentences are a list
-      anything with text  and no structure beneath it is a paragraph
-
-    Nothing is interpreted, so nothing is misread: what the document holds
-    is what is shown, in its order.
+    """Any document body as headed sections, read by shape, not schema.
 
     @param xml: the stored body
     @returns: {title, kind, sections} or None when it holds no text
@@ -213,8 +166,7 @@ def parse_generic(xml):
                 cells = [_flat(k) for k in kids]
                 if not any(cells):
                     continue
-                # short values side by side are a record; sentences that
-                # happen to be siblings are a list
+                # short values form a record; sentences form a list
                 if max(len(c) for c in cells) <= 48:
                     add_row(cells)
                 else:
@@ -267,8 +219,7 @@ class Trees:
                 "FROM XEP_INFOOBJECTS")}
         self.classes = dict(con.execute("SELECT NAME, ID FROM XEP_NODECLASSES"))
         self.docs = {}
-        # the documents whose bodies this extract writes: those reached
-        # while `own_bodies` is on
+        # documents whose bodies this extract writes
         self.own_bodies = True
         self.body_docs = set()
 
@@ -291,11 +242,7 @@ class Trees:
         return found[:1]
 
     def title(self, row, by_group):
-        """XEP_DIAGNOSISOBJECTSEX.Title for the node's TitleMode.
-
-        `by_group` is the root's node class: it decides which of the node's
-        numbers, if any, leads the title.
-        """
+        """XEP_DIAGNOSISOBJECTSEX.Title; `by_group` is the root's node class."""
         text = row[3] or ""
         if by_group == CONSTRUCTIVE_ROOT_CLASS:
             if row[5]:
@@ -330,8 +277,7 @@ class Trees:
                 continue
             if doc not in self.docs:
                 entry = [info[1] or "", info[2] or ""]
-                # a test module is run by its identifier, which is how the
-                # module pool names it
+                # a test module is named by its identifier
                 ident = info[5] if info[1] == "ABL" else None
                 if tree is not None or ident:
                     entry.append(tree)
@@ -369,8 +315,7 @@ class Trees:
         """The shown children of a node, in the tool's order."""
         found = []
         for child in self.kids.get(control, ()):
-            # the structure is a graph; a node already on the way down is
-            # not walked into again
+            # the structure is a graph: never re-enter a node on the path
             if child in path:
                 continue
             for row in self.objects.get(child, ()):
@@ -435,8 +380,7 @@ def main():
             "sws": trees.tree("DiagnosticObjectRegisterStructure", "SWS"),
             "mob": trees.tree("DiagnosticObjectRegisterStructure", "MOB"),
         }
-        # the function and component structures' bodies are the diagnosis
-        # extract's (diag_structure_extract.py); only their trees are here
+        # only the trees here; diag_structure_extract.py writes the bodies
         trees.own_bodies = False
         built["function"] = trees.tree("DiagnosticObjectFunctionalRoot")
         built["component"] = trees.tree("DiagnosticObjectComponentRoot")

@@ -8,12 +8,10 @@ if (typeof require === 'function' && typeof module !== 'undefined') {
 }
 
 /**
- * A cell by column name, the exact name preferred and a case-insensitive
- * match otherwise (TableNameDict is keyed on ToUpper; so are the column
- * lookups of tabseek and tabget).
- * @param {import('./machine.js').TableRow} row - The row.
- * @param {string} col - The column name.
- * @returns {string|undefined} The cell, or undefined when no column matches.
+ * A cell by column name, exact match first, then case-insensitive.
+ * @param {import('./machine.js').TableRow} row
+ * @param {string} col
+ * @returns {string|undefined}
  */
 function sgbdTableCell(row, col) {
   if (row[col] !== undefined) return row[col];
@@ -25,9 +23,9 @@ function sgbdTableCell(row, col) {
 
 Object.assign(Best2Vm.prototype, {
   /**
-   * A pool entry as TEXT: a byte-array literal is NUL-terminated text.
-   * @param {number} i - The constant-pool index.
-   * @returns {string} The text ('' for a missing entry).
+   * A constant-pool entry as text.
+   * @param {number} i
+   * @returns {string} '' when missing.
    */
   lit(i) {
     const v = this.code.strings[i];
@@ -36,11 +34,9 @@ Object.assign(Best2Vm.prototype, {
   },
 
   /**
-   * A shared-data key. GetStringData stops at the first NUL, so a key that
-   * IS a NUL byte reads as the empty string -- which is a perfectly valid
-   * key, and the one MS450's AIF block uses. Uppercased, as the engine does.
-   * @param {import('./machine.js').Operand} op - The key operand.
-   * @returns {string} The key.
+   * A shared-data key: text up to the first NUL (may be empty), uppercased.
+   * @param {import('./machine.js').Operand} op
+   * @returns {string}
    */
   shmKey(op) {
     const raw =
@@ -50,10 +46,8 @@ Object.assign(Best2Vm.prototype, {
   },
 
   /**
-   * Job arguments split on ';'. An EMPTY argument string is ZERO
-   * parameters (GetActiveArgStrings only splits when length > 0), not one
-   * empty string -- otherwise `parn` reports 1 and every arg guard inverts.
-   * @returns {string[]} The arguments.
+   * Job arguments split on ';' (empty text gives none).
+   * @returns {string[]}
    */
   args() {
     if (this._args === undefined) {
@@ -63,10 +57,9 @@ Object.assign(Best2Vm.prototype, {
   },
 
   /**
-   * Case-insensitive table lookup in the SGBD's own tables, with the exact
-   * name preferred.
-   * @param {string} name - The table name.
-   * @returns {?import('./machine.js').TableRow[]} The rows, or null.
+   * Find one of the SGBD's tables, exact name first, then case-insensitive.
+   * @param {string} name
+   * @returns {?import('./machine.js').TableRow[]}
    */
   findTable(name) {
     if (!name) return null;
@@ -82,14 +75,11 @@ Object.assign(Best2Vm.prototype, {
   },
 
   /**
-   * A table in ANOTHER best file (`tabsetex "Name", "file"`). Both levels
-   * case-insensitive, like TableNameDict and the engine's file lookup.
-   * Per OpTabsetex (EdOperations.cs): a NON-empty file name switches the
-   * table stream to that file and looks the table up THERE -- there is no
-   * fallback to the current SGBD's own tables.
-   * @param {string} file - The bare best-file name.
-   * @param {string} name - The table name.
-   * @returns {?import('./machine.js').TableRow[]} The rows, or null.
+   * Find a table in another SGBD file (`tabsetex`), case-insensitive, with
+   * no fallback to this SGBD's tables.
+   * @param {string} file
+   * @param {string} name
+   * @returns {?import('./machine.js').TableRow[]}
    */
   findExtTable(file, name) {
     if (!file || !name) return null;

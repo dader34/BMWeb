@@ -1,16 +1,5 @@
 #!/usr/bin/env node
-// Whole-vehicle sweep (INPA "Functional Jobs"): the plan, and the rules that
-// decide what a row is allowed to claim about the car.
-//
-// The thing under test is that the sweep is FORMULAIC and chassis-agnostic.
-// It used to carry a hand-written VARIANT_GROUPS table covering E46 and E36,
-// and nav gated the whole menu on that table's keys -- so 24 of the 26
-// shipped chassis had no whole-vehicle scan at all. The replacement reads the
-// per-ECU `group` field that tools/export/inpa_config.py validates at
-// generation time, so these tests assert against the SHIPPED CONFIGS rather
-// than against fixtures: if the generator's coverage regresses, this fails.
-//
-//   node tools/verify/test_sweep.js
+// Checks the whole-vehicle sweep plans, reads and clears correctly on every shipped chassis.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -25,13 +14,8 @@ const ok = (what) => {
   if (process.env.V) console.log('  ok', what);
 };
 
-// ---- load the sweep's pure half -------------------------------------------
-// The sweep is a set of browser scripts (screens/sweep/*.js) sharing one
-// scope, not a module. They are read in the order index.html loads them and
-// treated as one source, and the planning functions are lifted by NAME into
-// a sandbox instead of slicing on comments: a reworded comment silently
-// returns -1 from indexOf and evaluates the whole file, throwing far from
-// the real cause.
+// ---- load the sweep ----
+// Sweep scripts joined in index.html order; functions are lifted by name.
 const RENDERER = path.join(ROOT, 'app/renderer');
 const SWEEP_PIECES = [
   ...fs
@@ -43,33 +27,26 @@ const SRC = SWEEP_PIECES.map((p) =>
   fs.readFileSync(path.join(RENDERER, p), 'utf8')
 ).join('\n');
 
-// the API client's own dataSets, so the lifted code sees the projection the
-// renderer gives it: set 0 is the EDIABAS system summary and is dropped
-// whenever there is anything else, and kept when it is all there is.
+// dataSets() from the API client
 const CORE = fs.readFileSync(
   path.join(ROOT, 'app/renderer/core/api.js'),
   'utf8'
 );
-// (dataSets recognises the system set by content through isSystemSet, so
-// the slice starts at that helper)
 const DATASETS = CORE.slice(
   CORE.indexOf('function isSystemSet'),
-  CORE.indexOf('// flatten result sets')
+  CORE.indexOf('function flatResults(')
 );
 assert.ok(
   /function dataSets/.test(DATASETS),
   'core/api.js no longer defines dataSets'
 );
 
-// The file with comments stripped. Several checks below assert that a dead
-// route or a replaced table no longer APPEARS -- and this file documents what
-// it replaced by name, so those checks must read code, not prose.
+// source without comment lines
 const CODE = SRC.split('\n')
   .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))
   .join('\n');
 
-// One top-level declaration's source, pulled out by a balanced-brace scan
-// from its declaration site.
+// one top-level declaration's source
 function declSource(n) {
   const decl = new RegExp(
     `^(?:async function ${n}\\b|function ${n}\\b|const ${n} =)`,
@@ -80,8 +57,6 @@ function declSource(n) {
   const i = m.index;
   let end = -1;
   if (/^(async )?function/.test(SRC.slice(i, i + 15))) {
-    // a function declaration ends at the brace that closes its BODY, so
-    // only braces count -- the parameter list's parens must not open depth
     let depth = 0,
       seen = false;
     for (let j = SRC.indexOf('{', i); j < SRC.length; j++) {
@@ -95,7 +70,6 @@ function declSource(n) {
       }
     }
   } else {
-    // `const x = ...;` -- the terminating semicolon at bracket depth 0
     let depth = 0;
     for (let j = i; j < SRC.length; j++) {
       const c = SRC[j];
@@ -115,11 +89,8 @@ function lift(names) {
   const ctx = { console };
   vm.createContext(ctx);
   vm.runInContext(DATASETS, ctx);
-  // Only the declarations we need. Nothing here touches the DOM or the wire.
   for (const n of names) {
-    // `const` in a vm context is a lexical binding, not a property of the
-    // context object, so it would be invisible to the caller. Assign each
-    // lifted name onto the context explicitly.
+    // vm `const` is not a context property, so assign it
     vm.runInContext(`${declSource(n)}\n;this.${n} = ${n};`, ctx);
   }
   return ctx;
@@ -136,7 +107,7 @@ const S = lift([
   'IDENT_BUILD',
 ]);
 
-// ---- the shipped configs ---------------------------------------------------
+// ---- shipped configs ----
 const CFG = path.join(ROOT, 'data', 'chassis-config');
 assert.ok(
   fs.existsSync(CFG),
@@ -153,15 +124,9 @@ const GROUPS = JSON.parse(
 );
 const SHIPPED = new Set(GROUPS.groups || []);
 
-// ---- 1. no hardcoded chassis knowledge -------------------------------------
+// ---- 1. no hardcoded chassis knowledge ----
 
 {
-  // The whole point of the rewrite. A chassis id anywhere in this file is a
-  // per-car special case, which is exactly what was removed.
-  //
-  // CODE, not SRC: the file's own history note NAMES the tables it replaced,
-  // and a check that cannot tell a mention from a use would make documenting
-  // the change impossible.
   const code = CODE;
   assert.ok(
     !/VARIANT_GROUPS/.test(code),
@@ -183,7 +148,6 @@ const SHIPPED = new Set(GROUPS.groups || []);
 }
 
 {
-  // The nav gate that hid Functional Jobs on 24 chassis must be gone too.
   const nav = fs.readFileSync(
     path.join(ROOT, 'app/renderer/core/nav.js'),
     'utf8'
@@ -195,11 +159,9 @@ const SHIPPED = new Set(GROUPS.groups || []);
   ok('nav.js no longer gates Functional Jobs on a hand-written table');
 }
 
-// ---- 2. the plan, over every shipped chassis --------------------------------
+// ---- 2. the plan ----
 
 {
-  // Every chassis must produce a plan. This is the coverage claim: the sweep
-  // works on all of them, not two.
   for (const ch of CHASSIS) {
     const plan = S.sweepPlan(ch);
     assert.ok(plan.length > 0, `${ch.id}: sweepPlan produced no targets`);
@@ -212,9 +174,7 @@ const SHIPPED = new Set(GROUPS.groups || []);
 }
 
 {
-  // A group is ONE bus address, so it must appear as exactly one target even
-  // when several sections list members of it. Collapsing is the entire reason
-  // the sweep is shorter than the config.
+  // one target per group
   for (const ch of CHASSIS) {
     const plan = S.sweepPlan(ch);
     const groups = plan.filter((t) => t.group).map((t) => t.group);
@@ -228,8 +188,6 @@ const SHIPPED = new Set(GROUPS.groups || []);
 }
 
 {
-  // The plan must be strictly smaller than the raw ecu list wherever variants
-  // exist -- otherwise nothing was collapsed and the sweep is just the config.
   const ch = CHASSIS.find((c) => c.id === 'E46');
   assert.ok(ch, 'E46 config missing');
   const rawCount = ch.sections.reduce((n, s) => n + s.ecus.length, 0);
@@ -238,8 +196,7 @@ const SHIPPED = new Set(GROUPS.groups || []);
     plan.length < rawCount,
     `E46: plan (${plan.length}) did not collapse the ecu list (${rawCount})`
   );
-  // The twelve engine rows share D_0012 / D_MOTOR: the plan must probe two
-  // addresses, not twelve modules.
+  // engine rows collapse to one target per group
   const engine = ch.sections.find((s) => /engine/i.test(s.name));
   const engineGroups = new Set(
     engine.ecus.filter((e) => e.group).map((e) => e.group.toLowerCase())
@@ -256,9 +213,6 @@ const SHIPPED = new Set(GROUPS.groups || []);
 }
 
 {
-  // Every grouped target must name a group this build can actually run,
-  // otherwise the strict presence test silently degrades to a direct read.
-  // 0 misses is the current state and the thing worth protecting.
   const misses = [];
   for (const ch of CHASSIS) {
     for (const t of S.sweepPlan(ch)) {
@@ -274,9 +228,7 @@ const SHIPPED = new Set(GROUPS.groups || []);
 }
 
 {
-  // Ungrouped rows are the honest exception, not the norm. If this ratio ever
-  // inverts, the generator regressed and most of the car is being direct-read
-  // with no presence test at all.
+  // ungrouped rows stay the exception
   let grouped = 0,
     solo = 0;
   for (const ch of CHASSIS) {
@@ -290,7 +242,6 @@ const SHIPPED = new Set(GROUPS.groups || []);
 }
 
 {
-  // Sections are preserved: the popup and the printed report group by them.
   for (const ch of CHASSIS) {
     for (const t of S.sweepPlan(ch)) {
       assert.ok(t.section, `${ch.id}: target ${t.group} lost its section`);
@@ -300,14 +251,13 @@ const SHIPPED = new Set(GROUPS.groups || []);
 }
 
 {
-  // Order is chassis-config order, which is INPA's menu order -- engine first.
   const ch = CHASSIS.find((c) => c.id === 'E46');
   const plan = S.sweepPlan(ch);
   assert.strictEqual(plan[0].section, ch.sections[0].name);
   ok('plan order follows the config (INPA menu order), engine section first');
 }
 
-// ---- 3. variant -> config row ----------------------------------------------
+// ---- 3. variant -> config row ----
 
 {
   const t = {
@@ -325,21 +275,12 @@ const SHIPPED = new Set(GROUPS.groups || []);
   assert.strictEqual(S.rowForVariant(t, 'ms430ds0').code, 'MS430');
   ok('an identified variant matches its own config row');
 
-  // The declared alias must match too: BMS46 ships bms46ds1 as a variant, and
-  // an ident naming it is still the BMS46 row.
   assert.strictEqual(S.rowForVariant(t, 'bms46ds1').code, 'BMS46');
   ok('an identified variant matches a row via its declared aliases');
 
-  // Case never decides anything: config casing is inconsistent by design
-  // (D50M57D0 vs ms430ds0 -- see the inpa_config fidelity notes).
   assert.strictEqual(S.rowForVariant(t, 'MS430DS0').code, 'MS430');
   ok('variant matching is case-insensitive');
 
-  // BMW ships variants the menu never listed, and the row must then be NULL
-  // rather than an unrelated sibling. E46's D_MOTOR probes the broadcast
-  // address, so on an MS45 car it answers ms450ds0 while its only rows are
-  // d50m47b1/ME9N45; returning ecus[0] labelled that car's engine "DDE 5.0
-  // for M47 new" and drew its faults under a diesel it does not have.
   assert.strictEqual(
     S.rowForVariant(t, 'ms450ds0'),
     null,
@@ -357,11 +298,10 @@ const SHIPPED = new Set(GROUPS.groups || []);
   ok('sameSgbd compares case-insensitively');
 }
 
-// ---- 4. identification field extraction ------------------------------------
+// ---- 4. identification fields ----
 
 {
-  // dataSets() drops set 0 (the EDIABAS system summary) when more than one set
-  // is present -- mirror that here so the fixtures match the real shape.
+  // set 0 is the system set
   const sets = [
     { _SYSTEM: 1 },
     { SG_VARIANTE: 'MS430DS0', AIF_SW_NR: '7519308' },
@@ -371,17 +311,12 @@ const SHIPPED = new Set(GROUPS.groups || []);
   assert.strictEqual(S.identValue([{ _S: 1 }], S.IDENT_FIELDS), null);
   ok('identification reads the variant and build fields, or reports nothing');
 
-  // Field order is preference order: the first listed name that is present
-  // wins, so a module answering both keeps the more specific one.
   const both = [{ _S: 1 }, { VARIANTE: 'GENERIC', SG_VARIANTE: 'SPECIFIC' }];
   assert.strictEqual(S.identValue(both, S.IDENT_FIELDS), 'SPECIFIC');
   ok('the first listed identification field wins (preference order)');
 }
 
 {
-  // The ident job must never be assumed to be called IDENT: 16% of the
-  // shipped corpus does not declare one, and assuming it made present
-  // F-series modules report "no response".
   assert.ok(
     /identJobFor/.test(CODE),
     'sweep.js no longer asks the module which ident job it declares'
@@ -390,7 +325,6 @@ const SHIPPED = new Set(GROUPS.groups || []);
     !/run\/IDENT`/.test(CODE),
     'sweep.js still hardcodes the IDENT job name'
   );
-  // INITIALISIERUNG classifies as a write and must not be an ident candidate.
   assert.ok(
     !/INITIALISIERUNG/.test(CODE),
     'sweep.js would run INITIALISIERUNG, which the write classifier guards'
@@ -399,13 +333,7 @@ const SHIPPED = new Set(GROUPS.groups || []);
 }
 
 {
-  // THE PICKER MUST NEVER SELECT A WRITE. The corpus ships IDENT_SCHREIBEN,
-  // IDENT_VIN_SCHREIBEN and IDENT_PRODUCTION_DATA_SCHREIBEN -- jobs that write
-  // the module's identity -- and bestvm's isWriteJob() clears every one of
-  // them, because a read token anywhere wins and IDENT is a strong read token.
-  // So this is exercised over EVERY ident-shaped job name in the shipped
-  // corpus, not over a fixture: a sweep that picked one of these would write
-  // identity data to every module on the car.
+  // No write job is picked as an ident read, over every shipped job name.
   const bv = { window: {}, console };
   vm.createContext(bv);
   require('./load_bestvm.js').loadBestvm(bv);
@@ -424,7 +352,7 @@ const SHIPPED = new Set(GROUPS.groups || []);
     vm.runInContext(`${SRC.slice(m.index, end)}\n;this.${n} = ${n};`, pk);
   }
 
-  // the sanity check that motivates the rule
+  // isWriteJob alone does not catch IDENT_SCHREIBEN
   assert.strictEqual(
     bv.isWriteJob('IDENT_SCHREIBEN'),
     false,
@@ -437,7 +365,6 @@ const SHIPPED = new Set(GROUPS.groups || []);
     'the sweep would run IDENT_SCHREIBEN as an identification read'
   );
 
-  // every ident-shaped name any shipped module declares
   const names = new Set();
   const tree = path.join(ROOT, 'data', 'chassis');
   if (fs.existsSync(tree)) {
@@ -447,11 +374,7 @@ const SHIPPED = new Set(GROUPS.groups || []);
       for (const sg of fs.readdirSync(cd)) {
         const jc = path.join(cd, sg, 'job-code.json.gz');
         if (!fs.existsSync(jc)) continue;
-        // Only the job NAMES are wanted, and the exporter writes "jobs"
-        // (name -> entry index, no nesting) ahead of the megabytes of ops:
-        // that object alone is parsed. Parsing all 3,100 files whole was
-        // 28 of this test's 37 seconds. A file laid out otherwise is still
-        // read, the slow way.
+        // parse only the "jobs" object, else the whole file
         let d;
         try {
           const raw = zlib.gunzipSync(fs.readFileSync(jc));
@@ -488,20 +411,16 @@ const SHIPPED = new Set(GROUPS.groups || []);
   );
 }
 
-// ---- 5. the routes actually exist ------------------------------------------
+// ---- 5. routes exist ----
 
 {
-  // The old code called /api/ecu/<s>/read and /clear, which are C#-server
-  // routes the web build never implemented -- webshim only routes
-  // /api/ecu/<s>/run/<JOB>, so every module 404'd and reported "no response".
+  // the web build only routes /api/ecu/<s>/run/<JOB>
   assert.ok(!/\/read`/.test(CODE), 'sweep.js still calls the dead /read route');
   assert.ok(
     !/\/clear`/.test(CODE),
     'sweep.js still calls the dead /clear route'
   );
-  // the query after it is optional: a module that declares a fault-read
-  // argument (lsz_2 wants ALL_BLOCKS) gets it appended, and one that declares
-  // none still sends the bare read
+  // optional fault-read argument
   assert.ok(
     /run\/FS_LESEN(\$\{[^}]*\})?`/.test(CODE),
     'sweep.js must read via run/FS_LESEN'
@@ -520,7 +439,6 @@ const SHIPPED = new Set(GROUPS.groups || []);
 }
 
 {
-  // Same dead route in the background scan.
   const auto = fs
     .readFileSync(
       path.join(ROOT, 'app/renderer/screens/sweep/autoscan.js'),
@@ -546,22 +464,18 @@ const SHIPPED = new Set(GROUPS.groups || []);
   ok('a missing job is told apart from a silent bus');
 }
 
-// ---- 6. the safety rule ----------------------------------------------------
+// ---- 6. safety ----
 
 {
-  // The rule the whole design exists for: when a runnable group stays silent,
-  // the module is ABSENT and no configured sibling may be read instead. The
-  // E46 config maps Airbag to `zae` while many cars carry an MRS, and `zae`
-  // will answer an MRS and decode a confident "0 faults".
+  // A silent runnable group means absent; never read a sibling instead.
   const body = declSource('resolveTarget');
   assert.ok(
     /state: 'absent'/.test(body),
     'resolveTarget no longer reports absence'
   );
-  // there must be no path from a null resolution to a configured-sgbd read
   const strictBranch = body.slice(
     body.indexOf('groupRunnable'),
-    body.indexOf('// No runnable group')
+    body.indexOf('const ecu = t.ecus[0]')
   );
   assert.ok(
     !/t\.ecus\[0\]/.test(strictBranch.replace(/rowForVariant\([^)]*\)/g, '')),
@@ -571,7 +485,6 @@ const SHIPPED = new Set(GROUPS.groups || []);
 }
 
 {
-  // A clear must be proven by re-reading, not trusted.
   const clear = declSource('clearModule');
   assert.ok(
     /re-read/i.test(clear) && /readFaults/.test(clear),

@@ -1,25 +1,10 @@
 #!/usr/bin/env node
 /**
- * @file Build the renderer's ES module directories into classic scripts.
+ * @file Build the renderer's ES module directories (scripts/build/modules.json)
+ * into committed classic scripts under core/generated/, each defining a global.
  */
-// The renderer is 300 classic scripts sharing one global scope, loaded in
-// index.html's order and concatenated by bundle-renderer.mjs. Moving it to
-// ES modules one directory at a time needs a bridge: a directory written as
-// modules, built here with esbuild into ONE classic file under
-// core/generated/ that defines a global (`var <global> = ...`). index.html,
-// the offline exporter and the bundler then treat that file like any other
-// script, and classic code reaches the module through the global. When the
-// last classic script has moved, this step becomes the bundle itself.
-//
 //   node scripts/build/bundle-modules.mjs            build every module
-//   node scripts/build/bundle-modules.mjs --check    build in memory and fail
-//                                                    if a checked-in file is
-//                                                    stale (the test runs this)
-//
-// The list is scripts/build/modules.json. The output is formatted with the
-// repo's prettier so the format gate accepts it, and carries a header naming
-// its source: the file is committed (dev loads index.html unbundled, and the
-// deploy's bundle step reads the committed tree) and rebuilt by npm run build.
+//   node scripts/build/bundle-modules.mjs --check    fail if a committed file is stale
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

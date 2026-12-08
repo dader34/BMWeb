@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
 """Extract ISTA's control unit trees into data/ista/ecu-tree/.
 
-ISTA draws its "Control unit tree" (Vehicle information) from one
-EcuTreeConfiguration XML per series, embedded as manifest resources in
-RheingoldDiagnostics.dll. Each lists every module the series can carry with
-its diagnostic address, the group SGBDs it is reached through, the bus it
-sits on and the grid cell it is drawn in, plus one BusLogisticsEntry per
-bus line saying which column the line runs in and how it is painted.
-
-The blobs sit in the DLL in the same order as the manifest resource names
-(BMW.Rheingold.Diagnostics.EcuCharacteristics.Xml.<Series>EcuCharacteristics.xml),
-which is how each tree gets its series name; nothing inside the XML says it.
+ISTA's "Control unit tree" comes from one EcuTreeConfiguration XML per
+series, embedded in RheingoldDiagnostics.dll: every module with its
+diagnostic address, group SGBDs, bus and grid cell, plus how each bus line
+is drawn. The blobs sit in the DLL in manifest-name order, which is how each
+gets its series name.
 
     python3 tools/ista/ecu_tree_extract.py            # $BMWFILES/ista/RheingoldDiagnostics.dll
     python3 tools/ista/ecu_tree_extract.py --dll /path/RheingoldDiagnostics.dll
@@ -35,10 +30,7 @@ RESOURCE = re.compile(
     rb"BMW\.Rheingold\.Diagnostics\.EcuCharacteristics\.Xml\.([A-Za-z0-9_]+)\.xml")
 BLOB = re.compile(rb"<EcuTreeConfiguration\b.*?</EcuTreeConfiguration>", re.S)
 
-# BMWeb chassis id -> the ISTA tree that draws it. ISTA keys trees by the
-# platform, so several of our chassis share one: the E8x/E9x family draws
-# with E89, F07/F10 with F01, F30 with F20, R56 with R55, RR1 with RR.
-# E31 and E34 predate ISTA and have no tree.
+# chassis id -> its ISTA tree; E31 and E34 have none
 CHASSIS_TREE = {
     "E36": "E36", "E38": "E38", "E39": "E39", "E46": "E46", "E52": "E52",
     "E53": "E53", "E60": "E60", "E65": "E65", "E70": "E70", "E83": "E83",
@@ -77,16 +69,7 @@ def _ints(el, tag):
 
 
 def parse_tree(series, blob):
-    """One tree as the app reads it.
-
-    EVERYTHING THE TOOL'S TREE READS IS CARRIED. The first cut of this kept
-    what a box-and-line drawing needed; the tool's own drawing
-    (EcuTreeNewViewModel) also reads each bus line's relative offsets and
-    its address rule, the lines that join two buses, the housings that frame
-    several units as one, the name each bus goes by on this series, and the
-    lists that decide which units a car is expected to carry. The earlier
-    keys are unchanged, so nothing that read the old shape has to move.
-    """
+    """One tree with everything ISTA's own drawing reads."""
     root = ET.fromstring(blob)
     text = lambda el, k, d="": (el.findtext(f"t:{k}", default=d, namespaces=NS) or d).strip()
     num = lambda v, d=0.0: float(v) if v not in ("", None) else d
@@ -179,8 +162,7 @@ def parse_tree(series, blob):
                 vals.append(int(t))
         if vals:
             out[key] = vals
-    # sets a car carries ONE of: once one member has identified, the tool
-    # drops the others that have not (ShapeECUConfiguration)
+    # groups a car carries only one of
     xor = []
     for c in root.iter("{%s}XorConfigurationEntry" % NS["t"]):
         one_of = [int(i.text) for i in c if (i.text or "").strip().lstrip("-").isdigit()]

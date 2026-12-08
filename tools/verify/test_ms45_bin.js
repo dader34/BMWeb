@@ -1,16 +1,6 @@
 #!/usr/bin/env node
-// Offline MS45 firmware-image validation math: CRC-32/MPEG-2 + RSA firmware
-// signature + region/address math.
-//
-// The shipped flasher (app/renderer/core/flash/flasher.js) is READ ONLY and carries
-// none of this: it backs up an ECU and never erases or writes one. This file
-// is the repo's only copy of the write-side validation math, kept pinned
-// against known-answer vectors so that if a write path is ever built, the CRC,
-// signature and region arithmetic it must pass already exist and are proven.
-// (It used to double as a structural lock on the C# FlashService port; that
-// C# code left the repo in 2026-09 together with the .NET reference engine.)
-//
-// Cross-checked against terraphantm/MS45-Flasher (Checksums_Signatures.cs).
+// Checks the MS45 image math (CRC-32/MPEG-2, RSA signature, regions) against
+// known-answer vectors.
 const crypto = require('crypto');
 
 let failures = 0;
@@ -523,7 +513,7 @@ console.log('\nparameter (tune) blob: prepare -> validate round-trip');
 {
   const blob = new Uint8Array(TUNE_BLOB_SIZE);
   for (let i = 0; i < blob.length; i++) blob[i] = (i * 13 + 5) & 0xff;
-  // one CRC segment + one signed segment, both AFTER the header
+  // one CRC segment + one signed segment, both after the header
   writeU32BE(blob, 0xffffffff, PARAM_CRC_INITIAL);
   writeU32BE(blob, 1, PARAM_CRC_SEG_TABLE);
   writeU32BE(blob, PARAM_CRC_SEGMENT_BASE + 0x200, PARAM_CRC_SEG_TABLE + 4);
@@ -588,8 +578,7 @@ console.log(
   for (let i = 0; i < external.length; i++) external[i] = (i * 17 + 3) & 0xff;
   const mpc = new Uint8Array(MPC_FLASH_SIZE);
   for (let i = 0; i < mpc.length; i++) mpc[i] = (i * 29 + 11) & 0xff;
-  // both CRCs + the signature span one MPC segment and one external segment,
-  // chosen clear of the 0x60000.. header region
+  // one MPC and one external segment, clear of the header
   const s1s = 0x00001000,
     s1e = 0x000010ff,
     s2s = 0xfff80000,

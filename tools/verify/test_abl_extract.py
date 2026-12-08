@@ -1,27 +1,9 @@
 #!/usr/bin/env python3
-"""The ABL test-module recovery, checked on the shapes the compiler really emits.
-
-The fixtures in fixtures/abl/ are decompiled method bodies written by hand in the exact layout
-ilspycmd produces for a compiled flow, small enough to commit (the DLLs never are). Each one pins
-one property the recovery depends on:
-
-  flatten.cs     control-flow flattening: the step order is the chain of `num = <const>` assignments
-  opaque.cs      the `switch (1 == 1)` opaque predicate, where the body ilspy prints under `default:`
-                 is the live path and `case true:` is the decoy
-  dictswitch.cs  the newer template's measure selection: a string key through a
-                 <PrivateImplementationDetails> Dictionary<string,int> into an integer switch
-  arith.cs       a dispatch register computed arithmetically instead of assigned a literal
-  lostassign.cs  the dispatch register reused as a data temporary: a job reading parked in `num`
-                 and copied into the local a later branch tests, which the lift must emit
-  deadexit.cs    a step wired into an exit switch whose register never takes that value: provably
-                 dead flow authoring, which must be reported as dead and never as a recovery gap
-
-The last one is the reason `complete` is not simply "every step reached": flows ship jump-table arms
-no return statement selects, and calling those a failure would make 100 percent recovery unreachable
-by definition. The validator has to tell "cannot be reached" apart from "was not followed".
-
-Text rendering is checked against the spe XML schema without a database; the database-backed checks
-skip when the ISTA files are not on this machine (CI has no BMW data).
+"""Checks the ABL test-module recovery on hand-written decompilation fixtures
+(fixtures/abl/), one per compiler pattern: flattening, the opaque predicate,
+dictionary switches, computed and reused dispatch registers, and dead exits
+(reported as dead, never as a recovery gap). Database-backed checks skip
+without the ISTA files.
 """
 import os
 import sys
@@ -63,11 +45,7 @@ class TestFlattening(unittest.TestCase):
 
 
 class TestOpaquePredicate(unittest.TestCase):
-    """`switch (1 == 1)`: the IL jumps to what ilspy prints as `default:`.
-
-    Reading it as C# (`case true:` wins) inverts the whole step, so this is the one place where
-    following the decompiler's own output is wrong.
-    """
+    """`switch (1 == 1)` takes the `default:` arm, not `case true:`."""
 
     def setUp(self):
         self.r = recover("opaque.cs")
@@ -86,11 +64,7 @@ class TestOpaquePredicate(unittest.TestCase):
 
 
 class TestDictionarySwitch(unittest.TestCase):
-    """The newer template selects the measure step by a string key through a compiler dictionary.
-
-    The lookup must be resolved back to a switch on the key itself, with the original strings as
-    case labels: the engine routes a selected fault location to its measure step by that string.
-    """
+    """A compiler-dictionary string switch comes back with its original labels."""
 
     def setUp(self):
         self.r = recover("dictswitch.cs")
@@ -116,11 +90,7 @@ class TestDictionarySwitch(unittest.TestCase):
 
 
 class TestArithmeticRegister(unittest.TestCase):
-    """A dispatch register computed from a variable, not assigned a literal.
-
-    The walker cannot know the value, so it must fork on every arm and record the expression rather
-    than give up with an unknown-dispatch error.
-    """
+    """A computed dispatch register forks on every arm and keeps the expression."""
 
     def setUp(self):
         self.r = recover("arith.cs")
@@ -143,15 +113,7 @@ class TestArithmeticRegister(unittest.TestCase):
 
 
 class TestReusedDispatchRegister(unittest.TestCase):
-    """The compiler reuses its own dispatch register `num` as an ordinary data temporary.
-
-    After a job read the flattener parks the result in `num` and the flow copies it out
-    (`num3 = num`) before testing it. `num` being the register the flattening is followed through
-    does not make its value a constant at that point, and the copy is the only thing that carries
-    the reading into the register the next branch tests. Losing it leaves the tell-tale shape: a
-    `branch` whose two arms are the same node -- the test survived, the assignment on the taken
-    arm did not -- and the register stays pinned at the literal it last held.
-    """
+    """A copy out of the reused dispatch register (`num3 = num`) survives the lift."""
 
     def setUp(self):
         self.r = recover("lostassign.cs")
@@ -168,7 +130,7 @@ class TestReusedDispatchRegister(unittest.TestCase):
         self.assertEqual(same, [], "a branch whose arms coincide is an assignment the lift dropped")
 
     def test_the_reading_decides_the_branch(self):
-        # the arm that read a record count must test a num3 that is no longer the literal 0
+        # the read arm tests the loaded num3, not the literal 0
         null_test = next(n for n in self.nodes if n["type"] == "branch" and "!= null" in n["cond"])
         loaded = next(n for n in self.nodes if n["id"] == null_test["cases"]["true"])
         self.assertEqual(loaded["type"], "assign")
@@ -185,11 +147,7 @@ class TestReusedDispatchRegister(unittest.TestCase):
 
 
 class TestDeadExit(unittest.TestCase):
-    """A step wired into an exit switch that no return statement selects.
-
-    This is dead authoring in the flow, not a recovery gap, and the distinction is what makes an
-    empty failure list meaningful: the validator proves the register never takes that value.
-    """
+    """A step on an exit no return selects is dead, not a recovery gap."""
 
     def setUp(self):
         self.r = recover("deadexit.cs")
@@ -231,7 +189,7 @@ class TestValidator(unittest.TestCase):
                 self.assertIn(st["entry"], ids, "%s/%s entry must be a real node" % (name, step))
 
     def test_no_edge_dangles(self):
-        """Every next/cases target must name a node that exists in the same step."""
+        """Every next/cases target exists in the same step."""
         for name in ("flatten.cs", "opaque.cs", "dictswitch.cs", "arith.cs", "deadexit.cs"):
             r = recover(name)
             for step, st in r["steps"].items():
@@ -245,11 +203,7 @@ class TestValidator(unittest.TestCase):
                         self.assertIn(t, ids, "%s/%s node %s case %s" % (name, step, n["id"], label))
 
     def test_no_node_is_orphaned(self):
-        """Every node listed in a step must be reachable from that step's entry.
-
-        Nodes are emitted in walk order, not link order, so an orphan would mean the walker recorded
-        an event it never linked into the graph: work the engine could never run.
-        """
+        """Every node in a step is reachable from its entry."""
         for name in ("flatten.cs", "opaque.cs", "dictswitch.cs", "arith.cs", "deadexit.cs"):
             r = recover(name)
             for step in r["step_order"]:
@@ -279,12 +233,7 @@ class TestValidator(unittest.TestCase):
 
 
 class TestDecompilationIntegrity(unittest.TestCase):
-    """A truncated decompilation still parses, so it must be rejected before it is parsed.
-
-    ilspycmd given several assemblies in one invocation truncates all but the last at a 4 KB
-    boundary. The cut file yields a graph that looks recoverable but silently loses every step after
-    the cut, which is why the cache is verified rather than trusted.
-    """
+    """A truncated decompilation is rejected before parsing."""
 
     def test_a_whole_file_passes(self):
         self.assertTrue(A.cs_complete(os.path.join(FIX, "flatten.cs")))
@@ -301,7 +250,7 @@ class TestDecompilationIntegrity(unittest.TestCase):
             os.unlink(cut)
 
     def test_a_truncated_file_would_lose_steps(self):
-        """The damage the check prevents, made explicit."""
+        """A truncated file parses but loses steps."""
         import tempfile
         src = open(os.path.join(FIX, "flatten.cs"), encoding="utf-8").read()
         cut_at = src.index("private void Zweite_02_s")
@@ -319,7 +268,7 @@ class TestDecompilationIntegrity(unittest.TestCase):
 
 
 class TestTextRendering(unittest.TestCase):
-    """spe text XML flattened to the plain English the engine shows, without a database."""
+    """spe text XML renders to plain text without a database."""
 
     def setUp(self):
         self.t = A.Texts.__new__(A.Texts)   # render() needs no connections
@@ -364,13 +313,7 @@ class TestDeterminism(unittest.TestCase):
 
 
 class TestChassisIndex(unittest.TestCase):
-    """The per-chassis file the app actually reads.
-
-    The app opens this file by fault code and by module identifier, so the two
-    things that can go silently wrong are the key format and the document order.
-    Both have: the database stores fault codes in DECIMAL while every screen in
-    the app reads HEX, and the document links carry no order of their own.
-    """
+    """The per-chassis index: hex fault keys and a stable document order."""
 
     def setUp(self):
         import json
@@ -382,9 +325,7 @@ class TestChassisIndex(unittest.TestCase):
             self.index = json.load(fh)
 
     def test_fault_codes_are_keyed_in_hex_not_the_stored_decimal(self):
-        # XEP_FAULTCODES.CODE for the misfire fault the app shows as 27C3 is
-        # the string "10179". A decimal key finds nothing, for any fault, and
-        # the failure is silent: every calculated test plan comes out empty.
+        # the database stores codes in decimal; the app looks up hex
         self.assertIn("27C3", self.index["faults"])
         self.assertNotIn("10179", self.index["faults"])
         for key in self.index["faults"]:
@@ -418,9 +359,7 @@ class TestChassisIndex(unittest.TestCase):
                 self.assertIn(one, table.get(code, []), f"{key} not under {code}")
 
     def test_documents_are_in_a_stable_chosen_order(self):
-        # the link rows carry no PRIORITY, so the order is the tool's choice;
-        # the app opens the FIRST of the class a step asked for, so an order
-        # that moves between rebuilds changes which diagram is shown
+        # the app opens the first matching document, so the order must be stable
         for ident, mod in self.index["modules"].items():
             docs = mod.get("documents") or []
             keys = [(d["type"], d["identifier"], d["id"]) for d in docs]

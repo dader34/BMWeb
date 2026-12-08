@@ -1,29 +1,20 @@
 /**
- * @file The Coding hub: the one place coding lives, reached from the chassis
- * Coding tile. Two tabs:
- *   Features  -- curated owner-facing toggles (showCuratedCoding), only where a
- *                chassis has a curated map.
- *   Expert    -- every codeable module's raw coding. Desktop: one searchable
- *                nested tree (expertTree). Mobile: a module list that drills
- *                into expertModuleScreen.
- *
- * The hub reads the whole car up front (scanCoding) so both tabs' toggles
- * start at the car's current values without per-module Read buttons.
+ * @file The Coding hub: a Features tab (curated toggles) and an Expert tab
+ * (every codeable module). Reads the whole car first.
  */
 
 /**
- * Does this chassis have anything to code? Drives the chassis-screen tile.
- * @param {string} chassisId - chassis id.
- * @returns {Promise<boolean>} true when at least one module is codeable.
+ * Does this chassis have anything to code?
+ * @param {string} chassisId
+ * @returns {Promise<boolean>}
  */
 async function chassisHasCoding(chassisId) {
-  // NCS's module list for the chassis (SGFAM)
   return (await ncsSlots(chassisId)).length > 0;
 }
 
 /**
- * The "Connect a cable to code" empty state, drawn when no port is open.
- * @param {() => void} back - the Back action.
+ * The "Connect a cable to code" empty state.
+ * @param {() => void} back
  * @returns {void}
  */
 function codingNeedsCable(back) {
@@ -50,10 +41,10 @@ function codingNeedsCable(back) {
 }
 
 /**
- * The indeterminate loading shell shown while the car identifies itself.
- * @param {string} title - the headline.
- * @param {string} [sub] - the small mono line under the bar.
- * @returns {string} HTML.
+ * Loading shell shown while the car identifies itself.
+ * @param {string} title
+ * @param {string} [sub] - line under the bar
+ * @returns {string} HTML
  */
 function codingScanShell(title, sub) {
   return (
@@ -66,16 +57,12 @@ function codingScanShell(title, sub) {
 
 /**
  * The Coding hub screen.
- * @param {string} chassisId - chassis id.
- * @param {'features'|'expert'} [initialTab] - which tab opens first.
- * @returns {Promise<void>} resolves once drawn (or abandoned).
+ * @param {string} chassisId
+ * @param {'features'|'expert'} [initialTab]
+ * @returns {Promise<void>}
  */
 async function showCodingHub(chassisId, initialTab) {
-  // STALENESS TOKEN. The read is several awaits long; if the user backs out
-  // mid-read, a later screen reassigns lastScreen, and this run must abort
-  // rather than paint the coding panel onto whatever is showing now. Every
-  // screen fn sets lastScreen at entry, so "is my token still installed?"
-  // is the honest test.
+  // stop painting if the user leaves during the read
   const myToken = () => showCodingHub(chassisId, initialTab);
   lastScreen = myToken;
   const alive = () => lastScreen === myToken;
@@ -90,7 +77,6 @@ async function showCodingHub(chassisId, initialTab) {
     { label: dispChassis(chassisId), fn: back },
     { label: 'Coding' },
   ]);
-  // the reader may leave while this screen loads (screenOwner)
   const _mine = screenOwner();
   sbLeft.textContent = `${dispChassis(chassisId)} · coding`;
 
@@ -104,10 +90,7 @@ async function showCodingHub(chassisId, initialTab) {
       'for review.'
   );
 
-  // A CABLE IS REQUIRED TO CODE. Every toggle here is the car's current
-  // setting, and a change is staged as a delta against it. With nothing
-  // connected the reads all fail and the editor used to draw the whole car
-  // anyway, at library defaults -- settings that look read but are invented.
+  // nothing is drawn without a cable and a read
   {
     let port = null;
     try {
@@ -121,12 +104,7 @@ async function showCodingHub(chassisId, initialTab) {
     }
   }
 
-  // ONE LOADING REGION FOR THE WHOLE READ. Two awaits precede the module
-  // scan -- the vehicle SA codes (an identity read) and the scan itself --
-  // and both were silent before, so the pane sat blank, then the scan bar
-  // appeared mid-render. A single host, shown immediately and replaced
-  // atomically, covers the lot: the reader never sees a blank coding page or
-  // a progress bar arriving after the toggles.
+  // one loading area for the whole read
   const loadHost = document.createElement('div');
   if (!_mine()) return;
   view.appendChild(loadHost);
@@ -139,22 +117,10 @@ async function showCodingHub(chassisId, initialTab) {
     { key: 'Escape', keyLabel: 'Esc', label: 'Back', kind: 'back', fn: back },
   ]);
 
-  // THE CAR'S EQUIPMENT FIRST, THEN THE MODULES.
-  //
-  // Which module fills a slot depends on what the car was built with, so the
-  // equipment codes have to be in hand before the module list is built. BMW
-  // reads them from the vehicle order (or, on older cars, decodes them out of
-  // the coding key) and evaluates each candidate's predicate against them.
-  //
-  // A car that will not say is not a failure: with no codes the config's own
-  // module names stand, exactly as before.
+  // equipment first: it decides which module fills each slot
   const saCodes = await readVehicleSaCodes(chassisId);
   if (!alive()) return; // backed out during identify
 
-  // Read the whole car up front so both tabs' toggles start at the car's
-  // current values without per-module Read buttons. The scan paints its
-  // determinate progress into the SAME host, so the bar continues from the
-  // indeterminate identify phase with no flash of empty page between.
   let scan = await scanCoding(chassisId, loadHost, saCodes);
   if (!alive()) {
     loadHost.remove();
@@ -175,8 +141,7 @@ async function showCodingHub(chassisId, initialTab) {
   if (!_mine()) return;
   view.appendChild(panel);
 
-  // Re-read the whole car and redraw the active tab. The single Re-read
-  // control, surfaced top-right on mobile (kind:'navAction') like Back top-left.
+  // re-read the whole car and redraw the active tab
   const reScan = async () => {
     const host = document.createElement('div');
     panel.replaceWith(host);
@@ -209,38 +174,28 @@ async function showCodingHub(chassisId, initialTab) {
   select(tab);
 }
 
-/** Viewport query below which the Expert tab drills down instead of nesting. */
+/** Below this width the Expert tab drills down instead of nesting. */
 const CODING_MOBILE_QUERY = '(max-width: 760px)';
 
 /**
- * Expert tab. Desktop gets the nested tree, mobile the drill-down list, both
- * from the SAME source (DATEN description fused with the scan's current
- * values) so a module reads identically on either.
- * @param {string} chassisId - chassis id.
- * @param {HTMLElement} cont - the panel to draw into.
- * @param {() => void} back - the Back action.
- * @param {ScanCache|null} scan - the scan.
- * @param {(() => Promise<void>)|null} reScan - the hub's re-read, when any.
- * @returns {Promise<void>} resolves once drawn.
+ * Expert tab: nested tree on desktop, drill-down list on mobile.
+ * @param {string} chassisId
+ * @param {HTMLElement} cont
+ * @param {() => void} back
+ * @param {ScanCache|null} scan
+ * @param {(() => Promise<void>)|null} reScan - the hub's re-read
+ * @returns {Promise<void>}
  */
 async function showExpertCoding(chassisId, cont, back, scan, reScan) {
   const mobile =
     window.matchMedia && window.matchMedia(CODING_MOBILE_QUERY).matches;
-  // THE SAME LIST THE SCAN READ. This used to call codeableModules without
-  // saCodes, so the expert tab built its tree from the UNSELECTED names while
-  // the scan had read the selected ones -- the two disagreed about which
-  // variant a slot holds. Take the scan's own modules, which are also the
-  // ones codingResolveVariants retargeted.
+  // the scan's own list, so both agree on each slot's variant
   const all = (scan && scan.mods) || [];
   if (!all.length) {
     cont.innerHTML = errorBlock('No codeable modules on this chassis.');
     return;
   }
-  // ONLY WHAT THE CAR ANSWERED. The chassis map lists every module BMW ever
-  // fitted to this shell -- on a real E46 that is SMG2, RDC, DWA, mirror
-  // memory, cruise, the rollover sensor, none of which this car has. Reading
-  // the car found 7 of 15. Offering the other eight means offering settings
-  // for hardware that is not there.
+  // only modules that answered
   const mods = codingPresent(all, scan);
   if (!mods.length) {
     cont.innerHTML = errorBlock(

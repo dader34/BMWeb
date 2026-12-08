@@ -1,29 +1,9 @@
-// Flashing/Tuning: the ISN / EWS page of the rail beside the AIF editor:
-// the used-DME repair lane.
-//
-// WHAT PAIRS A USED DME (car-verified twice, 2026-10-28, two donors
-// started): the DME's flash ISN at ext 0x1FB00 must equal the ISN the
-// car's EWS holds, then the EWS start-value sync realigns the rolling code.
-// That is all. Write ISN (flash, through the fast flash bootloader's
-// boot-sector ladder, core/flash/isn-flash.js + bl.burnIsn) followed by
-// Sync EWS (the DME SGBD's start-value jobs) started both donors.
-//
-// WHAT DOES NOT: the 12-byte record in the serial EEPROM (0x04 / 0x14) is a
-// per-DME identity word, not the EWS's ISN -- two DMEs with different
-// EEPROM records both start the same car, and no sync ever rewrote it. So
-// no flow here reads an ISN out of the EEPROM. And the EWS's own ISN cannot
-// be pulled over the wire: ISN_LESEN is refused, and the DME's immobilizer
-// work buffers hold the DME's OWN record (fn_FFFDC1B0 copies it in), never
-// the EWS's value (the EWS's side of the exchange is one-way). The operator
-// supplies the car's ISN: the original DME's, from Read ISN on it or from
-// its flash dump.
+// Flashing/Tuning: the ISN / EWS rail page, for pairing a used DME.
+// Write the car's ISN into the DME's flash, then Sync EWS. The EWS's ISN
+// cannot be read over the wire, so the user supplies it.
 /* exported fbIsnPageHtml, fbIsnShow, fbIsnAvailable */
 
-/**
- * Whether the rail offers the page: a DME identified with the fast flash
- * bootloader (the ISN tools ride on its boot-sector ladder, which every
- * v14+ ring carries). The dev UI toggle (Settings) forces it on regardless.
- */
+/** Whether the rail offers the page: an identified MS45, or the dev UI. */
 function fbIsnAvailable() {
   if (fbDevUi()) return true;
   const d = fbState.dme;
@@ -32,19 +12,7 @@ function fbIsnAvailable() {
 
 /**
  * Why the DME cannot be worked on from here, or null.
- *
- * Previously this required the FFBL ring installed (`d.bootLoader.version
- * >= 14` plus the EEPROM-read capability flag for the dump). That gate is
- * gone: the triggered v21 body (one-click into SRAM) already serves ISN
- * read/write/virginize (boot-sector window), EEPROM dump (read window)
- * and every tool in this tab -- see tools/build/flasher_body.py. The
- * button handlers pass {autoEnter: true} to fbDmeGuard, which triggers
- * the one-click on first click; dme-oneclick.js then synthesises
- * d.bootLoader so any downstream check still sees it as "live". EWS sync
- * stays off the autoEnter path (it is a stock KWP job on the application
- * side, no fast flasher involved).
- * @param {boolean} eeprom - true for the EEPROM dump, which also needs the
- *   EEPROM client loaded; the other tools pass it falsy.
+ * @param {boolean} eeprom - True for the EEPROM dump.
  */
 function fbIsnWhyNot(eeprom) {
   const d = fbState.dme;
@@ -58,7 +26,7 @@ function fbIsnWhyNot(eeprom) {
   return null;
 }
 
-// ---- the rail page -----------------------------------------------------------------------------------------
+// ---- rail page ----
 function fbIsnPageHtml() {
   return `
     <div class="fb-page fb-isn" id="fb-page-isn" hidden>
@@ -76,12 +44,10 @@ function fbIsnPageHtml() {
     </div>`;
 }
 
-/** The DME's SGBD for diagnostic jobs (the EWS start-value jobs run here). */
 const FB_ISN_DME_SGBD = 'ms450ds0';
-/** The EWS3 module's SGBD (WECHSELCODE_SYNC_DME runs here). */
 const FB_ISN_EWS_SGBD = 'ews3';
 
-/** Run one job, note the result, return its first result set (never throws). */
+/** Runs one job and returns its first result set; never throws. */
 async function fbIsnRunJob(sgbd, job, arg, note) {
   let set;
   try {
@@ -106,18 +72,7 @@ async function fbIsnRunJob(sgbd, job, arg, note) {
   return set;
 }
 
-/**
- * Run the "program start value" sequence, byte for byte what the INPA m_ews
- * screen's F2 "Startwert programmieren" does (proc s_ews_stell in the MS450
- * IR) -- the one that actually started the paired DME on the car. In order:
- *   1. WECHSELCODE_SYNC_DME on the EWS3 SGBD (the EWS's own realign job),
- *   2. EWS_STARTWERT with arg 1, then EWS_STARTWERT with arg 0, on the DME,
- *   3. wait 1.5 s,
- *   4. EWS_EMPFANG on the DME (the receive status).
- * The earlier chain (DME_STARTWERT_ABGLEICH / bare EWS_STARTWERT) was F1
- * "reset start value" and did not start the car on its own. Returns the
- * EWS_EMPFANG result set (the one whose OKAY says the exchange took).
- */
+/** Runs INPA's "program start value" EWS sync; returns the EWS_EMPFANG set. */
 async function fbIsnRunSync(note) {
   await fbIsnRunJob(
     FB_ISN_EWS_SGBD,
@@ -132,9 +87,7 @@ async function fbIsnRunSync(note) {
   return fbIsnRunJob(FB_ISN_DME_SGBD, 'EWS_EMPFANG', '', note);
 }
 
-/** Read the EWS-lock bit (LV_LOCK_IMOB): 1 blocks ignition + injection.
- * It stays 1 after a good sync until a real start completes the handshake,
- * so a 1 here is not a failure. */
+/** Reads the EWS lock bit; 1 right after a sync is normal. */
 async function fbIsnReadLock() {
   try {
     const r = await webRunJob(FB_ISN_DME_SGBD, 'STATUS_EWS_LOCK', '');
@@ -147,16 +100,14 @@ async function fbIsnReadLock() {
   }
 }
 
-/** The line every write ends on: what the operator does next. */
 const FB_ISN_AFTER_SYNC =
   'Switch the ignition off, wait 20 s, then start the engine (a second crank may be needed).';
 
-// ---- the ISN prompt -----------------------------------------------------------------------------------------
+// ---- ISN prompt ----
 /**
- * Decode an ISN out of a flash dump: a full ext image (the triple at
- * 0x1FB00) or the 96 KB boot sector on its own (at 0x17B00).
+ * The ISN in a full flash dump or a boot area dump.
  * @param {Uint8Array} bytes
- * @returns {number|null} null when the file has no voting triple there.
+ * @returns {number|null}
  */
 function fbIsnFromDump(bytes) {
   let at = -1;
@@ -167,8 +118,7 @@ function fbIsnFromDump(bytes) {
 }
 
 /**
- * Ask for an ISN (four hex digits), with a way to take it off a flash dump
- * of the original DME. Resolves the 16-bit value, or null if cancelled.
+ * Asks for an ISN, typed or from a dump; resolves null if cancelled.
  * @param {{title: string, body: string, action: string}} o
  */
 function fbIsnPrompt(o) {
@@ -236,8 +186,8 @@ function fbIsnPrompt(o) {
   });
 }
 
-// ---- the flows ---------------------------------------------------------------------------------------------
-/** Read ISN: one bootloader session, the six bytes at 0x1FB00 voted. */
+// ---- flows ----
+/** Reads the ISN from the DME's flash. */
 async function fbIsnFlashRead() {
   const why = fbIsnWhyNot(false);
   if (why) {
@@ -276,10 +226,8 @@ async function fbIsnFlashRead() {
 }
 
 /**
- * Burn an ISN into flash 0x1FB00, one bootloader session (read-modify-write
- * of the boot sector, the six bytes read back and voted).
- * @returns {Promise<boolean>} whether the DME now holds the ISN (written,
- *   or already there). The session's errors land on the status line.
+ * Writes an ISN into the DME's boot area.
+ * @returns {Promise<boolean>} Whether the DME now holds the ISN.
  */
 async function fbIsnBurn(title, operation, isn) {
   let holds = false;
@@ -303,12 +251,7 @@ async function fbIsnBurn(title, operation, isn) {
   return holds;
 }
 
-/** Write ISN: ask for the value in a modal, then burn it into the boot sector. */
-/** Prompt for the ISN up front. Returns the ISN bytes, or null when
- * cancelled/blocked. The caller (onclick wiring) uses this BEFORE
- * fbDmeGuard so the dialog appears before the fast flasher enters -- a
- * triggered one-click entry takes seconds and the user asked to pick the
- * ISN first. */
+/** Asks for the ISN to write; null when cancelled or blocked. */
 async function fbIsnPromptWrite() {
   const why = fbIsnWhyNot(false);
   if (why) {
@@ -324,13 +267,8 @@ async function fbIsnPromptWrite() {
   });
 }
 
+/** Write ISN, asking for the value unless given. */
 async function fbIsnFlashWrite(isn) {
-  // Callable two ways:
-  //   onclick (preferred) passes `isn` already asked for before fbDmeGuard;
-  //   older callers invoke with no args and get the prompt here as before.
-  // Prompting here (post-autoEnter) would ask the user to choose the ISN
-  // AFTER the fast flasher has already spent seconds entering, which the
-  // user flagged as the wrong order.
   if (isn === undefined) {
     isn = await fbIsnPromptWrite();
   }
@@ -342,14 +280,9 @@ async function fbIsnFlashWrite(isn) {
     fbSetStatus(`Write ISN: done, ${isnFlash.text(isn)} is on the DME`);
 }
 
-/** Virginize: blank the DME's ISN. Kept as a bench tool; pairing does not
- * need it (the EWS never writes the flash triple, so a blank DME stays
- * blank until Write ISN). */
 /**
- * Virginize's gate and its question, before the DME is touched (the button
- * asks first, as Write ISN does: asked after fbDmeGuard's autoEnter, a "no"
- * left the DME sitting in the flasher the entry had just started).
- * @returns {Promise<boolean>} True to go on.
+ * Asks before Virginize.
+ * @returns {Promise<boolean>}
  */
 async function fbIsnConfirmVirginize() {
   const why = fbIsnWhyNot(false);
@@ -367,8 +300,8 @@ async function fbIsnConfirmVirginize() {
 }
 
 /**
- * @param {boolean} [confirmed] - The question was asked already
- *   (fbIsnConfirmVirginize, by the button).
+ * Blanks the DME's ISN.
+ * @param {boolean} [confirmed] - Already asked.
  */
 async function fbIsnFlashVirginize(confirmed = false) {
   if (!confirmed && !(await fbIsnConfirmVirginize())) return;
@@ -394,9 +327,7 @@ async function fbIsnFlashVirginize(confirmed = false) {
   });
 }
 
-/** Sync EWS (manual): run the "program start value" sequence (the INPA
- * m_ews F2), which realigns the rolling code between the EWS and the DME's
- * ISN -- the one that started the car. */
+/** Sync EWS: realigns the rolling code between the EWS and the DME. */
 async function fbIsnSyncEws() {
   const why = fbIsnWhyNot(false);
   if (why) {
@@ -419,12 +350,8 @@ async function fbIsnSyncEws() {
   );
 }
 
-// ---- the EEPROM dump ---------------------------------------------------------------------------------------
-/**
- * Read EEPROM to file: the DME's 4 KB serial EEPROM through the fast flash
- * bootloader's read window, one session, handed over as a download named
- * after the car. Nothing is written.
- */
+// ---- EEPROM dump ----
+/** Reads the DME's EEPROM to a file. */
 async function fbIsnDump() {
   const why = fbIsnWhyNot(true);
   if (why) {
@@ -453,7 +380,6 @@ async function fbIsnDump() {
         summary: `the EEPROM read, ${img.length >> 10} KB`,
       };
     },
-    // the DME was only read: no identify after
     after: async () => {},
   });
   if (!img) return;
@@ -461,9 +387,8 @@ async function fbIsnDump() {
   fbSaveBytes(`${who}_EEPROM_${img.length >> 10}K.bin`, img);
 }
 
-// ---- the rail page's wiring and painting ------------------------------------------------------------------
-/** Wire the rail page's buttons once and paint it; the rail calls this on
- * every show. The buttons call the same handlers as Custom Options. */
+// ---- wiring and painting ----
+/** Wires the buttons once and paints the page. */
 function fbIsnShow() {
   const page = fbEls['page-isn'];
   if (!page) return;
@@ -473,16 +398,9 @@ function fbIsnShow() {
   }
   if (!page.dataset.wired) {
     page.dataset.wired = '1';
-    // autoEnter: true -- fbDmeGuard pre-runs the one-click to enter the
-    // fast flasher if no ring is already installed, then runs the action.
-    // The tab is ungated: clicking a button works on any identified DME.
     fbEls['isnp-read'].onclick = () =>
       fbDmeGuard('Read ISN', fbIsnFlashRead, { autoEnter: true });
-    // Prompt for the ISN FIRST, then fbDmeGuard -- so the user picks the
-    // ISN before the one-click spends seconds entering the fast flasher,
-    // not after. A cancelled prompt returns null and skips the entry
-    // entirely (nothing is sent). The handler won't re-prompt because
-    // fbIsnFlashWrite(isn) is called with isn already in hand.
+    // Ask before the flasher starts.
     fbEls['isnp-write'].onclick = async () => {
       const isn = await fbIsnPromptWrite();
       if (isn === null || isn === undefined) {
@@ -493,15 +411,13 @@ function fbIsnShow() {
         autoEnter: true,
       });
     };
-    // (the question first, for the same reason)
     fbEls['isnp-virgin'].onclick = async () => {
       if (fbState.running || !(await fbIsnConfirmVirginize())) return;
       await fbDmeGuard('Virginize', () => fbIsnFlashVirginize(true), {
         autoEnter: true,
       });
     };
-    // EWS sync is a stock KWP job on the application side -- no fast
-    // flasher involved -- so it stays off the autoEnter path.
+    // A stock job; no fast flasher.
     fbEls['isnp-sync'].onclick = () => fbDmeGuard('Sync EWS', fbIsnSyncEws);
     fbEls['isnp-dump'].onclick = () =>
       fbDmeGuard('Read EEPROM', fbIsnDump, { autoEnter: true });

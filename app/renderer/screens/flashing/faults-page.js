@@ -1,26 +1,16 @@
 /**
- * @file The Fault codes rail page: the chosen module's fault memory -- the
- * DME over ms450ds0, the transmission over the SGBD Identify found -- read
- * with the jobs the fault screens and the tuning editor's fault window use
- * (FS_LESEN, FS_LESEN_DETAIL per fault for its freeze frame, FS_LOESCHEN),
- * so the codes and names are the ones the rest of the app shows. Live scan
- * reads the memory again every few seconds; Save CSV keeps what is listed.
- *
- * The page talks to the car the way the rest of this app does: through the
- * job runner (the owner's on a shared car), the cable checked first, the
- * screen marked busy so Identify and a flash cannot start mid-read, and the
- * outcome on the status line and in the log.
+ * @file The Fault codes rail page: reads, lists and clears the chosen
+ * module's fault memory, with an optional live scan and CSV export.
  */
 /* exported fbFaultsPageHtml, fbFaultsWire, fbFaultsShow, fbFaultsLeave, fbFaultsPaint, fbFaultsReset, fbFaultsClearAfterFlash, fbFaultsClearAfterFlashWanted */
 
-/** The DME's SGBD: the one every DME flow of this app runs on. */
 const FB_FAULTS_DME_SGBD = 'ms450ds0';
-/** Rest between two reads of a live scan. */
+/** Pause between live scan reads. */
 const FB_FAULTS_SCAN_MS = 4000;
 
-/** The page's state: what was read, from which module. */
+/** The page's state. */
 const fbFaults = {
-  /** The SGBD the rows were read from ('' until a read). */
+  /** The SGBD the rows were read from. */
   sgbd: '',
   /** @type {Array<{code:string, pcode:string, name:string, present:boolean, ftype:string, count:string|number, km:string, warn:string, env:Array<[string,string]>}>} */
   rows: [],
@@ -31,7 +21,7 @@ const fbFaults = {
   /** @type {?ReturnType<typeof setTimeout>} */
   timer: null,
   error: '',
-  /** The transmission variant a clear after a flash found answering, when Identify had not named one. */
+  /** The transmission SGBD that last answered a clear after a flash. */
   tcuSgbd: '',
 };
 
@@ -58,7 +48,6 @@ function fbFaultsPageHtml() {
       </div>`;
 }
 
-/** Wire the page's controls once the screen is built. */
 function fbFaultsWire() {
   fbEls['dtc-read'].onclick = () => fbFaultsRead();
   fbEls['dtc-clear'].onclick = () => fbFaultsClear();
@@ -74,14 +63,13 @@ function fbFaultsWire() {
   fbFaultsPaint();
 }
 
-/** Whether a read also fetches each fault's freeze frame (off unless switched on). */
+/** Whether a read also fetches each fault's freeze frame. */
 function fbFaultsDetailWanted() {
   return Settings.get('flashFaultDetail', false) === true;
 }
 
 /**
- * The SGBD the chosen module's faults are read over: the DME's always, the
- * transmission's once Identify has found which variant answers.
+ * The chosen module's SGBD.
  * @returns {string} The SGBD, or '' when there is none to read.
  */
 function fbFaultsSgbd() {
@@ -90,14 +78,12 @@ function fbFaultsSgbd() {
   return '';
 }
 
-/** The chosen module's name for the status line and the dialogs. */
 function fbFaultsModuleName() {
   return fbState.module === 'tcu' ? 'TCU' : 'DME';
 }
 
 /**
- * The job runner: on a shared car the owner's (webRunJobAnywhere), else
- * this machine's webRunJob -- the same choice the transmission flows make.
+ * The job runner, the owner's on a shared car.
  * @returns {(sgbd: string, job: string, arg: string) => Promise<{sets?: object[]}>}
  */
 function fbFaultsRunner() {
@@ -106,7 +92,7 @@ function fbFaultsRunner() {
     : webRunJob;
 }
 
-/** Whether the page is open on a module whose memory can be read now. */
+/** Whether a read can start now. */
 function fbFaultsMayRead() {
   return (
     !!fbFaultsSgbd() &&
@@ -116,20 +102,19 @@ function fbFaultsMayRead() {
   );
 }
 
-/** The page shown: paint it and start the live scan if it is ticked. */
 function fbFaultsShow() {
   fbFaultsPaint();
   fbFaultsSchedule();
 }
 
-/** The page left: the live scan rests until it is shown again. */
+/** Pauses the live scan. */
 function fbFaultsLeave() {
   clearTimeout(fbFaults.timer);
   fbFaults.timer = null;
 }
 
 /**
- * The module choice changed: the rows belonged to the old one.
+ * Clears the listed rows.
  * @returns {void}
  */
 function fbFaultsReset() {
@@ -140,7 +125,7 @@ function fbFaultsReset() {
   fbFaultsPaint();
 }
 
-/** Queue the next read of a live scan. */
+/** Queues the next live scan read. */
 function fbFaultsSchedule() {
   clearTimeout(fbFaults.timer);
   fbFaults.timer = null;
@@ -152,12 +137,10 @@ function fbFaultsSchedule() {
 }
 
 /**
- * One fault as the table lists it: the shared projection (code, name,
- * present/stored, type, count) plus what a detail read adds -- the mileage
- * the fault was stored at and the freeze frame.
- * @param {object} c - The fault entry as the job answered it.
- * @param {string} sgbd - The SGBD it was read from.
- * @returns {object} The row.
+ * One fault as a table row, with mileage and freeze frame when read.
+ * @param {object} c - The job's fault entry.
+ * @param {string} sgbd
+ * @returns {object}
  */
 function fbFaultsRow(c, sgbd) {
   const f = faultFields(c, sgbd);
@@ -170,7 +153,6 @@ function fbFaultsRow(c, sgbd) {
   }
   return {
     ...f,
-    // a module with no type to report answers "-" / "--": nothing to show
     ftype: /^-*$/.test(f.ftype || '') ? '' : f.ftype,
     km,
     warn:
@@ -182,11 +164,9 @@ function fbFaultsRow(c, sgbd) {
 }
 
 /**
- * Read FS_LESEN_DETAIL per fault and merge its fields onto the entry: the
- * P-code, the mileage, the freeze frame. A fault whose detail read fails
- * keeps what the base read said.
- * @param {string} sgbd - The SGBD.
- * @param {object[]} faults - The base entries, enriched in place.
+ * Merges each fault's detail read onto its entry.
+ * @param {string} sgbd
+ * @param {object[]} faults - Enriched in place.
  * @returns {Promise<void>}
  */
 async function fbFaultsFillDetail(sgbd, faults) {
@@ -205,25 +185,21 @@ async function fbFaultsFillDetail(sgbd, faults) {
         Object.assign(f, rich);
       }
     } catch {
-      /* the base entry stands */
+      /* keep the base entry */
     }
   }
 }
 
 /**
- * Read the fault memory and list it.
- * @param {boolean} [quiet] - A live scan's read: no busy lock on the
- *   screen's clock and buttons, nothing added to the log; the line is still
- *   held so nothing else starts on it.
+ * Reads the fault memory and lists it.
+ * @param {boolean} [quiet] - A live scan read: no busy screen, nothing logged.
  * @returns {Promise<void>}
  */
 async function fbFaultsRead(quiet = false) {
   if (fbFaults.reading || fbState.running) return;
   const sgbd = fbFaultsSgbd();
   if (!sgbd) return;
-  // a live scan's read comes from a timer, not a click: the browser will
-  // not show the port picker for it, so with the cable out the scan rests
-  // rather than raise "could not be opened" every few seconds
+  // A timer cannot open the port picker; wait for the cable.
   if (quiet && !fbOnSharedCar() && !webBus.connected) return;
   if (!(await fbEnsureCable())) return;
   const shared = fbOnSharedCar();
@@ -236,7 +212,7 @@ async function fbFaultsRead(quiet = false) {
     fbSetStatus(`Reading the ${fbFaultsModuleName()}'s fault memory...`);
   fbFaultsPaint();
   try {
-    if (typeof loadFaultDb === 'function') loadFaultDb(); // names, while the bus works
+    if (typeof loadFaultDb === 'function') loadFaultDb();
     const arg =
       typeof faultReadArg === 'function' ? await faultReadArg(sgbd) : '';
     const base = await fbFaultsRunner()(sgbd, 'FS_LESEN', arg || '');
@@ -273,8 +249,7 @@ async function fbFaultsRead(quiet = false) {
 }
 
 /**
- * Clear the fault memory (asked first), then read it again so a fault that
- * set itself straight back shows instead of hiding behind "cleared".
+ * Clears the fault memory after asking, then reads it again.
  * @returns {Promise<void>}
  */
 async function fbFaultsClear() {
@@ -282,9 +257,6 @@ async function fbFaultsClear() {
   const sgbd = fbFaultsSgbd();
   if (!sgbd) return;
   const name = fbFaultsModuleName();
-  // the live scan rests while the question is up: a read it started then
-  // was still on the line when the clear went out, and whichever ended
-  // first marked the screen free under the other
   fbFaultsLeave();
   const ok =
     (await fbConfirm(
@@ -319,7 +291,7 @@ async function fbFaultsClear() {
 }
 
 /**
- * What is listed, as CSV text.
+ * The listed faults as CSV.
  * @returns {string}
  */
 function fbFaultsCsv() {
@@ -362,7 +334,6 @@ function fbFaultsCsv() {
   return lines.join('\n') + '\n';
 }
 
-/** Save the list as a CSV file. */
 function fbFaultsSaveCsv() {
   if (!fbFaults.readAt) return;
   const stamp = fbFaults.readAt.toISOString().replace(/[:.]/g, '-');
@@ -373,9 +344,8 @@ function fbFaultsSaveCsv() {
 }
 
 /**
- * A fault's name without the code the database prefixes it with ("27DA
- * BSD-Generator" -> "BSD-Generator"): the code has its own column.
- * @param {{code: string, name: string}} r - The row.
+ * A fault's name without its leading code.
+ * @param {{code: string, name: string}} r
  * @returns {string}
  */
 function fbFaultsNameText(r) {
@@ -386,8 +356,8 @@ function fbFaultsNameText(r) {
 }
 
 /**
- * A mileage with thousands separators ("183432" -> "183,432").
- * @param {string} km - Digits.
+ * A mileage with thousands separators.
+ * @param {string} km
  * @returns {string}
  */
 function fbFaultsKmText(km) {
@@ -396,13 +366,10 @@ function fbFaultsKmText(km) {
 }
 
 /**
- * One fault as the table lists it -- the tuning editor's fault window's
- * row: code with the P-code beside it, the name, present/stored with the
- * type and the lamp, the count; the mileage when a detail read gave one,
- * and under the row its freeze frame as one faint line.
- * @param {object} r - The row (fbFaultsRow).
- * @param {boolean} km - Whether the table has a mileage column.
- * @returns {string} The markup.
+ * One fault's table row, with its freeze frame on a line below.
+ * @param {object} r - From fbFaultsRow.
+ * @param {boolean} km - Whether there is a mileage column.
+ * @returns {string}
  */
 function fbFaultsRowHtml(r, km) {
   const cols = km ? 5 : 4;
@@ -432,15 +399,13 @@ function fbFaultsRowHtml(r, km) {
   );
 }
 
-/** Whether a finished flash clears the module's fault memory (Settings, off unless switched on). */
+/** Whether a finished flash clears the fault memories. */
 function fbFaultsClearAfterFlashWanted() {
   return Settings.get('flashClearFaults', false) === true;
 }
 
 /**
- * The transmission SGBDs a clear after a flash tries: the one Identify
- * found, else the E46 auto-TCU variants (tcu.js's list), the one that
- * answered last time first.
+ * Transmission SGBDs to try: the identified one, else every variant, last answering first.
  * @returns {string[]}
  */
 function fbFaultsTcuCandidates() {
@@ -453,8 +418,8 @@ function fbFaultsTcuCandidates() {
 }
 
 /**
- * Whether a job's answer is a success: no JOB_STATUS, or OKAY.
- * @param {{sets?: object[]}} r - The job result.
+ * Whether a job succeeded: no JOB_STATUS, or OKAY.
+ * @param {{sets?: object[]}} r
  * @returns {boolean}
  */
 function fbFaultsJobOk(r) {
@@ -465,14 +430,10 @@ function fbFaultsJobOk(r) {
 }
 
 /**
- * After a write that succeeded: clear BOTH modules' fault memories, when
- * the setting asks for it -- the one just written first, then the other,
- * which lost it on the bus meanwhile and logged that. Called inside the
- * flash session (so the jobs are logged with it) once the module answers
- * again, and never touches the session's outcome: a clear that fails is a
- * log line, not a failed flash.
+ * After a flash, if the setting asks, clears both modules' fault memories,
+ * the written one first. A failed clear never fails the flash.
  * @param {'dme'|'tcu'} module - The module just written.
- * @returns {Promise<boolean>} True when at least one memory was cleared.
+ * @returns {Promise<boolean>} True when at least one was cleared.
  */
 async function fbFaultsClearAfterFlash(module) {
   if (!fbFaultsClearAfterFlashWanted()) return false;
@@ -511,7 +472,7 @@ async function fbFaultsClearAfterFlash(module) {
         }
         answered = `${sgbd} refused`;
       } catch (e) {
-        /* this variant is not on the car: the next is tried */
+        /* try the next variant */
       }
     }
     const why = answered || 'no transmission answered';
@@ -525,11 +486,11 @@ async function fbFaultsClearAfterFlash(module) {
     await dme();
     await tcu();
   }
-  fbFaultsReset(); // what the page listed was the memory before the flash
+  fbFaultsReset();
   return cleared;
 }
 
-/** Redraw the page from its state: the gates, the status line, the table. */
+/** Redraws the page from its state. */
 function fbFaultsPaint() {
   const e = fbEls;
   if (!e || !e['dtc-read']) return;
@@ -563,7 +524,6 @@ function fbFaultsPaint() {
     list.innerHTML = '<div class="tn-faults-empty">No faults stored.</div>';
     return;
   }
-  // the mileage column only when a detail read filled it
   const km = fbFaults.rows.some((r) => r.km);
   list.innerHTML =
     `<table class="tn-faults-table fb-faults-table"><thead><tr><th>Code</th><th>Fault</th><th>Status</th><th>Count</th>${km ? '<th>Mileage</th>' : ''}</tr></thead><tbody>` +

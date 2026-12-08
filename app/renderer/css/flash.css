@@ -1,11 +1,9 @@
-/* The flash screen's rules, moved out of styles.css; linked after it. */
+/* Flash screen styles; linked after styles.css. */
 
 .fkey.flash {
   animation: fkflash 0.35s ease;
 }
-/* ---- ECU Backup (screens/flasher.js) ----------------------------------------
-   Two columns: pick a module + region on the left, watch it run on the right.
-   Read-only screen; the run column doubles as the operator log. */
+/* ---- ECU Backup: pick module and region left, run log right ---- */
 .flasher-grid {
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr);
@@ -131,7 +129,7 @@
   display: flex;
   gap: 8px;
 }
-/* .btn sets display:inline-flex, which would beat the [hidden] attribute */
+/* .btn's inline-flex would beat [hidden] */
 .flasher-btns .btn[hidden] {
   display: none;
 }

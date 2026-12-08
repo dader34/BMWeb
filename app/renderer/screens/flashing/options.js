@@ -1,12 +1,5 @@
-// Flashing/Tuning: the Custom Options view. It replaces the flashing
-// controls on the same page rather than getting a page of its own. This
-// file is the view itself and its two smallest options; the others have a
-// file each:
-//   EWS delete                  here (applied to the loaded program)
-//   remove auto upshift (TCU)   here (applied to the loaded calibration)
-//   live tune                   livetune-install.js
-//   spark cut, engine protection  options-protect.js
-//   map switch                  options-mapswitch.js
+// Flashing/Tuning: the Custom Options view, with the EWS delete and
+// remove auto upshift options. Other options have their own files.
 /* exported fbOptionsHtml, fbOptionsWire, fbOptionsShowFor, fbOptionsRefreshSummary, fbOptionsEwsBlockedReason, fbOptionsRefreshEwsGate, fbOptionsRefreshUpshiftGate */
 
 /** @returns {string} The Custom Options markup. */
@@ -50,7 +43,7 @@ function fbOptionsWire() {
 }
 
 /**
- * One view serves both modules; only the selected module's sections are shown.
+ * Shows only the given module's sections.
  * @param {string} module - 'dme' or 'tcu'.
  */
 function fbOptionsShowFor(module) {
@@ -69,7 +62,7 @@ function fbOptionsShowFor(module) {
   fbMsInputsChanged();
 }
 
-/** One line under the Custom Options button saying what is switched on. */
+/** The line under the Custom Options button listing what is on. */
 function fbOptionsRefreshSummary() {
   if (!fbEls['custom-summary']) return;
   if (fbState.module === 'tcu') {
@@ -97,8 +90,8 @@ function fbOptionsRefreshSummary() {
     : '';
 }
 
-// ---- EWS delete -------------------------------------------------------------------------------------------
-/** Why the EWS checkbox is not available, or null when it is. */
+// ---- EWS delete ----
+/** Why EWS delete is unavailable, or null. */
 function fbOptionsEwsBlockedReason() {
   const d = fbState.dme;
   if (!d) return 'Identify the DME first.';
@@ -117,8 +110,7 @@ function fbOptionsEwsBlockedReason() {
     return 'EWS delete patches the program area, so it needs Full Binary mode.';
   if (d.exchangeKind === '0PA' && !d.exchangeTuneLoaded)
     return 'EWS delete also edits the tune: load the .0DA as well.';
-  // the files are checked once they are loaded (the gate runs again then);
-  // until that, Full Binary ticked is enough to offer the option
+  // Files are checked once loaded.
   if (!d.flash) return null;
   if (ewsDelete.isAlreadyPatched(d.flash)) return null;
   const version = ewsDelete.readProgramVersion(d.flash);
@@ -142,8 +134,6 @@ function fbOptionsRefreshEwsGate() {
     fbEls['opt-ews'].checked = !!fbState.dme.ews;
   }
   fbEls['opt-ews-reason'].textContent = blocked || '';
-  // whatever moves the EWS gate (a file loaded, the mode changed, an
-  // identification) moves this one too
   fbOptionsRefreshProtectGate();
   fbOptionsRefreshSummary();
   fbRefreshCustomOptionsGate();
@@ -180,7 +170,7 @@ async function fbOptionsEwsChanged() {
   fbSetStatus('EWS delete will be applied to the program before flashing.');
 }
 
-// ---- remove auto upshift ----------------------------------------------------------------------------------
+// ---- remove auto upshift ----
 function fbOptionsRefreshUpshiftGate() {
   if (!fbEls['opt-upshift']) return;
   const blocked = fbTcuNoUpshiftBlockedReason();

@@ -29,8 +29,7 @@ IR_DIR = os.path.join(R, "data", "inpa-ir")
 
 
 def _corpus_stems():
-    """Every SGDAT .IPO stem, deduped case-insensitively (the tree mixes
-    .IPO and .ipo, and a case-sensitive glob would see only one spelling)."""
+    """Every SGDAT .IPO stem, either extension case, deduped case-insensitively."""
     sgdat = os.path.join(R, "vendor", "EC-APPS", "INPA", "SGDAT")
     seen, stems = set(), []
     for path in sorted(glob.glob(os.path.join(sgdat, "*.IPO"))
@@ -57,12 +56,7 @@ def _write_one(ecu):
         with gzip.open(gz, "wb", compresslevel=6) as f:
             f.write(blob)
 
-    # The runnable twin of the frozen IR: the same decoded token tape ipovm.js
-    # executes live. build_ir just built (and vmpool cached) this ECU's VM, so
-    # prototype() hands back that SAME decoded VM for free rather than
-    # re-disassembling the whole file -- ipo_exec.export reuses it. Shipped
-    # gzipped because, like job-code.json, it is large and read by the machine,
-    # never by eye.
+    # the runnable token tape for ipovm.js, from the cached VM
     dump = ipo_exec.export(ecu, vm=vmpool.prototype(ecu))
     xblob = json.dumps(dump, ensure_ascii=False,
                        separators=(",", ":")).encode("utf-8")

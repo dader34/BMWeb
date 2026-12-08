@@ -1,15 +1,6 @@
 #!/usr/bin/env node
-// The repair section's pure helpers: the data layer's filters and search,
-// the generic browser's tree walk, and the document renderer.
-//
-// Nothing here touches a DOM or the network. What it guards is the
-// behaviour a reader would notice going wrong:
-//   - picking a group lists EVERY document under it, subgroups included
-//   - a search scope that is off does not match
-//   - a torque figure always carries its unit
-//   - a deep link finds the document it names
-//   - the browser's tree walk is data-shaped, so the other ISTA structures
-//     can reuse it
+// Checks the repair section's helpers: group lists, search, links, picture
+// URLs and the document renderer.
 
 'use strict';
 const assert = require('assert');
@@ -28,9 +19,7 @@ function ok(what) {
   console.log(`  ok  ${what}`);
 }
 
-// the renderer files are classic scripts: they are loaded into one context
-// the way the browser loads them, so a missing global here is a missing
-// global in the app too
+// load the renderer scripts into one context
 const ROOT = path.join(__dirname, '..', '..', 'app', 'renderer');
 const ctx = {
   window: {},
@@ -140,8 +129,7 @@ const IDX = {
   );
   ok('the group tree is in number order');
 
-  // THE BEHAVIOUR THAT MAKES THE TREE A TREE: a main group lists what is
-  // under it, not only what is filed directly on it
+  // a main group lists everything under it, not only what is filed on it
   const whole = ctx.repairDocsUnder(IDX, ['11']);
   assert.strictEqual(whole.length, 3, 'group 11 lists all three of its docs');
   const one = ctx.repairDocsUnder(IDX, ['11', '21']);
@@ -199,8 +187,7 @@ const IDX = {
 // ---- search ----------------------------------------------------------------
 {
   const all = { structures: true, title: true, number: true };
-  // both crankshaft titles, and doc 1 and 2 also sit in the subgroup named
-  // "Crankshaft with bearing" -- the same two, so the count stays two
+  // a doc matching twice counts once
   assert.strictEqual(ctx.repairSearch(IDX, 'crankshaft', all).length, 2);
   // every term must match, so two words narrow rather than widen
   assert.strictEqual(
@@ -209,9 +196,7 @@ const IDX = {
   );
   ok('every search term has to match');
 
-  // a scope that is off does not match. "Valve timing" is ONLY a subgroup
-  // name, never a title, so it finds the torque table with structures on
-  // and nothing at all with it off
+  // a scope that is off does not match: "Valve timing" is only a subgroup name
   const withStructures = { structures: true, title: true, number: false };
   assert.strictEqual(
     ctx.repairSearch(IDX, 'valve timing', withStructures).length,
@@ -256,8 +241,7 @@ const IDX = {
 
 // ---- picture URLs ----------------------------------------------------------
 {
-  // POOLED, not per chassis: the same illustration serves many chassis, so
-  // the path carries no chassis at all
+  // pooled: the path carries no chassis
   const local = ctx.repairPicUrl(2000003991933);
   assert.ok(
     local.endsWith('/data/ista/repair/pics/33/2000003991933.webp'),
@@ -272,9 +256,7 @@ const IDX = {
 
 // ---- the document renderer -------------------------------------------------
 {
-  // A TORQUE FIGURE ALWAYS CARRIES ITS UNIT. This is the check that matters
-  // most in this file: a number without its Nm is not a smaller piece of
-  // information, it is a dangerous one.
+  // a torque figure always carries its unit
   const html = ctx.repairTorqueHtml([
     {
       connection: 'Plug adapter to transmission',
@@ -369,8 +351,7 @@ const IDX = {
 
 // ---- escaping --------------------------------------------------------------
 {
-  // document titles come from BMW's data, not from a user, but they do
-  // contain quotes and angle brackets, and a title must never become markup
+  // titles with quotes and angle brackets never become markup
   const html = ctx.repairDocHtml(
     { id: 9, type: 'REP', title: 'Bleed <clutch> "system"', g: '21', s: '52' },
     { sections: [{ steps: [{ text: ['a & b'] }] }] },
@@ -432,10 +413,7 @@ const IDX = {
 }
 
 // ---- the index narrows to the car ------------------------------------------
-// THE EXTRACT IS CHASSIS-WIDE, THE READER HAS ONE CAR. Every document
-// carries its decoded rule, and the same evaluator every other sub-tab
-// uses decides it: false drops, undecided keeps, unsure keeps marked. The
-// cached chassis index is copied, never changed.
+// false drops, undecided keeps, unsure keeps marked; the cached index is not changed
 (async () => {
   const eq = (v) => ({ op: 'eq', root: 1, val: v });
   const wide = {

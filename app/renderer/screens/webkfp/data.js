@@ -1,20 +1,16 @@
-// What WebKFP programs with: the scripts, SGBDs and COAPI texts that ship in
-// data/kfp, and the SP-Daten -- the index, a module's ZB table, the program
-// and data files -- read from the build's own data/sp-daten when it carries
-// them, else from bmw-files on Hugging Face (loose: tools/export/
-// kfp_spdaten.py; packed: kfp_spdaten_pack.py), or from an imported folder. The screen is
-// screens/webkfp/screen.js.
+// WebKFP data: programming scripts, SGBDs and error texts from data/kfp, and
+// the SP-Daten flash files from the build, Hugging Face, or an imported folder.
 
 /* exported WKFP_ERR_FLASH, wkfpHasData, wkfpScript, WKFP_JOB_PASSES, wkfpSpdIndex, wkfpRemoteFile, wkfpFamilies, wkfpCoapi, wkfpModuleFiles, wkfpText */
 
-/** WinKFP's own error for a programming that failed. */
+/** WinKFP's error for a failed programming. */
 const WKFP_ERR_FLASH = { code: 211, text: 'Error on flash programming!' };
-/** The script and SGBD loads, once per module. @type {Map<string, Promise<object>>} */
+/** Script loads per module. @type {Map<string, Promise<object>>} */
 const wkfpScripts = new Map();
-/** The COAPI error texts, loaded once. @type {Promise<Record<string, string>>|null} */
+/** COAPI error texts. @type {Promise<Record<string, string>>|null} */
 let wkfpCoapiTexts = null;
 /**
- * Whether this build carries the engine and the programming scripts.
+ * Whether this build has the programming engine and scripts.
  * @returns {Promise<boolean>}
  */
 async function wkfpHasData() {
@@ -28,10 +24,10 @@ async function wkfpHasData() {
   }
 }
 /**
- * A module's programming script, with its SGBD handed to the job runner.
- * @param {KfpModule} mod - The module.
- * @returns {Promise<object>} The script.
- * @throws {Error} When the build does not carry it.
+ * Load a module's programming script and its SGBD.
+ * @param {KfpModule} mod
+ * @returns {Promise<object>}
+ * @throws {Error} When the build lacks it.
  */
 function wkfpScript(mod) {
   // expert mode may pair any PABD with any P-SGBD
@@ -53,25 +49,15 @@ function wkfpScript(mod) {
       webProvideJobCode(mod.sgbd, code, tables || {});
       return exec;
     })();
-    // a failed load is tried again next time
+    // retry a failed load next time
     p.catch(() => wkfpScripts.delete(key));
     wkfpScripts.set(key, p);
   }
   return wkfpScripts.get(key);
 }
 /**
- * Where the SP-Daten are, as the layouts they come in, in the order they
- * are tried:
- *
- *   the copy an offline build carries beside the app (data/sp-daten/)
- *   the PACKED set on each bmw-files mirror (sp-daten-packed/)
- *   the loose files on each mirror (sp-daten/)
- *
- * THE LOCAL COPY IS FIRST, as for every other dataset (hfUrls): a build that
- * has the files must not reach for the network. Whichever layout answers
- * for the index is the one every other file is then read from, because a
- * file's place is only meaningful beside the index that names it; within a
- * layout a mirror that is behind 404s and the next is tried.
+ * SP-Daten sources in order: local, packed mirrors, loose mirrors. The layout
+ * that serves the index serves every other file.
  * @type {string[][]}
  */
 const WKFP_SPD_LAYOUTS = [
@@ -84,42 +70,35 @@ const WKFP_SPD_LAYOUTS = [
   hfFolderMirrors(HF_FILES_MIRRORS, 'sp-daten-packed/'),
   hfFolderMirrors(HF_FILES_MIRRORS, 'sp-daten/'),
 ];
-/** The layout the index came from. @type {string[]|null} */
+/** Layout the index came from. @type {string[]|null} */
 let wkfpSpdLayout = null;
 /**
- * How many exchanges one of a flash's jobs may take. A flash SGBD polls a
- * module that answers BUSY for as long as it says so (MDS43's
- * FLASH_SCHREIBEN_ENDE while the DME checks the new program: no counter in
- * the SGBD); the job runner's own limit (64) is far below that. 2048 is
- * about 3.5 minutes of polling at DS2's pace.
+ * Exchange limit for one flash job; a busy module is polled long (~3.5 min).
  */
 const WKFP_JOB_PASSES = 2048;
-/** Where fetched SP-Daten files are kept between visits. */
+/** Cache for fetched SP-Daten files. */
 const WKFP_SPD_CACHE = 'bmweb-webkfp-spdaten-v1';
-/** The online index, loaded once. @type {Promise<object|null>|null} */
+/** Online index. @type {Promise<object|null>|null} */
 let wkfpSpdIndexP = null;
 /**
- * Where each file is when the SP-Daten are PACKED (index version 2,
- * tools/export/kfp_spdaten_pack.py): its path under sp-daten/ -> the pack
- * that holds it and its place there. Empty for the loose layout.
+ * Packed layout: file path -> pack and place. Empty when loose.
  * @type {Map<string, {pack: string, place: number}>}
  */
 const wkfpSpdPlaces = new Map();
 /**
- * The pack read last, opened: a flash reads two or three files of one module.
+ * The last opened pack.
  * @type {{name: string, pack: Promise<{read: (place: number) =>
  *   {name: string, bytes: Uint8Array}}>}|null}
  */
 let wkfpSpdPackHeld = null;
 /**
- * One file from the first of some layouts' sources that has it.
- * @param {string} rel - Its path under the layout's folder.
- * @param {string[][]} layouts - The layouts to try, in order.
- * @returns {Promise<{buf: ArrayBuffer, layout: string[]}|null>} null when
- *   none answered.
+ * Fetch a file from the first source that has it.
+ * @param {string} rel - Path under the layout's folder.
+ * @param {string[][]} layouts
+ * @returns {Promise<{buf: ArrayBuffer, layout: string[]}|null>}
  */
 async function wkfpSpdGet(rel, layouts) {
-  // plain files: past the shim that answers /api from the ECU archives
+  // bypass the /api shim
   const real = typeof webRealFetch === 'function' ? webRealFetch : fetch;
   for (const layout of layouts) {
     for (const base of layout) {
@@ -127,28 +106,22 @@ async function wkfpSpdGet(rel, layouts) {
         const r = await real(base + rel);
         if (r && r.ok) return { buf: await r.arrayBuffer(), layout };
       } catch (e) {
-        /* the next source */
+        /* next source */
       }
     }
   }
   return null;
 }
 /**
- * One file as it is stored, from the first source that has it.
- * @param {string} rel - Its path under sp-daten/ (E46/GD20/GD20.DAT, or
- *   packs/GD20.0.spk).
+ * One stored file (loose file or pack) from the first source that has it.
+ * @param {string} rel - Path under sp-daten/.
  * @returns {Promise<ArrayBuffer>}
  * @throws {Error} When no source answered.
  */
 async function wkfpSpdRaw(rel) {
   const isIndex = rel === 'index.json';
   if (!isIndex && !wkfpSpdLayout) await wkfpSpdIndex();
-  // A module's files never change under their name, so each is fetched
-  // once and kept (Cache API); the index is always asked for fresh, so a
-  // new upload shows. Storage that is refused or full only costs a fetch.
-  // A pack is NOT kept there: a build that carries the packs reads them
-  // from beside itself, and the hosted site would be storing every version
-  // of a module to flash one.
+  // cache loose files only; the index and packs are not cached
   const keep = !isIndex && !rel.startsWith('packs/');
   const key = WKFP_SPD_LAYOUTS[2][0] + rel;
   let cache = null;
@@ -161,11 +134,7 @@ async function wkfpSpdRaw(rel) {
       cache = null;
     }
   }
-  // Where to look. The index: every layout, and the one that answers is
-  // remembered. A pack: only beside the index that names it. A loose file:
-  // beside the index when that layout holds loose files, and always the
-  // loose set online -- a build that carries packs lists the families it
-  // left out from there (wkfpSpdIndex), and their files are loose.
+  // packs beside the index; loose files beside the index and online
   const loose = WKFP_SPD_LAYOUTS[2];
   let layouts;
   if (isIndex) layouts = WKFP_SPD_LAYOUTS;
@@ -189,12 +158,10 @@ async function wkfpSpdRaw(rel) {
   );
 }
 /**
- * One SP-Daten file, exactly as BMW shipped it: taken out of its pack when
- * the SP-Daten are packed, fetched loose otherwise.
- * @param {string} rel - Its path under sp-daten/ (E46/GD20/GD20.DAT).
+ * One SP-Daten file, from its pack or loose.
+ * @param {string} rel - Path under sp-daten/.
  * @returns {Promise<ArrayBuffer>}
- * @throws {Error} When no source answered, or the file does not check
- *   against what was packed.
+ * @throws {Error} When unavailable or its checksum fails.
  */
 async function wkfpSpdFetch(rel) {
   if (rel !== 'index.json' && !wkfpSpdPlaces.size) await wkfpSpdIndex();
@@ -215,14 +182,12 @@ async function wkfpSpdFetch(rel) {
         wkfpSpdPackHeld = null;
     });
   }
-  // read checks the file's length and CRC-32 and throws rather than return
-  // one that differs from what was packed
+  // read() checks length and CRC-32
   const file = (await wkfpSpdPackHeld.pack).read(where.place);
   return file.bytes.buffer;
 }
 /**
- * The index: per module folder, per chassis, its files and sizes (and, when
- * packed, where each file is).
+ * The SP-Daten index: files and sizes per module and chassis.
  * @returns {Promise<{modules: Record<string, Record<string, {path: string,
  *   table: string, files: Record<string, number>}>>}|null>} null offline.
  */
@@ -240,12 +205,7 @@ function wkfpSpdIndex() {
                   pack: index.packs[at[0]],
                   place: at[1],
                 });
-        // A PACKED set leaves families out (the head-unit images do not
-        // pack, and an offline build may trim further). They are still
-        // there loose, online: add what the loose index has and this one
-        // lacks. Offline this finds nothing and the build offers what it
-        // holds. This holds for the hosted site reading the packed set too,
-        // not only for a build that carries packs.
+        // add families left out of the packs from the online loose index
         if (Array.isArray(index.packs) && (index.leftOut || []).length) {
           const more = await wkfpSpdGet('index.json', [WKFP_SPD_LAYOUTS[2]]);
           if (more) {
@@ -261,14 +221,14 @@ function wkfpSpdIndex() {
                     index.modules[family][chassis] = entry;
               }
             } catch (e) {
-              /* the build's own index stands */
+              /* keep the build's index */
             }
           }
         }
         return index;
       })
       .catch(() => null);
-    // offline now is not offline forever: ask again next time
+    // retry next time if it failed
     wkfpSpdIndexP.then((i) => {
       if (!i) wkfpSpdIndexP = null;
     });
@@ -276,10 +236,10 @@ function wkfpSpdIndex() {
   return wkfpSpdIndexP;
 }
 /**
- * An online file that reads like a picked File, fetched on first read only.
- * @param {string} rel - Its path under sp-daten/.
- * @param {string} name - Its name.
- * @param {number} size - Its size, from the index.
+ * A File-like online file, fetched on first read.
+ * @param {string} rel - Path under sp-daten/.
+ * @param {string} name
+ * @param {number} size
  * @returns {{name: string, size: number, remote: true,
  *   arrayBuffer: () => Promise<ArrayBuffer>}}
  */
@@ -298,11 +258,10 @@ function wkfpRemoteFile(rel, name, size) {
     },
   };
 }
-/** The family list, loaded once. @type {Promise<KfpModule[]>|null} */
+/** @type {Promise<KfpModule[]>|null} */
 let wkfpFamiliesP = null;
 /**
- * Every family this build carries a script for (data/kfp/families.json:
- * KFCONF10.DA2's families whose folder the SP-Daten have), in its order.
+ * Every module family this build has a script for.
  * @returns {Promise<KfpModule[]>}
  */
 function wkfpFamilies() {
@@ -324,20 +283,16 @@ function wkfpCoapi() {
   return wkfpCoapiTexts;
 }
 /**
- * A module's files among those imported: the folder may be the SP-Daten tree
- * (data/GD20/...), the chassis folder, or the module's own folder. The
- * module's folder is the one holding its ZB table.
- * @param {KfpModule} mod - The module.
- * @param {File[]} picked - The imported files.
- * @returns {{table: File, files: Map<string, File>}|null} The table and the
- *   folder's files by name, or null when no ZB table is among them.
+ * A module's files among imported ones: the folder holding its ZB table.
+ * @param {KfpModule} mod
+ * @param {File[]} picked
+ * @returns {{table: File, files: Map<string, File>}|null}
  */
 function wkfpModuleFiles(mod, picked) {
   const rel = (f) => (f.webkitRelativePath || f.name).replace(/\\/g, '/');
   const table = picked.find((f) => {
     const parts = rel(f).split('/');
     if (parts.pop().toUpperCase() !== mod.table.toUpperCase()) return false;
-    // inside the module's folder, or the folder itself was picked
     const dir = parts.length ? parts[parts.length - 1].toUpperCase() : '';
     return dir === mod.folder.toUpperCase() || parts.length <= 1;
   });
@@ -351,7 +306,7 @@ function wkfpModuleFiles(mod, picked) {
   }
   return { table, files };
 }
-/** @param {File} f @returns {Promise<string>} its text, as WinKFP reads it (latin-1). */
+/** @param {File} f @returns {Promise<string>} latin-1 text. */
 async function wkfpText(f) {
   return new TextDecoder('latin1').decode(await f.arrayBuffer());
 }

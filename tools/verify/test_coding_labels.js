@@ -1,15 +1,6 @@
 #!/usr/bin/env node
-// The label a coding keyword is shown under (screens/coding/vocab.js): an
-// exact translation, or the keyword as BMW wrote it -- never something made
-// from its parts.
-//
-// THE BUG THIS PINS. A 500-word German glossary used to be applied word by
-// word, and its result "tidied": EKS_GEDRUECKT/OFFEN was shown as
-// "EKS_GEDRUECKT/open", and 300 of BMW's own identifiers were re-cased
-// (VBATTOPLIMIT as "Vbattoplimit"). A label that is half a guess is worse
-// than the keyword: it is what the user reads before writing to the car.
-//
-//   node tools/verify/test_coding_labels.js
+// A coding keyword's label (screens/coding/vocab.js) is an exact translation or
+// the keyword as written, never assembled or re-cased.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -48,8 +39,7 @@ const load = (i18n, language) => {
   );
   ok('a keyword the community list carries is shown as that list has it');
 
-  // nothing else is translated, in whole or in part: these all hold words
-  // the old glossary knew (OFFEN, FH, AUF, ZV, GRAD)
+  // nothing else is translated, in whole or in part
   for (const kw of [
     'EKS_GEDRUECKT/OFFEN',
     'FH_FAHRERTUER_TIPP_AUF',
@@ -65,7 +55,7 @@ const load = (i18n, language) => {
   assert.strictEqual(datLabel('wert_01'), 'Wert_01');
   ok('a keyword with no translation is the keyword, its first letter raised');
 
-  // the hand-kept translations are WHOLE keywords
+  // the hand-kept translations are whole keywords
   assert.strictEqual(datLabel('TYP'), 'Type');
   assert.strictEqual(datLabel('gong'), 'Chime');
   assert.strictEqual(datLabel('TYP_E46'), 'TYP_E46');

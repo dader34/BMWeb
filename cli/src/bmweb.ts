@@ -1,10 +1,6 @@
 /**
  * @file The `bmweb` binary: command dispatch, help, version, exit codes.
- *
- * Every command prints lines to stdout and throws a CliError for anything
- * the user can fix; main() turns that into one line on stderr and exit
- * code 1. Anything else that throws is a bug and is printed with its
- * stack, so a report of it is useful.
+ * A CliError prints one line and exits 1; any other error prints its stack.
  */
 import { CliError, helpLines, parseArgs, type FlagSpecs } from './args.ts';
 import { DEFAULT_LISTEN, gatewayCommand } from './gateway.ts';
@@ -28,14 +24,13 @@ import {
 import { configureSite } from './site.ts';
 import { tuiCommand } from './tui.ts';
 
-/** Baked in by scripts/build.mjs from package.json. */
+/** Set at build time from package.json. */
 declare const __BMWEB_VERSION__: string;
 
-/** The version string; a source run (tests) has no define and says so. */
 export const VERSION: string =
   typeof __BMWEB_VERSION__ === 'string' ? __BMWEB_VERSION__ : '0.0.0-dev';
 
-/** The -I / --include flag, shared by the three ipo commands. */
+/** The -I flag of the ipo commands. */
 const INCLUDE: FlagSpecs = {
   include: {
     kind: 'list',
@@ -44,7 +39,6 @@ const INCLUDE: FlagSpecs = {
   },
 };
 
-/** The --json flag, shared by everything that prints a table. */
 const JSON_FLAG: FlagSpecs = {
   json: {
     kind: 'bool',
@@ -52,10 +46,7 @@ const JSON_FLAG: FlagSpecs = {
   },
 };
 
-/**
- * The flags of a command that reads the site's module data: the commands
- * on the cable need these too, and the offline `sgbd` ones need only these.
- */
+/** Flags of commands that read the site's module data. */
 const SITE: FlagSpecs = {
   api: {
     kind: 'string',
@@ -67,7 +58,7 @@ const SITE: FlagSpecs = {
   },
 };
 
-/** The flags every command on the cable takes. */
+/** Flags of every cable command. */
 const LIVE: FlagSpecs = {
   port: {
     kind: 'string',
@@ -82,7 +73,6 @@ const LIVE: FlagSpecs = {
   ...SITE,
 };
 
-/** A command: its usage line, flags and body. */
 interface Command {
   usage: string;
   summary: string;
@@ -90,7 +80,6 @@ interface Command {
   run(positional: string[], flags: Record<string, unknown>): Promise<string[]>;
 }
 
-/** The commands, keyed by their words. */
 const COMMANDS: Record<string, Command> = {
   'ipo info': {
     usage: 'bmweb ipo info <file.IPO|file.IPS|file.SRC> [-I dir]... [--json]',
@@ -278,9 +267,7 @@ const COMMANDS: Record<string, Command> = {
       const [sgbd, job, arg] = pos;
       if (!sgbd || !job || pos.length > 3)
         throw new CliError('usage: ' + (COMMANDS.job as Command).usage);
-      // --info is a reading of the shipped declaration, so it must not
-      // touch the cable at all: no port is chosen and no bus is connected,
-      // only the site (and its cache) is pointed at
+      // --info reads the declaration only; nothing is sent
       if (flags.info) {
         if (arg !== undefined)
           throw new CliError('--info takes no job argument (nothing is sent)');
@@ -375,7 +362,6 @@ const COMMANDS: Record<string, Command> = {
       const { R } = await connectBus(liveOptions(flags));
       try {
         const r = await scanCommand(chassis, {
-          // the tree is the default; --script opts back into INPA's own
           tree: !flags.script,
           share: !!flags.share,
           json: !!flags.json,
@@ -421,9 +407,9 @@ const COMMANDS: Record<string, Command> = {
 };
 
 /**
- * The cable and site options out of a command's flags.
- * @param flags - the parsed flags
- * @returns what connectBus takes
+ * The cable and site options from a command's flags.
+ * @param flags
+ * @returns connectBus options
  */
 function liveOptions(flags: Record<string, unknown>): {
   port?: string;
@@ -440,10 +426,8 @@ function liveOptions(flags: Record<string, unknown>): {
 }
 
 /**
- * Point the site fetch at what the flags say, for a command that reads the
- * site's data without a cable. connectBus does this for the live commands;
- * the offline ones have to do it themselves before the runtime fetches.
- * @param flags - the parsed flags
+ * Configure the site fetch for an offline command.
+ * @param flags
  */
 function useSite(flags: Record<string, unknown>): void {
   configureSite({
@@ -453,10 +437,9 @@ function useSite(flags: Record<string, unknown>): void {
 }
 
 /**
- * A comma-separated flag value as a list, blanks and stray spaces dropped
- * so `--results A, B,` is the same as `--results A,B`.
- * @param v - the flag value
- * @returns the items
+ * Split a comma-separated flag value, dropping blanks.
+ * @param v
+ * @returns
  */
 function splitList(v: string | undefined): string[] {
   return String(v || '')
@@ -467,7 +450,7 @@ function splitList(v: string | undefined): string[] {
 
 /**
  * The top-level help text.
- * @returns the lines
+ * @returns
  */
 export function helpText(): string[] {
   const out = [
@@ -499,7 +482,7 @@ export function helpText(): string[] {
 /**
  * One command's help text.
  * @param name - the command words
- * @returns the lines
+ * @returns
  */
 export function commandHelp(name: string): string[] {
   const c = COMMANDS[name] as Command;
@@ -514,9 +497,8 @@ export function commandHelp(name: string): string[] {
 }
 
 /**
- * Pick the command argv names: the longest leading word sequence that is
- * one, so `ipo info` and `search` both resolve.
- * @param argv - the arguments
+ * Find the command: the longest leading word sequence that names one.
+ * @param argv
  * @returns the command name and the rest, or null
  */
 export function resolveCommand(
@@ -530,12 +512,11 @@ export function resolveCommand(
 }
 
 /**
- * Run the CLI over argv and return the exit code; output goes to the
- * given writers so a test can capture it.
+ * Run the CLI and return the exit code.
  * @param argv - the arguments after the binary name
  * @param out - stdout lines
  * @param err - stderr lines
- * @returns the exit code
+ * @returns
  */
 export async function main(
   argv: string[],
@@ -558,7 +539,7 @@ export async function main(
     }
     const picked = resolveCommand(argv);
     if (!picked) {
-      // `bmweb ipo` alone: list that group's commands rather than fail cold
+      // a bare group word lists its commands
       const group = argv[0] as string;
       const members = Object.keys(COMMANDS).filter((n) =>
         n.startsWith(group + ' ')
@@ -590,16 +571,14 @@ export async function main(
   }
 }
 
-// the binary: not when bundled into a test, which imports main() instead
+// run as the binary, not when imported by a test
 if (
   typeof process !== 'undefined' &&
   process.argv[1] &&
   /bmweb(\.js)?$/.test(process.argv[1])
 ) {
   main(process.argv.slice(2)).then((code) => {
-    // leave once stdout has drained: a keep-alive socket from the site
-    // fetches (or a paused stdin after the TUI) would otherwise hold the
-    // process open for seconds after the command is done
+    // exit once stdout drains; open sockets would keep the process alive
     process.exitCode = code;
     process.stdout.write('', () => process.exit(code));
   });

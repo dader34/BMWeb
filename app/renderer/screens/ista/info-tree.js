@@ -1,28 +1,8 @@
 /**
- * @file The trees ISTA's structure pages browse, as the tool builds them.
+ * @file The document trees ISTA's structure pages browse, filtered for one car.
  *
- * EVERY STRUCTURE PAGE IN THE TOOL IS ONE MECHANISM (InfoBrowserTreeFactory,
- * DiagnosisObjectsTree, DiagnosisObjectsTreeNode, InfoObjFilter): a tree of
- * diagnosis objects from one root, the documents linked to the picked node
- * and to everything shown beneath it, and a filter by document type. The
- * pages differ in two things only:
- *
- *   Product structure    the product root        the tool's default types
- *   Operating fluids     the product root AGAIN  SBS, SWZ, MSM, SWS
- *   Workshop equipment   the "SWS" register      SBS, SWZ, MSM, SWS
- *   Mobile service       the "MOB" register      no type filter
- *
- * tools/ista/info_tree_extract.py ships each chassis's trees with the rule
- * of every node and document that the chassis alone could not rule out.
- * This asks those rules of the ONE car, which is the question the tool asks
- * (IsNodePathValid, IsInfoObjectValid), and hands the result to the browser
- * as a source.
- *
- * A document is drawn by whichever store holds its body: the repair manual
- * (REP), the workshop reference documents (TED, AZD, SBS, SWZ, SWS), the
- * bodies the tree extract ships beside the trees (every other type), or
- * the diagnosis documents. One this build has no body for is listed all
- * the same, because the tool lists it, and says so when opened.
+ * Each page is a tree from a root, the documents under the picked node, and
+ * a document type filter; pages differ only in root and filter.
  */
 
 /* exported ISTA_INFO_TYPES istaInfoTreeLoad istaInfoNodes istaInfoDocsUnder
@@ -31,23 +11,19 @@
    istaInfoDocHtml */
 
 /**
- * InfoObjFilter.SetDefault: the document types a page lists until the
- * reader changes the filter. `null` is the filter that passes everything
- * (the tool's "bogus" filter, which Mobile service uses).
+ * The document types each page starts with; `null` passes everything.
  */
 const ISTA_INFO_TYPES = {
-  // InfoTypesUserSelection's default
   default:
     'FTD,KFA,SIT,MSM,SSP,ABL,FUB,FEB,TED,SPI,AZD,REP,EBO,PIB,STA,SBS,COM,REH,SWS',
-  // MACHINERYMATERIALS and WORKSHOPQUIPMENT
+  // operating fluids and workshop equipment
   workshop: 'SBS,SWZ,MSM,SWS',
-  // MOBILESERVICE
+  // mobile service
   mobile: null,
 };
 
 /**
- * The types the Filters dialog offers, in the order its layout places
- * them (InteractionFilterSettingsView: two columns, read down).
+ * The types the Filters dialog offers, in layout order (two columns, read down).
  */
 const ISTA_INFO_DIALOG_TYPES = [
   'FTD',
@@ -73,10 +49,7 @@ const ISTA_INFO_DIALOG_TYPES = [
 ];
 
 /**
- * Select all / Select nothing (InteractionFilterSettingsViewModel.SetAll):
- * every type the tool's user selection names is switched; one it does not
- * name is left as it was. Special tools (SWZ) are not in that selection,
- * so neither button touches them.
+ * Select all / nothing over the default types; others (SWZ) are left alone.
  * @param {Set<string>} on - the ticked types, changed in place
  * @param {boolean} state - tick or clear
  * @returns {Set<string>} `on`
@@ -90,10 +63,7 @@ function istaInfoFilterSet(on, state) {
 }
 
 /**
- * Default settings (ExecuteSetDefaultSettings): for the fault pattern page
- * SIT and ABL alone; for every other page everything, less special tools.
- * It is the same on the workshop pages, whose own starting filter is a
- * different one, so there it reads as user-defined afterwards.
+ * Default settings: SIT and ABL for the fault pattern page, else all but SWZ.
  * @param {boolean} fault - the fault pattern page's dialog
  * @returns {Set<string>}
  */
@@ -105,9 +75,8 @@ function istaInfoFilterDefault(fault) {
 }
 
 /**
- * InfoObjFilter.IsDefault: whether a filter ticks exactly the types the
- * page's starting filter does.
- * @param {string|null} types - the filter's comma list
+ * Whether a filter ticks exactly the page's starting types.
+ * @param {string|null} types - comma list
  * @param {string|null} start - the page's starting list
  * @returns {boolean}
  */
@@ -120,9 +89,7 @@ function istaInfoFilterSame(types, start) {
 let istaInfoTypeLabelsCache = null;
 
 /**
- * The names the Filters dialog gives the types ("Repair Instructions
- * (REP)"), or an empty table: the tool shows the bare abbreviation for a
- * type it has no name for, and so does the dialog.
+ * The Filters dialog's type names, or an empty table.
  * @returns {Promise<Object<string, string>>}
  */
 function istaInfoTypeLabels() {
@@ -140,8 +107,8 @@ function istaInfoTypeLabels() {
 const istaInfoTreeCache = new Map();
 
 /**
- * A chassis's trees, or null when this build ships none for it.
- * @param {string} chassis - the chassis id
+ * A chassis's trees, or null when none ship.
+ * @param {string} chassis
  * @returns {Promise<object|null>} {trees: {product, sws, mob}, docs}
  */
 function istaInfoTreeLoad(chassis) {
@@ -160,27 +127,22 @@ function istaInfoTreeLoad(chassis) {
 }
 
 /**
- * InfoObjFilter.IsValid for the type half of the filter: a document passes
- * when the filter's list holds its type. A document with no type passes,
- * and so does everything under the pass-all filter.
- * @param {string|null} types - the filter's comma list, or null for all
- * @param {string} type - the document's type
+ * Whether the filter passes a document type; untyped documents always pass.
+ * @param {string|null} types - comma list, or null for all
+ * @param {string} type
  * @returns {boolean}
  */
 function istaInfoTypeOk(types, type) {
   if (types == null || !type) return true;
-  // the tool tests the list with Contains, a substring test over the string
+  // Substring test, as ISTA does.
   return String(types).includes(type);
 }
 
 /**
- * A tree as the browser's nodes, with what the car's rules exclude left
- * out. A node is shown only when it passes its own rule; a node under one
- * that fails is never reached, which is the tool's "every node on the path
- * is valid" (IsNodePathValid).
- * @param {object[]} nodes - the extract's nodes: {id, t, r, d, k}
+ * A tree as browser nodes, pruning every node (and its subtree) the car fails.
+ * @param {object[]} nodes - {id, t, r, d, k}
  * @param {(rule: object|undefined) => boolean} holds - the car's rule check
- * @returns {object[]} BrowserNode[], each keeping its extract node as `raw`
+ * @returns {object[]} BrowserNode[], with the source node as `raw`
  */
 function istaInfoNodes(nodes, holds) {
   const out = [];
@@ -197,11 +159,9 @@ function istaInfoNodes(nodes, holds) {
 }
 
 /**
- * Every document under a node: its own, then those of every shown child,
- * each once (DiagnosisObjectsTreeNode.InfoObjects, recursive). A document
- * is listed when it passes its own rule for the car.
- * @param {object} node - a node from istaInfoNodes
- * @param {object} docs - the extract's documents: id -> [type, title, rule]
+ * Every document under a node, each once, that passes the car's rules.
+ * @param {object} node - from istaInfoNodes
+ * @param {object} docs - id -> [type, title, rule]
  * @param {(rule: object|undefined) => boolean} holds - the car's rule check
  * @returns {Array<{id: string, type: string, title: string, ident?: string}>}
  */
@@ -219,7 +179,7 @@ function istaInfoDocsUnder(node, docs, holds) {
         id: key,
         type: d[0] || '',
         title: d[1] || '',
-        // a test module's identifier, by which the module pool names it
+        // test module identifier
         ...(d[3] ? { ident: d[3] } : {}),
       });
     }
@@ -230,8 +190,8 @@ function istaInfoDocsUnder(node, docs, holds) {
 
 /**
  * One document's body, from whichever store holds it.
- * @param {string} chassis - the chassis
- * @param {{id: string, type: string, title: string}} doc - the document
+ * @param {string} chassis
+ * @param {{id: string, type: string, title: string}} doc
  * @returns {Promise<string>} HTML
  */
 async function istaInfoDocHtml(chassis, doc) {
@@ -243,14 +203,14 @@ async function istaInfoDocHtml(chassis, doc) {
       return null;
     }
   };
-  // the repair manual: repair instructions and repair notes
+  // repair manual
   if (/^(REP|REH)$/.test(doc.type) && typeof repairIndex === 'function') {
     const idx = await quiet(() => repairIndex(chassis));
     const hit = idx && repairFindDoc(idx, doc.id);
     const body = hit && (await quiet(() => repairBody(chassis, hit)));
     if (body) return repairDocHtml(hit, body, chassis);
   }
-  // the workshop reference documents
+  // workshop reference documents
   if (
     /^(TED|AZD|SBS|SWZ|SWS)$/.test(doc.type) &&
     typeof techDataIndex === 'function'
@@ -260,9 +220,7 @@ async function istaInfoDocHtml(chassis, doc) {
     const body = hit && (await quiet(() => techDataBody(hit)));
     if (hit && body) return techDataDocHtml(hit, body);
   }
-  // the wiring extract holds the diagrams, and with them the pin
-  // assignments, connector views and installation locations a diagram
-  // links to; the diagnosis extract may hold the last three as well
+  // wiring diagrams, pin assignments, connector views, locations
   if (
     /^(SSP|PIB|STA|EBO)$/.test(doc.type) &&
     typeof istaWiringDocHtml === 'function'
@@ -275,8 +233,7 @@ async function istaInfoDocHtml(chassis, doc) {
         `this build's wiring data.</div>`
       );
   }
-  // the bodies the tree extract ships itself: every type the two stores
-  // above do not carry (SIT, REH, FTD, FEB, COM, MSM ...)
+  // bodies shipped with the tree extract
   if (
     typeof hfFetchFirst === 'function' &&
     typeof istaDiagBodyHtml === 'function'
@@ -289,7 +246,7 @@ async function istaInfoDocHtml(chassis, doc) {
     );
     if (body && (body.sections || []).length) return istaDiagBodyHtml(body);
   }
-  // the diagnosis documents
+  // diagnosis documents
   if (typeof istaDiagBody === 'function') {
     const html = await quiet(() => istaDiagBody(chassis, doc));
     if (html) return html;
@@ -302,7 +259,7 @@ async function istaInfoDocHtml(chassis, doc) {
  * @param {object} data - istaInfoTreeLoad's result
  * @param {string} which - product | sws | mob
  * @param {(rule: object|undefined) => boolean} holds - the car's rule check
- * @param {string} chassis - the chassis, for document bodies
+ * @param {string} chassis
  * @returns {object} a BrowserSource
  */
 function istaInfoSource(data, which, holds, chassis) {

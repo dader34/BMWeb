@@ -1,16 +1,5 @@
 #!/usr/bin/env node
-// readSome must not lose bytes to an abandoned read.
-//
-// THE BUG: racing reader.read() against a timeout and walking away left that
-// read outstanding. Web Serial delivered the next chunk to it and, because
-// nothing held the promise, those bytes vanished. The pre-write drain loop
-// runs with a 2 ms deadline and so ALWAYS times out -- every exchange armed an
-// orphan right before writing, which then ate the K-line echo. The app threw
-// IFH-0003 "no echo from the cable" on a cable that echoes perfectly (verified
-// against a real FT232R on an E46: all 6 bytes came straight back).
-//
-// This drives the real readSome from the transport shim against a fake reader whose
-// data arrives LATER than the deadline -- the exact orphan case.
+// Checks readSome never loses bytes that arrive after a read's deadline.
 
 let failures = 0;
 const ok = (c, m) => {
@@ -21,8 +10,7 @@ const ok = (c, m) => {
   }
 };
 
-// Pull readSome out of the class without booting the whole shim (the pieces
-// of core/webshim/, joined in load order).
+// pull readSome out of the shim without booting it
 const src = require('./webshim_src').readWebshimSource();
 const m = src.match(/const TIMED_OUT = Symbol\('timed-out'\);/);
 if (!m) {
@@ -36,8 +24,7 @@ if (!body) {
 }
 
 const TIMED_OUT = Symbol('timed-out');
-// the shim's waits run on a worker-backed clock in the browser; here the
-// plain timer stands in for it
+// plain timer in place of the browser's worker clock
 const bmwSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // the set as the shim declares it, so the test runs what ships
 const lineSet = src.match(
@@ -90,8 +77,7 @@ function fakeReader(chunks, delayMs) {
 
 console.log('a timed-out read is resumed, not discarded');
 {
-  // Data arrives at 30ms; first call gives up at 5ms. The bytes must still be
-  // delivered to the SECOND call rather than being swallowed.
+  // late bytes go to the second call
   const echo = new Uint8Array([0x12, 0x04, 0xf1, 0x1a, 0x80, 0x7d]);
   const ctx = { reader: fakeReader([echo], 30), pending: null };
   (async () => {
@@ -121,10 +107,7 @@ console.log('a timed-out read is resumed, not discarded');
     const r = await readSome.call(ctx2, Date.now() + 50);
     ok(r.done === true, 'done:true is reserved for the port actually closing');
 
-    // A LINE FAULT IS NOT THE END OF THE PORT (a Windows laptop,
-    // 2026-11-23: "Buffer overrun" mid-flash, then every read failed at
-    // once). Web Serial errors the stream and hands out a fresh one; the
-    // fault reaches the caller, and the next read uses the new stream.
+    // a line fault reaches the caller; the next read uses the fresh stream
     console.log('\na line fault: the error is reported, the next read works');
     for (const name of ['BufferOverrunError']) {
       const fault = Object.assign(new Error('Buffer overrun'), { name });
@@ -159,9 +142,7 @@ console.log('a timed-out read is resumed, not discarded');
         `${name}: reported, the errored reader let go, the next read on the fresh stream`
       );
     }
-    // a break, a framing or a parity error is the bus's own doing while it
-    // wakes a module: the reader is left as it was (renewing it there took
-    // the Chrome tab down on Windows during Identify, 2026-11-23)
+    // break, framing and parity errors leave the reader as it is
     for (const name of ['BreakError', 'FramingError', 'ParityError']) {
       const fault = Object.assign(new Error(name), { name });
       const held = { read: () => Promise.reject(fault), releaseLock() {} };

@@ -1,25 +1,10 @@
 /**
- * @file The pages that draw from ISTA's own layout: Fault memory, Test plan
- * and Basic Features.
+ * @file ISTA pages drawn from ISTA's own layout templates (Fault memory,
+ * Test plan, Basic Features and others).
  *
- * A PAGE HERE IS A VIEW MODEL. ISTA's view binds to names -- a property for
- * every list and label, a command for every button -- and its C# fills them
- * in. Each function below is that view model for one view: it builds the
- * `data` and `commands` the template asks for out of what the app already
- * holds, hands them to screens/ista/xaml.js, and redraws when one changes.
- * The layout, the column list, the button row and every label come from the
- * template; nothing here names a column or a button's caption.
- *
- * EACH RETURNS false WHEN IT CANNOT DRAW (the template is not in this
- * build), and the shell then draws the hand-built page it always had. So a
- * page is switched over, never replaced: the setting picks which one draws,
- * and a build without the templates behaves exactly as before.
- *
- * A COMMAND THAT IS NOT SUPPLIED DRAWS ITS BUTTON OFF. Show symptoms and the
- * test plan's Filters exist in the tool and have nothing behind them here,
- * so they are in the row, greyed -- which is what the template says the row
- * is, and what the hand-built bars also do, without a second table listing
- * the buttons.
+ * - Each function builds one view's data and commands for xaml.js.
+ * - Returns false when the template is missing; the shell then draws its own page.
+ * - A command not supplied draws its button greyed out.
  */
 
 /* exported istaXamlFaultMemory istaXamlTestPlan istaXamlBasic
@@ -59,8 +44,7 @@ const ISTA_XAML_CULTURES = [
  * @returns {string} e.g. 'en-GB'
  */
 function istaXamlCulture() {
-  // the workshop's own language choice (Administration / Client settings)
-  // comes first: one of the tool's twenty, as a culture
+  // The ISTA language setting comes first, then the app's language.
   const own =
     typeof Settings === 'object' && Settings
       ? String(Settings.get('bmweb.ista.lang', '') || '')
@@ -95,8 +79,8 @@ function istaXamlCulture() {
  * Load a view and its strings, split into the shell's three parts.
  * @param {string} view - the view's class name
  * @param {object} [opts] - passed to istaXamlParts
- * @returns {Promise<{parts: object, strings: object}|null>} null when this
- *   build does not ship the template
+ * @returns {Promise<{parts: object, strings: object}|null>} null when the
+ *   template is missing
  */
 async function istaXamlOpen(view, opts) {
   const [tpl, strings, fallback] = await Promise.all([
@@ -117,25 +101,21 @@ async function istaXamlOpen(view, opts) {
  * @param {HTMLElement|null} host - the page, or null for the chrome alone
  * @param {object} parts - from istaXamlParts
  * @param {object} ctx - the render context
- * @param {{items?: Array<object>}} [extra] - status items the view has no
- *   row for, appended after its own
+ * @param {{items?: Array<object>}} [extra] - extra status items
  * @returns {void}
  */
 function istaXamlPaint(host, parts, ctx, extra) {
   ctx.declared = parts.resources;
-  // a selection repaints only the chrome (host is null): replacing the rows
-  // under the pointer would swallow the second click of a double click
+  // Null host repaints only the chrome, so a double click is not swallowed.
   if (host) istaXamlRender(host, parts.content, ctx);
   const st = istaXamlStatus(parts.status, ctx);
   istaRealStatus({
     items: [...st.items, ...((extra && extra.items) || [])],
-    // a page may leave a view's legend out (one that explains a column
-    // the page does not draw)
+    // a page may hide the legend
     legend: st.legend.length && ctx.legend !== false ? st.legend : null,
   });
   let rows = istaXamlButtons(parts.buttons, ctx);
-  // a page may reshape its row (the browser's two resize buttons are the
-  // bottom bar's centred arrow pair)
+  // a page may reshape its button row
   if (typeof ctx.buttons === 'function') rows = ctx.buttons(rows);
   istaRealBottom(rows.length ? rows : null);
 }
@@ -146,10 +126,8 @@ function istaXamlPaint(host, parts, ctx, extra) {
 const istaFaultCodeTables = new Map();
 
 /**
- * What ISTA's database says about one ECU variant's fault codes, or null
- * when this build ships nothing for it: {"<code, decimal>": [weighting,
- * relevance]} (tools/ista/faultcodes_extract.py).
- * @param {string} sgbd - the variant, as the app keys a module (ms450ds0)
+ * One ECU variant's fault code table, {"<decimal code>": [weighting, relevance]}, or null.
+ * @param {string} sgbd - the variant, e.g. ms450ds0
  * @returns {Promise<object|null>}
  */
 function istaFaultCodes(sgbd) {
@@ -166,13 +144,8 @@ function istaFaultCodes(sgbd) {
 }
 
 /**
- * A fault's location number: what the module reported, which is what ISTA's
- * database keys a fault code by.
- *
- * It is a number on the wire and decimal in the database; the hex a screen
- * shows is a rendering of the same number, and is what is read back when a
- * module's answer did not carry the number itself.
- * @param {object} row - a fault row (`raw.F_ORT_NR`, `code`)
+ * A fault's location number, from F_ORT_NR or else the hex code.
+ * @param {object} row - a fault row
  * @returns {number|null}
  */
 function istaFaultOrt(row) {
@@ -188,10 +161,7 @@ function istaFaultOrt(row) {
 const istaTestPlanTables = new Map();
 
 /**
- * What ISTA's test plan calculation reads for a chassis, or null when this
- * build does not ship it: the diagnosis objects each fault code points at,
- * every info object linked to each object, and the objects beneath it
- * (tools/ista/testplan_extract.py).
+ * A chassis's test plan links (fault -> diagnosis objects -> documents), or null.
  * @param {string} chassis - e.g. 'E46'
  * @returns {Promise<object|null>}
  */
@@ -211,17 +181,9 @@ function istaTestPlanData(chassis) {
 }
 
 /**
- * The validity check for one car: does a shipped rule hold for it?
- *
- * THE EXTRACT IS CUT PER CHASSIS, AND A CHASSIS IS THE UNION OF ITS BUILDS.
- * "An M54 or an N42" is true of an E46 and false of any one E46, so a rule
- * that passed the extractor is decided again here against the car's own
- * characteristic ids, build date and options -- which is the question the
- * tool asks (EvaluateXepRulesById against the vehicle). Three-valued as
- * everywhere: no rule holds, a rule the car's facts cannot decide holds,
- * only a decided no drops. With no car to ask, everything holds.
+ * Build a check of whether a validity rule holds for this car; undecidable rules hold.
  * @param {object|null} car - the picked car
- * @param {string} chassis - its chassis
+ * @param {string} chassis
  * @returns {Promise<(rule: object|undefined) => boolean>}
  */
 async function istaCarRuleCheck(car, chassis) {
@@ -239,14 +201,9 @@ async function istaCarRuleCheck(car, chassis) {
 }
 
 /**
- * Open a plan row's document.
- *
- * A plan lists every kind of document the tool links to a component. A
- * wiring diagram (SSP) lives in the wiring extract and the rest in the
- * diagnosis documents, so each is asked for where it lives first and in the
- * other place second, before the page says the body is not in this build.
- * @param {string} chassis - the chassis
- * @param {{id: number, title: string, type: string}} doc - the document
+ * Open a plan row's document, from the wiring data or the diagnosis documents.
+ * @param {string} chassis
+ * @param {{id: number, title: string, type: string}} doc
  * @returns {Promise<void>}
  */
 async function istaOpenPlanDiag(chassis, doc) {
@@ -257,8 +214,7 @@ async function istaOpenPlanDiag(chassis, doc) {
       : null;
   const html = doc.type === 'SSP' ? await wiring() : null;
   if (!html) {
-    // the diagnosis documents first for everything that is not a diagram;
-    // a body they do not hold may still be a diagram filed under another type
+    // A miss may still be a wiring diagram filed under another type.
     const body = await istaProbe(() => istaDiagBody(chassis, doc));
     const missing = !body || /not in this build/i.test(String(body));
     const other = missing && doc.type !== 'SSP' ? await wiring() : null;
@@ -269,9 +225,9 @@ async function istaOpenPlanDiag(chassis, doc) {
 }
 
 /**
- * Show a document body in the shell's document dialog.
- * @param {{title: string, type: string}} doc - what it is
- * @param {string} html - its body
+ * Show a document body in a dialog.
+ * @param {{title: string, type: string}} doc
+ * @param {string} html
  * @returns {void}
  */
 function istaPlanDocModal(doc, html) {
@@ -290,26 +246,12 @@ function istaPlanDocModal(doc, html) {
 }
 
 /**
- * The plan rows for a list of faults, from the tool's own links.
- *
- * A PORT OF TestplanCalculator.ProcessDiagObjects over the rows
- * DatabaseProviderSQLite returns:
- *  - a fault is resolved by its location number under its ECU variant, and
- *    names the diagnosis objects it points at
- *  - EVERY info object linked to an object joins the plan under it: the
- *    documents (FUB, SSP ...) as well as the test modules (ABL)
- *  - an object with no test module of its own is descended first: its
- *    children's info objects join the plan under the children
- *  - there is one row per (object, info object), however many faults lead
- *    to it; each fault that pointed at the object itself is remembered on
- *    its rows, which is what the ranking counts
- * A child reached by descent carries no fault of its own, so it ranks after
- * every object a fault named.
+ * The plan rows for a list of faults, one per (diagnosis object, document or
+ * test module). Port of ISTA's TestplanCalculator.ProcessDiagObjects.
  * @param {object} data - istaTestPlanData output
- * @param {object[]} faults - fault rows the calculation follows
- * @param {(rule: object|undefined) => boolean} [ok] - the car's validity
- *   check (istaCarRuleCheck); everything holds without one
- * @returns {object[]} plan rows, in the order the tool adds them
+ * @param {object[]} faults - fault rows
+ * @param {(rule: object|undefined) => boolean} [ok] - the car's validity check
+ * @returns {object[]} plan rows, in ISTA's order
  */
 function istaPlanExact(data, faults, ok) {
   const holds = ok || (() => true);
@@ -321,7 +263,7 @@ function istaPlanExact(data, faults, ok) {
     for (const oid of ids || []) {
       const o = objects[String(oid)];
       if (!o || !o.t || !o.i || path.includes(oid)) continue;
-      // not valid for this car: the object, and everything under it, is out
+      // not valid for this car: skip it and everything under it
       if (!holds(o.r)) continue;
       const own = o.i
         .map((i) => [i, infos[String(i)]])
@@ -371,23 +313,11 @@ function istaPlanExact(data, faults, ok) {
 }
 
 /**
- * Add the plan rows of the selected fault patterns, from the tool's links.
- *
- * A PORT OF TestplanCalculator.CollectInfoObjectsForTestplan and
- * ProcessDiagObjectsForSymptom:
- *  - a symptom names diagnosis objects the way a fault code does; every info
- *    object of each joins the plan under it
- *  - beneath a symptom's object the tool ALWAYS descends, test module or
- *    not, and the children's info objects join under the children
- *  - the symptoms beneath the picked one are collected the same way
- *  - every object reached is given priority F -- and it is the OBJECT that
- *    carries it, so a row a stored fault had already put under that object
- *    becomes F as well
+ * Add the plan rows for the picked symptoms; every object reached gets priority F.
  * @param {object} data - istaTestPlanData output
  * @param {Array<{id: number, label: string}>} patterns - the picked symptoms
  * @param {Map<string, object>} by - "object:info" -> row, added to in place
- * @param {(rule: object|undefined) => boolean} [ok] - the car's validity
- *   check (istaCarRuleCheck)
+ * @param {(rule: object|undefined) => boolean} [ok] - the car's validity check
  * @returns {void}
  */
 function istaPlanPatternsExact(data, patterns, by, ok) {
@@ -426,7 +356,7 @@ function istaPlanPatternsExact(data, patterns, by, ok) {
       walk(o.k, label, path.concat([oid]));
     }
   };
-  /** The symptom's node in the shipped trees, to reach the ones beneath it. */
+  /** Find a symptom's node in the trees. */
   const find = (nodes, id) => {
     for (const n of nodes || []) {
       if (n.id === id) return n;
@@ -447,15 +377,9 @@ function istaPlanPatternsExact(data, patterns, by, ok) {
 }
 
 /**
- * A fault's verdict and weighting, as the tool resolves them when it reads
- * the fault memory (VehicleIdent.doECUReadFS).
- *
- * THREE ANSWERS, AND THE THIRD IS NOT A NO. A code the variant's table
- * lists is relevant unless RELEVANCE is 0. A code it does not list has no
- * verdict (null): the tool still SHOWS such a fault, but it never enters the
- * test plan. With no table for the variant at all, `known` is false so a
- * caller can tell "ISTA has no verdict" from "this build has no data".
- * @param {object} row - a fault row (`raw.F_ORT_NR`, `code`)
+ * A fault's relevance and weighting from its variant's fault code table.
+ * Null relevance keeps the fault out of the test plan.
+ * @param {object} row - a fault row
  * @param {object|null} table - the variant's fault codes
  * @returns {{known: boolean, relevance: boolean|null, weight: number|null}}
  */
@@ -468,14 +392,8 @@ function istaFaultMeta(row, table) {
 }
 
 /**
- * Whether a fault is present right now, as the plan's ranking reads it.
- *
- * A PORT OF THE TEST IN TestplanCalculator.CalculatePriorityNew, which
- * reads the status number rather than its text: for a fault memory of
- * version 3, bit 0 set and bit 6 clear; for version 2, a status of hex 22 or
- * 23. Anything else is not present. Where a module reports neither number,
- * the status text the fault table shows is used instead.
- * @param {object} row - a fault row (`raw`, `present`)
+ * Whether a fault is present now, from its status number or else its status text.
+ * @param {object} row - a fault row
  * @returns {boolean}
  */
 function istaFaultPresent(row) {
@@ -492,18 +410,9 @@ function istaFaultPresent(row) {
 }
 
 /**
- * What the Existent column says for a fault: yes, No or unknown.
- *
- * A PORT OF Fault.SetExisting. The answer is read off the status NUMBER and
- * depends on the fault memory's protocol; anything the tables below do not
- * list -- and every fault of the oldest (DS2) modules, which report no such
- * number -- is "unknown", which is the tool's own word for it:
- *   KWP (fault memory version 2)   34, 35 yes; 32, 33 no
- *   UDS (version 3)                5, 9, 13, 33, 37, 41, 45 yes;
- *                                  4, 8, 12, 32, 36, 40, 44 no
- * A virtual fault (a control unit that did not answer) is always yes.
- * @param {object} row - a fault row (`raw`, `virtual`)
- * @param {object} [strings] - ISTA's string table, for the three words
+ * The Existent column for a fault: yes, no or unknown, from the status number.
+ * @param {object} row - a fault row
+ * @param {object} [strings] - ISTA's string table
  * @returns {string}
  */
 function istaFaultExisting(row, strings) {
@@ -524,14 +433,10 @@ function istaFaultExisting(row, strings) {
 }
 
 /**
- * How two components rank against each other in the test plan.
- *
- * A PORT OF MainPriorityCalculator.DiagObjectPriorityComparer: by how many
- * faults point at the component with sure suspicion, then strong, middle
- * and low weighting, and last by whether any of those faults is present.
+ * Compare two components for test plan order.
  * @param {object} x - {sure, strong, middle, low, present}
- * @param {object} y - the same
- * @returns {number} negative, zero or positive
+ * @param {object} y
+ * @returns {number}
  */
 function istaPlanCompare(x, y) {
   for (const k of ['sure', 'strong', 'middle', 'low']) {
@@ -543,23 +448,10 @@ function istaPlanCompare(x, y) {
 }
 
 /**
- * Give every row of a calculated plan its component's priority.
- *
- * A PORT OF TestplanCalculator.CalculatePriorityNew followed by
- * MainPriorityCalculator.Calculate:
- *  - every fault counts ONCE toward each component it is linked to, in the
- *    bucket its weighting names (100 sure, 75 strong, 50 middle, 25 low);
- *    a component is "present" when one of its faults is
- *  - the rows are ordered by their component, strongest first; the first
- *    component gets priority 3 and the number goes up by one each time the
- *    ranking changes, so components that rank the same share a priority
- *  - a row already marked suspected reads a tenth lower than its peers
- *    (from the second row on: the first always gets the plain number)
- *  - a component added from a fault pattern (F) or by hand (M) keeps that
- *    letter and is never renumbered
- * @param {object[]} rows - plan rows: {component, state, priority, links}
- *   where `links` is [{fault, weight, present}], the faults that led to it
- * @returns {object[]} the same rows, `priority` set, strongest first
+ * Give every plan row its component's priority, as ISTA ranks them.
+ * F (fault pattern) and M (manual) rows keep their letter.
+ * @param {object[]} rows - plan rows with `links` [{fault, weight, present}]
+ * @returns {object[]} the same rows, strongest first
  */
 function istaPlanPrioritise(rows) {
   /** @type {Map<string, object>} component -> its counts */
@@ -596,8 +488,7 @@ function istaPlanPrioritise(rows) {
   out.forEach((r, i) => {
     if (fixed(r)) return;
     if (i > 0 && istaPlanCompare(of(out[i - 1]), of(r)) !== 0) num++;
-    // the first row is given the plain number: the tool applies the
-    // suspected tenth only from the second row on
+    // suspected rows read a tenth lower, except the first
     given.set(of(r), i > 0 && r.state === 'suspected' ? num + 0.1 : num);
   });
   for (const r of out) if (!fixed(r)) r.priority = given.get(of(r));
@@ -606,22 +497,8 @@ function istaPlanPrioritise(rows) {
 
 /**
  * Whether the fault filter lets a fault through.
- *
- * A PORT OF Logic.FilterDTCRelevance (RheingoldSessionController), branch
- * for branch:
- *  - a fault the database marks not relevant is hidden while `hideBogus` is
- *    on (the tool's default); one with no verdict is hidden only while
- *    `hideUnknown` is on (off by default)
- *  - a fault with no stored record at all is hidden as soon as either
- *    mileage bound is set: it has no mileage to hold against the range
- *  - with a lower bound, the fault passes when its current OR its first
- *    entry is at or above it; with an upper bound, when either is at or
- *    below it. An entry with no mileage counts as -1, which is how the tool
- *    reads one, and a missing first entry takes the current one's value
- *  - a fault whose class is ticked off is hidden
- * @param {object} f - {relevance, current, first, cls}; `current` and
- *   `first` are {km} or null
- * @param {object} [filter] - {lower, upper, hidden}; null bounds are unset
+ * @param {object} f - {relevance, current, first, cls}
+ * @param {object} [filter] - {lower, upper, hidden}
  * @param {object} [opts] - {hideBogus = true, hideUnknown = false}
  * @returns {boolean}
  */
@@ -657,16 +534,11 @@ function istaFaultFilterDefault(f) {
 }
 
 /**
- * How far one press of a cursor arrow moves it.
- *
- * A PORT OF FaultFilterSettingsGraph.ProgressiveClickStep. Presses on the
- * same arrow less than 0.3 s apart count as a run, and the step grows with
- * the run: one kilometre at first, then a thousandth, a hundredth and a
- * tenth of the distance still open in that direction, never past it.
+ * How far one press of a cursor arrow moves it; quick repeat presses grow the step.
  * @param {number} increment - -1 or 1
- * @param {number} max - the distance left in that direction, in km
+ * @param {number} max - km left in that direction
  * @param {object} run - {time, count, button}, kept between presses
- * @param {string} button - which arrow
+ * @param {string} button
  * @param {number} now - ms
  * @returns {number} the signed step in km
  */
@@ -685,24 +557,14 @@ function istaFaultCursorStep(increment, max, run, button, now) {
 }
 
 /**
- * The fault filter dialog, from InteractionFaultFilterSettingsView.
- *
- * Two tabs. "Mile axis" draws every fault at the mileage it was stored at
- * and, with Cursor on, a pair of cursors: what lies between them is what the
- * table keeps. "Class" ticks fault classes on and off, and is greyed while
- * no fault carries one. Nothing changes until Accept.
- *
- * THE GRAPH IS DRAWN HERE. The tool paints it in code on a Canvas, so the
- * template has an empty canvas where it goes; the axes and the cursors are
- * this build's drawing of the same thing. Zoom doubles and halves the scale
- * as the tool's does; its scroll bar is not built, so a zoomed axis shows
- * the range from its lower end.
- * @param {object} o - the dialog's inputs
+ * The fault filter dialog: a mileage axis with two cursors and a fault class
+ * tab. Nothing changes until Accept.
+ * @param {object} o
  * @param {Array<{code: string, km: number|null, cls: string}>} o.faults
- * @param {object} o.filter - {lower, upper, hidden} as it stands
+ * @param {object} o.filter - {lower, upper, hidden}
  * @param {object} o.strings - the string table
  * @param {(filter: object) => void} o.commit - Accept
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlFaultFilter(o) {
   const tpl = await istaXamlLoad('InteractionFaultFilterSettingsView');
@@ -764,7 +626,6 @@ async function istaXamlFaultFilter(o) {
       },
     },
   };
-  // a cursor moves by a step that grows while its arrow is pressed in a run
   const move = (button, increment, from, room) => () => {
     const step = istaFaultCursorStep(
       increment,
@@ -790,7 +651,7 @@ async function istaXamlFaultFilter(o) {
         on: g.on,
         toggle: () => {
           g.on = !g.on;
-          // switching the cursors on puts them back at the ends of the axis
+          // cursors start at the axis ends
           if (g.on) {
             g.left = g.min;
             g.right = g.max;
@@ -822,11 +683,10 @@ async function istaXamlFaultFilter(o) {
 }
 
 /**
- * The mileage axis as SVG: one row per fault, a tick where it was stored,
- * and the cursor pair when it is on.
- * @param {Array<{code: string, km: number|null}>} faults - what to plot
+ * The mileage axis as SVG: one row per fault, plus the cursors.
+ * @param {Array<{code: string, km: number|null}>} faults
  * @param {object} g - {min, max, scale, on, left, right}
- * @returns {string} the SVG markup
+ * @returns {string}
  */
 function istaFaultGraphSvg(faults, g) {
   const W = 840;
@@ -866,18 +726,10 @@ function istaFaultGraphSvg(faults, g) {
 }
 
 /**
- * Fault memory, from FaultMemoryView.
- *
- * The rows are the newest stored scan's faults (istaFaultRows), projected
- * onto the names the view binds and passed through the tool's own filter.
- * What the buttons do is the tool's too:
- *  - Delete fault memory clears the WHOLE VEHICLE, then reads it again
- *  - Filter fault memory opens the mileage / class dialog
- *  - Show completely is a toggle that lets long texts wrap
- *  - Calculate test plan works on every fault the table shows
- * @param {HTMLElement} host - where to draw
+ * Fault memory: the newest stored scan's faults, through the fault filter.
+ * @param {HTMLElement} host
  * @param {object} o - {car, chassis}
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlFaultMemory(host, o) {
   const car = o.car;
@@ -889,8 +741,6 @@ async function istaXamlFaultMemory(host, o) {
   const api = await istaXamlMount(host, 'FaultMemoryView', async (page) => {
     const scan = istaNewestScan(car);
     const found = istaFaultRows(scan && scan.report);
-    // what ISTA's database says about each module's codes; cached, so only
-    // the first draw waits for it
     const sgbds = [...new Set(found.map((r) => r.sgbd).filter(Boolean))];
     const tables = {};
     await Promise.all(
@@ -901,8 +751,7 @@ async function istaXamlFaultMemory(host, o) {
     const all = found.map((r) => {
       const meta = istaFaultMeta(r, tables[r.sgbd] || null);
       const km = r.km === '' || r.km == null ? null : Number(r.km);
-      // a module that stored anything with the fault has a current record,
-      // whether or not that record carries a mileage
+      // any stored environment value counts as a current record
       const stored =
         km != null || Object.keys(r.raw || {}).some((k) => /^F_UW/.test(k));
       return {
@@ -921,10 +770,7 @@ async function istaXamlFaultMemory(host, o) {
         row: r,
       };
     });
-    // A CONTROL UNIT THAT DID NOT ANSWER HAS A FAULT OF ITS OWN: the tool
-    // files a virtual fault code under the unit's group ("S 0003 No
-    // communication possible with: ...") and lists it with the rest. It has
-    // no relevance verdict, so it is shown and never reaches the test plan.
+    // A unit that did not answer gets a virtual fault, kept out of the test plan.
     const plan = await istaTestPlanData(o.chassis);
     if (plan && plan.noAnswer) {
       const holds = await istaCarRuleCheck(car, o.chassis);
@@ -952,8 +798,7 @@ async function istaXamlFaultMemory(host, o) {
               present: true,
               sgbd: '',
               module: quiet.label || group,
-              // the extract's own row: stable across redraws, so a pick
-              // survives them the way a real fault's does
+              // a stable object, so a pick survives redraws
               raw: v,
               virtual: true,
             },
@@ -962,8 +807,7 @@ async function istaXamlFaultMemory(host, o) {
       }
     }
     const shown = all.filter((x) => istaFaultRelevant(x.test, filter()));
-    // the rows are rebuilt on every pass, wrapper and fault row alike, so
-    // the pick is carried by the scan's own code object underneath them
+    // keep the pick by its raw row
     picked = picked
       ? shown.find((x) => x.row.raw === picked.row.raw) || null
       : null;
@@ -1015,8 +859,7 @@ async function istaXamlFaultMemory(host, o) {
           off: !picked,
           run: (it) => open(it && it.row ? it : picked),
         },
-        // THE WHOLE VEHICLE, as the tool's quick delete is. It needs the car
-        // on the cable and nothing else running on it.
+        // Needs the car connected and nothing else running.
         CmdQuickDelete:
           cable && modules.length && !istaTestRun
             ? () => istaQuickDelete(modules)
@@ -1043,7 +886,6 @@ async function istaXamlFaultMemory(host, o) {
               istaState.faultRange = null;
               page.draw();
             },
-        // every fault the table shows, as the tool calculates it
         CmdCalculateTestplan:
           shown.length || istaPatterns(car).length
             ? async () => {
@@ -1063,15 +905,14 @@ async function istaXamlFaultMemory(host, o) {
             : null,
       },
       after: (h) => {
-        // Show completely lets a long fault text wrap instead of being cut
+        // expanded view wraps long fault texts
         const table = h.querySelector('.ixtable');
         if (table) table.classList.toggle('ixfull', expanded);
       },
     };
   });
   if (!api) return false;
-  // whether the car can be reached decides Delete fault memory, and is a
-  // question for the engine, not for this page: asked once, after the draw
+  // Delete fault memory needs the car connected.
   try {
     const st = await window.api('/api/state');
     cable = !!(st && st.connected);
@@ -1085,15 +926,8 @@ async function istaXamlFaultMemory(host, o) {
 }
 
 /**
- * Clear the fault memory of every module the last test reached, then test
- * the vehicle again.
- *
- * ONE QUESTION, THEN EVERY MODULE. The tool's quick delete is one action on
- * the car, not one per control unit. THE RE-READ IS THE RESULT: a clear that
- * reports success hides a live fault that re-enters the moment its module
- * sees it again, so the vehicle test runs afterwards and the table shows
- * what that finds, not what the clear claimed.
- * @param {Array<{sgbd: string, label?: string}>} modules - who to clear
+ * Clear the fault memory of every module the last test reached, then test again.
+ * @param {Array<{sgbd: string, label?: string}>} modules
  * @returns {Promise<void>}
  */
 async function istaQuickDelete(modules) {
@@ -1126,30 +960,17 @@ async function istaQuickDelete(modules) {
 }
 
 /**
- * The test plan for a list of faults.
- *
- * AS TestplanCalculator.CalculateTestplan RUNS IT: only a fault the database
- * calls relevant is followed to its procedures -- one with no verdict stays
- * in the fault memory but adds nothing to the plan. Each procedure is listed
- * once, remembering every fault that led to it, and the components are then
- * ranked by those faults' weightings (istaPlanPrioritise).
- *
- * A fault whose module this build has no database extract for is followed
- * anyway: there the missing verdict means "no data here", not "ISTA has no
- * entry", and dropping it would empty the plan for want of a file.
+ * The ranked test plan for a list of relevant faults and picked fault patterns.
  * @param {object[]} faults - fault rows, each with its `meta` (istaFaultMeta)
  * @param {object|null} car - the picked car
- * @param {string} chassis - its chassis
- * @param {object[]} [patterns] - the selected fault patterns (istaPatterns)
+ * @param {string} chassis
+ * @param {object[]} [patterns] - the picked fault patterns (istaPatterns)
  * @returns {Promise<object[]>} plan rows, strongest component first
  */
 async function istaCalcPlanAll(faults, car, chassis, patterns) {
   /** @type {Map<string, object>} procedure id -> its plan row */
   const by = new Map();
-  // A FAULT PATTERN BRINGS ITS OWN DOCUMENTS, and its components are filed
-  // under priority F ahead of everything a fault memory entry ranks
-  // (TestplanCalculator.CollectInfoObjectsForTestplan): the symptom's own
-  // documents, then those of every symptom beneath it.
+  // A fault pattern's documents, and those beneath it, at priority F.
   const collect = (node, title) => {
     for (const d of node.docs || []) {
       const id = `DIAG-${d.id}`;
@@ -1168,11 +989,7 @@ async function istaCalcPlanAll(faults, car, chassis, patterns) {
     }
     for (const k of node.kids || []) collect(k, title);
   };
-  // WITH THE TOOL'S OWN LINKS, THE CALCULATION IS THE TOOL'S. Where the
-  // build ships them for this chassis, faults and fault patterns are both
-  // resolved through them and nothing else, in the tool's order: the
-  // faults first, then the patterns. The index of test modules below is the
-  // older, looser route for a chassis that has no such extract yet.
+  // Use the chassis's plan links; fall back to the test module index.
   const data = await istaTestPlanData(chassis);
   if (data && data.faults) {
     const relevant = faults.filter((f) => f.meta && f.meta.relevance === true);
@@ -1187,8 +1004,7 @@ async function istaCalcPlanAll(faults, car, chassis, patterns) {
   for (const f of faults) {
     const meta = f.meta || { known: false, relevance: null, weight: null };
     if (meta.known && meta.relevance !== true) continue;
-    // where the database has the module's codes, only its own link for
-    // this exact fault counts; without them the looser lookup still runs
+    // exact match only when the module's code table is known
     const found = await istaCalcPlan(f, car, chassis, { exact: meta.known });
     for (const row of found) {
       if (!by.has(row.id)) by.set(row.id, { ...row, links: [] });
@@ -1205,15 +1021,10 @@ async function istaCalcPlanAll(faults, car, chassis, patterns) {
 // ---- Service plan / Test plan -----------------------------------------------
 
 /**
- * Test plan, from TestPlanView.
- *
- * The view lists TestPlanItems grouped by their diagnosis object
- * (DiagParent), which is the plan's "component" here. The State column's
- * dot is drawn by the app (its colour comes from a trigger a template does
- * not carry), through the same istaPlanStateCell the hand-built page uses.
- * @param {HTMLElement} host - where to draw
+ * Test plan: rows grouped by diagnosis object (component).
+ * @param {HTMLElement} host
  * @param {object} o - {car, chassis}
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlTestPlan(host, o) {
   const view = await istaXamlOpen('TestPlanView');
@@ -1249,8 +1060,7 @@ async function istaXamlTestPlan(host, o) {
           },
           row: r,
         });
-    // the rows are rebuilt on every pass (the plan is read back from the
-    // store), so the pick is carried by the module's identifier
+    // keep the pick by id and title
     picked = picked
       ? items.find(
           (x) => x.row.id === picked.row.id && x.row.title === picked.row.title
@@ -1288,8 +1098,7 @@ async function istaXamlTestPlan(host, o) {
           columnType: (it) => esc(it.InfoObjectSource.XepInfoObject.InfoType),
         },
       },
-      // Priority is the order a technician works the plan in, and the one
-      // column this build can re-order by
+      // only Priority sorts
       sort: {
         testPlanDataGrid: {
           cols: ['columnPriority'],
@@ -1321,7 +1130,7 @@ async function istaXamlTestPlan(host, o) {
     if (table) {
       table.classList.add('irplan');
       table.classList.toggle('ixcollapsed', collapsed);
-      // a double click displays the row, as the Display button does
+      // double click displays the row
       table.querySelectorAll('tbody tr[data-i]').forEach((tr) => {
         tr.ondblclick = () => open(items[Number(tr.dataset.i)]);
       });
@@ -1334,15 +1143,10 @@ async function istaXamlTestPlan(host, o) {
 // ---- Operations / New / Basic Features --------------------------------------
 
 /**
- * Basic Features, from BasicFeaturesView.
- *
- * Three lists over the same characteristic tree the hand-built page reads:
- * the features, the values of the selected one, and every feature with the
- * value chosen for it. Undo takes back the newest choice, Undo all every
- * one, and Accept opens the vehicle once the choices describe exactly one.
- * @param {HTMLElement} host - where to draw
+ * Basic Features: pick feature values until one vehicle is left, then Accept opens it.
+ * @param {HTMLElement} host
  * @param {object} [o] - {model} a prebuilt model, for tests
- * @returns {Promise<boolean>} false when the template or the tree is absent
+ * @returns {Promise<boolean>} false when the template or the tree is missing
  */
 async function istaXamlBasic(host, o) {
   const [view, model] = await Promise.all([
@@ -1380,7 +1184,7 @@ async function istaXamlBasic(host, o) {
       select: (name, row) => {
         if (name === 'BasicFeatureItems') active = row.id;
         else if (picked[current.id] === row) {
-          // the chosen value again takes the choice back
+          // picking the chosen value again clears it
           delete picked[current.id];
           order.splice(order.indexOf(current.id), 1);
         } else {
@@ -1416,25 +1220,17 @@ async function istaXamlBasic(host, o) {
   return true;
 }
 
-// ---- one page, mounted -------------------------------------------------------
+// ---- mount ----
 
 /**
- * Mount a view on a page and keep it drawn.
- *
- * `build` is the view model: called on every pass, it returns the render
- * context for the state as it stands. The returned handle redraws the whole
- * page (`draw`) or only the status line and bottom bar (`chrome`), which is
- * what a row pick needs: replacing the rows under the pointer would swallow
- * the second click of a double click.
- *
- * A box the reader is typing in survives a redraw: the element is new, so
- * the focus and the caret are put back on the one carrying the same name.
+ * Mount a view on a page; `draw` redraws it all, `chrome` only the status and
+ * bottom bars. Focus and scroll survive a redraw.
  * @param {HTMLElement} host - the page
  * @param {string} name - the view's class name
  * @param {(api: object) => object|Promise<object>} build - the view model
  * @param {object} [opts] - passed to istaXamlParts
- * @returns {Promise<object|null>} {draw, chrome}, or null when this build
- *   does not ship the template
+ * @returns {Promise<object|null>} {draw, chrome}, or null when the template
+ *   is missing
  */
 async function istaXamlMount(host, name, build, opts) {
   const view = await istaXamlOpen(name, opts);
@@ -1447,17 +1243,12 @@ async function istaXamlMount(host, name, build, opts) {
       ctx.strings = view.strings;
       const active =
         typeof document !== 'undefined' ? document.activeElement : null;
-      // a box being typed in is found again by its place among the page's
-      // boxes: the element is rebuilt by the draw and may carry no name
+      // text boxes and panes are matched by position
       const boxes = () => [...host.querySelectorAll('input, textarea')];
       const typing =
         !chromeOnly && active && host.contains(active)
           ? { at: boxes().indexOf(active), caret: active.selectionStart }
           : null;
-      // WHERE THE READER HAD SCROLLED TO SURVIVES A REDRAW. A draw rebuilds
-      // the page, so a click half-way down a long tree would otherwise
-      // throw the reader back to its top; each scrolling pane is found
-      // again by its place among the page's panes.
       const panes = () => [
         ...host.querySelectorAll('.ixtree, .ixscroll, .ixaml, .ixtable'),
       ];
@@ -1492,14 +1283,10 @@ async function istaXamlMount(host, name, build, opts) {
 // ---- Vehicle information / Control unit list --------------------------------
 
 /**
- * Control unit list, from EcuListView.
- *
- * One row per slot, as the hand-built list has it (istaLoadSlots), under the
- * view's three sortable columns and its own state bar. The state dot is the
- * app's: its colour comes from a trigger a template does not carry.
- * @param {HTMLElement} host - where to draw
+ * Control unit list: one row per slot (istaLoadSlots).
+ * @param {HTMLElement} host
  * @param {object} o - {car, chassis}
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlUnitList(host, o) {
   const slots = await istaLoadSlots(o.chassis, o.car);
@@ -1568,7 +1355,6 @@ async function istaXamlUnitList(host, o) {
         CommandStartVehicleTest: istaTestRun
           ? null
           : () => istaOpenVehicleTest(),
-        // the window is about ONE control unit, so it needs one picked
         CommandECUFunctions:
           picked && !istaTestRun
             ? () => istaOpenEcuWindow(picked, null, o.chassis)
@@ -1584,9 +1370,7 @@ async function istaXamlUnitList(host, o) {
             ? [{ k: 'Vehicle test:', v: istaTestError }]
             : [],
       },
-      // WHILE THE TEST RUNS the read owns the cable, and the only safe thing
-      // to offer is stopping it. The view has no such row (the tool covers
-      // the page with a progress dialog), so the shell's own one is drawn.
+      // only Stop while the vehicle test runs
       chrome: () => {
         if (istaTestRun)
           istaBottomBar('unit-list-busy', { cancel: () => istaTestCancel() });
@@ -1599,15 +1383,10 @@ async function istaXamlUnitList(host, o) {
 // ---- Troubleshooting / SAE fault code input ---------------------------------
 
 /**
- * What the two boxes of the SAE page find.
- *
- * THE CAR'S OWN MODULES COME FIRST. The flat fault table collides across ECU
- * families, and only the SGBD's own table can tell them apart, so every
- * module this car carries is asked in turn and the shared table is the
- * fallback rather than the answer.
- * @param {string} pcode - what was typed as an SAE code
- * @param {string} bmw - what was typed as a BMW fault code
- * @param {string[]} sgbds - the car's own modules
+ * Look up an SAE code and/or BMW fault code, the car's own modules first.
+ * @param {string} pcode - typed SAE code
+ * @param {string} bmw - typed BMW fault code
+ * @param {string[]} sgbds - the car's modules
  * @returns {Array<{PKode: string, DTC: object, FaultLabel: string, sgbd: string}>}
  */
 function istaSaeLookup(pcode, bmw, sgbds) {
@@ -1633,8 +1412,7 @@ function istaSaeLookup(pcode, bmw, sgbds) {
   const row = (sae, code, t) => ({
     PKode: sae,
     DTC: { FortAsHexString: code },
-    // which module's table answered, when one did: the same code reads
-    // differently on another engine and the row says whose
+    // name the module: codes differ between ECUs
     FaultLabel: (t.text || '-') + (t.sgbd ? ` (${t.sgbd})` : ''),
     desc: t.text,
     sgbd: t.sgbd,
@@ -1653,10 +1431,10 @@ function istaSaeLookup(pcode, bmw, sgbds) {
 }
 
 /**
- * SAE fault code input, from PCodeView.
- * @param {HTMLElement} host - where to draw
+ * SAE fault code input.
+ * @param {HTMLElement} host
  * @param {object} o - {car, chassis}
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlSae(host, o) {
   const slots = await istaLoadSlots(o.chassis, o.car);
@@ -1717,8 +1495,7 @@ async function istaXamlSae(host, o) {
       },
     };
   });
-  // the P-code table and the fault texts are separate loads; a page that
-  // opens before they land simply finds nothing until they do
+  // redraw once the P-code table and fault texts load
   if (api)
     Promise.all([
       typeof loadPcodes === 'function' ? loadPcodes() : null,
@@ -1726,7 +1503,7 @@ async function istaXamlSae(host, o) {
     ])
       .then(() => api.draw())
       .catch(() => {
-        /* both are optional: the page then finds nothing */
+        /* both optional */
       });
   return !!api;
 }
@@ -1734,14 +1511,10 @@ async function istaXamlSae(host, o) {
 // ---- Operations / Active ----------------------------------------------------
 
 /**
- * Operations / Active, from OperationActiveListView.
- *
- * The tool lists every operation open at once; this build holds one, so the
- * list has one row or none. Close operation lets go of the vehicle and goes
- * back to where one is opened.
- * @param {HTMLElement} host - where to draw
+ * Operations / Active: the one open vehicle, if any.
+ * @param {HTMLElement} host
  * @param {object} o - {car, chassis}
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlActive(host, o) {
   let picked = null;
@@ -1803,12 +1576,12 @@ async function istaXamlActive(host, o) {
 
 // ---- Operations / Finished ----------------------------------------------------
 
-/** Settings key: the operation filter, {vin, start, end} (dates yyyy-mm-dd). */
+/** Settings key for the operation filter {vin, start, end}. */
 const ISTA_OP_FILTER_KEY = 'bmweb.ista.operationFilter';
 
 /**
  * A day as yyyy-mm-dd, local time.
- * @param {Date} d - the day
+ * @param {Date} d
  * @returns {string}
  */
 function istaOpDay(d) {
@@ -1817,8 +1590,8 @@ function istaOpDay(d) {
 }
 
 /**
- * OperationFilter's defaults: no VIN, the last three days up to today.
- * @param {Date} [now] - today
+ * The default operation filter: no VIN, the last three days.
+ * @param {Date} [now]
  * @returns {{vin: string, start: string, end: string}}
  */
 function istaOpFilterDefault(now) {
@@ -1829,10 +1602,9 @@ function istaOpFilterDefault(now) {
 }
 
 /**
- * OperationFilter.IsDefault: no VIN, and the default dates as they are
- * TODAY, so a filter saved yesterday is no longer the default.
- * @param {{vin: string, start: string, end: string}} f - the filter
- * @param {Date} [now] - today
+ * Whether a filter equals today's default.
+ * @param {{vin: string, start: string, end: string}} f
+ * @param {Date} [now]
  * @returns {boolean}
  */
 function istaOpFilterIsDefault(f, now) {
@@ -1841,11 +1613,9 @@ function istaOpFilterIsDefault(f, now) {
 }
 
 /**
- * OperationFilter.FilterPredicate: an operation is listed when it started
- * on or after the start date, ended before the day after the end date, and
- * its VIN holds the filter's (any case).
- * @param {{vin: string, start: string, end: string}} f - the filter
- * @param {{start: Date, end: Date, vin: string}} op - an operation
+ * Whether an operation falls within the filter's dates and VIN (any case).
+ * @param {{vin: string, start: string, end: string}} f
+ * @param {{start: Date, end: Date, vin: string}} op
  * @returns {boolean}
  */
 function istaOpFilterHolds(f, op) {
@@ -1863,10 +1633,9 @@ function istaOpFilterHolds(f, op) {
 }
 
 /**
- * The operation filter dialog, from InteractionOperationFilterSettingsView:
- * a VIN, a start date and an end date, Cancel and OK.
+ * The operation filter dialog: VIN, start date, end date.
  * @param {object} o - {filter, strings, commit(filter)}
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlOpFilter(o) {
   const tpl = await istaXamlLoad('InteractionOperationFilterSettingsView');
@@ -1896,11 +1665,10 @@ async function istaXamlOpFilter(o) {
   host.replaceChildren(
     ...(tpl.root.kids || []).map((k) => istaXamlNode(k, ctx.data, ctx))
   );
-  // the on-screen keyboard is the tool's own; a browser has the real one
+  // drop the on-screen keyboard button
   const kb = host.querySelector('[data-xname="btnKB"]');
   if (kb) kb.remove();
-  // the two date pickers carry no binding in the layout (the tool fills
-  // them from code): first the start date, then the end date
+  // unbound date pickers: start, then end
   [...host.querySelectorAll('[data-xstyle="DatePickerStyle"]')].forEach(
     (cell, i) => {
       const key = i === 0 ? 'start' : 'end';
@@ -1918,25 +1686,11 @@ async function istaXamlOpFilter(o) {
 }
 
 /**
- * Operations / Finished, from OperationFinishedListView.
- *
- * EVERY FINISHED OPERATION ON THIS MACHINE, not the open car's alone: the
- * tool's list is the device's, and it does not need a vehicle open to be
- * read. Here an operation is a scan the Garage kept, of any saved car.
- *
- * THE FILTER DECIDES WHAT IS LISTED (OperationFilter): by default the last
- * three days; Filter operation list sets a VIN and a date range, and Set
- * standard filter, live only when the filter is not the default, puts it
- * back. The filter is remembered, as the tool remembers its own.
- *
- * Display operation opens the picked operation's report. Open operation
- * makes its vehicle the open one.
- *
- * NOT DRAWN: the Transfer column, its legend and Transmission info. They
- * report whether an operation's data reached BMW, and none is sent.
- * @param {HTMLElement} host - where to draw
+ * Operations / Finished: every scan the Garage kept, through the saved filter.
+ * The Transfer column is not drawn: nothing is sent to BMW.
+ * @param {HTMLElement} host
  * @param {object} o - {car}
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlFinished(host, o) {
   let picked = null;
@@ -1969,7 +1723,7 @@ async function istaXamlFinished(host, o) {
             typeof garageCarLabel === 'function'
               ? garageCarLabel(car)
               : car.label || '',
-          // the tool shows the short VIN, its last seven characters
+          // short VIN
           DisplayVIN17: String(car.vin || '').slice(-7),
           StartDate: at,
           VehicleCommunication: scan.port || scan.interface || '',
@@ -2039,7 +1793,6 @@ async function istaXamlFinished(host, o) {
           ? () => istaOpenOperation(picked.car, picked.car.vin)
           : null,
       },
-      // Transmission info belongs to the column that is not drawn
       buttons: (list) => list.filter((b) => b.id !== 'btnTransferState'),
     };
   });
@@ -2049,14 +1802,10 @@ async function istaXamlFinished(host, o) {
 // ---- Service plan / Hit list ------------------------------------------------
 
 /**
- * Hit list, from HitListView.
- *
- * The documents each stored fault points at, grouped under the fault. The
- * view has no Priority column (that is the test plan's) and its own button
- * row: Show completely here, where the plan has Show symptoms.
- * @param {HTMLElement} host - where to draw
+ * Hit list: the documents each stored fault points at, grouped by fault.
+ * @param {HTMLElement} host
  * @param {object} o - {car, chassis}
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlHitList(host, o) {
   const api = await istaXamlHitView(host, {
@@ -2085,19 +1834,14 @@ async function istaXamlHitList(host, o) {
 }
 
 /**
- * HitListView over any list of documents.
- *
- * The tool uses this one view for two things: the documents the stored
- * faults point at, and what a text search found -- which is why its first
- * button is Back, to the page the list was reached from.
- * @param {HTMLElement} host - where to draw
- * @param {object} o - the list
- * @param {() => Promise<object[]>|object[]} o.load - the rows, each with
- *   XepInfoObject, Title, State and a stable `key`
- * @param {boolean} [o.grouped] - rows carry a `group` to head them with
- * @param {string} o.empty - what an empty list says
+ * The hit list view over any list of documents.
+ * @param {HTMLElement} host
+ * @param {object} o
+ * @param {() => Promise<object[]>|object[]} o.load - rows, each with a stable `key`
+ * @param {boolean} [o.grouped] - rows carry a `group` heading
+ * @param {string} o.empty - empty-list text
  * @param {() => void} o.back - the Back button
- * @param {(item: object) => void} o.open - Display, and a double click
+ * @param {(item: object) => void} o.open - Display and double click
  * @returns {Promise<object|null>} the mounted page, or null with no template
  */
 async function istaXamlHitView(host, o) {
@@ -2105,7 +1849,6 @@ async function istaXamlHitView(host, o) {
   let expanded = false;
   const api = await istaXamlMount(host, 'HitListView', async () => {
     const items = [...(await o.load())];
-    // the view counts what is listed against everything there is to list
     items.SourceCollection = items;
     picked = picked ? items.find((x) => x.key === picked.key) || null : null;
     return {
@@ -2165,19 +1908,11 @@ async function istaXamlHitView(host, o) {
 // ---- Vehicle information / Vehicle details ----------------------------------
 
 /**
- * Vehicle details, from VehicleDetailsView.
- *
- * The view binds to the vehicle record's German field names (Baureihe,
- * Ereihe, Getriebe ...). Every value is the one the hand-built grid already
- * works out (istaDetailColumns), filed under the name the view asks for, so
- * the two faces cannot disagree about the car. In this version of the tool
- * the equipment lists are part of this page, under the grid.
- *
- * NOTHING IS READ ON ARRIVAL. The option list is the one a read left on the
- * Garage record, and is empty until one has been made.
- * @param {HTMLElement} host - where to draw
+ * Vehicle details from istaDetailColumns and the saved option list; nothing is
+ * read from the car.
+ * @param {HTMLElement} host
  * @param {object} o - {car, chassis}
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlDetails(host, o) {
   const car = o.car;
@@ -2231,8 +1966,7 @@ async function istaXamlDetails(host, o) {
             Typ: by['Model code'],
             BaseVersion: by['Basic version'],
             FA: { POLSTER: by['Upholstery code'], LACK: by['Paint code'] },
-            // not answered yet on this operation: the workshop's
-            // preselection decides (Administration / Dealer data)
+            // unanswered: use the dealer-data preselection
             Pannenfall:
               istaState.breakdown == null
                 ? { Breakdown: true, Workshop: false }[
@@ -2257,7 +1991,7 @@ async function istaXamlDetails(host, o) {
           String(p || '').includes(String(v || 'P')),
         NullableBooleanConverter: (v, p) =>
           v != null && String(v) === String(p),
-        // one slot, two buttons: Start before a test has run, Show after
+        // Start before a test has run, Show after
         VehicleTestButtonConverter: (v, p) => (p === 'SHOW') === tested,
       },
       commands: {
@@ -2275,10 +2009,7 @@ async function istaXamlDetails(host, o) {
       },
     };
   });
-  // THE CATALOGUE DECODE MAY LAND AFTER THE PAGE. Body, steering and gearbox
-  // come from it, and it is fetched when the car is picked -- on a reload
-  // that is the same moment this page draws. It is a lookup, not a read, so
-  // waiting for it and drawing again costs the car nothing.
+  // redraw once the parts-catalogue VIN decode arrives
   if (
     api &&
     car &&
@@ -2301,16 +2032,10 @@ async function istaXamlDetails(host, o) {
 // ---- Operations / New / VIN -------------------------------------------------
 
 /**
- * Operations / New / VIN, from VinInputView, with the Garage under it.
- *
- * The view is the tool's: one box and Open operation. THE GARAGE LIST IS
- * OURS and is kept on purpose: the tool finds a car it has seen before under
- * Operations / Finished, and this build's Finished list is per car, so
- * without the list a saved car could only be reopened by retyping its VIN.
- * Picking a row fills the box, so the two cannot name different cars.
- * @param {HTMLElement} host - where to draw
+ * Operations / New / VIN, with the Garage list under it to reopen a saved car.
+ * @param {HTMLElement} host
  * @param {object} o - {open(car, vin)}
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlVin(host, o) {
   const cars = typeof garageCars === 'function' ? garageCars() : [];
@@ -2322,8 +2047,7 @@ async function istaXamlVin(host, o) {
     data: { VIN: state.VIN },
     set: (path, value) => {
       state.VIN = value;
-      // typing is a different intent from picking: let go of the row so the
-      // two cannot disagree about which car Open operation means
+      // typing a different VIN drops the picked row
       if (picked && String(value).toUpperCase() !== String(picked.vin)) {
         picked = null;
         host.querySelectorAll('.irvin-garage tr.sel').forEach((r) => {
@@ -2386,7 +2110,7 @@ async function istaXamlVin(host, o) {
       if (box.focus) box.focus();
     },
   }));
-  // the shell's Open operation path asks for these when it fires
+  // read by the shell's Open operation
   host._istaPick = () => ({ car: picked, vin: state.VIN });
   return !!api;
 }
@@ -2394,15 +2118,9 @@ async function istaXamlVin(host, o) {
 // ---- Operations / New / Read Out Vehicle Data --------------------------------
 
 /**
- * Read Out Vehicle Data, from StartVehicleTestView.
- *
- * The view is two instructions and the identification buttons. BOTH BUTTONS
- * READ THE CAR, so both need a cable: with none connected they are off
- * rather than offering a read that can only fail, and the status line says
- * which interface the build sees. (The tool shows its interfaces in a
- * connection dialog; the status line is where this build has room for it.)
- * @param {HTMLElement} host - where to draw
- * @returns {Promise<boolean>} false when the template is not in this build
+ * Read Out Vehicle Data; both buttons need an interface connected.
+ * @param {HTMLElement} host
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlReadout(host) {
   let label = '';
@@ -2415,7 +2133,6 @@ async function istaXamlReadout(host) {
       IsIdentifyVehicleAllowed: true,
     },
     commands: {
-      // Complete identification IS the vehicle test: it reads the car
       CommandReadVehicleDataWithTest: connected
         ? () => istaOpenVehicleTest()
         : null,
@@ -2438,7 +2155,7 @@ async function istaXamlReadout(host) {
     connected = !!st.connected;
     label = st.port || '';
   } catch (e) {
-    /* no engine: the page still draws, as "not connected" */
+    /* no engine: not connected */
   }
   if (!label && typeof webBus === 'object' && webBus && webBus.connected)
     label = webBus.portLabel();
@@ -2451,7 +2168,7 @@ async function istaXamlReadout(host) {
 /**
  * Every document in the loaded diagnosis structures a search string finds.
  * @param {Object<string, object|null>} data - structure id -> its tree
- * @param {string} query - what was typed
+ * @param {string} query
  * @param {object} scopes - {structures, title, number, document}
  * @param {Map<string, string>|null} [bodies] - document id -> body text
  * @returns {Array<{doc: object, where: string, path: string}>} at most 500
@@ -2500,16 +2217,11 @@ function istaDiagSearchHits(data, query, scopes, bodies) {
 }
 
 /**
- * Troubleshooting / Text Search, from FullTextSearchView.
- *
- * The form is the page; what a search finds is shown in the HIT LIST, which
- * is where the tool puts it, and the hit list's Back comes back to the form
- * with the string and the ticks as they were left.
- * @param {HTMLElement} host - where to draw
- * @param {object} o - {data, open(hit), loadBodies()}; or, in place of
- *   `data`, `find(state)`: the search itself, returning [{doc}] (the
- *   tool's own search over every document, istaXamlTextSearch)
- * @returns {Promise<boolean>} false when a template is not in this build
+ * Troubleshooting / Text Search; results show in the hit list.
+ * @param {HTMLElement} host
+ * @param {object} o - {data, open(hit), loadBodies()}, or `find(state)`
+ *   returning [{doc}] in place of `data`
+ * @returns {Promise<boolean>} false when a template is missing
  */
 async function istaXamlDiagSearch(host, o) {
   const state = {
@@ -2561,8 +2273,7 @@ async function istaXamlDiagSearch(host, o) {
     },
     set: (path, value) => {
       state[path] = value;
-      // ticking the body scope is what asks for its index: the blob is
-      // worth fetching only when the reader actually wants it
+      // fetch the body index on first use
       if (path === 'SelectContent' && value && !bodies && o.loadBodies)
         Promise.resolve(o.loadBodies())
           .then((m) => {
@@ -2574,8 +2285,7 @@ async function istaXamlDiagSearch(host, o) {
       form.chrome();
     },
     commands: {
-      // the tool's own rule where the tool's own search runs
-      // (CanStartFullTextSearch): something typed, and a way to search
+      // needs text and a search scope
       CommandFullTextSearch: (
         o.find
           ? state.SearchString.trim() &&
@@ -2600,16 +2310,10 @@ async function istaXamlDiagSearch(host, o) {
 }
 
 /**
- * A Text Search page over the tool's own search (text-search.js).
- *
- * One page for the three places the tool has it: Repair/maintenance,
- * Troubleshooting and Workshop. They differ only in the filter the hit
- * list is shown through: the workshop's four types, or the tool's default
- * types everywhere else.
- * @param {HTMLElement} host - where to draw
+ * A Text Search page over ISTA's own search (text-search.js), filtered to `types`.
+ * @param {HTMLElement} host
  * @param {object} o - {car, chassis, types}
- * @returns {Promise<boolean>} false when the build ships no search index
- *   for the chassis, or no template
+ * @returns {Promise<boolean>} false with no search index or template
  */
 async function istaXamlTextSearch(host, o) {
   const [index, trees, synonyms, holds] = await Promise.all([
@@ -2621,8 +2325,7 @@ async function istaXamlTextSearch(host, o) {
   if (!index) return false;
   return istaXamlDiagSearch(host, {
     find: async (state) => {
-      // "Search in document" asks the word index first; the documents it
-      // names go through the same checks as every other hit
+      // "Search in document" uses the word index
       const content = state.SelectContent
         ? await istaProbe(() =>
             istaSearchContent(state.SearchString, synonyms || {})
@@ -2645,7 +2348,6 @@ async function istaXamlTextSearch(host, o) {
         holds,
         types: o.types,
       });
-      // the tool stops at a hundred and says so
       if (got.exceeded && typeof toast === 'function')
         toast(
           'The search found more than 100 hits. Only the first 100 are ' +
@@ -2661,13 +2363,8 @@ async function istaXamlTextSearch(host, o) {
 // ---- Troubleshooting / Fault pattern ----------------------------------------
 
 /**
- * The fault patterns selected for a car: what the customer says is wrong,
- * in BMW's own vocabulary.
- *
- * They belong to the operation, as the tool has it: kept for as long as the
- * shell is up and never written to the Garage, because a complaint is about
- * this visit and not a fact about the car.
- * @param {object|null} car - the picked car
+ * The fault patterns (symptoms) picked for a car; kept in memory only.
+ * @param {object|null} car
  * @returns {Array<{id: number, label: string, node: object}>} the live list
  */
 function istaPatterns(car) {
@@ -2679,20 +2376,15 @@ function istaPatterns(car) {
 }
 
 /**
- * The symptom tree as the view's nodes.
- *
- * WHICH NODES CAN BE PICKED is the tool's rule (PerceivedSymptomViewModel):
- * one the database marks SELECTABLE = 0 is a heading, and so is a root.
- * @param {object[]} nodes - the extract's nodes: {id, label, kids, sel}
- * @param {boolean} [root] - these are the tree's first level
+ * The symptom tree as view nodes; roots and unselectable nodes are headings.
+ * @param {object[]} nodes - {id, label, kids, sel}
+ * @param {boolean} [root] - first level of the tree
  * @returns {object[]} {id, Title, Children, IsSelectable, node}
  */
 function istaPatternNodes(nodes, root) {
   return (nodes || []).map((n) => ({
     id: n.id,
     Title: n.label || '',
-    // not a root (by position, or by the type the database gives a root),
-    // and not marked unselectable
     IsSelectable: n.sel !== 0 && !root && !/^Root/.test(n.vfc || ''),
     Children: istaPatternNodes(n.kids, false),
     node: n,
@@ -2700,15 +2392,9 @@ function istaPatternNodes(nodes, root) {
 }
 
 /**
- * Search the symptom tree: open the path to every symptom whose name holds
- * the string, and count the ones that can be picked.
- *
- * AS StartResultProcessing DOES IT: the tree is collapsed first, each hit's
- * ancestors are opened, and the number shown is of SELECTABLE hits -- a
- * heading that matches is opened but not counted. The tool also searches a
- * synonym table this build does not ship, so only the names are searched.
+ * Search symptom names: open each hit's ancestors, count pickable hits.
  * @param {object[]} nodes - istaPatternNodes output
- * @param {string} query - what was typed
+ * @param {string} query
  * @returns {{open: Set<number>, hits: number, first: object|null}}
  */
 function istaPatternSearch(nodes, query) {
@@ -2735,23 +2421,15 @@ function istaPatternSearch(nodes, query) {
 }
 
 /**
- * Fault pattern, from FaultPatternView.
- *
- * The page is the symptom tree with its search, and three live buttons:
- * Add fault pattern (for a symptom that can be picked and is not in the list
- * yet), Show fault pattern (the list, where one can be taken out again) and
- * Calculate test plan, which runs over the stored faults AND the patterns.
- * @param {HTMLElement} host - where to draw
+ * Fault pattern: the symptom tree with its search, and pattern and test plan buttons.
+ * @param {HTMLElement} host
  * @param {object} o - {car, chassis, data} with `data` the loaded tree
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlFaultPattern(host, o) {
   const car = o.car;
   const data = o.data || {};
-  // THE TOOL'S OWN TREES, where the build ships them: the roots the tool
-  // shows for this vehicle (an E46 gets "Fault patterns" alone -- the two
-  // newer vocabularies are ruled out for it), each a heading over its
-  // groups. Without them, the groups of the older extract are listed bare.
+  // Prefer the test plan's symptom trees; else the bare groups from `data`.
   const plan = await istaTestPlanData(o.chassis);
   const exact = !!(plan && Array.isArray(plan.trees) && plan.trees.length);
   const roots = exact
@@ -2763,7 +2441,7 @@ async function istaXamlFaultPattern(host, o) {
         : Array.isArray(data.kids)
           ? data.kids
           : [];
-  // a symptom the car's rule excludes is not shown, nor anything under it
+  // hide symptoms not valid for this car
   const holds = exact ? await istaCarRuleCheck(car, o.chassis) : () => true;
   const prune = (list) =>
     (list || [])
@@ -2807,8 +2485,7 @@ async function istaXamlFaultPattern(host, o) {
       },
       set: (path, value) => {
         state[path.split('.').pop()] = value;
-        // the search buttons sit in the page, not the bottom bar, so the
-        // page is what has to notice the box is no longer empty
+        // full redraw: the search buttons are in the page
         api.draw();
       },
       commands: {
@@ -2847,10 +2524,7 @@ async function istaXamlFaultPattern(host, o) {
                 },
               })
           : null,
-        // LIVE ONLY WHEN THERE IS SOMETHING TO CALCULATE FROM, as the tool
-        // has it (CanCalculateTestplanExecute): a stored fault, or a fault
-        // pattern. With neither the button is off rather than a press that
-        // visibly does nothing.
+        // needs a stored fault or a fault pattern
         CmdCalculateTestplan:
           stored || patterns().length
             ? async () => {
@@ -2862,8 +2536,6 @@ async function istaXamlFaultPattern(host, o) {
                   patterns()
                 );
                 istaPlanReplace(car, rows);
-                // a symptom is a heading in BMW's vocabulary first and a
-                // pointer to documents second: many carry none for a car
                 if (!rows.length && typeof toast === 'function')
                   toast(
                     'Nothing is linked to these fault patterns or faults ' +
@@ -2883,13 +2555,8 @@ async function istaXamlFaultPattern(host, o) {
 }
 
 /**
- * Put a freshly calculated plan in place of the old one.
- *
- * THE OLD PLAN IS CLEARED FIRST, as the tool does before it calculates
- * (IstaOperationActionImpl.PerformCalculateTestplan calls ClearTestplan):
- * a recalculated plan starts every row at "not called", including one that
- * was run under the plan before it.
- * @param {object|null} car - the picked car
+ * Replace the car's test plan; every row starts at "not called".
+ * @param {object|null} car
  * @param {object[]} rows - the new plan
  * @returns {void}
  */
@@ -2899,9 +2566,8 @@ function istaPlanReplace(car, rows) {
 }
 
 /**
- * The stored faults a test plan is calculated from: the newest scan's, with
- * the database's verdict on each, as the fault filter leaves them.
- * @param {object|null} car - the picked car
+ * The newest scan's faults that pass the fault filter, each with its `meta`.
+ * @param {object|null} car
  * @returns {Promise<object[]>} fault rows carrying `meta`
  */
 async function istaPlanFaults(car) {
@@ -2926,12 +2592,9 @@ async function istaPlanFaults(car) {
 }
 
 /**
- * The "Show fault pattern" dialog, from FaultPatternDialog.
- *
- * IT WORKS ON A COPY. Delete takes the picked pattern out of the dialog's
- * list; only Close makes that so, and Cancel leaves the selection as it was.
+ * The Show fault pattern dialog; deletes apply only on Close.
  * @param {object} o - {patterns, strings, commit(kept)}
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlPatternDialog(o) {
   const tpl = await istaXamlLoad('FaultPatternDialog');
@@ -2973,7 +2636,7 @@ async function istaXamlPatternDialog(o) {
     host.replaceChildren(
       ...(tpl.root.kids || []).map((k) => istaXamlNode(k, ctx.data, ctx))
     );
-    // the pick is the dialog's own state: the view binds no SelectedItem
+    // mark the pick by hand
     host.querySelectorAll('.ixtable tbody tr').forEach((tr) => {
       if (copy[Number(tr.dataset.i)] === picked) tr.classList.add('sel');
     });
@@ -2986,23 +2649,11 @@ async function istaXamlPatternDialog(o) {
 // ---- Vehicle information / Control unit tree ---------------------------------
 
 /**
- * Control unit tree, from EcuTreeView, drawn by the port of the tool's own
- * tree (screens/ista/ecu-tree.js).
- *
- * WHICH UNITS ARE ON IT. The tool draws the vehicle's units: the ones it
- * expects from the build (the series' rules over the car's options) and the
- * ones that answered. Here that is every unit a read reached or found
- * silent, plus the expected set where the Garage holds the car's options.
- * Without the options the rules cannot be run, so every unit the series'
- * table places is drawn instead -- wider than the tool, and said so here
- * rather than guessed at.
- *
- * A UNIT'S COLOUR follows the faults that COUNT: one the database calls not
- * relevant does not turn a unit yellow, exactly as it does not appear in
- * the fault memory.
- * @param {HTMLElement} host - where to draw
+ * Control unit tree (drawn by ecu-tree.js): units read, plus those the car
+ * should or might carry.
+ * @param {HTMLElement} host
  * @param {object} o - {car, chassis}
- * @returns {Promise<boolean>} false when the template or the tree is absent
+ * @returns {Promise<boolean>} false when the template or the tree is missing
  */
 async function istaXamlTree(host, o) {
   const car = o.car;
@@ -3017,7 +2668,7 @@ async function istaXamlTree(host, o) {
   const api = await istaXamlMount(host, 'EcuTreeView', async (page) => {
     const slots = await istaLoadSlots(o.chassis, car);
     const scan = istaNewestScan(car);
-    // the faults that count, per module: relevant, or with no verdict
+    // faults per module, skipping irrelevant ones
     const counted = new Map();
     for (const r of istaFaultRows(scan && scan.report)) {
       const meta = istaFaultMeta(r, await istaFaultCodes(r.sgbd));
@@ -3044,23 +2695,13 @@ async function istaXamlTree(host, o) {
     const names = await istaProbe(() =>
       hfFetchFirst(`ista/ecu-names/${String(o.chassis).toUpperCase()}.json`)
     );
-    // the units the car might carry besides, grey until one answers.
-    //
-    // TWO DELIBERATE DEPARTURES FROM THE TOOL, both asked for:
-    //  - the tool adds these only at the END of a vehicle test, so a car no
-    //    test has read shows a handful of expected units. Here they are
-    //    drawn from the start: the tree is the map of the car, and a bare
-    //    one before the first read helps nobody.
-    //  - a unit whose candidates disagree on a name is titled with the
-    //    series' own name alone ("SM"), where the tool appends the address
-    //    ("SM_0x72") until the unit identifies.
+    // units the car might also carry, grey until one answers
     const holds = await istaCarRuleCheck(car, o.chassis);
     const possible = ecuTreePossible(tree, names && names.full, holds);
     let units = [];
     for (const slot of slots) {
       const box = slot.box;
       if (!box) continue;
-      // a unit that answered: it identified, or its fault memory was read
       const heard =
         slot.state === 'ok' || slot.state === 'faults' || !!slot.ident;
       const wanted = !expected || expected.has(box.addr);
@@ -3068,8 +2709,7 @@ async function istaXamlTree(host, o) {
       let state = slot.state;
       if (state === 'faults' && !counted.get(String(slot.sgbd).toLowerCase()))
         state = 'ok';
-      // only a unit the car was EXPECTED to carry is "not responding"; one
-      // that was merely possible and stayed silent is not fitted
+      // a silent unit that was not expected is not fitted
       if (state === 'silent' && !wanted) state = 'unread';
       const variant = heard ? slot.sgbd || '' : '';
       units.push({
@@ -3097,10 +2737,7 @@ async function istaXamlTree(host, o) {
         box,
       });
     }
-    // A UNIT THE APP HAS NO MODULE FOR IS STILL ON THE CAR'S TREE. The slots
-    // come from the app's own module list, which does not reach every unit
-    // the series' table holds; one the car expects or might carry is drawn
-    // all the same, as a box with no module window behind it.
+    // units with no app module still get a box
     const drawn = new Set(units.map((u) => u.addr));
     for (const box of tree.ecus) {
       if (drawn.has(box.addr)) continue;
@@ -3136,10 +2773,7 @@ async function istaXamlTree(host, o) {
       });
     }
     units = ecuTreeShape(tree, units);
-    // WHERE TWO UNITS SHARE A CELL, THE ONE THAT ANSWERED KEEPS IT and the
-    // other is parked below. (The tool keeps whichever its list holds
-    // first; ours has no such order, and the unit on the car is the one to
-    // show in place.)
+    // in a shared cell the unit that answered goes first
     units.sort((a, b) => Number(b.identified) - Number(a.identified));
     const built = ecuTreeBuild(tree, units);
     const total = [...counted.values()].reduce((a, n) => a + n, 0);
@@ -3177,7 +2811,6 @@ async function istaXamlTree(host, o) {
         CommandStartVehicleTest: istaTestRun
           ? null
           : () => istaOpenVehicleTest(),
-        // the window is about ONE control unit, so it needs one picked
         CommandECUFunctions:
           picked && picked.slot && !istaTestRun
             ? () => istaOpenEcuWindow(picked.slot, picked.box, o.chassis)
@@ -3206,26 +2839,16 @@ async function istaXamlTree(host, o) {
   return !!api;
 }
 
-// ---- the structure browsers ---------------------------------------------------
+// ---- structure browsers ----
 
 /**
- * The Filters dialog, from InteractionFilterSettingsView.
- *
- * Twenty document types in two columns, each named as the tool's database
- * names it, over Cancel, Default settings, Select all, Select nothing and
- * Accept. The dialog works on a COPY of the page's filter
- * (InteractionFilterSettingsViewModel): nothing reaches the page until
- * Accept, and Cancel leaves it as it was.
- *
- * Select all and Select nothing switch the types the tool's user selection
- * names, which leaves special tools alone; Default settings ticks
- * everything but special tools.
- * @param {object} o - the dialog's inputs
- * @param {string|null} o.types - the page's filter as it stands
- * @param {boolean} [o.fault] - the fault pattern page's dialog
+ * The document type Filters dialog; changes apply on Accept.
+ * @param {object} o
+ * @param {string|null} o.types - the current filter
+ * @param {boolean} [o.fault] - for the fault pattern page
  * @param {object} o.strings - the string table
- * @param {(types: string) => void} o.commit - Accept, with the new list
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @param {(types: string) => void} o.commit - Accept
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlInfoFilter(o) {
   const tpl = await istaXamlLoad('InteractionFilterSettingsView');
@@ -3291,10 +2914,8 @@ async function istaXamlInfoFilter(o) {
 }
 
 /**
- * The `panes` option for the browser, where the workshop shell is drawing
- * from the tool's layouts; undefined anywhere else, and the browser draws
- * its own panes.
- * @param {object} [facts] - {car, plan, planRow} for Add to test plan
+ * The browser's `panes` option in the ISTA layout shell; undefined otherwise.
+ * @param {object} [facts] - {car, chassis, plan, types}
  * @returns {((o: object) => Promise<boolean>)|undefined}
  */
 function istaBrowseShell(facts) {
@@ -3306,8 +2927,7 @@ function istaBrowseShell(facts) {
 }
 
 /**
- * The step the browser's left arrow takes (ResizeLeft), or null when the
- * arrow is off: both panes -> the list alone; the tree alone -> both.
+ * The layout after the left arrow, or null when it is off.
  * @param {string} layout - both | tree | list
  * @returns {string|null}
  */
@@ -3316,8 +2936,7 @@ function istaBrowseLeft(layout) {
 }
 
 /**
- * The step the browser's right arrow takes (ResizeRight), or null when the
- * arrow is off: both panes -> the tree alone; the list alone -> both.
+ * The layout after the right arrow, or null when it is off.
  * @param {string} layout - both | tree | list
  * @returns {string|null}
  */
@@ -3326,9 +2945,8 @@ function istaBrowseRight(layout) {
 }
 
 /**
- * The state each of a car's plan documents is in, by document id: what the
- * browser's State column shows for a document that is in the test plan.
- * @param {object|null} car - the picked car
+ * The state of each of a car's plan documents.
+ * @param {object|null} car
  * @returns {Map<string, string>} document id -> state
  */
 function istaBrowsePlanStates(car) {
@@ -3336,16 +2954,14 @@ function istaBrowsePlanStates(car) {
   if (!car || typeof istaPlanRows !== 'function') return out;
   for (const r of istaPlanRows(car) || []) {
     const id = r.diag ? String(r.diag.id) : String(r.id).replace(/^DIAG-/, '');
-    // one document may sit under several components; a state that says
-    // something outranks "not called"
+    // any real state beats "not called"
     if (!out.has(id) || out.get(id) === 'none') out.set(id, r.state || 'none');
   }
   return out;
 }
 
 /**
- * A browser source's tree as the nodes the tree control draws. A node's id
- * is its path, which is what the browser's own state keys its open set by.
+ * A browser tree as tree control nodes, each keyed by its path.
  * @param {object[]} nodes - BrowserNode[]
  * @param {string[]} [above] - the path above them
  * @returns {object[]}
@@ -3364,38 +2980,19 @@ function istaBrowseNodes(nodes, above) {
 }
 
 /**
- * The two panes of a structure browser, from TreeviewInfoSearchView.
- *
- * The tool draws Product, Function and Component structure and the service
- * functions with ONE view (TraversableDiagnosisObjectTreeView): the tree
- * with the picked node's title over it and Collapse all beside that, the
- * Type / Title / State list of every document under the picked node, a
- * "Searching..." bar with Cancel while that list loads, and under them
- * Hits, Filter and the state legend. This is its view model
- * (TraversableDiagnosisObjectTreeViewModel) over the app's browser source
- * and the browser's own state, so deep links and the open document, which
- * stay with the browser, see the same selection.
- *
- * THE TWO ARROWS RESIZE; THEY DO NOT NAVIGATE. Left gives the list the
- * whole width, right gives it to the tree, and each undoes the other
- * (ResizeLeft / ResizeRight). With both panes shown the tree takes four
- * sevenths.
- *
- * Add to test plan is drawn only where the tool draws it: for the function
- * structure and the service functions, not the product structure.
- * @param {object} o - the browser's hand-over, and the page's own facts
- * @param {HTMLElement} o.host - where to draw
+ * The two panes of a structure browser: the tree, and the documents under
+ * the picked node. Shares the browser's state. The arrows resize the panes.
+ * @param {object} o
+ * @param {HTMLElement} o.host
  * @param {object} o.src - the BrowserSource
- * @param {object} o.state - the browser's state: {path, open, hits, doc,
- *   loading}, to which `layout` and `pick` are added
- * @param {() => void} o.paint - the browser's own repaint (opens a document)
- * @param {object|null} [o.car] - the picked car, for Add to test plan
- * @param {string} [o.chassis] - its chassis, for running a test module
+ * @param {object} o.state - the browser's state; `layout` and `pick` are added
+ * @param {() => void} o.paint - the browser's repaint (opens a document)
+ * @param {object|null} [o.car] - for Add to test plan
+ * @param {string} [o.chassis] - for running a test module
  * @param {boolean} [o.plan] - whether Add to test plan is offered
- * @param {string|null} [o.types] - the page's document type filter
- *   (InfoObjFilter): a comma list, or null/undefined to list every type.
- *   Hits then reads "listed / found", as the tool counts them.
- * @returns {Promise<boolean>} false when the template is not in this build
+ * @param {string|null} [o.types] - document type filter, a comma list;
+ *   null or undefined lists every type
+ * @returns {Promise<boolean>} false when the template is missing
  */
 async function istaXamlBrowsePanes(o) {
   const { host, src, state } = o;
@@ -3420,15 +3017,13 @@ async function istaXamlBrowsePanes(o) {
     (api) => {
       tree.selected = state.path ? state.path.join('/') : null;
       tree.select = (n) => {
-        // the control has already opened or shut the node; what is left is
-        // the list of everything under it
         state.path = n.path;
         state.pick = null;
         const token = {};
         state.loading = token;
         api.draw();
         Promise.resolve(src.list(n.path)).then((rows) => {
-          // a slower earlier load must not overwrite a faster later one
+          // ignore stale loads
           if (state.loading !== token) return;
           state.loading = null;
           state.hits = rows || [];
@@ -3439,18 +3034,14 @@ async function istaXamlBrowsePanes(o) {
       const busy = !!state.loading;
       const found = state.hits || [];
       const planState = istaBrowsePlanStates(o.car);
-      // the page's filter, until the reader changes it in the dialog; a
-      // page with none lists every type and has no dialog to change it
+      // no filter: every type, no dialog; null filter passes everything
       const filtered = o.types !== undefined;
-      // (Mobile service's filter passes everything whatever is ticked: the
-      // tool's "bogus" filter)
       const types =
         !filtered || o.types === null
           ? null
           : state.types !== undefined
             ? state.types
             : o.types;
-      // the filter is applied to what was found (FilterSearchResults)
       const items = found
         .filter(
           (d) =>
@@ -3460,8 +3051,6 @@ async function istaXamlBrowsePanes(o) {
         .map((d) => ({
           XepInfoObject: { InfoType: src.rowType(d), AwNummer: '' },
           Title: src.rowTitle(d),
-          // a document that is in the test plan shows the state its row
-          // there is in; any other is "not called"
           State: planState.get(docKey(d)) || 'none',
           key: docKey(d),
           doc: d,
@@ -3470,13 +3059,8 @@ async function istaXamlBrowsePanes(o) {
       const picked = state.pick
         ? items.find((x) => x.key === state.pick) || null
         : null;
-      // ADD TO TEST PLAN TAKES TEST MODULES ONLY (CommandAddToTestPlan): a
-      // row goes in when it is an ABL and is not already there by hand. It
-      // lands under the tool's "Manual selection" component with priority
-      // M, not called.
+      // A hand-added test module's plan row, under "Manual selection".
       const manual = (d) => ({
-        // a module the pool names is filed by that name, which is what the
-        // test plan runs it by
         id: d.ident || `DIAG-${docKey(d)}`,
         type: src.rowType(d),
         title: src.rowTitle(d),
@@ -3490,11 +3074,8 @@ async function istaXamlBrowsePanes(o) {
       const show = (it) => {
         const row = it && it.doc ? it : picked;
         if (!row) return;
-        // DISPLAYING A TEST MODULE PUTS IT IN THE PLAN FIRST, implicitly
-        // (ExecuteDisplayClass): what a technician runs is on record
+        // A test module is added to the plan, then run, or opened as a document.
         if (isAbl(row) && o.car) istaPlanAdd(o.car, [manual(row.doc)]);
-        // ... and then RUNS it, where this build ships the module; one it
-        // does not ship opens as the document it is
         if (
           isAbl(row) &&
           row.doc.ident &&
@@ -3517,12 +3098,10 @@ async function istaXamlBrowsePanes(o) {
           return;
         }
         state.doc = row.doc;
-        // the open document is the browser's page, with its own bar
         istaRealStatus({ items: [] });
         istaRealBottom(null);
         o.paint();
       };
-      // nothing picked yet still counts: "0 / 0", under an empty title bar
       const selected = {
         Title: node ? node.Title : '',
         IsSearchInProgress: busy,
@@ -3589,7 +3168,7 @@ async function istaXamlBrowsePanes(o) {
             api.draw();
           },
           CancelSearchCommand: () => {
-            // a cancelled load leaves the previous list standing
+            // keep the previous list
             state.loading = null;
             api.draw();
           },
@@ -3605,8 +3184,7 @@ async function istaXamlBrowsePanes(o) {
                 api.draw();
               }
             : null,
-          // live for a picked test module only (CanExecute: every picked
-          // document is an ABL)
+          // test modules only
           CommandAddToTestPlan:
             o.plan && o.car && isAbl(picked)
               ? () => {
@@ -3624,7 +3202,7 @@ async function istaXamlBrowsePanes(o) {
           CommandDisplay: { off: !picked, run: show },
           CommandDoNothing: () => {},
         },
-        // the two resize buttons are the bar's centred arrow pair
+        // resize buttons become the centred arrow pair
         buttons: (rows) => {
           const arrow = (name) => rows.find((r) => r.command === name);
           const left = arrow('ResizeLeftCommand');

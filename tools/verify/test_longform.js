@@ -1,22 +1,6 @@
 #!/usr/bin/env node
-// BMW-FAST framing on a real E46 MS45: which checksum, which length, and who
-// owns the short->long fallback.
-//
-// EVERY FIXTURE IS REAL WIRE DATA, captured by tracing EDIABAS itself against
-// the car (IfhTrace=3, tools/verify + BMWEB_IFH_TRACE):
-//
-//   xsetpar 0x10F (BMW-FAST 115200)
-//   Send: 82 12 F1 1A 80 1F          -> echo, "*** No header received", IFH-0009
-//   xsetpar 0x10D (KWP2000* 9600 8E1)
-//   Send: B8 12 F1 02 1A 80 C3       -> B8 F1 12 1F 5A 80 ...   (36 bytes)
-//   Send: B8 12 F1 04 18 02 FF FF 45 -> B8 F1 12 1A 58 08 29 9A 88 ...
-//
-// Three separate rules fall out of that, and each was got wrong at least once:
-//   1. the checksum follows the CONCEPT the SGBD set before the telegram
-//      (0x10F = sum8, 0x10D = XOR) -- the 0xB8 byte is not a discriminator,
-//      it is the tester address both concepts use
-//   2. a KWP2000* (0x10D) frame's length is BYTE 3, not the low 6 bits
-//   3. the fallback belongs to the SGBD, not the transport
+// Checks BMW-FAST and KWP2000* framing against EDIABAS wire traces: checksum by
+// concept, KWP2000* length in byte 3, short/long fallback left to the SGBD.
 
 let failures = 0;
 const ok = (c, m) => {
@@ -85,7 +69,7 @@ console.log('1. the checksum follows the CONCEPT');
     'a DS2 telegram is XOR by concept: 12 04 00 16'
   );
 
-  // The two ways this was got wrong, both of which the ECU answers with silence.
+  // the two wrong readings, both of which the ECU answers with silence
   const shortXor = [0x82, 0x12, 0xf1, 0x1a, 0x80].reduce((a, b) => a ^ b, 0);
   const longSum = [0xb8, 0x12, 0xf1, 0x02, 0x1a, 0x80].reduce(
     (a, b) => (a + b) & 0xff,
@@ -97,7 +81,7 @@ console.log('1. the checksum follows the CONCEPT');
 
 console.log('\n2. a KWP2000* frame is sized from BYTE 3');
 {
-  // The car's ident reply is exactly 36 bytes and byte[3] = 0x1F = 31.
+  // The ident reply is 36 bytes, byte[3] = 31.
   const KWP = { concept: 0x10d };
   ok(
     sandbox.frameTotal([0xb8, 0xf1, 0x12, 0x1f], KWP) === 36,
@@ -141,9 +125,7 @@ console.log('\n3. checksums verify with the same rule');
 
 console.log('\n4. the SGBD owns the fallback, not the transport');
 {
-  // The VM holds BOTH telegrams as constants and branches on f.zero, which it
-  // sets from the answer length. So a silent ECU must come back as an EMPTY
-  // ANSWER; throwing killed the job before the second telegram was ever sent.
+  // A silent ECU must return an empty answer, not throw.
   ok(
     !/toLongForm/.test(src),
     'the transport does NOT rewrite telegrams behind the VM'
@@ -157,7 +139,7 @@ console.log('\n4. the SGBD owns the fallback, not the transport');
     'and every OTHER interface error still throws'
   );
   const guard = src.slice(
-    src.indexOf('A SILENT ECU IS AN ANSWER OF ZERO BYTES')
+    src.indexOf('if (!isNoUsableAnswer(err)) throw err;')
   );
   ok(
     /answers\.set\(missing\.key, answer\)/.test(guard),

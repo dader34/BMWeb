@@ -1,21 +1,6 @@
 #!/usr/bin/env node
-// An offline build's packed ECUs, end to end: scripts/build/pack_offline.py
-// packs a small site, and the app's own router (core/webshim/api-router.js
-// over core/packs.js) reads it back. What it must show:
-//
-//   - a packed build answers every ECU read exactly as the .chassis archives
-//     did, including the car-specific case (one SGBD name, two contents)
-//   - an ECU fitted to two cars is in the packs once
-//   - a pack that gives back different bytes is REFUSED, not used
-//   - the one reader that wants a .chassis FILE (the offline exporter) gets
-//     an archive made from the packs that holds what the original held
-//
-//   node tools/verify/test_packs.js
-//
-// The zstd decoder here is Node's own, the reference: this checks the
-// packing and the reader. That the decoder the app ships gives the same
-// bytes is test_fzstd.js's job, and scripts/build/verify_packs.mjs's for
-// every real build.
+// Checks offline packs round-trip exactly, store shared files once, refuse
+// wrong bytes, and rebuild the exporter's files.
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
@@ -105,8 +90,7 @@ for (const [id, car] of Object.entries(sources)) {
   );
 }
 
-// two cars' ISTA bundles: gzipped members (stored and deflated in the zip),
-// a plain one, a member both cars have, and one that differs by a line
+// two cars' ISTA bundles: shared, plain and near-identical members
 const svg = (n) =>
   `<svg>${Array.from({ length: 3000 }, (_, i) => `<path d="M${i} ${(i * n) % 97}"/>`).join('')}</svg>`;
 const gz = (text) =>
@@ -140,8 +124,7 @@ for (const [id, files] of Object.entries(bundles)) {
   );
 }
 
-// a car's wiring archive and its document archive, as tools/wds_import.py
-// and the docs export build them: a tree, gzipped schematics, plain HTML
+// a car's wiring and document archives
 const wiringFiles = {
   'tree.json': new TextEncoder().encode(
     JSON.stringify({
@@ -193,8 +176,7 @@ for (const [rel, bytes] of Object.entries({ ...dataFiles, ...kept })) {
   fs.writeFileSync(path.join(site, rel), bytes);
 }
 
-// the parts catalogue: two cars' bundles that share a picture, one with a
-// name that needs escaping, and a side file fetched beside a bundle
+// the parts catalogue: two cars' bundles sharing a picture, plus a side file
 const jpg = (n) =>
   new Uint8Array(Array.from({ length: 600 }, (_, i) => (i * n + 7) & 0xff));
 const etkBundles = {
@@ -303,8 +285,7 @@ try {
   ok('the packs are well under half the archives they replace');
 
   // ---- the app's router over a folder --------------------------------------
-  // A page in miniature: the same scripts, in the page's order, sharing one
-  // global scope, with a fetch that reads a folder.
+  // a miniature page whose fetch reads a folder
   const page = (dir, flags, decompress) => {
     const sandbox = {
       console,
@@ -412,8 +393,7 @@ try {
     );
     ok('a build that is not offline never asks for packs');
 
-    // a pack that unpacks to other bytes: refused, whatever the cause
-    // one changed byte in every 50,000, past the configs at the pack's start
+    // a pack that unpacks to other bytes is refused
     const flip = (z) => {
       const raw = unzstd(z);
       for (let at = 25000; at < raw.length; at += 50000) raw[at] ^= 1;
@@ -570,8 +550,7 @@ try {
 
     // ---- plain data files ---------------------------------------------------
     {
-      // the build as offline-build.mjs stages it: the site, less what the
-      // packs replace, with the packs laid over
+      // the staged build: the site minus what the packs replace, plus the packs
       const staged = path.join(tmp, 'staged');
       fs.cpSync(site, staged, { recursive: true });
       for (const rel of JSON.parse(
@@ -659,8 +638,7 @@ try {
     }
 
     // ---- the wiring and document archives -----------------------------------
-    // The wiring screen is ES modules: its own archive module, with the
-    // globals it reads from the classic shell stood in for.
+    // stubs the shell globals the wiring archive module reads
     {
       const folder = (dir) => async (url) => {
         const file = path.join(dir, String(url).replace(/^\/+/, ''));
@@ -789,8 +767,7 @@ try {
         'A b.jpg',
       ]);
       assert.deepStrictEqual([...p2.images], ['100.jpg']);
-      // every picture the bundle held is one file, at the address the app
-      // gives an <img>, with the bundle's bytes
+      // every picture comes back at its image URL with the bundle's bytes
       for (const [member, bytes] of Object.entries(etkBundles.K1)) {
         if (!member.startsWith('img/')) continue;
         const ref = member.slice(4);
@@ -818,8 +795,7 @@ try {
         packedEtk.etkImageUrl(p1, 'A b.jpg'),
         'http://bmweb.test/data/etk/img/_/A%20b.jpg'
       );
-      // a picture this car's bundle never held is no picture, as before,
-      // even though another car's file of that name is on disk
+      // another car's picture is not this car's
       assert.strictEqual(packedEtk.etkImageUrl(p2, '200.png'), null);
       assert.strictEqual(classicEtk.etkImageUrl(c1, 'nope.jpg'), null);
       assert.strictEqual(packedEtk.etkImageUrl(p1, 'nope.jpg'), null);

@@ -1,42 +1,35 @@
 /**
- * @file Tuning screen: LIVE mode. When armed and a car running the
- * live-tune build is on the cable, every edit the editor makes inside the
- * calibration is mirrored onto the DME as it happens, so the change takes
- * effect while the engine runs; a Save folds the open tables into the
- * calibration for good.
+ * @file Tuning screen, live mode: sends each calibration edit to a running
+ * DME with the live-tune build; Save keeps the open tables.
  *
- * The seam is tnWriteBytes: cells, axes, bulk ops, hex edits and undo/redo
- * all land there, so live mode sees them all without touching any of them.
- * A write inside the calibration opens its owning table on the DME (once)
- * and sends the differing bytes; writes elsewhere in the image are the
- * program and are left for a reflash, said so plainly.
+ * - Every edit goes through tnWriteBytes, which is where live mode hooks in.
+ * - Writes outside the calibration are program code and wait for a reflash.
  */
-/* exported tnLiveBeat, tnLiveOpenItems, tnLiveBaselineKnown, tnLiveApplyStaged, tnLiveDropStaged */
+/* exported tnLiveBeat, tnLiveOpenItems, tnLiveBaselineKnown, tnLiveApplyStaged, tnLiveDropStaged, tnLiveItemBadge */
 /* exported tnLive, tnLiveInit, tnLiveToolbarHtml, tnLivePaint, tnLiveOnWrite, tnLiveDisarm, tnLiveFillTable */
 
-/** The calibration as an IMAGE offset: XDF BASEOFFSET is 0x40000, so a
- *  parameter's mmedaddress is also its offset into the DME's calibration. */
+/** Calibration start as an image offset. */
 const TN_CAL_START = 0x40000;
-/** Bytes in the calibration. */
 const TN_CAL_LENGTH = 0x1d000;
 const TN_CAL_END = TN_CAL_START + TN_CAL_LENGTH;
-/** The MS45 definition live mode auto-loads from the shared library (full 1 MB image). */
+/** Definition auto-loaded from the shared library. */
 const TN_LIVE_XDF = 'Siemens_MS451_457LO02S_1024K.xdf';
-/** The monitor's own stored sum and the byte that switches the monitor off:
- *  never sent live on any build. The program reads both through the live
- *  view, so an edit would trip the monitor, or silence it, at once. */
+/** Never send these live: the monitor's checksum and its off switch. */
 const TN_LIVE_LOCKED = [
   [0x57bf, 0x57c0],
   [0x57dc, 0x57e4],
 ];
 
-/** Remembers that live mode was on, so a reloaded page goes back into it. */
+/** Max reads per second a watched range may cost the DME before it is not armed. */
+const TN_LIVE_WATCH_BUDGET = 1000;
+
+/** Storage key: live mode was on, so a reload rejoins. */
 const TN_LIVE_KEY = 'bmweb.tuning.live';
-/** How long a reloaded page waits for the cable to come back before it tries. */
+/** How long a reload waits for the cable before rejoining. */
 const TN_LIVE_REJOIN_MS = 8000;
 
 /**
- * Note (or forget) that live mode is on, for the next load of the page.
+ * Remember whether live mode is on, for the next page load.
  * @param {boolean} on
  * @returns {void}
  */
@@ -45,18 +38,15 @@ function tnLiveRemember(on) {
     if (on) localStorage.setItem(TN_LIVE_KEY, '1');
     else localStorage.removeItem(TN_LIVE_KEY);
   } catch (e) {
-    /* private mode: it just will not rejoin */
+    /* private mode: no rejoin */
   }
 }
 
-/** The working image live mode starts when no BIN is loaded: blank, filled
- *  in from the car as items are opened. */
+/** Name of the blank image live mode fills from the car when no BIN is loaded. */
 const TN_LIVE_IMAGE = 'ecu (live).bin';
 
 /**
- * Whether the working image is that blank one. Its "original" is not a file:
- * it is whatever the DME's calibration holds, known only for what has been
- * read (see tnLiveBaseline).
+ * Whether the working image is the blank live one.
  * @returns {boolean}
  */
 function tnLiveBlankImage() {
@@ -64,12 +54,9 @@ function tnLiveBlankImage() {
 }
 
 /**
- * Record what the DME's calibration holds for a span as the image's original
- * values -- what Revert goes back to, what "vs original" compares with, what
- * counts as changed. On the blank live image that snapshot starts as erased
- * flash (0xFF), and reverting a cell to it sent 65535 to the car.
- * @param {number} start - IMAGE offset.
- * @param {Uint8Array} stored - The calibration's own bytes there.
+ * Record the DME's stored bytes for a span as the image's originals.
+ * @param {number} start - image offset
+ * @param {Uint8Array} stored
  * @returns {void}
  */
 function tnLiveBaseline(start, stored) {
@@ -80,9 +67,7 @@ function tnLiveBaseline(start, stored) {
 }
 
 /**
- * Whether the original values of every byte of an item are known. Always so
- * for a loaded file; on the blank live image only once they have been read
- * off the car.
+ * Whether an item's original bytes are known (on the blank image, once read).
  * @param {XdfItem} item
  * @returns {boolean}
  */
@@ -104,22 +89,19 @@ function tnLiveBaselineKnown(item) {
   return true;
 }
 
-/** How often live mode looks at the link while nothing else is being said. */
+/** Link check interval. */
 const TN_LIVE_BEAT_MS = 1000;
-/** The DME is asked how it is when nothing has been heard from it this long. */
+/** Silence after which the DME is probed. */
 const TN_LIVE_QUIET_MS = 3000;
-/** While it is not answering it is asked this often instead. */
+/** Probe interval while it is not answering. */
 const TN_LIVE_RETRY_MS = 1500;
-/** Unanswered checks in a row before the DME is called disconnected: one
- *  lost telegram on a K line is ordinary. */
+/** Unanswered probes in a row before the link counts as lost. */
 const TN_LIVE_MISSES = 2;
-/** A check that has not come back in this long counts as unanswered: a
- *  dead line can hold an exchange far longer than its own timeouts say. */
+/** Probe timeout. */
 const TN_LIVE_PROBE_MS = 6000;
 
 /**
- * Live-mode state for the screen. One per visit; `send` and `lt` exist only
- * while armed.
+ * Live mode state; `lt` exists only while armed.
  * @type {{armed:boolean, lt:LiveTune|null, busy:boolean, error:string|null,
  *   ed:TuningEditor|null, els:{bar:HTMLElement, arm:HTMLButtonElement,
  *   save:HTMLButtonElement, keep:HTMLElement, keepBox:HTMLInputElement,
@@ -134,29 +116,30 @@ const tnLive = {
   ed: null,
   els: null,
   cell: 1,
-  suppressWrite: false, // set while folding an ECU read-back in, so it does not loop
+  suppressWrite: false, // set while folding in an ECU read-back
   note: '', // what the last edit could not do live
-  progress: '', // what a slow step on the ECU is doing (making room)
+  progress: '', // current slow step on the ECU
+  painted: false, // armed state the list's live dots were drawn for
   pending: new Map(), // cal offset -> range still to send
-  staged: new Map(), // cal offset -> range edited in the open table, held until Apply
+  poked: new Set(), // cal offsets of pooled values edited in place
+  staged: new Map(), // cal offset -> range held until Apply
   pumping: false,
-  readOffsets: null, // Set of "start:end" cal ranges already read on demand (no-BIN live)
-  saveAsked: false, // the DME will save what is open at key-off (builds that save only on request)
-  wholeRead: false, // the image is a whole tune read off the ECU: nothing to read on demand
-  editedAt: 0, // when the last edit was made
-  baseKnown: new Uint8Array(TN_CAL_LENGTH), // 1 per calibration byte whose original (the DME's stored value) has been read
+  readOffsets: null, // "start:end" cal ranges already read on demand
+  saveAsked: false, // the DME will save open tables at key-off
+  wholeRead: false, // image is a whole tune read off the ECU
+  editedAt: 0,
+  baseKnown: new Uint8Array(TN_CAL_LENGTH), // 1 per cal byte whose original has been read
   link: 'up', // 'lost' while the DME is out of reach
-  why: 'silent', // how: 'ignition' (the cable says KL15 is off), 'cable', or 'silent'
-  probe: null, // the state read that is out, so a hung one is not piled onto
-  heardAt: 0, // when the DME last answered anything
-  checkedAt: 0, // when its state was last looked at
-  misses: 0, // checks in a row it did not answer
+  why: 'silent', // 'ignition', 'cable' or 'silent'
+  probe: null, // the outstanding state read
+  heardAt: 0, // last answer from the DME
+  checkedAt: 0,
+  misses: 0, // unanswered probes in a row
   beatTimer: null,
 };
 
 /**
- * The live-mode toolbar: an arm toggle, a Save button, and a status line.
- * Sits under the main toolbar.
+ * The live-mode toolbar.
  * @returns {string}
  */
 function tnLiveToolbarHtml() {
@@ -166,6 +149,7 @@ function tnLiveToolbarHtml() {
       <button class="btn tn-live-discard" id="tn-live-discard" hidden title="Close every open table on the ECU and put back the values its calibration holds">Discard edits</button>
       <span class="tn-live-status" id="tn-live-status"></span>
       <button type="button" class="tn-live-open" id="tn-live-open" hidden title="Show only these in the list on the left; click again for everything"></button>
+      <button type="button" class="btn tn-live-pool" id="tn-live-pool" title="Pick the single values that get RAM of their own when live tune is next installed">RAM values…</button>
       <span class="tn-live-status" id="tn-live-rest"></span>
       ${typeof tnGaugesToolbarHtml === 'function' ? tnGaugesToolbarHtml() : ''}
       <!-- the save to the ECU sits apart, at the far right -->
@@ -180,12 +164,14 @@ function tnLiveToolbarHtml() {
 function tnLivePaint() {
   const e = tnLive.els;
   if (!e) return;
-  e.bar.hidden = false; // with no BIN too: arming reads the maps off the ECU
+  if (tnLive.painted !== tnLive.armed) {
+    tnLive.painted = tnLive.armed;
+    tnLiveRefreshBadges();
+  }
+  e.bar.hidden = false; // also with no BIN loaded
   const lost = tnLive.armed && tnLive.link === 'lost';
-  if (typeof tnGaugesSync === 'function') tnGaugesSync(); // the gauge windows follow live mode
-  // While live, what is being edited is the car's own calibration: loading
-  // another image or definition under it, or starting a whole read, has no
-  // place, so those buttons step aside until live mode is off.
+  if (typeof tnGaugesSync === 'function') tnGaugesSync();
+  // No loading another image or definition while live.
   for (const cls of [
     'tn-load-bin',
     'tn-read-ecu',
@@ -196,9 +182,7 @@ function tnLivePaint() {
     const b = document.querySelector(`.${cls}`);
     if (b) b.hidden = tnLive.armed;
   }
-  // Save BIN is the one file button that still means something live (a copy
-  // of what the car holds): it comes down into this row, next to LIVE, and
-  // goes back up beside Clear when live mode is off.
+  // Save BIN moves next to LIVE while live.
   const saveBin = document.querySelector('.tn-save');
   const clear = document.querySelector('.tn-clear');
   if (saveBin && clear) {
@@ -217,22 +201,21 @@ function tnLivePaint() {
     : tnLive.armed
       ? '● LIVE ON'
       : '○ LIVE';
-  // the build saves at key-off and is only told whether to: a tick box
   e.keep.hidden = !tnLive.armed;
   e.keepBox.checked = tnLive.saveAsked;
   e.keepBox.disabled = tnLive.busy;
-  const openCount = tnLive.armed && tnLive.lt ? tnLive.lt.tables.length : 0;
+  const openCount =
+    tnLive.armed && tnLive.lt ? tnLive.lt.tables.length + tnLive.poked.size : 0;
   e.discard.hidden = !tnLive.armed;
   e.discard.disabled = tnLive.busy || lost || !openCount;
-  // the count of what is open is a switch: the list on the left shows only those
+  // The open count doubles as a filter switch for the list.
   const counting = tnLive.armed && !lost && !tnLive.error && !tnLive.busy;
   e.open.hidden = !counting;
   e.open.classList.toggle('on', !!tuningState.liveOnly);
-  e.open.textContent = `${openCount} table${openCount === 1 ? '' : 's'} open on the ECU`;
+  e.open.textContent = `${openCount} edit${openCount === 1 ? '' : 's'} on the ECU`;
   e.rest.textContent = '';
   e.rest.className = 'tn-live-status on';
   if (lost) {
-    // the button says what is wrong; here only what that means for the edits
     const waiting = tnLive.pending.size;
     e.status.textContent = waiting
       ? `${waiting} edit${waiting === 1 ? '' : 's'} waiting to be sent`
@@ -242,7 +225,7 @@ function tnLivePaint() {
     e.status.textContent = tnLive.error;
     e.status.className = 'tn-live-status err';
   } else if (tnLive.armed) {
-    const open = tnLive.lt ? tnLive.lt.tables.length : 0;
+    const open = openCount;
     e.status.textContent = tnLive.busy
       ? tnLive.progress || 'syncing…'
       : 'armed ·';
@@ -257,15 +240,14 @@ function tnLivePaint() {
     e.status.textContent = '';
     e.status.className = 'tn-live-status';
   }
-  // the row cuts a long sentence short; the whole of it is in the tooltip
+  // Full text in the tooltip.
   e.status.title = e.status.textContent;
   e.rest.title = e.rest.textContent;
 }
 
 /**
- * What will become of the open edits at key-off, for the status line. Only
- * said on a build that saves on request; older ones save whatever is open.
- * @param {number} open - Tables open on the DME.
+ * Status note on what happens to open edits at key-off.
+ * @param {number} open - tables open on the DME
  * @returns {string}
  */
 function tnLiveSaveNote(open) {
@@ -275,16 +257,8 @@ function tnLiveSaveNote(open) {
     : ' · not saved: lost at key-off unless you tick Save to ECU';
 }
 
-// NOTE on ROMX addressing (verified against the DME over the gateway): the
-// speicher_lesen_ascii job takes a SEGMENT-RELATIVE 24-bit address, so the
-// calibration -- image offset 0x40000 -- is read at ROMX offset 0x40000, NOT
-// the absolute 0x2040000. The job builds `23 <addr:3> <segment> <len>`.
-// tnLiveFillTable passes `imageOffset - TN_CAL_START` as the ROMX address,
-// which for the calibration equals the image offset anyway (both 0x40000).
-
 /**
- * A simple connecting modal with a line of progress text and a Cancel. The
- * returned handle updates the line and closes it.
+ * A connecting dialog with progress text and Cancel.
  * @param {string} title
  * @returns {{say:(t:string)=>void, close:()=>void, cancelled:()=>boolean}}
  */
@@ -326,12 +300,9 @@ function tnLiveConnectingModal(title) {
 }
 
 /**
- * Run a step that holds the wire, with the toolbar showing it: busy (and
- * what it is doing) while `fn` runs, repainted before and after. The step's
- * own error handling sets `tnLive.error`; this only clears it going in.
+ * Run a step that holds the wire, shown as busy; the step sets any error.
  * @template T
- * @param {string} progress - What the status line says meanwhile ('' for
- *   the plain "syncing…").
+ * @param {string} progress - status text ('' for "syncing…")
  * @param {() => Promise<T>} fn
  * @returns {Promise<T>}
  */
@@ -350,11 +321,7 @@ async function tnLiveWhileBusy(progress, fn) {
 }
 
 /**
- * Arm live mode. Shows a connecting modal while it initialises the MS45
- * session, probes for the live-tune build (op 04), and -- when no image is
- * loaded -- reads the calibration off the ECU and adopts it as the working
- * image, so the tables show the car's own values with no BIN to load.
- * Leaves `armed` false and an error set on failure.
+ * Arm live mode; on failure `armed` stays false and an error is set.
  * @returns {Promise<void>}
  */
 async function tnLiveArm(rejoin = false) {
@@ -363,7 +330,7 @@ async function tnLiveArm(rejoin = false) {
 }
 
 /**
- * The connecting step of `tnLiveArm`, behind its modal.
+ * Connect for `tnLiveArm`, behind a modal.
  * @param {boolean} rejoin
  * @returns {Promise<void>}
  */
@@ -374,8 +341,7 @@ async function tnLiveConnect(rejoin) {
   try {
     if (typeof ms45LiveTuneSender !== 'function')
       throw new Error('the MS45 engine is not loaded');
-    // every answer is a sign of life: the link check only speaks up when
-    // nothing else has been heard for a while
+    // Any answer counts as a sign of life.
     const raw = ms45LiveTuneSender();
     const send = async (data) => {
       const answer = await raw(data);
@@ -384,15 +350,12 @@ async function tnLiveConnect(rejoin) {
     };
     const lt = new LiveTune(send);
     modal.say('checking for the live-tune program…');
-    const st = await lt.ping(); // op 04 brings the block up; absent build => null
+    const st = await lt.ping(); // null without the live-tune build
     if (modal.cancelled()) throw new LtError('cancelled', 'cancelled');
     if (st === null)
       throw new Error('this ECU is not running the live-tune program');
 
-    // No definition loaded: fetch the MS45 1024K XDF from the shared
-    // library so the tables are there to browse the moment live mode is on,
-    // with no file to load. A mirror being unreachable is not fatal -- the
-    // user can still load one by hand -- so this only warns.
+    // No definition: fetch one from the library; only warn on failure.
     if (
       !tuningState.def &&
       tnLive.ed &&
@@ -411,17 +374,12 @@ async function tnLiveConnect(rejoin) {
         tnLive.error = 'could not fetch the MS45 definition; load one by hand';
     }
 
-    // No image loaded: give the editor a blank full-size image to decode
-    // against, with the calibration marked as not-yet-read. Each map is then
-    // read on demand when it is opened (tnLiveFillTable) -- a map is a few
-    // hundred bytes, instant, where the whole 116 KB calibration is minutes.
-    // The one thing that still needs the whole read is a backup download, on
-    // its own button.
+    // No image: start blank and read each map when opened.
     if (!tuningState.bin) {
       const image = new Uint8Array(TN_CAL_END);
-      image.fill(0xff, TN_CAL_START); // unread calibration reads as erased flash
+      image.fill(0xff, TN_CAL_START); // unread = erased flash
       tnAdoptImage(image, TN_LIVE_IMAGE);
-      tnLive.readOffsets = new Set(); // which cal offsets have been read in
+      tnLive.readOffsets = new Set();
       tnLive.wholeRead = false;
       if (tnLive.ed) {
         tnShowLoadedImage(tnLive.ed);
@@ -438,11 +396,11 @@ async function tnLiveConnect(rejoin) {
     };
     modal.say('reading which single values are live…');
     await lt.loadSingles();
-    await lt.adopt(); // what the DME already has open (from before a reload)
+    await lt.adopt(); // tables the DME already has open
     tnLive.saveAsked = await lt.saveAsked();
-    // what was read on demand before may have been saved over since
+    // The calibration may have been saved over: forget earlier reads.
     if (tnLive.readOffsets) tnLive.readOffsets = new Set();
-    tnLive.baseKnown.fill(0); // the calibration may have been saved over: read the originals again
+    tnLive.baseKnown.fill(0);
     tnLive.lt = lt;
     tnLive.note = '';
     tnLive.armed = true;
@@ -453,8 +411,7 @@ async function tnLiveConnect(rejoin) {
     tnLive.beatTimer = setTimeout(tnLiveBeat, TN_LIVE_BEAT_MS);
     tnLiveRemember(true);
   } catch (e) {
-    // cancelling, or a DME that is not the build, ends it; anything else (the
-    // ignition is off just now) leaves the next load free to try again
+    // Cancel or no live-tune build: stop rejoining. Other errors retry next load.
     if (
       e instanceof LtError
         ? e.code === 'cancelled' || e.code === 'absent'
@@ -473,13 +430,13 @@ async function tnLiveConnect(rejoin) {
 }
 
 /**
- * Disarm: close the open tables on the DME (best-effort) and drop the link.
+ * Disarm: close the DME's open tables (best effort) and drop the link.
  * @returns {Promise<void>}
  */
 async function tnLiveDisarm() {
   const lt = tnLive.lt;
   const lost = tnLive.link === 'lost';
-  tnLiveRemember(false); // switched off on purpose: a reload stays off
+  tnLiveRemember(false);
   tnLive.staged.clear();
   tnLive.armed = false;
   tnLive.lt = null;
@@ -492,19 +449,15 @@ async function tnLiveDisarm() {
     try {
       await lt.closeAll();
     } catch (e) {
-      /* the wire may be gone; nothing to do but forget */
+      /* wire may be gone */
     }
   }
 }
 
 /**
- * The calibration range an edited byte belongs to, as DME offsets: the
- * table that owns it (coverage owner map), clipped to the calibration. A
- * single scalar or flag is a range too. Null when the byte is outside the
- * calibration, or the definition describes nothing there.
- * @param {number} address - An IMAGE offset.
- * @param {Map<XdfItem,1|2>} [cells] - Cell widths already worked out, so a
- *   bulk edit decodes each table once rather than once per byte.
+ * The calibration range of the item owning an edited byte, as DME offsets.
+ * @param {number} address - image offset
+ * @param {Map<XdfItem,1|2>} [cells] - cell width cache
  * @returns {{offset:number, length:number, cell:1|2}|null}
  */
 function tnLiveRangeAt(address, cells) {
@@ -524,8 +477,7 @@ function tnLiveRangeAt(address, cells) {
 }
 
 /**
- * How wide an item's cells are on the wire, so sync never leaves a 16-bit
- * cell half-written: tables carry a Z spec, scalars an embed size.
+ * An item's cell width, so a sync never half-writes a 16-bit cell.
  * @param {XdfItem} item
  * @returns {1|2}
  */
@@ -546,20 +498,16 @@ function tnLiveCellWidth(item) {
 }
 
 /**
- * A write just landed in the image. If live mode is armed and it fell in
- * the calibration, mirror it onto the DME: open the owning table (once) and
- * sync its bytes. Fire-and-forget by design -- tnWriteBytes is synchronous
- * and the editor must not block on the wire -- so failures surface in the
- * status line, not as a thrown error that would undo the local edit.
- * @param {number} address - IMAGE offset the write started at.
- * @param {number} length - Bytes written.
+ * Queue an image write for sending to the DME (fire and forget).
+ * @param {number} address - image offset
+ * @param {number} length
  * @returns {void}
  */
 function tnLiveOnWrite(address, length) {
   if (!tnLive.armed || !tnLive.lt) return;
-  if (tnLive.suppressWrite) return; // this write is a read-back, not an edit
-  tnLive.editedAt = Date.now(); // the live cursor keeps off the line for a while after
-  // every byte of a bulk op may span several tables; collect the ranges hit
+  if (tnLive.suppressWrite) return; // a read-back, not an edit
+  tnLive.editedAt = Date.now();
+  // A bulk write may span several tables.
   const ranges = new Map();
   const cells = new Map();
   for (let a = address; a < address + length; a++) {
@@ -587,7 +535,7 @@ function tnLiveOnWrite(address, length) {
       typeof tnTableStages === 'function' &&
       tnTableStages(TN_CAL_START + r.offset, r.length)
     )
-      tnLive.staged.set(r.offset, r); // the open table's: sent when Apply is pressed
+      tnLive.staged.set(r.offset, r); // sent on Apply
     else tnLive.pending.set(r.offset, r);
   }
   if (locked) {
@@ -599,8 +547,7 @@ function tnLiveOnWrite(address, length) {
 }
 
 /**
- * Apply: send the edits the open table has been holding. They are sent as
- * the editor holds the table now, so several edits to one table are one sync.
+ * Send the edits the open table is holding.
  * @returns {void}
  */
 function tnLiveApplyStaged() {
@@ -610,8 +557,7 @@ function tnLiveApplyStaged() {
 }
 
 /**
- * The open table was closed without Apply: what it was holding is not sent.
- * (The editor puts its own copy back; see the table editor's close.)
+ * Drop held edits when the table closes without Apply.
  * @returns {void}
  */
 function tnLiveDropStaged() {
@@ -619,12 +565,7 @@ function tnLiveDropStaged() {
 }
 
 /**
- * Send what is pending, ONE sync at a time. A bulk edit lands as one write
- * per cell, and each used to start its own sync: nine of them all saw the
- * table not yet open and all opened it, which filled the DME's seven slots
- * with copies of one table (seen on the car). Writes that arrive while a
- * sync runs are picked up by the next pass, which sends the table as the
- * editor then holds it.
+ * Send pending ranges one sync at a time.
  * @returns {Promise<void>}
  */
 async function tnLivePump() {
@@ -632,7 +573,7 @@ async function tnLivePump() {
   tnLive.pumping = true;
   try {
     await null; // let the rest of this edit's writes land first
-    // with the DME gone the edits wait; the link check sends them when it is back
+    // While the link is lost, edits wait for the link check.
     while (
       tnLive.pending.size &&
       tnLive.armed &&
@@ -649,75 +590,72 @@ async function tnLivePump() {
 }
 
 /**
- * Send the given calibration ranges to the DME, serialised so two edits in
- * a row cannot interleave on the half-duplex wire.
+ * Send calibration ranges in sequence; the wire is half duplex.
  * @param {Array<{offset:number,length:number,cell:1|2}>} ranges
  * @returns {Promise<void>}
  */
 async function tnLiveSync(ranges) {
   await tnLiveWhileBusy('', () => tnLiveSend(ranges));
-  // the list is showing what is open, and that has just changed
   if (tuningState.liveOnly && tnLive.ed && !tuningState.openTable)
     tnRenderDefs(tnLive.ed);
+  else tnLiveRefreshBadges();
 }
 
 /**
- * The sending step of `tnLiveSync`: what it could not send is said in the
- * toolbar, and a DME that went quiet or restarted is dealt with.
+ * Send for `tnLiveSync`, handling a DME that went quiet or restarted.
  * @param {Array<{offset:number,length:number,cell:1|2}>} ranges
  * @returns {Promise<void>}
  */
 async function tnLiveSend(ranges) {
   try {
+    const lt = tnLive.lt;
     let moved = false;
     for (const r of ranges) {
-      const lt = tnLive.lt;
-      const table = await lt.open(r.offset, r.length);
       const want = tuningState.bin.slice(
         TN_CAL_START + r.offset,
         TN_CAL_START + r.offset + r.length
       );
+      // A pooled value is written in place, taking no slot.
+      if (
+        lt.canSpan() &&
+        lt.pooled(r.offset, r.length) &&
+        !tnLiveStale(r.offset, r.length) &&
+        !lt.tables.some((t) => t.offset === r.offset && t.length === r.length)
+      ) {
+        if (await lt.poke(r.offset, want)) tnLive.poked.add(r.offset);
+        continue;
+      }
+      const table = await lt.open(r.offset, r.length);
       await lt.sync(table, want, r.cell);
-      // Read the mirror the DME is actually using back, so the grid shows
-      // what LANDED, not just what we sent -- the live confirmation. The
-      // mirror reflects the edit instantly (stock 23 reads RAM).
       await tnLiveReadBack(table);
-      // A single value no pool holds goes on the DME's data breakpoint
-      // (build 6): the last one edited is live, the one before it is not
-      if (!r.table && lt.canWatch() && !lt.liveSingle(r.offset, r.length)) {
+      if (lt.canSpan()) {
+        // Back to the stored values: free the slot.
+        if (await tnLiveIsStored(r.offset, want)) await lt.closeOne(table);
+      } else if (
+        !r.table &&
+        lt.canWatch() &&
+        !lt.liveSingle(r.offset, r.length)
+      ) {
+        // Older builds watch only the last single value edited.
         const was = lt.watching;
         await lt.watch(table);
         if (was && was.offset !== r.offset) moved = true;
       }
     }
-    // Tables are read through the lookup library the build redirects. A
-    // single value or a flag is read by the program straight from the
-    // calibration: live on a build that patches those reads (and says so,
-    // value by value), otherwise its mirror changes nothing until a save.
-    const later = ranges.filter(
-      (r) => !r.table && !tnLive.lt.liveSingle(r.offset, r.length)
-    );
-    tnLive.note = !later.length
-      ? moved
-        ? ' · only the last single value edited is live'
-        : ''
-      : later.length === ranges.filter((r) => !r.table).length &&
-          !tnLive.lt.singles
-        ? ' · single values and flags only take effect after a save'
-        : ' · this value only takes effect after a save';
+    tnLive.note = lt.canSpan()
+      ? await tnLiveRewatch()
+      : tnLiveOldNote(ranges, moved);
   } catch (e) {
     tnLive.error = (e && e.message) || String(e) || 'the live sync failed';
     if (e instanceof LtError && e.code === 'lost') {
       await tnLiveRestarted();
     } else if (e instanceof LtError && e.code === 'silent') {
-      // the DME is not answering: keep the edits and let the link check
-      // carry on asking. They are sent when it answers again.
+      // Keep the edits until the DME answers again.
       tnLive.error = null;
       tnLive.link = 'lost';
       tnLive.why = 'silent';
       for (const r of ranges) tnLive.pending.set(r.offset, r);
     } else if (e instanceof LtError && e.code === 'absent') {
-      // it was never the build: stop pretending we are live
       tnLive.armed = false;
       tnLive.lt = null;
     }
@@ -725,15 +663,223 @@ async function tnLiveSend(ranges) {
 }
 
 /**
- * The definition items that are open on the DME: every item owning a byte of
- * an open range. What the list on the left narrows to when the count in the
- * toolbar is clicked.
+ * Status note for builds without span support.
+ * @param {Array<{offset:number,length:number,table:boolean}>} ranges
+ * @param {boolean} moved - the breakpoint left another value
+ * @returns {string}
+ */
+function tnLiveOldNote(ranges, moved) {
+  const lt = tnLive.lt;
+  const later = ranges.filter(
+    (r) => !r.table && !lt.liveSingle(r.offset, r.length)
+  );
+  if (!later.length)
+    return moved ? ' · only the last single value edited is live' : '';
+  return later.length === ranges.filter((r) => !r.table).length && !lt.singles
+    ? ' · single values and flags only take effect after a save'
+    : ' · this value only takes effect after a save';
+}
+
+/**
+ * Whether bytes match the DME's stored calibration (an edit put back).
+ * @param {number} offset - calibration offset
+ * @param {Uint8Array} want
+ * @returns {Promise<boolean>}
+ */
+async function tnLiveIsStored(offset, want) {
+  const orig = tuningState.orig;
+  if (!orig) return false;
+  for (let i = 0; i < want.length; i++) {
+    if (tnLiveBlankImage() && !tnLive.baseKnown[offset + i]) return false;
+    if (orig[TN_CAL_START + offset + i] !== want[i]) return false;
+  }
+  const cal = await tnLive.lt.readCal(offset, want.length);
+  return cal.every((v, i) => v === want[i]);
+}
+
+/** The generated map of calibration readers, or null. */
+function tnLiveMap() {
+  return typeof liveTuneMap !== 'undefined' ? liveTuneMap : null;
+}
+
+/**
+ * Whether a range overlaps any [offset, length] of a sorted, disjoint list.
+ * @param {Array<number[]>} list
+ * @param {number} offset
+ * @param {number} length
+ * @returns {boolean}
+ */
+function tnLiveOverlaps(list, offset, length) {
+  let lo = 0;
+  let hi = list.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid][0] + list[mid][1] <= offset) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return lo < list.length && list[lo][0] < offset + length;
+}
+
+/** Whether unpatched code reads part of a range (live only on the breakpoint). */
+function tnLiveStale(offset, length) {
+  const map = tnLiveMap();
+  return !!map && tnLiveOverlaps(map.stale, offset, length);
+}
+
+/**
+ * Whether an open range is live only while the breakpoint covers it.
+ * @param {number} offset
+ * @param {number} length
+ * @param {boolean} [table] - used when there is no map
+ * @returns {boolean}
+ */
+function tnLiveNeedsWatch(offset, length, table) {
+  const lt = tnLive.lt;
+  const map = tnLiveMap();
+  if (!map) return !table && !lt.pooled(offset, length);
+  if (tnLiveOverlaps(map.stale, offset, length)) return true;
+  return (
+    tnLiveOverlaps(map.direct, offset, length) && !lt.pooled(offset, length)
+  );
+}
+
+/**
+ * Reads per second a breakpoint over [lo, hi) would catch.
+ * @param {number} lo - calibration offset
+ * @param {number} hi - exclusive
+ * @returns {number}
+ */
+function tnLiveSpanCost(lo, hi) {
+  const map = tnLiveMap();
+  if (!map) return 0;
+  const lt = tnLive.lt;
+  const B = map.block;
+  let cost = 0;
+  for (let b = Math.floor(lo / B); b * B < hi; b++) {
+    const share = (Math.min(hi, (b + 1) * B) - Math.max(lo, b * B)) / B;
+    const held = lt.tables.some(
+      (t) =>
+        !lt.shelved(t) &&
+        t.offset <= b * B &&
+        (b + 1) * B <= t.offset + t.length
+    );
+    cost +=
+      ((map.otherReads[b] || 0) + (held ? 0 : map.libReads[b] || 0)) * share;
+  }
+  return cost;
+}
+
+/**
+ * Place the breakpoint over the open ranges that need it, within the read
+ * budget, else over the last edited one.
+ * @returns {Promise<string>} status note
+ */
+async function tnLiveRewatch() {
+  const lt = tnLive.lt;
+  const need = lt.tables.filter((t) => tnLiveNeedsWatch(t.offset, t.length));
+  let span = null;
+  if (need.length) {
+    const lo = Math.min(...need.map((t) => t.offset));
+    const hi = Math.max(...need.map((t) => t.offset + t.length));
+    if (tnLiveSpanCost(lo, hi) <= TN_LIVE_WATCH_BUDGET) span = [lo, hi];
+    else {
+      const last = need.reduce((a, b) => (b.used > a.used ? b : a));
+      if (
+        tnLiveSpanCost(last.offset, last.offset + last.length) <=
+        TN_LIVE_WATCH_BUDGET
+      )
+        span = [last.offset, last.offset + last.length];
+    }
+  }
+  const w = lt.watching;
+  if (!span) {
+    if (w) await lt.unwatch();
+  } else if (!w || w.offset !== span[0] || w.offset + w.length !== span[1])
+    await lt.watchRange(span[0], span[1]);
+  const waiting = need.filter((t) => !lt.watched(t.offset, t.length)).length;
+  if (!waiting) return '';
+  return need.length === waiting && need.length === 1
+    ? ' · the program reads this too often to follow it live: it takes effect after a save'
+    : ` · ${waiting} edit${waiting === 1 ? '' : 's'} take effect after a save (too much read to follow live at once)`;
+}
+
+/**
+ * A definition item's live state while armed (see TN_LIVE_STATE_TEXT).
+ * @param {XdfItem} item
+ * @returns {'pool'|'open'|'watch'|'save'|null}
+ */
+function tnLiveItemState(item) {
+  const lt = tnLive.lt;
+  if (!tnLive.armed || !lt) return null;
+  let range;
+  try {
+    range = tnItemByteRange(item);
+  } catch (e) {
+    return null;
+  }
+  if (!range || range.start < TN_CAL_START || range.end > TN_CAL_END)
+    return null;
+  const off = range.start - TN_CAL_START;
+  const len = range.end - range.start;
+  if (lt.canSpan() && lt.pooled(off, len) && !tnLiveStale(off, len))
+    return 'pool';
+  const open = lt.tables.some(
+    (t) => t.offset < off + len && off < t.offset + t.length
+  );
+  if (!open) return null;
+  if (!lt.canSpan())
+    return lt.liveSingle(off, len) || item.kind === 'table' ? 'open' : 'save';
+  if (!tnLiveNeedsWatch(off, len, item.kind === 'table')) return 'open';
+  return lt.watched(off, len) ? 'watch' : 'save';
+}
+
+const TN_LIVE_STATE_TEXT = {
+  pool: 'Live: has RAM of its own on the ECU',
+  open: 'Open on the ECU: live',
+  watch: 'Open on the ECU: live on the data breakpoint',
+  save: 'Edited on the ECU: takes effect after a save',
+};
+
+/**
+ * Update the rows' live dots in place, so an open editor stays open.
+ * @returns {void}
+ */
+function tnLiveRefreshBadges() {
+  const ed = tnLive.ed;
+  const def = tuningState.def;
+  if (!ed || !ed.els || !ed.els.defs || !def) return;
+  const byKey = new Map(def.items.map((it) => [String(it.key), it]));
+  for (const row of ed.els.defs.querySelectorAll('.tn-item[data-key]')) {
+    const item = byKey.get(row.dataset.key);
+    const at = row.querySelector('.tn-item-live-at');
+    if (item && at) at.innerHTML = tnLiveItemBadge(item);
+  }
+}
+
+/**
+ * The live dot for an item's row, or ''.
+ * @param {XdfItem} item
+ * @returns {string}
+ */
+function tnLiveItemBadge(item) {
+  const state = tnLiveItemState(item);
+  return state
+    ? `<span class="tn-item-live tn-item-live-${state}" title="${TN_LIVE_STATE_TEXT[state]}">●</span>`
+    : '';
+}
+
+/**
+ * The definition items open on the DME.
  * @returns {Set<XdfItem>}
  */
 function tnLiveOpenItems() {
   const items = new Set();
   if (!tnLive.lt) return items;
-  for (const t of tnLive.lt.tables)
+  const own = (off) => tnLive.lt.singles && tnLive.lt.singles.pool.get(off);
+  const poked = [...tnLive.poked]
+    .filter(own)
+    .map((offset) => ({ offset, length: own(offset).length }));
+  for (const t of [...tnLive.lt.tables, ...poked])
     for (
       let a = TN_CAL_START + t.offset;
       a < TN_CAL_START + t.offset + t.length;
@@ -746,7 +892,7 @@ function tnLiveOpenItems() {
 }
 
 /**
- * Narrow the list on the left to what is open on the DME, or widen it again.
+ * Filter the list to what is open on the DME, or not.
  * @param {boolean} on
  * @returns {void}
  */
@@ -757,21 +903,23 @@ function tnLiveShowOpenOnly(on) {
 }
 
 /**
- * Discard every live edit: close all the open tables on the DME, which goes
- * back to reading its calibration (a single value with RAM of its own is
- * refilled from it), take back a save that was asked for, and put the
- * calibration's values back into the editor for everything that was open.
- * "Before the edits" is what the DME's calibration holds: an edit a key-off
- * has already saved is part of that and stays.
+ * Discard every unsaved live edit: close the DME's tables, withdraw the
+ * save request, and restore the stored values in the editor.
  * @returns {Promise<void>}
  */
 async function tnLiveDiscard() {
   const lt = tnLive.lt;
-  if (!lt || tnLive.busy || !lt.tables.length) return;
-  const open = lt.tables.map((t) => ({ offset: t.offset, length: t.length }));
+  if (!lt || tnLive.busy || !(lt.tables.length || tnLive.poked.size)) return;
+  const own = (off) => lt.singles && lt.singles.pool.get(off);
+  const open = [
+    ...lt.tables.map((t) => ({ offset: t.offset, length: t.length })),
+    ...[...tnLive.poked]
+      .filter(own)
+      .map((offset) => ({ offset, length: own(offset).length })),
+  ];
   const ok = await confirmDialog({
     title: 'Discard the live edits?',
-    body: `<p>${open.length} table${open.length === 1 ? '' : 's'} open on the ECU will be closed and go back to the values its calibration holds. This cannot be undone.</p>`,
+    body: `<p>${open.length} edit${open.length === 1 ? '' : 's'} on the ECU will go back to the values its calibration holds. This cannot be undone.</p>`,
     confirmLabel: 'Discard edits',
     cancelLabel: 'Cancel',
   });
@@ -780,6 +928,7 @@ async function tnLiveDiscard() {
     try {
       tnLive.pending.clear();
       tnLive.staged.clear();
+      tnLive.poked.clear();
       await lt.closeAll();
       if (tnLive.saveAsked) {
         await lt.askSave(false);
@@ -799,28 +948,20 @@ async function tnLiveDiscard() {
     } catch (e) {
       tnLive.error = `could not discard: ${(e && e.message) || e}`;
     } finally {
-      if (tuningState.liveOnly) tuningState.liveOnly = false; // nothing is open any more
+      if (tuningState.liveOnly) tuningState.liveOnly = false;
     }
   });
   if (tnLive.ed) {
     if (typeof tnRecountChanges === 'function') tnRecountChanges();
     tnLive.ed.hex.refresh();
     tnRenderDefs(tnLive.ed);
-    if (typeof tnTableRefreshOpen === 'function') tnTableRefreshOpen(); // a table left open shows them too
+    if (typeof tnTableRefreshOpen === 'function') tnTableRefreshOpen();
   }
 }
 
 /**
- * The link check: live mode's ping. While armed it asks the DME for its
- * state whenever nothing has been heard from it for a few seconds (traffic
- * of any kind counts, so a running cursor needs no extra requests), and
- * never while an edit is on the wire. That tells three things apart:
- *
- *  - it does not answer, twice running: disconnected (ignition off, cable
- *    out). Said in the toolbar; edits wait; it keeps asking.
- *  - it answers again: connected. Waiting edits are sent.
- *  - it answers but holds nothing of ours: it restarted. What this page
- *    thought was open is dropped and values are read again when opened.
+ * Link check: probe a quiet DME; mark it lost, back up (send waiting
+ * edits), or restarted.
  * @returns {Promise<void>}
  */
 async function tnLiveBeat() {
@@ -837,10 +978,7 @@ async function tnLiveBeat() {
     tnLivePaint();
   };
 
-  // The cable knows two things before the DME goes quiet: that it is still
-  // plugged in, and (a K+DCAN cable, on its DSR line) whether the ignition
-  // is on. Ignition off is said at once -- the DME answers for half a minute
-  // more while it shuts down, and an edit sent then is an edit lost.
+  // Report ignition off at once; edits sent while the DME shuts down are lost.
   const line = await tnLiveLine();
   if (tnLive.lt !== lt) return;
   if (line) {
@@ -876,13 +1014,13 @@ async function tnLiveBeat() {
         setTimeout(() => resolve({ answered: false }), TN_LIVE_PROBE_MS)
       ),
     ]);
-    if (tnLive.lt !== lt) return; // disarmed while the question was out
+    if (tnLive.lt !== lt) return; // disarmed meanwhile
     if (!r.answered) {
       if (++tnLive.misses >= TN_LIVE_MISSES || lost) lose('silent');
     } else {
       tnLive.misses = 0;
       tnLive.link = 'up';
-      // the block gone, or fewer tables than this page opened: a restart
+      // Fewer tables than we opened means it restarted.
       if (!r.state || r.state.count < lt.tables.length) await tnLiveRestarted();
       if (lost || !r.state) tnLivePaint();
       if (tnLive.pending.size) tnLivePump();
@@ -892,9 +1030,7 @@ async function tnLiveBeat() {
 }
 
 /**
- * What the cable itself says is wrong, without a word to the DME: 'cable'
- * when it is unplugged, 'ignition' when it reports the ignition off (only a
- * cable that really senses it; one that assumes it is on says nothing).
+ * What the cable itself reports: unplugged or ignition off.
  * @returns {Promise<'cable'|'ignition'|null>}
  */
 async function tnLiveLine() {
@@ -913,23 +1049,20 @@ async function tnLiveLine() {
 }
 
 /**
- * The DME restarted under us (a key cycle, a key-off save): nothing is open
- * on it any more and its calibration may have changed. Drop what this page
- * thought was open, and forget what was read on demand so every value is
- * read again. Edits that were not saved are gone from the DME; the
- * editor's own copy is put back to what the DME holds as each item is opened.
+ * After a DME restart, forget what was open and read so values are re-read.
  * @returns {Promise<void>}
  */
 async function tnLiveRestarted() {
   if (!tnLive.lt) return;
   try {
     await tnLive.lt.resync();
+    tnLive.poked.clear();
     tnLive.saveAsked = false;
     tnLive.readOffsets = new Set();
-    tnLive.baseKnown.fill(0); // the calibration may have been saved over: read the originals again
+    tnLive.baseKnown.fill(0);
     tnLive.wholeRead = false;
     tnLive.pending.clear();
-    tnLive.error = null; // nothing to tell: values are read again as they are opened
+    tnLive.error = null;
   } catch (e2) {
     tnLive.armed = false;
     tnLive.lt = null;
@@ -938,16 +1071,9 @@ async function tnLiveRestarted() {
 }
 
 /**
- * Read one definition item's calibration bytes from the ECU on demand and
- * fold them into the working image, so opening a map under live mode shows
- * the car's real values without having read the whole calibration. A no-op
- * unless live mode is on, the item is in the calibration, and its range has
- * not already been read. Reads from ROMX (the stored calibration), so it
- * reflects what is flashed; an open table's live edits still come through
- * tnLiveReadBack.
- * @param {XdfItem} item - The definition item being opened.
- * @returns {Promise<boolean>} Whether image bytes were actually read in (so
- *   a caller knows to re-render).
+ * Read an opened item's calibration bytes from the DME into the image, once.
+ * @param {XdfItem} item
+ * @returns {Promise<boolean>} whether image bytes changed
  */
 async function tnLiveFillTable(item) {
   if (!tnLive.armed || !tnLive.lt || !tuningState.bin) return false;
@@ -956,12 +1082,11 @@ async function tnLiveFillTable(item) {
     typeof tnItemByteRange !== 'function'
   )
     return false;
-  if (!tnLive.readOffsets) tnLive.readOffsets = new Set(); // survives a restore
+  if (!tnLive.readOffsets) tnLive.readOffsets = new Set();
   const ranges = [];
   try {
     ranges.push(tnItemByteRange(item));
-    // a table's break points are calibration too, stored somewhere else:
-    // without them the grid is headed with whatever the blank image holds
+    // Axis values are stored separately.
     if (item.kind === 'table') {
       const h = tuningState.def.header;
       const t = window.XDF.decodeTable(item, tuningState.bin, h);
@@ -982,7 +1107,7 @@ async function tnLiveFillTable(item) {
       }
     }
   } catch (e) {
-    /* what could be worked out is read */
+    /* read what could be worked out */
   }
   let filled = false;
   for (const range of ranges)
@@ -991,28 +1116,23 @@ async function tnLiveFillTable(item) {
 }
 
 /**
- * Read one span of the calibration from the ECU into the working image
- * (see tnLiveFillTable), unless it has been read already.
- * @param {{start:number, end:number}} range - IMAGE offsets.
- * @returns {Promise<boolean>} Whether image bytes changed.
+ * Read one calibration span from the DME into the image, unless already read.
+ * @param {{start:number, end:number}} range - image offsets
+ * @returns {Promise<boolean>} whether image bytes changed
  */
 async function tnLiveFillRange(range) {
   if (!tnLive.armed || !tnLive.lt) return false;
   const start = Math.max(TN_CAL_START, range.start);
   const end = Math.min(TN_CAL_END, range.end);
-  if (end <= start) return false; // not in the calibration (program area, etc.)
+  if (end <= start) return false;
   const key = `${start}:${end}`;
-  // Is this range already open on the DME? If so its LIVE value lives in its
-  // mirror (RAM, or the shelf), not where the calibration stores it -- reading
-  // that here would paint the stock (unsaved) value over an edit the user
-  // already made live. Read the mirror.
+  // An open range's live value is in its RAM mirror, not the calibration.
   let open = tnLive.lt.tables.find(
     (t) =>
       TN_CAL_START + t.offset <= start &&
       end <= TN_CAL_START + t.offset + t.length
   );
-  // a mirror is only worth reading if the DME still holds it: after a key
-  // cycle its address is just whatever RAM has there
+  // Read a mirror only if the DME still holds the table; after a key cycle it is random RAM.
   if (open) {
     let held;
     try {
@@ -1027,8 +1147,8 @@ async function tnLiveFillRange(range) {
       open = undefined;
     }
   }
-  if (!open && (tnLive.wholeRead || tnLive.readOffsets.has(key))) return false; // flash already read
-  // a read is not an edit: what the status line was saying stays
+  if (!open && (tnLive.wholeRead || tnLive.readOffsets.has(key))) return false;
+  // Keep the status line's error across a read.
   const error = tnLive.error;
   return tnLiveWhileBusy('', () =>
     tnLiveFillRead(open, start, end, key, error)
@@ -1036,13 +1156,13 @@ async function tnLiveFillRange(range) {
 }
 
 /**
- * The reading step of `tnLiveFillRange`.
- * @param {object|undefined} open - The open table holding the span, if any.
- * @param {number} start - IMAGE offset.
+ * Read for `tnLiveFillRange`.
+ * @param {object|undefined} open - open table holding the span
+ * @param {number} start - image offset
  * @param {number} end
- * @param {string} key - The span's entry in `readOffsets`.
- * @param {string|null} error - What the status line said before.
- * @returns {Promise<boolean>} Whether image bytes changed.
+ * @param {string} key - entry in `readOffsets`
+ * @param {string|null} error - status error to keep
+ * @returns {Promise<boolean>} whether image bytes changed
  */
 async function tnLiveFillRead(open, start, end, key, error) {
   tnLive.error = error;
@@ -1050,27 +1170,20 @@ async function tnLiveFillRead(open, start, end, key, error) {
   try {
     let bytes;
     if (open) {
-      // the mirror reflects every live edit instantly
       const rel = start - (TN_CAL_START + open.offset);
       bytes = await tnLive.lt.readTable(open, rel, end - start);
-      // the mirror is the edit; what the calibration itself holds is the
-      // original, and on the blank image it has to be fetched as well
+      // On the blank image, also read the stored original.
       if (tnLiveBlankImage() && !tnLive.baseKnown[start - TN_CAL_START])
         tnLiveBaseline(start, await ms45ReadMemory(start, end - 1, 'ROMX'));
     } else {
-      // ROMX address == image offset for the calibration (both place it at
-      // 0x40000): the CLI proved `ROMX;0x40000` returns the cal header, so a
-      // table at image 0x44395 is ROMX 0x44395.
+      // ROMX address equals the image offset here.
       bytes = await ms45ReadMemory(start, end - 1, 'ROMX');
     }
     if (bytes && bytes.length) {
       tnLive.suppressWrite = true;
       try {
         for (let i = 0; i < bytes.length; i++) {
-          // "filled" only when the image actually changed: the caller
-          // re-renders on it, the re-render asks again, and an open table
-          // is always re-read -- reporting true every time looped forever
-          // (the status stuck on "syncing" and the bus never went quiet)
+          // Only on a real change, or the caller's re-render would loop.
           if (tuningState.bin[start + i] !== bytes[i]) filled = true;
           tuningState.bin[start + i] = bytes[i];
         }
@@ -1093,10 +1206,7 @@ async function tnLiveFillRead(open, start, end, key, error) {
 }
 
 /**
- * Read an open table's mirror back from the DME and fold it into the loaded
- * image WITHOUT re-triggering a live write, so the grid repaints with the
- * ECU's actual values. Guarded by a flag the write hook checks, because
- * writing these bytes back through tnWriteBytes would otherwise loop.
+ * Copy an open table's mirror from the DME into the image, without a live write.
  * @param {{slot:number,offset:number,length:number}} table
  * @returns {Promise<void>}
  */
@@ -1112,7 +1222,6 @@ async function tnLiveReadBack(table) {
   } finally {
     tnLive.suppressWrite = false;
   }
-  // repaint whatever is showing those bytes
   if (tnLive.ed) {
     if (typeof tnRecountChanges === 'function') tnRecountChanges();
     tnLive.ed.hex.refresh();
@@ -1122,9 +1231,7 @@ async function tnLiveReadBack(table) {
 }
 
 /**
- * Tell the DME whether to keep the edits: it writes nothing now and folds
- * the open tables into its calibration itself at key-off when asked.
- * Unticking takes the request back.
+ * Toggle the request for the DME to save open tables at key-off.
  * @returns {Promise<void>}
  */
 async function tnLiveSave() {
@@ -1140,10 +1247,7 @@ async function tnLiveSave() {
 }
 
 /**
- * Live mode was on when the page was last open (a reload, or coming back to
- * this screen): go back into it. The DME kept everything that was open, so
- * arming takes it over again. Waits for the cable first -- it reconnects by
- * itself a moment after the page loads -- and gives up quietly if it has not.
+ * Re-arm after a reload if live mode was on; gives up quietly without a cable.
  * @returns {Promise<void>}
  */
 async function tnLiveRejoin() {
@@ -1155,13 +1259,12 @@ async function tnLiveRejoin() {
   }
   if (!was || tnLive.armed) return;
   const ed = tnLive.ed;
-  // the saved session first (the image and definition of the last visit):
-  // arming with nothing loaded would start a blank image in its place
+  // Let the saved session load first.
   await new Promise((resolve) => setTimeout(resolve, 0));
   try {
     await (ed && ed.restored);
   } catch (e) {
-    /* nothing saved: arming starts from the car alone */
+    /* nothing saved */
   }
   const deadline = Date.now() + TN_LIVE_REJOIN_MS;
   while (
@@ -1171,8 +1274,8 @@ async function tnLiveRejoin() {
     Date.now() < deadline
   )
     await new Promise((resolve) => setTimeout(resolve, 250));
-  if (tnLive.ed !== ed || tnLive.armed || tnLive.busy) return; // the screen moved on
-  if (typeof webBus !== 'undefined' && webBus && !webBus.connected) return; // no cable: stay off, ask again next load
+  if (tnLive.ed !== ed || tnLive.armed || tnLive.busy) return;
+  if (typeof webBus !== 'undefined' && webBus && !webBus.connected) return; // no cable
   await tnLiveArm(true);
 }
 
@@ -1188,6 +1291,7 @@ function tnLiveInit(ed) {
   tnLive.busy = false;
   tnLive.error = null;
   tnLive.pending.clear();
+  tnLive.poked.clear();
   tnLive.link = 'up';
   clearTimeout(tnLive.beatTimer);
   const bar = document.getElementById('tn-live');
@@ -1201,11 +1305,13 @@ function tnLiveInit(ed) {
     open: document.getElementById('tn-live-open'),
     rest: document.getElementById('tn-live-rest'),
     status: document.getElementById('tn-live-status'),
+    pool: document.getElementById('tn-live-pool'),
   };
+  if (tnLive.els.pool && typeof tnLivePoolOpen === 'function')
+    tnLive.els.pool.onclick = () => tnLivePoolOpen();
   tnLive.els.arm.onclick = () => (tnLive.armed ? tnLiveDisarm() : tnLiveArm());
   if (typeof tnGaugesInit === 'function') tnGaugesInit();
   tnLiveRejoin();
-  // the box shows what the DME was told, so it only moves once that is known
   tnLive.els.keepBox.onchange = () => tnLiveSave();
   tnLive.els.discard.onclick = () => tnLiveDiscard();
   tnLive.els.open.onclick = () => tnLiveShowOpenOnly(!tuningState.liveOnly);

@@ -1,102 +1,75 @@
 /**
- * @file The coding WRITE runner: execute a module's write sequence on the
- * BEST2 VM over the live bus, behind the confirm gate, and prove it by
- * re-read. Published as the `codingWrite` global, with `writeCoding` and
- * `codingWriteStrategy` also on the root.
+ * @file Runs a module's coding write on the BEST2 VM over the live bus and
+ * proves it by reading back. Published as `codingWrite`.
  *
- * Two ways to produce the write telegrams:
- *   - the DISPATCHER path (core/coding/dispatch.js) runs BMW's own derived
- *     A_<cabd> program when one is shipped for the module;
- *   - the STRATEGY path (core/coding/write-strategy.js) replays the family's
- *     job sequence by hand when none is.
- * Both end here, in the same prove-by-re-read.
- *
- * SAFETY. The VM itself permits write jobs by default (bestvm.js, owner's
- * decision 2026-08-19: the classifier cannot tell an actuator drive from an
- * EEPROM write, and blocking one blocked both), so the write protection for
- * CODING lives HERE, not in the VM: writeCoding() refuses unless
- * opts.confirmed is set by the UI's review dialog, the read steps in this
- * module explicitly pass allowWrites:false, and every write is proved by
- * re-read (below) before it is reported as a success.
- *
- * PROVE-BY-RE-READ. After the write sequence reports JOB_STATUS OKAY, we
- * re-read the coding block and assert it now equals what we asked to write.
- * A mismatch throws ERROR_VERIFY -- the strongest form of the app's
- * prove-by-re-read hardware-safety contract, applied to the write path.
- *
- * app/renderer/core/*.js style: browser global, no imports. Dual-exported
- * for require() so tools/verify/test_coding_write.js can drive it headless.
+ * Telegrams come from the module's coding script (dispatch.js) when one
+ * ships, else from its family's job sequence (write-strategy.js).
+ * - Refuse unless opts.confirmed; the VM itself allows writes.
+ * - Read steps run with writes off.
+ * - A write is done only when the read-back matches, else ERROR_VERIFY.
  */
 
 /**
  * The bus session carried across one write sequence.
  * @typedef {Object} WriteSession
- * @property {Map<string, unknown>} shared - the VM's shared memory.
- * @property {boolean} inited - has the SGBD's INITIALISIERUNG run?
- * @property {unknown} comm - the VM's comm parameters after the last job.
+ * @property {Map<string, unknown>} shared - VM shared memory.
+ * @property {boolean} inited - INITIALISIERUNG has run.
+ * @property {unknown} comm - comm parameters after the last job.
  */
 
 /**
  * Options for writeCoding.
  * @typedef {Object} WriteOptions
- * @property {boolean} confirmed - REQUIRED true -- the UI's actuate confirmation.
+ * @property {boolean} confirmed - required.
  * @property {(out: number[], comm: unknown) => Promise<number[]>} exchange -
- *   the (bus-locked) wire: request bytes in, answer bytes out.
+ *   request bytes in, answer bytes out.
  * @property {{jobs?: Record<string, unknown>, tables?: Record<string, unknown>}} [code]
  *   - the SGBD program.
  * @property {(sgbd: string) => Promise<{code: object|null, tables?: object}|null>} [codeFor]
- *   - another SGBD's program, for a job the coding script addresses to it
- *   (FA.PRG's FA_STREAM2STRUCT).
- * @property {Record<string, unknown>} [tables] - the SGBD's tables.
- * @property {JobList} [jobs] - the SGBD's job list.
- * @property {WriteSession} [session] - carried across the sequence.
- * @property {Function} [Best2Vm] - VM class (test injection; defaults to the root's).
- * @property {Date} [now] - fixed clock (determinism for the replay memo).
- * @property {DispatcherProgram|null} [dispatch] - the derived dispatcher, when shipped.
- * @property {DataOrg|null} [dataOrg] - the CABD's word width / byte order.
- * @property {CabdLayout} [cabd] - the coding description (functions, groups,
- *   coding indexes); the dispatcher path needs it.
+ *   - loads another SGBD a script addresses.
+ * @property {Record<string, unknown>} [tables]
+ * @property {JobList} [jobs]
+ * @property {WriteSession} [session]
+ * @property {Function} [Best2Vm] - for tests.
+ * @property {Date} [now] - fixed clock.
+ * @property {DispatcherProgram|null} [dispatch] - the coding script, when shipped.
+ * @property {DataOrg|null} [dataOrg]
+ * @property {CabdLayout} [cabd] - needed by the script path.
  * @property {string|ArrayLike<number>} [base] - the image the edits were made
- *   on; what differs from it is what gets written.
- * @property {(text: string) => void} [onStage] - told where the run is.
- * @property {string} [fa] - the car's vehicle order as text, for a script
- *   that reads elements of it (CDHGetFaElement).
- * @property {string} [vin] - the car's 17-character VIN; becomes the
- *   FAHRGESTELL_NR (with its check character) a script may ask for.
- * @property {Record<string, string>} [systemData] - anything else a script
- *   asks for, or an override of the above.
- * @property {string} [jobname] - the dispatcher jobname (default SG_CODIEREN).
+ *   on; differences from it are written.
+ * @property {(text: string) => void} [onStage] - progress.
+ * @property {string} [fa] - vehicle order as text.
+ * @property {string} [vin] - 17-character VIN.
+ * @property {Record<string, string>} [systemData] - extras or overrides.
+ * @property {string} [jobname] - default SG_CODIEREN.
  */
 
 /**
- * The runner context threaded through one sequence.
+ * The runner context for one sequence.
  * @typedef {Object} WriteContext
- * @property {Function} Best2Vm - the VM class.
- * @property {unknown} code - the SGBD program.
- * @property {Record<string, unknown>} tables - the SGBD's tables.
- * @property {(out: number[], comm: unknown) => Promise<number[]>} exchange - the wire.
- * @property {WriteSession} session - the bus session.
- * @property {Date|null} now - fixed clock, or null for wall time.
- * @property {boolean} [allowWrites] - THE write permission for this call.
+ * @property {Function} Best2Vm
+ * @property {unknown} code
+ * @property {Record<string, unknown>} tables
+ * @property {(out: number[], comm: unknown) => Promise<number[]>} exchange
+ * @property {WriteSession} session
+ * @property {Date|null} now - null for wall time.
+ * @property {boolean} [allowWrites] - the write permission for this call.
  */
 
 /**
  * What writeCoding returns.
  * @typedef {Object} WriteResult
- * @property {boolean} ok - always true (a failure throws).
- * @property {number[]|null} before - the netto before the write (null when
- *   there was no read job, or on the dispatcher path).
- * @property {number[]|null} after - the netto read back after the write.
+ * @property {boolean} ok - always true; failures throw.
+ * @property {number[]|null} before
+ * @property {number[]|null} after - read back after the write.
  * @property {Array<[string, string]>} [sequence] - `[job, JOB_STATUS]` per step.
- * @property {WriteStrategy|'dispatch'} strategy - which path ran.
- * @property {WireLogEntry[]} [log] - the dispatcher's wire log.
- * @property {string} [note] - why nothing was transmitted.
- * @property {number[]} [addrs] - dispatcher path: the byte addresses written,
- *   `before` and `after` holding those bytes.
- * @property {number[]} [edited] - dispatcher path: the addresses that were
- *   being changed (the rest of `addrs` went back as read).
- * @property {number[]} [moved] - dispatcher path: unedited addresses that
- *   read back differently than written.
+ * @property {WriteStrategy|'dispatch'} strategy
+ * @property {WireLogEntry[]} [log]
+ * @property {string} [note] - why nothing was sent.
+ * @property {number[]} [addrs] - script path: addresses written.
+ * @property {number[]} [edited] - script path: addresses being changed.
+ * @property {number[]} [moved] - script path: unedited addresses that read
+ *   back differently.
  */
 
 (function (root) {
@@ -113,18 +86,15 @@
   const { codingWriteStrategy, readJobFor, writeSteps, toHex } = Strategy;
   const { saveCodingBackup, listCodingBackups } = Backup;
 
-  /** Most bus exchanges one job may need before the replay is called stuck. */
+  /** Most bus exchanges one job may need. */
   const MAX_EXCHANGES = 128;
-  /** The JOB_STATUS EDIABAS publishes on success. */
   const JOB_OK = 'OKAY';
-  /** The dispatcher jobname that means "code the module". */
   const DEFAULT_JOBNAME = 'SG_CODIEREN';
 
   /**
-   * The VM class. In the browser it is window.Best2Vm (core/bestvm/ loaded as
-   * script before this one); under require() the test injects it.
+   * The VM class.
    * @param {WriteOptions} [opts] - may carry `Best2Vm`.
-   * @returns {Function} the VM class.
+   * @returns {Function}
    * @throws {Error} when no VM is reachable.
    */
   function getVm(opts) {
@@ -135,12 +105,12 @@
     throw new Error('coding-write: Best2Vm not available');
   }
 
-  // ---- netto <-> hex/bytes -------------------------------------------------
+  // ---- bytes ----
 
   /**
-   * Accept netto as a hex string ("A1B2...") or a byte array; normalise both.
-   * @param {string|ArrayLike<number>|null|undefined} netto - the netto.
-   * @returns {number[]} the bytes.
+   * A hex string or byte array as bytes.
+   * @param {string|ArrayLike<number>|null|undefined} netto
+   * @returns {number[]}
    */
   function toBytes(netto) {
     if (netto == null) return [];
@@ -157,9 +127,9 @@
 
   /**
    * Byte-wise equality.
-   * @param {ArrayLike<number>} a - left.
-   * @param {ArrayLike<number>} b - right.
-   * @returns {boolean} equal length and contents?
+   * @param {ArrayLike<number>} a
+   * @param {ArrayLike<number>} b
+   * @returns {boolean}
    */
   function bytesEqual(a, b) {
     if (a.length !== b.length) return false;
@@ -167,16 +137,10 @@
     return true;
   }
 
-  // A binary blob is passed to the VM as an args STRING whose char codes ARE
-  // the bytes: strBytesCp1252 writes out[i]=charCode for every code <= 0xff
-  // (0x80..0x9F included -- the CP1252 remap only fires above 0xff), so
-  // String.fromCharCode(...bytes) round-trips any byte 0..255 into argBytes,
-  // which `pary` reads whole. `;` is NOT special to pary (only to the
-  // ';'-splitting parb/parl/... family), so a raw blob survives intact.
   /**
-   * Binary blob -> args string whose char codes ARE the bytes.
-   * @param {ArrayLike<number>} bytes - the blob.
-   * @returns {string} the argument string.
+   * Bytes to an argument string whose char codes are the bytes.
+   * @param {ArrayLike<number>} bytes
+   * @returns {string}
    */
   function bytesToArgString(bytes) {
     let s = '';
@@ -184,28 +148,14 @@
     return s;
   }
 
-  // ---- the VM job runner (write-capable) -----------------------------------
-  //
-  // A pass-based, memoised replay identical in shape to webshim's webRunJob:
-  // the VM's send() is synchronous but the wire is async, so we run the
-  // bytecode to the first un-answered send, fetch that answer over the bus,
-  // memoise it keyed by (occurrence, request bytes), and retry from the top
-  // (the VM is deterministic under a fixed clock, so replay is safe).
-  //
-  // The ONE difference from webRunJob is that allowWrites is threaded from
-  // the caller instead of fixed: the read steps of a coding sequence run
-  // with the gate CLOSED, so only the confirmed write steps can transmit a
-  // write job even if a read job were misclassified.
+  // ---- VM job runner ----
+  // Replays the job from the top after each bus answer, memoised by
+  // occurrence and request bytes; the write permission comes from the caller.
   /**
-   * The context a coding script's job runs in. A job the script addresses to
-   * another SGBD (A_KMB46's FA_READ asks FA.PRG for FA_STREAM2STRUCT) runs on
-   * that SGBD's own code, in a session of its own, as EDIABAS loads the SGBD
-   * a job names; the write permission is the caller's either way. Without a
-   * loader (opts.codeFor) or the SGBD's code, the module's own code runs and
-   * the VM says it has no such job.
+   * Runs a job addressed to another SGBD on that SGBD's code, in its own session.
    * @param {string} sgbd - the coding SGBD.
    * @param {{codeFor?: (sgbd: string) => Promise<{code: object|null,
-   *   tables?: object}|null>}} opts - the loader.
+   *   tables?: object}|null>}} opts
    * @returns {(ctx: WriteContext, jobSgbd: string|undefined) =>
    *   Promise<WriteContext>}
    */
@@ -231,12 +181,12 @@
 
   /**
    * Run one SGBD job over the bus with the context's write permission.
-   * @param {WriteContext} ctx - the runner context.
-   * @param {string} sgbd - the module (for messages).
-   * @param {string} job - the job name.
-   * @param {string | {bin: number[]} | null | undefined} arg - the argument.
-   * @returns {Promise<Array<Record<string, string>>>} the result sets.
-   * @throws {Error} when the VM throws, or the job does not settle.
+   * @param {WriteContext} ctx
+   * @param {string} sgbd
+   * @param {string} job
+   * @param {string | {bin: number[]} | null | undefined} arg
+   * @returns {Promise<Array<Record<string, string>>>}
+   * @throws {Error} when the VM throws or the job does not settle.
    */
   async function runJobOverBus(ctx, sgbd, job, arg) {
     const Vm = ctx.Best2Vm;
@@ -244,7 +194,6 @@
     const tables = ctx.tables || {};
     const answers = new Map();
     const jobNow = ctx.now || new Date();
-    // Binary args ride as a char-code string; plain args pass through.
     const argText =
       arg && typeof arg === 'object' && arg.bin
         ? bytesToArgString(arg.bin)
@@ -258,9 +207,7 @@
       const vm = new Vm(code, {
         tables,
         args: argText,
-        // THE WRITE PERMISSION for this sequence. True only for the write
-        // steps of an explicitly confirmed coding write (writeCoding gates
-        // on opts.confirmed); the read steps in this module pass false.
+        // True only for confirmed write steps.
         allowWrites: !!ctx.allowWrites,
         shared: ctx.session.shared,
         inited: ctx.session.inited,
@@ -289,10 +236,9 @@
   }
 
   /**
-   * JOB_STATUS across the returned sets. EDIABAS publishes it as OKAY on
-   * success; anything else (ERROR_ECU_*, Codierfehler, empty) is a failure.
-   * @param {Array<Record<string, string>>|null|undefined} sets - result sets.
-   * @returns {string|null} the last non-empty JOB_STATUS, or null.
+   * The last non-empty JOB_STATUS; only OKAY is success.
+   * @param {Array<Record<string, string>>|null|undefined} sets
+   * @returns {string|null}
    */
   function jobStatusOf(sets) {
     for (let i = (sets || []).length - 1; i >= 0; i--) {
@@ -303,13 +249,12 @@
   }
 
   /**
-   * Read the current netto via the strategy's read job (a READ; allowWrites
-   * is forced false).
-   * @param {WriteContext} ctx - the runner context.
-   * @param {string} sgbd - the module.
-   * @param {string|null} readJob - the read job, or null when the SGBD has none.
-   * @returns {Promise<number[]|null>} the bytes, or null with no read job.
-   * @throws {Error} ERROR_VERIFY when the read job reports a non-OKAY status.
+   * Read the current coding with writes off.
+   * @param {WriteContext} ctx
+   * @param {string} sgbd
+   * @param {string|null} readJob
+   * @returns {Promise<number[]|null>} null with no read job.
+   * @throws {Error} ERROR_VERIFY on a non-OKAY status.
    */
   async function readNetto(ctx, sgbd, readJob) {
     if (!readJob) return null;
@@ -337,11 +282,10 @@
   ];
 
   /**
-   * Pull the coding bytes out of a read job's result sets. Prefers an explicit
-   * CODIERDATEN / CODIERDATENSATZ / CODIERUNG field, else the first field
-   * whose value looks like packed or dash-separated hex.
-   * @param {Array<Record<string, string>>|null|undefined} sets - result sets.
-   * @returns {number[]|null} the bytes, or null when nothing decodes.
+   * The coding bytes from a read job's results: a named field first, else
+   * the first hex-looking one.
+   * @param {Array<Record<string, string>>|null|undefined} sets
+   * @returns {number[]|null}
    */
   function extractNetto(sets) {
     for (const set of sets || []) {
@@ -353,7 +297,6 @@
         }
       }
     }
-    // fall back to any hex-looking field (skip the diagnostic echo fields)
     for (const set of sets || []) {
       if (!set || typeof set !== 'object') continue;
       for (const [k, v] of Object.entries(set)) {
@@ -368,14 +311,13 @@
   }
 
   /**
-   * "A1B2C3" or "A1-B2-C3" or "A1 B2 C3" -> bytes.
-   * @param {string} v - the field text.
-   * @returns {number[]|null} the bytes, or null if it is not hex.
+   * Packed, dash- or space-separated hex to bytes.
+   * @param {string} v
+   * @returns {number[]|null} null if not hex.
    */
   function decodeHexField(v) {
     const clean = v.trim();
     if (!/^[0-9a-fA-F]([\s-]?[0-9a-fA-F]{2})*[0-9a-fA-F]?$/.test(clean)) {
-      // allow pure packed hex too
       if (!/^[0-9a-fA-F]+$/.test(clean)) return null;
     }
     const hex = clean.replace(/[^0-9a-fA-F]/g, '');
@@ -387,9 +329,9 @@
   }
 
   /**
-   * Build the verification failure the write path throws.
-   * @param {string} msg - what did not verify.
-   * @returns {Error & {code: 'ERROR_VERIFY'}} the error.
+   * An ERROR_VERIFY error.
+   * @param {string} msg
+   * @returns {Error & {code: 'ERROR_VERIFY'}}
    */
   function errVerify(msg) {
     const e = /** @type {Error & {code: 'ERROR_VERIFY'}} */ (
@@ -399,21 +341,16 @@
     return e;
   }
 
-  // ---- the entry point -----------------------------------------------------
+  // ---- entry point ----
 
-  // Sequence: read current netto (before) -> run the strategy's write steps,
-  // asserting JOB_STATUS OKAY at each -> PROVE-BY-RE-READ: read it back and
-  // assert it equals nettoBytes, else throw ERROR_VERIFY.
   /**
-   * Write a module's FULL netto, behind the confirm gate, and prove it.
-   * @param {string} sgbd - SGBD name (for messages / job lookup).
-   * @param {string|ArrayLike<number>} nettoBytes - the FULL netto to write,
-   *   as a hex string or byte array.
-   * @param {WriteOptions} opts - see {@link WriteOptions}.
-   * @returns {Promise<WriteResult>} the outcome.
-   * @throws {Error} when not confirmed, the netto is empty, no exchange is
-   *   given, or the SGBD exposes no known write path; ERROR_VERIFY when a
-   *   step reports failure or the re-read does not match.
+   * Write a module's full coding image and prove it by read-back.
+   * @param {string} sgbd
+   * @param {string|ArrayLike<number>} nettoBytes - the full image, hex or bytes.
+   * @param {WriteOptions} opts
+   * @returns {Promise<WriteResult>}
+   * @throws {Error} when unconfirmed, empty, no exchange or no write path;
+   *   ERROR_VERIFY when a step fails or the read-back differs.
    */
   async function writeCoding(sgbd, nettoBytes, opts = /** @type {any} */ ({})) {
     if (!opts.confirmed) {
@@ -444,22 +381,14 @@
       now: opts.now || null,
     };
 
-    // DISPATCHER PATH. When the caller ships the derived A_<cabd> program
-    // (opts.dispatch), execute BMW's own coding dispatcher instead of the
-    // hand-sequenced strategy: it picks the jobs and builds the wire packet
-    // itself (core/coding/dispatch.js). We still prove the write by re-read
-    // below, using whichever read job the SGBD exposes. Falls through to the
-    // strategy path when no dispatcher is shipped for this module.
+    // Use the module's coding script when one ships.
     if (opts.dispatch && typeof root.runCodingDispatch === 'function') {
       return writeViaDispatch(sgbd, want, baseCtx, opts);
     }
 
     const jobs = opts.jobs || (opts.code && opts.code.jobs) || {};
     const strategy = codingWriteStrategy(sgbd, jobs);
-    // C_S_AUFTRAG does not take a coding image. Its argument is BMW's binary
-    // buffer -- 21 header bytes, a run of words, a closing 0x03 -- one run at
-    // a time, which only the module's dispatcher builds. Handed the bare
-    // image it would read the first 21 coding bytes as a header.
+    // Only a coding script can build C_S_AUFTRAG requests.
     if (strategy === 'cfg-chunked') {
       throw new Error(
         `coding write refused: ${sgbd} is coded through its dispatcher ` +
@@ -477,11 +406,10 @@
     /** @type {Array<[string, string]>} */
     const sequence = [];
 
-    // --- before: current netto (a READ; allowWrites stays false)
     const before = await readNetto(baseCtx, sgbd, readJob);
     if (readJob) sequence.push([readJob, JOB_OK]);
 
-    // Already equal? Nothing to transmit -- do NOT open the write gate.
+    // Already equal: send nothing.
     if (before && bytesEqual(before, want)) {
       return {
         ok: true,
@@ -493,7 +421,7 @@
       };
     }
 
-    // --- the write steps (allowWrites TRUE, only here)
+    // Writes are allowed only here.
     const steps = writeSteps(strategy, want, jobs);
     if (!steps || !steps.length) {
       throw new Error(
@@ -506,14 +434,12 @@
       const sets = await runJobOverBus(writeCtx, sgbd, step.job, step.arg);
       const st = jobStatusOf(sets);
       sequence.push([step.job, st == null ? JOB_OK : st]);
-      // A step that reports an explicit non-OKAY status aborts the sequence:
-      // do not keep pushing writes at a module that rejected the last one.
+      // Stop at the first rejected step.
       if (st != null && st !== JOB_OK) {
         throw errVerify(`step ${step.job} returned JOB_STATUS ${st}`);
       }
     }
 
-    // --- PROVE BY RE-READ (a READ; allowWrites false again)
     const after = await readNetto(baseCtx, sgbd, readJob);
     if (readJob) sequence.push([readJob, JOB_OK]);
     if (after == null) {
@@ -532,64 +458,24 @@
     return { ok: true, before, after, sequence, strategy };
   }
 
-  // ---- dispatcher-driven write --------------------------------------------
-  //
-  // Run BMW's derived A_<cabd> dispatcher (opts.dispatch). It owns the job
-  // order and the request buffers; this owns what surrounds it:
-  //
-  //   1. READ the coding region, through the script's own CODIERDATEN_LESEN.
-  //      That is the same route the proof uses, so a module that cannot be
-  //      read back this way is refused BEFORE anything is sent.
-  //   2. WRITE the whole region -- every coding block, as the factory tool
-  //      does -- with what was just read and the edits laid on. What is not
-  //      being edited goes back as the module held it a moment ago, not as a
-  //      read from before the review dialog held it. The script still
-  //      decides what it leaves out (the VIN, the checksum, the service data).
-  //   3. PROVE: read it again; every edited byte must be as written.
-  /** Without the caller's own base image, more differing bytes than this is
-   *  taken for a wrong layout, not for an edit. */
+  // ---- coding-script write ----
+  // Read the region through the script (refuse if unreadable), write it all
+  // back with the edits laid on, then read again to prove every edited byte.
+  /** Without a base image, more differing bytes than this means a wrong layout. */
   const MAX_UNBASED_EDITS = 64;
-  /** The dispatcher jobname that reads the coding back. */
   const READ_JOBNAME = 'CODIERDATEN_LESEN';
 
-  // BLOCK-ADDRESSED CODING. A module whose description numbers its blocks
-  // (SPEICHERORG TYP BLOCK: the light module, the body module ...) keeps each
-  // block as its own little memory, and its coding jobs take a block number
-  // rather than an address. The factory tool's own CBD reader (CBD_READ.C,
-  // CBDParzuwFsw / CBDParzuwDir, read out of its binary) folds the block into
-  // the address when it loads a row:
-  //
-  //     if (BLOCKNR != 0) {
-  //       if (WORTADR > 0xFF || BLOCKNR > 0xFFFFFF) -> error 0x115A
-  //       WORTADR |= wordWidth * BLOCKNR * 0x100
-  //     }
-  //
-  // and the request buffer carries that address little-endian from HDR_ADDR
-  // (dispatch-host.js). So the block is the address's upper bytes and the
-  // offset its low byte, and every coding SGBD reads it there in its own way:
-  // the LSZ, body module (ZKE5, ZKE5_S12), airbag, PDC ... send byte 0x12 as
-  // the block (`08 <block>`); the ALC sends 0x13 and 0x12 (`08 <hi> <lo>`,
-  // its blocks are 0x3000..); the ME9 KWP jobs send 0x13 and 0x14 as the data
-  // identifier (`22 30 00`). None of that is the host's business: a blocked
-  // description is laid into one flat image, block N at N * 256 (one byte per
-  // word: every blocked E46 description is byte-wide), and a request is
-  // always one whole block. Nothing else in the read/write path needs to know
-  // about blocks.
-  /** Bytes per block in the flat image of a block-addressed module. */
+  // A block-addressed description is laid into one flat image, block N at
+  // N * 256; a request is always one whole block.
   const BLOCK_STRIDE = 256;
 
   /**
-   * Do this SGBD's coding jobs tell the description's blocks apart on the
-   * wire? The factory tool trusts them blindly; the case worth refusing is a
-   * description whose blocks the jobs cannot all name -- two of them would
-   * be written to the same place. Asked of the module's own jobs, in the VM,
-   * with nothing on the wire: each job is run once per block (the first
-   * eight the description names) and its first telegram kept; the blocks
-   * are on the wire when no two telegrams are the same.
-   * @param {object} code - the SGBD's job code.
-   * @param {object} tables - its tables.
-   * @param {Function} Vm - the BEST/2 VM.
-   * @param {number[]} blocks - the description's block numbers.
+   * Do this SGBD's coding jobs send different telegrams per block? Checked in
+   * the VM with nothing sent. Never write blocks that land in the same place.
+   * @param {object} code
+   * @param {object} tables
+   * @param {Function} Vm
+   * @param {number[]} blocks
    * @returns {boolean}
    */
   function blockOnTheWire(code, tables, Vm, blocks) {
@@ -632,7 +518,7 @@
       try {
         vm.run(job, args);
       } catch {
-        /* stopped at the first telegram, or refused the buffer */
+        /* stopped at the first telegram */
       }
       return first ? first.join(',') : null;
     };
@@ -647,9 +533,8 @@
   }
 
   /**
-   * The block numbers a coding description names, ascending (just [0] for a
-   * flat one).
-   * @param {CabdLayout|null|undefined} cabd - the description.
+   * A description's block numbers, ascending; [0] when flat.
+   * @param {CabdLayout|null|undefined} cabd
    * @returns {number[]}
    */
   function codingBlocks(cabd) {
@@ -660,8 +545,8 @@
   }
 
   /**
-   * Does a description number its blocks?
-   * @param {CabdLayout} cabd - the description.
+   * Is the description block-addressed?
+   * @param {CabdLayout} cabd
    * @returns {boolean}
    */
   function isBlocked(cabd) {
@@ -674,10 +559,8 @@
   }
 
   /**
-   * A block-addressed description laid flat (address = block * 256 +
-   * offset, every block 0 afterwards), marked with its stride. A flat
-   * description, or one already laid flat, comes back unchanged.
-   * @param {CabdLayout} cabd - the description.
+   * Lay a block-addressed description flat; others come back unchanged.
+   * @param {CabdLayout} cabd
    * @returns {CabdLayout & {blockStride?: number}}
    */
   function flattenBlocked(cabd) {
@@ -718,9 +601,9 @@
   }
 
   /**
-   * One function of a block-addressed module, addressed in the flat image.
-   * @param {object} f - the function (its own block and word).
-   * @returns {object} the same function at block * 256 + word, block 0.
+   * One function addressed in the flat image.
+   * @param {object} f
+   * @returns {object}
    */
   function flatRule(f) {
     if (!f || !(f.block | 0)) return f;
@@ -732,13 +615,12 @@
   }
 
   /**
-   * Every byte address the coding description gives a meaning to: its
-   * functions, and (for a read) its named blocks, which reach bytes no
-   * function names. The factory tool reads those too.
-   * @param {CabdLayout} cabd - the description.
-   * @param {number} size - the image size.
-   * @param {boolean} [blocks] - include the named blocks' whole ranges.
-   * @returns {number[]} the addresses, ascending.
+   * Every byte address the description's functions cover, optionally with
+   * its named blocks.
+   * @param {CabdLayout} cabd
+   * @param {number} size
+   * @param {boolean} [blocks] - include named blocks.
+   * @returns {number[]} ascending.
    */
   function codedAddrs(cabd, size, blocks) {
     const map = new Uint8Array(size);
@@ -758,25 +640,20 @@
   }
 
   /**
-   * What the factory tool writes of a module when it codes all of it (the
-   * netto build, CBD_PROC.C): per byte, the bits its functions own together
-   * with the description's unused bits (UNBELEGT1), and the value those
-   * unused bits get (UNBELEGT2: the row's value, shifted into its mask, the
-   * mask's bytes big end first). A byte with no bit in either is never sent.
-   * Null for a description that carries no unused-bit rows (an older data
-   * build): then nothing is known beyond the functions.
+   * Per byte, the bits a whole-module code writes: function bits plus the
+   * unused bits and their fixed value. Bytes with neither are never sent.
    * @param {CabdLayout & {fill?: Array<{start: number, length: number,
-   *   masks: number[], values: number[]}>}} cabd - the description (laid flat).
-   * @param {number} size - the image size.
+   *   masks: number[], values: number[]}>}} cabd - laid flat.
+   * @param {number} size
    * @returns {{mask: Uint8Array, fillMask: Uint8Array, fillBits: Uint8Array}|null}
+   *   null without unused-bit rows.
    */
   function factoryCoverage(cabd, size) {
     if (!cabd || !Array.isArray(cabd.fill)) return null;
     const mask = new Uint8Array(size);
     const fillMask = new Uint8Array(size);
     const fillBits = new Uint8Array(size);
-    // every function row, named or not (cabd.own); without it, the
-    // functions the description's caller kept
+    // All function rows, named or not, else the caller's fields.
     const rows = cabd.own
       ? cabd.own
       : (cabd.fields || []).map((f) => ({
@@ -821,11 +698,10 @@
   }
 
   /**
-   * How big a module's coding image is: up to the end of the last function
-   * or named block, in whole words.
-   * @param {CabdLayout} cabd - the coding description.
-   * @param {number} wb - word width in bytes.
-   * @returns {number} the size in bytes.
+   * Coding image size: to the end of the last function or block, in whole words.
+   * @param {CabdLayout} cabd
+   * @param {number} wb - word width.
+   * @returns {number} bytes.
    */
   function imageSize(cabd, wb) {
     let end = 0;
@@ -837,16 +713,11 @@
   }
 
   /**
-   * Read a module's coding image through its own coding script: every byte
-   * the coding description gives a meaning to. This is what the coding
-   * screens show a module's settings from. Nothing can be written by it: the
-   * run's gate is shut.
-   * @param {string} sgbd - the coding SGBD.
-   * @param {WriteOptions} opts - `exchange`, `code`, `tables`, `dispatch`,
-   *   `cabd`, and `dataOrg` when the script file carries none.
+   * Read a module's coding image through its coding script, writes off.
+   * @param {string} sgbd
+   * @param {WriteOptions} opts
    * @returns {Promise<{netto: number[], read: number[], size: number,
-   *   log: WireLogEntry[]}>} the image, which addresses of it were read (the
-   *   rest are 0 and mean nothing), its size, and the jobs that ran.
+   *   log: WireLogEntry[]}>} `read` lists the addresses that mean something.
    * @throws {Error} when there is no script or description, or the read fails.
    */
   async function readCoding(sgbd, opts = /** @type {any} */ ({})) {
@@ -854,7 +725,6 @@
       throw new Error('coding read refused: no bus exchange provided');
     if (!opts.dispatch || typeof root.runCodingDispatch !== 'function')
       throw new Error(`coding read refused: no coding script for ${sgbd}`);
-    // a block-addressed module is read in the flat image (see flattenBlocked)
     const cabd = flattenBlocked(opts.cabd);
     if (!cabd || !Array.isArray(cabd.fields) || !cabd.fields.length)
       throw new Error('coding read refused: no coding description');
@@ -883,7 +753,7 @@
       jobname: READ_JOBNAME,
       netto: new Array(size).fill(0),
       readAddrs: codedAddrs(cabd, size, true),
-      // read-only whatever the script asks for
+      // Read-only, whatever the script asks for.
       runJob: async (jobSgbd, job, argText, o) =>
         runJobOverBus(
           await ctxFor({ ...baseCtx, allowWrites: false }, jobSgbd),
@@ -903,10 +773,9 @@
   }
 
   /**
-   * Does a vehicle order carry an element with this marker (and a value)?
-   * The markers are the factory tool's (dispatch-host.js FA_MARKS).
-   * @param {string} fa - the order as text.
-   * @param {string} mark - the marker character.
+   * Does a vehicle order have a non-empty element with this marker?
+   * @param {string} fa
+   * @param {string} mark
    * @returns {boolean}
    */
   function faHasElement(fa, mark) {
@@ -919,7 +788,7 @@
 
   /**
    * A vehicle-order marker in words.
-   * @param {string} mark - the marker character.
+   * @param {string} mark
    * @returns {string}
    */
   function faMarkName(mark) {
@@ -934,14 +803,13 @@
     );
   }
 
-  /** A VIN whose last seven (chars 10-16) are BMW's "not known" marker. */
+  /** A VIN ending in BMW's "not known" marker. */
   const NO_VIN = '0000000000ZZ00000';
 
   /**
-   * Does this coding script use a given text constant (a system-data key,
-   * a job name)?
-   * @param {object|null|undefined} dispatch - the script.
-   * @param {string} text - the constant.
+   * Does the coding script use this text constant?
+   * @param {object|null|undefined} dispatch
+   * @param {string} text
    * @returns {boolean}
    */
   function scriptAsks(dispatch, text) {
@@ -953,8 +821,8 @@
   }
 
   /**
-   * Does this coding script treat ZZ00000 as "no VIN"?
-   * @param {object|null|undefined} dispatch - the script.
+   * Does the script treat ZZ00000 as "no VIN"?
+   * @param {object|null|undefined} dispatch
    * @returns {boolean}
    */
   function scriptKnowsNoVin(dispatch) {
@@ -962,15 +830,12 @@
   }
 
   /**
-   * Run one of a coding script's READ jobs (ZCS_LESEN, FGNR_LESEN, FA_READ,
-   * CODIERINDEX_LESEN, ...) and return what it hands back -- how NCS Expert
-   * reads the car's key, order and VIN from the modules that hold them. The
-   * run's write gate is shut.
-   * @param {string} sgbd - the coding SGBD.
-   * @param {WriteOptions & {jobname: string}} opts - `exchange`, `code`,
-   *   `tables`, `dispatch`, `jobname`.
+   * Run one of a coding script's read jobs (ZCS_LESEN, FA_READ, ...) with
+   * writes off and return the values it hands back.
+   * @param {string} sgbd
+   * @param {WriteOptions & {jobname: string}} opts
    * @returns {Promise<{ok: boolean, pars: Record<string, string|number>,
-   *   info: string, log: WireLogEntry[]}>} the outcome and the values.
+   *   info: string, log: WireLogEntry[]}>}
    */
   async function runCodingReadJob(sgbd, opts = /** @type {any} */ ({})) {
     if (typeof opts.exchange !== 'function')
@@ -1017,18 +882,14 @@
   }
 
   /**
-   * What a coding script may ask about the car and the place it is coded at.
+   * The system data a coding script may ask for.
    * @param {WriteOptions} opts - `vin` and/or `systemData`.
-   * @returns {Record<string, string>} the system data for the run.
+   * @returns {Record<string, string>}
    */
   function systemDataFor(opts) {
-    // WERK_NR 0000 is "not a plant": the cluster's script resets the
-    // time-based service counter for a car on the line (any other number).
+    // Plant 0000 = not on the line, so service counters are not reset.
     const data = { WERK_NR: '0000' };
-    // FAHRGESTELL_NR is the 17-character VIN and its check character. The
-    // cluster's script compares its last seven with the module's own to
-    // decide whether the VIN is to be written; the body module's passes it
-    // to a job that takes exactly 18 characters.
+    // FAHRGESTELL_NR is the VIN plus its check character, 18 chars.
     const vin = String(opts.vin || '')
       .trim()
       .toUpperCase();
@@ -1041,34 +902,17 @@
     if (/^[A-HJ-NPR-Z0-9]{17}$/.test(vin) && Encode)
       data.FAHRGESTELL_NR = Encode.formatFahrgestellNr(vin);
     else if (scriptKnowsNoVin(opts.dispatch))
-      // No VIN known: BMW's marker for that is ZZ00000 in the last seven,
-      // which the scripts that check for it (LSZ, KMB46, LCM, ...) take as
-      // "leave the module's VIN alone". Only those get it -- the rest would
-      // write whatever they were handed.
+      // No VIN: send the "leave the VIN alone" marker only to scripts that know it.
       data.FAHRGESTELL_NR = NO_VIN;
     return { ...data, ...(opts.systemData || {}) };
   }
 
   /**
-   * The central coding key a module holds, as the system data its coding
-   * script reads it from (GM/SA/VN_SCHLUESSEL), out of the image about to be
-   * written: the description's 20-byte ZCS group -- GM 4 bytes and its
-   * check character, SA 8 and its check, VN 5 and its check.
-   *
-   * WHY. BMW's cluster script (A_KMB46) seeds those three with the blank key
-   * (FFFFFFFFP, ...) at the start of every run, and its coding job writes the
-   * ZCS group from them. NCS Expert hands the script the car's key before
-   * that, so the seed never counts. This app handed none on an ordinary
-   * coding write, and the seed went out: changing one option on the E46
-   * cluster wrote a blank central coding key over the car's (found
-   * 2026-11-23; the tests had seeded their simulated cluster from a real
-   * read whose key was blank, which hid it). The key the module holds goes
-   * back as it is; a caller that means to change it (ZCS_SCHREIBEN,
-   * ZCS_LOESCHEN) passes its own, which wins.
-   * @param {object|null} cabd - the coding description (flattened).
-   * @param {ArrayLike<number>} image - the image the write sends.
-   * @returns {Record<string, string>} the three keys, or {} when the
-   *   description has no single 20-byte ZCS group inside the image.
+   * The central coding key (GM/SA/VN_SCHLUESSEL) from the image's ZCS group.
+   * Always pass it, or some scripts write a blank key.
+   * @param {object|null} cabd - flattened.
+   * @param {ArrayLike<number>} image
+   * @returns {Record<string, string>} {} without a single 20-byte ZCS group.
    */
   function zcsKeyOf(cabd, image) {
     const groups = ((cabd && cabd.groups) || []).filter(
@@ -1094,20 +938,17 @@
   }
 
   /**
-   * Write via the derived dispatcher, then prove by re-read.
-   * @param {string} sgbd - the module.
-   * @param {number[]} want - the FULL image the module should hold.
-   * @param {WriteContext} baseCtx - the runner context (gate closed).
-   * @param {WriteOptions} opts - the caller's options (dispatch, cabd, base,
-   *   dataOrg, systemData, jobname).
-   * @returns {Promise<WriteResult>} the outcome.
-   * @throws {Error} a refusal before anything is sent (no coding description,
-   *   an edit outside it, a module that cannot be read back); ERROR_VERIFY
-   *   when the dispatcher reports failure or the re-read does not match.
+   * Write through the coding script, then prove by re-read.
+   * @param {string} sgbd
+   * @param {number[]} want - the full image.
+   * @param {WriteContext} baseCtx - writes off.
+   * @param {WriteOptions} opts
+   * @returns {Promise<WriteResult>}
+   * @throws {Error} a refusal before anything is sent; ERROR_VERIFY when the
+   *   script fails or the re-read differs.
    */
   async function writeViaDispatch(sgbd, want, baseCtx, opts) {
-    // a block-addressed module is written in the flat image (flattenBlocked);
-    // `want` and `base` are already laid out that way by the reader
+    // `want` and `base` are already in the flat layout.
     const cabd = flattenBlocked(opts.cabd);
     if (!cabd || !Array.isArray(cabd.fields) || !cabd.fields.length) {
       throw new Error(
@@ -1129,11 +970,7 @@
           'own read and write jobs cannot tell them all apart on the wire'
       );
     }
-    // THE VIN. A script that asks for FAHRGESTELL_NR writes it to the module
-    // (A_IHK46 does on every SG_CODIEREN, unconditionally). NCS always has
-    // it -- the FG of the car's key -- so without it the run would code the
-    // module and then fail on the VIN job, mid-sequence. Refuse before
-    // anything is sent, unless the script knows BMW's "no VIN" marker.
+    // A script that writes the VIN needs one before anything is sent.
     if (
       !systemDataFor(opts).FAHRGESTELL_NR &&
       scriptAsks(opts.dispatch, 'FAHRGESTELL_NR')
@@ -1144,10 +981,7 @@
           'the car (VIN/ZCS/FA) first.'
       );
     }
-    // WHAT ELSE THE SCRIPT WILL ASK FOR, asked before anything is sent: a
-    // script that reads the car's order (EWS3 writes its paint and
-    // upholstery codes after the coding) or the module's ident lists, and
-    // finds them missing, would stop with the coding already written.
+    // Refuse now if the script will need data we lack, rather than stop mid-write.
     const D = root.codingDispatch || {};
     if (typeof D.scriptCalls === 'function') {
       const calls = D.scriptCalls(opts.dispatch);
@@ -1183,8 +1017,6 @@
         }
       }
     }
-    // data-org: word width (1 byte / 2 word), byte order (0 low-first), from
-    // the CABD's SPEICHERORG.
     const org = opts.dataOrg || opts.dispatch.dataOrg || {};
     const wb = org.wortBreite === 2 ? 2 : 1;
     const dataOrg = {
@@ -1198,14 +1030,10 @@
       );
     }
     const coded = codedAddrs(cabd, want.length);
-    // the description's blocks, when it says which are coding data
     const kinds = (cabd.groups || []).filter((g) => g.kind);
     const isCoded = new Uint8Array(want.length);
     for (const a of coded) isCoded[a] = 1;
-    // THE CENTRAL CODING KEY IS A BLOCK, NOT A FUNCTION. ZCS_SCHREIBEN and
-    // ZCS_LOESCHEN write the "ZCS" group (GM/SA/VN with their check
-    // characters), which no function covers. Those two jobs, and only those,
-    // may edit its bytes.
+    // Only ZCS_SCHREIBEN and ZCS_LOESCHEN may edit the central coding key.
     const zcsJob = /^ZCS_(SCHREIBEN|LOESCHEN)$/i.test(
       String(opts.jobname || '')
     );
@@ -1225,9 +1053,7 @@
         }
     }
 
-    // WHAT IS BEING EDITED: where the wanted image differs from the image the
-    // edits were made on (opts.base, the caller's own read). Without a base
-    // it is where it differs from the module, bounded.
+    // Edits are where `want` differs from the base, or else from the module.
     const base = opts.base ? toBytes(opts.base) : null;
     if (base && base.length !== want.length) {
       throw new Error(
@@ -1258,11 +1084,11 @@
     };
 
     /**
-     * Read byte addresses through the script's own read route.
-     * @param {number[]} addrs - the addresses.
-     * @param {string} what - for the message ("before the write").
-     * @param {(msg: string) => Error} fail - how a failure is reported.
-     * @returns {Promise<number[]>} the image, filled at those addresses' words.
+     * Read byte addresses through the script.
+     * @param {number[]} addrs
+     * @param {string} what - for the message.
+     * @param {(msg: string) => Error} fail
+     * @returns {Promise<number[]>} the image, filled at those addresses.
      */
     const readBack = async (addrs, what, fail) => {
       const r = await root.runCodingDispatch(opts.dispatch, {
@@ -1319,12 +1145,7 @@
         note: 'netto already matches; no write transmitted',
       };
     }
-    // ONLY CODING DATA. A coding description sorts its blocks into coding
-    // data, manufacturer data and reserved data, and a module is reported to
-    // refuse its coding job on the last two (the job answers
-    // ERROR_ECU_PARAMETER). That refusal would come mid-run; knowing the
-    // blocks, it is said here instead, before anything is sent. A word that
-    // is only half coding data counts as not.
+    // Edit only whole words of coding blocks, never manufacturer or reserved data.
     if (kinds.length) {
       const codingData = new Uint8Array(want.length);
       for (const g of kinds) {
@@ -1351,16 +1172,8 @@
       }
     }
 
-    // THE WHOLE CODING REGION GOES OUT, as the factory tool sends it: every
-    // word of the description's coding blocks, not just the ones an edit is
-    // in. (Without block kinds: every word a function lives in.) Only whole
-    // words count; a word half outside the region is not the coding job's.
-    //
-    // With the description's unused-bit rows known (factoryCoverage), it is
-    // the factory's set exactly: a coding-block word goes when a function or
-    // an unused-bit row owns a bit of it. The rest of a coding block -- on the
-    // cluster its coding date, VIN, ZCS key and odometer bytes, which their
-    // own jobs write -- is not touched.
+    // Send every whole word of the coding region that a function or unused-bit
+    // row owns; leave the rest (VIN, key, odometer) untouched.
     const cover = factoryCoverage(cabd, want.length);
     const inRegion = new Uint8Array(want.length);
     if (kinds.length) {
@@ -1398,23 +1211,18 @@
       );
     }
 
-    // where the run is, for whoever is watching (it takes a while, and the
-    // module is being written for part of it)
     const stage = (text) => {
       if (typeof opts.onStage === 'function') opts.onStage(text);
     };
 
-    // 1. the region, as the module holds it NOW
     stage('Reading the module');
     const before = await readBack(region, 'before the write', refuse);
 
-    // 2. the write: what was just read, with the edits laid on. Everything
-    // that is not being edited goes back exactly as it came, seconds old.
+    // Write what was just read with the edits laid on.
     const image = want.slice();
     for (const a of region) image[a] = before[a];
     for (const a of edits) image[a] = want[a];
-    // and the unused bits as the factory tool codes them: the description's
-    // fill value (they belong to no function, so no edit is in them)
+    // Unused bits get the description's fill value.
     if (cover)
       for (const a of region)
         if (cover.fillMask[a])
@@ -1427,9 +1235,7 @@
       netto: image,
       changed: region,
       held: before,
-      // the module's own central key first, so the script's blank seed is
-      // not what its ZCS group is written from (zcsKeyOf); what the caller
-      // gave, a ZCS job's key among it, wins over both
+      // The module's own key, overridden by the caller's values.
       systemData: { ...zcsKeyOf(cabd, image), ...systemDataFor(opts) },
       sget: opts.sget,
     });
@@ -1448,19 +1254,14 @@
       );
     }
     if (unsent.length) {
-      // the script switched the function off (it does that for the VIN, the
-      // checksum and the service data), or issued no write job at all
+      // The script switched the function off, or sent no write job.
       throw errVerify(
         `the coding run ended without sending ${unsent.length} of ${edits.length} edited bytes ` +
           `(first at 0x${unsent[0].toString(16)})`
       );
     }
 
-    // 3. PROVE BY RE-READ, on every byte a write job carried. An edited byte
-    // must read back as written. Another byte that reads back differently
-    // was written with what the module held a moment before and has since
-    // been changed by the module itself (each write job has already read its
-    // own telegram back): that is reported, not called a failed write.
+    // Edited bytes must read back as written; other changes are only reported.
     const carried = result.written;
     stage('Written. Reading it back to verify');
     const after = await readBack(carried, 'back after the write', errVerify);
@@ -1499,7 +1300,6 @@
     readCoding,
     saveCodingBackup,
     listCodingBackups,
-    // exposed for the UI/tests to introspect without running anything
     writeSteps,
     readJobFor,
     _toBytes: toBytes,

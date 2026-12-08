@@ -1,25 +1,8 @@
 #!/usr/bin/env node
-// The MS45 flashing engine (app/renderer/core/ms45/ms45.js): the checksums and
-// RSA signatures a tune and a program must carry, the security-access
-// message, the EWS delete, BMW's .0PA / .0DA exchange files, and the job
-// plumbing (binary arguments, telegram shapes) over a stubbed job runner.
+// Checks the MS45 flashing engine: checksums, security access, EWS delete,
+// file parsing, and job arguments over a stubbed runner.
 //
-// WHAT THIS PROVES
-//   1. CRC-32 is the MPEG-2 form the DME's loader uses (known-answer vector).
-//   2. The calibration and program checksums and signatures reproduce, byte
-//      for byte, what stock BMW files carry (when SP-Daten partials and a stock
-//      full pair are on disk), and the security-access message agrees with the
-//      ECU-backup engine's independently written one.
-//   3. The EWS delete applies exactly its four bytes, only to the verified
-//      program version, and the halves are judged separately.
-//   4. The exchange-file parser assembles a .0DA / .0PA from its records and
-//      refuses a short or malformed file.
-//   5. flash_loeschen / flash_schreiben_adresse / flash_schreiben carry the
-//      reference tool's exact binary arguments, 0xFD-byte segments, and a
-//      failed segment resets the DME.
-//
-// Run: node tools/verify/test_ms45_flash.js
-//      MS45_DIR=/path/to/e46bins/MS45-DME node tools/verify/test_ms45_flash.js
+// Run: MS45_DIR=/path/to/e46bins/MS45-DME node tools/verify/test_ms45_flash.js
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -138,8 +121,7 @@ const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
     );
   } else console.log('  skip  stock full pair (set MS45_DIR to run this)');
 
-  // the pre-flight check: a header shaped like every MS45's passes, one that
-  // names nothing usable is refused (before the erase, in flash-ops)
+  // the pre-flight header check
   {
     const put = (d, at, v) => {
       d[at] = v >>> 24;
@@ -174,7 +156,7 @@ const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
     put(c, 0x10c, 0xffe40100); // ends before it starts
     assert.match(P(c), /outside the calibration/);
     c = goodCal();
-    put(c, 0x130, 0xffffffff); // the count that hung the tab
+    put(c, 0x130, 0xffffffff); // a huge count
     assert.match(P(c), /signed segments/);
     c = goodCal();
     put(c, 0x148, 0x1ce01); // one byte too long
@@ -198,8 +180,7 @@ const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
     const mpc = new Uint8Array(0x70000);
     const G = M.ms45Checksums.programProblem;
     assert.strictEqual(G(goodPair(), mpc), null);
-    // blank: both checksum segments read as the image's last byte, and the
-    // count is what refuses it
+    // blank: the count refuses it
     assert.match(
       G(new Uint8Array(0x100000).fill(0xff), mpc),
       /signed segments/
@@ -414,8 +395,7 @@ const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
   }
 
   // ── 6. jobs over a stubbed runner ──────────────────────────────────────────
-  // An OKAY answer carrying the result fields ms450ds0 sets alongside it: the
-  // DME's own verdict, 1 when the erase / block / flash is done.
+  // OKAY plus the DME's own result fields (1 = done)
   const RESULTS = {
     flash_loeschen: { FLASH_LOESCHEN_STATUS: 1 },
     flash_schreiben: { FLASH_SCHREIBEN_ANZAHL: 1, FLASH_SCHREIBEN_STATUS: 1 },
@@ -500,10 +480,7 @@ const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
     M.ms45SetJobTrace(null);
 
     // ── blank (0xFF) segments are not sent ──────────────────────────────────
-    // An erased sector reads 0xFF, so a segment of 0xFF changes nothing. The
-    // emulated loader took downloads at any address, odd ones included, and
-    // its signature check passed on the result; it does NOT refuse a range
-    // that leaves the erased sector, so every run must stay inside the block.
+    // every run must stay inside the erased block
     {
       const SEG = 0xfd;
       const blank = (n) => new Uint8Array(n).fill(0xff);
@@ -570,8 +547,7 @@ const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
         'ms45FlashRuns: non-blank runs on the 0xFD grid; blank segments, partial tails and lone bytes handled'
       );
 
-      // the writer: one address-set/end per run, segments only inside runs,
-      // the blank segments never on the wire, the whole image reproduced
+      // one address-set/end per run, no blank segments, whole image reproduced
       calls.length = 0;
       const img = cat(
         blank(SEG * 2), // skipped: the first run starts at +0x1FA (odd)
@@ -681,8 +657,7 @@ const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
         'ms45FlashBlock: downloads only the non-blank runs, closes each, reproduces the image, notes the skip'
       );
 
-      // an all-blank block sends nothing and is not a failure; a block the
-      // image does not cover is refused before anything goes out
+      // an all-blank block sends nothing; an uncovered block is refused first
       calls.length = 0;
       assert.ok(
         await M.ms45FlashBlock(blank(SEG * 4), START, START + SEG * 4 - 1, {})
@@ -696,7 +671,7 @@ const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
       );
       assert.strictEqual(calls.length, 0);
       assert.ok(/10 bytes for a 100-byte block/.test(stagesShort[0]));
-      // a longer image is cut to the block, as before
+      // a longer image is cut to the block
       calls.length = 0;
       assert.ok(
         await M.ms45FlashBlock(filled(SEG * 2, 1), START, START + SEG - 1, {})
@@ -747,9 +722,7 @@ const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
         'ms45FlashBlock: a refusal in the second run names its address, resets, and sends no more'
       );
 
-      // every BMW .0PA on disk through the program path: no calibration, no
-      // boot area, a header gap, so the most to skip; the erased sector plus
-      // what went out must be the prepared image, byte for byte
+      // every .0PA on disk: erased sector plus what went out equals the image
       const spDaten = path.join(dir, 'sp-daten', 'MDS451');
       const pas = fs.existsSync(spDaten)
         ? fs
@@ -823,9 +796,8 @@ const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
     );
   }
 
-  // ── 7. the DME's own verdicts, as WinKFP's 12MDS451.IPO reads them ─────────
-  // ms450ds0 answers OKAY to any positive reply; the result field is what says
-  // whether the erase, the block or the whole flash took.
+  // ── 7. the DME's own verdicts ─────────
+  // OKAY means any positive reply; the result field says whether it took.
   console.log('\nresults behind OKAY');
   {
     const calls = [];

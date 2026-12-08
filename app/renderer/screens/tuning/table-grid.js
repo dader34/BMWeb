@@ -1,26 +1,21 @@
 /**
- * @file Tuning screen, table editor: the grid itself -- building the
- * <table> with editable axis breakpoints and cells, the spreadsheet-style
- * selection gestures, and painting values, heat and selection over it.
+ * @file Tuning screen, table editor: the grid, its selection gestures, and
+ * painting values, heat and selection.
  */
 
 /* exported tnTableBuildGrid, tnTableSelectRect, tnTablePaint, tnTableRefresh, tnTableFlashInfo, tnTableUpdateOpState */
 
-/** Data column width in the grid: seven tabular digits. */
+/** Minimum data column width: seven digits. */
 const TN_GRID_CELL_W = 64;
-/** The widest a data column is let grow before the dialog stops widening. */
+/** Max data column width in the dialog. */
 const TN_GRID_CELL_COMFORT = 84;
-/** ...and docked in the page's right-hand pane, where there is more room. */
+/** Max data column width when docked. */
 const TN_GRID_CELL_DOCKED = 116;
-/** The row-axis column width. */
 const TN_GRID_ROWHEAD_W = 60;
-/** How long a transient toolbar message stays before the count returns. */
 const TN_INFO_FLASH_MS = 1800;
 
 /**
- * Replace the selection with the rectangle anchor..(r,c), optionally
- * unioned with whatever was selected before an additive drag began, then
- * repaint.
+ * Select the rectangle anchor..(r,c), plus the earlier selection if additive.
  * @param {TableModal} m
  * @param {number} r
  * @param {number} c
@@ -42,7 +37,7 @@ function tnTableSelectRect(m, r, c, additive) {
 }
 
 /**
- * Transient message in the toolbar's info slot, then back to the count.
+ * Show a brief message in the info slot.
  * @param {TableModal} m
  * @param {string} msg
  * @returns {void}
@@ -54,7 +49,7 @@ function tnTableFlashInfo(m, msg) {
 }
 
 /**
- * Enable/disable the undo and redo buttons to match the stacks.
+ * Enable the undo and redo buttons to match the stacks.
  * @param {TableModal} m
  * @returns {void}
  */
@@ -66,14 +61,13 @@ function tnTableUpdateOpState(m) {
 }
 
 /**
- * Re-decode and repaint after the image changed underneath us.
+ * Decode and repaint after the image changed.
  * @param {TableModal} m
  * @returns {void}
  */
 function tnTableRefresh(m) {
   m.t = window.XDF.decodeTable(m.item, tuningState.bin, m.h);
-  // the original moves too: live mode fills it in from the car after the
-  // table has opened, and Revert must not go back to what was there before
+  // The original can change too (live mode fills it from the car).
   m.baseTable = tuningState.orig
     ? window.XDF.decodeTable(m.item, tuningState.orig, m.h)
     : null;
@@ -110,14 +104,14 @@ function tnTableInRange(m, v) {
  * Paint one cell's background and ink for the current mode.
  * @param {TableModal} m
  * @param {HTMLInputElement} inp
- * @param {number|null} v - The cell's value.
- * @param {number|null|undefined} b0 - The original value, when comparing.
+ * @param {number|null} v
+ * @param {number|null|undefined} b0 - original value, when comparing
  * @param {{ cmp: boolean, heatOn: boolean, lo: number, span: number, dMax: number }} mode
  * @returns {void}
  */
 function tnPaintCellColour(m, inp, v, b0, mode) {
   if (mode.cmp) {
-    // green = raised, red = lowered, transparent = untouched
+    // green raised, red lowered
     const d = v == null || b0 == null ? 0 : v - b0;
     if (d !== 0 && mode.dMax > 0) {
       const f = Math.min(1, Math.abs(d) / mode.dMax);
@@ -130,10 +124,6 @@ function tnPaintCellColour(m, inp, v, b0, mode) {
     }
     inp.style.color = '';
   } else if (mode.heatOn && v != null && Number.isFinite(v)) {
-    // Full-strength colour, the way every map editor paints a table: the
-    // shape of the map is the thing you are judging, and a faint wash never
-    // showed it. The ink flips to keep contrast on the bright middle of the
-    // scale.
     const hc = heatColor(mode.span > 0 ? (v - mode.lo) / mode.span : 0);
     inp.style.backgroundColor = hc.bg;
     inp.style.color = hc.ink;
@@ -144,8 +134,7 @@ function tnPaintCellColour(m, inp, v, b0, mode) {
 }
 
 /**
- * Repaint values, heat, "vs original" shading, selection and the axis
- * highlights. Runs on every selection change.
+ * Repaint values, heat or comparison shading, selection and axis highlights.
  * @param {TableModal} m
  * @returns {void}
  */
@@ -154,14 +143,10 @@ function tnTablePaint(m) {
   const { lo, span } = tnCellBounds(t.cells);
   const heat = m.heatBox.checked;
   const cmp = !!(m.cmpBox.checked && m.baseTable);
-  // For "vs original" the scale that matters is the size of the CHANGE, not
-  // the size of the value, so it gets its own symmetric range: the largest
-  // delta in either direction sets full saturation.
+  // The largest change sets full shading strength.
   const dMax = cmp ? tnMaxDelta(t.cells, m.baseTable.cells, t.rows, t.cols) : 0;
   const focused = document.activeElement;
   const tableEl = m.gridWrap.querySelector('.tn-table');
-  // a table of one value is still painted (all at the low end): a grid that
-  // went blank because its cells happened to be equal read as heat being off
   const heatOn = !!(heat && !cmp);
   if (tableEl) tableEl.classList.toggle('tn-heat-on', heatOn);
   if (m.heatScale) {
@@ -172,8 +157,7 @@ function tnTablePaint(m) {
     }
   }
   const mode = { cmp, heatOn, lo, span, dMax };
-  // every cell outside the declared range is the definition being wrong about
-  // the table, not the table being wrong: marking them all says nothing
+  // All cells out of the declared range means the range is wrong: mark none.
   const allOor =
     m.hasLimit &&
     t.cells.every((row) =>
@@ -185,16 +169,11 @@ function tnTablePaint(m) {
     const r = +inp.dataset.r,
       c = +inp.dataset.c;
     const v = t.cells[r][c];
-    // NEVER overwrite the cell the user is typing in. paint runs on every
-    // selection change, and mousedown on another cell fires BEFORE this
-    // one's blur -- so rewriting .value here silently threw away half-typed
-    // input.
+    // Never overwrite the cell being typed in.
     if (inp !== focused) inp.value = v == null ? '' : fmtNum(v, m.dp);
     inp.classList.toggle('sel', m.sel.has(tnCellKey(r, c)));
     const b0 = cmp ? m.baseTable.cells[r] && m.baseTable.cells[r][c] : null;
     tnPaintCellColour(m, inp, v, b0, mode);
-    // a cell sitting outside the definition's declared range is worth
-    // flagging even when we did not put it there
     inp.classList.toggle(
       'tn-cell-oor',
       m.hasLimit &&
@@ -210,7 +189,7 @@ function tnTablePaint(m) {
           : '';
     } else if (inp.title) inp.title = '';
   }
-  // light up the breakpoints the selection sits under
+  // Highlight the selection's breakpoints.
   if (tableEl) {
     const selR = new Set();
     const selC = new Set();
@@ -231,10 +210,7 @@ function tnTablePaint(m) {
 }
 
 /**
- * Commit an edited axis breakpoint. AXIS EDITING: the X/Y breakpoints are
- * real values in the image just like the Z cells, and every established
- * tool lets you move them -- retuning a map for a bigger turbo usually
- * means restretching the load axis first.
+ * Commit an edited axis breakpoint.
  * @param {TableModal} m
  * @param {XdfAxis} axis
  * @param {number} index
@@ -249,8 +225,7 @@ function tnTableCommitAxis(m, axis, index, input, isX) {
     input.value = labels[index] != null ? labels[index] : index;
     return;
   }
-  // unchanged breakpoint: leave the bytes, the undo stack and the
-  // changed-marker alone (same rule as the cell commit)
+  // Unchanged: no write, no undo step.
   const adp = axis.decimalpl != null ? axis.decimalpl : 0;
   const cur = window.XDF.decodeAxisPoint(axis, tuningState.bin, m.h, index);
   if (cur != null && fmtNum(v, adp) === fmtNum(cur, adp)) {
@@ -272,11 +247,10 @@ function tnTableCommitAxis(m, axis, index, input, isX) {
 }
 
 /**
- * An axis header cell: an input when the axis is editable (it has an
- * address and an invertible MATH), else static text.
+ * An axis header cell: an input when editable, else text.
  * @param {TableModal} m
  * @param {XdfAxis|undefined} axis
- * @param {number} i - Breakpoint index.
+ * @param {number} i - breakpoint index
  * @param {boolean} isX
  * @param {boolean} editable
  * @returns {HTMLTableCellElement}
@@ -308,12 +282,8 @@ function tnAxisHeaderCell(m, axis, i, isX, editable) {
 }
 
 /**
- * One data cell with the SELECTION gestures, spreadsheet semantics:
- *
- *   click        -> select just that cell, clearing everything else
- *   drag         -> rectangular range from where the drag started
- *   shift-click  -> extend the rectangle from the existing anchor
- *   cmd/ctrl     -> add a cell (or a dragged rectangle) to what is there
+ * One data cell with spreadsheet selection (click, drag, shift-extend,
+ * cmd/ctrl-add).
  * @param {TableModal} m
  * @param {number} r
  * @param {number} c
@@ -336,9 +306,7 @@ function tnGridCell(m, r, c) {
   input.onblur = () => tnTableCommitCell(m, input);
   input.onmousedown = (e) => {
     if (e.button !== 0) return;
-    // Commit whatever is being typed in ANOTHER cell first: mousedown beats
-    // blur, so without this the pending edit is lost when the selection
-    // repaints.
+    // Commit another cell's typing first; mousedown comes before its blur.
     const act = document.activeElement;
     if (
       act &&
@@ -350,18 +318,14 @@ function tnGridCell(m, r, c) {
     }
     const add = e.metaKey || e.ctrlKey;
     if (e.shiftKey) {
-      // extend from the existing anchor; never move it
+      // Extend from the anchor without moving it.
       e.preventDefault();
       m.dragging = true;
       m.baseSel = add ? new Set(m.sel) : null;
       tnTableSelectRect(m, r, c, add);
       return;
     }
-    // A plain mousedown starts a range and clears what was there. We do
-    // NOT preventDefault: the cell must still take focus so a click can
-    // be followed by typing. Selection only becomes visible once the
-    // pointer moves (see onmouseenter), so a simple click-to-edit does
-    // not paint a selection the user did not ask for.
+    // Start a range; no preventDefault so the cell takes focus for typing.
     m.dragging = true;
     m.anchor = { r, c };
     m.baseSel = add ? new Set(m.sel) : null;
@@ -373,7 +337,7 @@ function tnGridCell(m, r, c) {
   input.onmouseenter = () => {
     if (m.dragging && m.anchor) tnTableSelectRect(m, r, c, !!m.baseSel);
   };
-  // a click that never moved: select exactly this cell
+  // A click that never moved selects just this cell.
   input.onclick = (e) => {
     if (e.shiftKey || e.metaKey || e.ctrlKey) return;
     if (m.sel.size > 1) return; // a drag just happened
@@ -381,17 +345,13 @@ function tnGridCell(m, r, c) {
     m.sel.add(tnCellKey(r, c));
     m.anchor = { r, c };
     tnTablePaint(m);
-    // the cell keeps focus for typing; the proxy takes over only once
-    // focus leaves it (see the window mouseup handler)
   };
   td.appendChild(input);
   return td;
 }
 
 /**
- * Build the grid once into m.gridWrap; tnTablePaint refreshes values, heat
- * and selection over it. Also installs the window mouseup handler that ends
- * a drag.
+ * Build the grid once and install the mouseup handler that ends a drag.
  * @param {TableModal} m
  * @returns {void}
  */
@@ -399,23 +359,13 @@ function tnTableBuildGrid(m) {
   const t = m.t;
   const table = document.createElement('table');
   table.className = 'tn-table tn-table-modal';
-  // Fixed layout: the only way an input can fill its cell exactly (see the
-  // GEOMETRY note in tuning.css). The grid takes the full width of the
-  // dialog, the row-axis column keeps its width, the data columns share the
-  // rest equally and never drop under their own (seven tabular digits) --
-  // past that the pane scrolls sideways.
+  // Fixed layout so inputs fill their cells exactly.
   table.style.tableLayout = 'fixed';
   table.style.width = '100%';
   const natural = TN_GRID_ROWHEAD_W + t.cols * TN_GRID_CELL_W;
   table.style.minWidth = `${natural}px`;
-  // docked in the page the pane can be far wider than a small table wants:
-  // it stops growing at a comfortable column width and keeps to the left
   const docked = m.back.classList.contains('tn-docked');
   table.style.maxWidth = `${TN_GRID_ROWHEAD_W + t.cols * (docked ? TN_GRID_CELL_DOCKED : TN_GRID_CELL_COMFORT)}px`;
-  // The dialog is as wide as the table wants at a comfortable column width,
-  // and the toolbar wraps inside that: sized by its toolbar instead, a small
-  // table was stretched across the whole screen. A table too wide for the
-  // viewport scrolls in the grid pane.
   const comfortable = TN_GRID_ROWHEAD_W + t.cols * TN_GRID_CELL_COMFORT + 2;
   m.box.style.width = `min(96vw, max(560px, ${comfortable}px))`;
   m.box.style.minWidth = '0';
@@ -427,8 +377,7 @@ function tnTableBuildGrid(m) {
     cg.appendChild(document.createElement('col'));
   table.appendChild(cg);
 
-  // An axis is editable when it has an address (values read from the image)
-  // and an invertible MATH; label-only axes stay static text.
+  // Editable: has an address and invertible math.
   const xEditable = !!(
     t.x &&
     t.x.embed &&
@@ -446,9 +395,7 @@ function tnTableBuildGrid(m) {
   const htr = document.createElement('tr');
   const corner = document.createElement('th');
   corner.className = 'tn-corner';
-  // name the axes where a printed map would: units when the definition
-  // gives them, the bare axis letter when it does not. A 1-row or 1-col
-  // table has only one axis worth naming.
+  // Axis names: units if given, else the letter.
   const xName = (t.x && t.x.units) || 'x';
   const yName = (t.y && t.y.units) || 'y';
   corner.innerHTML =
@@ -472,17 +419,12 @@ function tnTableBuildGrid(m) {
   m.gridWrap.appendChild(table);
 
   m.endDrag = () => {
-    // fires on EVERY mouse-up in the window; only a drag that started on a
-    // cell gets to move focus, or clicking the value box (or any button)
-    // would lose focus the instant the mouse came up
+    // Only a drag that started on a cell may move focus.
     const wasDragging = m.dragging;
     m.dragging = false;
     m.baseSel = null;
     if (!wasDragging) return;
-    // hand focus to the clipboard proxy so Cmd-C / Cmd-V, the arrow keys and
-    // the step keys reach the grid straight after a drag-select. A range
-    // means a real drag: take focus from the origin cell. A single cell is
-    // a click, and keeps focus for typing.
+    // After a multi-cell drag the proxy takes the keys; one cell keeps focus.
     if (m.sel.size > 1) tnTableFocusProxy(m, true);
     else if (m.sel.size) tnTableFocusProxy(m, false);
   };

@@ -1,8 +1,4 @@
-// The search command over an in-memory index (the matcher is the app's;
-// what is pinned here is the CLI around it: rows, links, the chassis
-// filter, JSON) and the index cache: where it lives, when it refreshes,
-// and what happens when the site cannot be reached. No network: the fetch
-// is a stand-in that serves a gzipped index from memory.
+// The search command's rows, links, filter and JSON, and the index cache's location, refresh and offline fallback.
 import assert from 'node:assert/strict';
 import {
   existsSync,
@@ -125,7 +121,7 @@ test('runSearch: JSON rows are flat and typed', () => {
   assert.equal(row.screen, 's_fs');
   assert.deepEqual(row.jobs, ['FS_LESEN', 'FS_LESEN_DETAIL']);
   assert.equal(row.writes, false);
-  // a screen entry: found by its result key, with no F-key or menu of its own
+  // a screen entry has no F-key or menu
   const status = JSON.parse(
     runSearch('motordrehzahl', { index: INDEX, json: true }).join('')
   );
@@ -198,7 +194,7 @@ test('loadIndex: a stale cache is refreshed, and kept when the site is unreachab
   assert.equal(index.modules.length, 2, 'the stale copy is used');
   assert.equal(warnings.length, 1);
   assert.match(warnings[0] as string, /offline/);
-  // stale + reachable: the fetch wins and the file is fresh again
+  // stale + reachable: refetched
   let calls = 0;
   const ok = (async () => {
     calls++;
@@ -206,14 +202,13 @@ test('loadIndex: a stale cache is refreshed, and kept when the site is unreachab
   }) as unknown as typeof fetch;
   await loadIndex({ env, fetchImpl: ok });
   assert.equal(calls, 1);
-  // no cache at all + unreachable: an error naming the URL
+  // no cache + unreachable: an error naming the URL
   rmSync(file);
   await assert.rejects(
     loadIndex({ env, fetchImpl: failing, warn: () => {} }),
     (e: unknown) =>
       e instanceof CliError && /search-index\.json\.gz/.test(e.message)
   );
-  // an HTTP error is reported as such
   const gone = (async () =>
     new Response('', { status: 404 })) as unknown as typeof fetch;
   await assert.rejects(

@@ -1,51 +1,38 @@
 /**
- * @file WebKFP's reading of BMW's SP-Daten for one module: the ZB table that
- * says which program and data file make up each assembly number (the
- * module's .DAT), and the flash files themselves (.0PA program, .0DA data).
- * Published as the `kfpDaten` global.
+ * @file Reads a module's SP-Daten: the ZB table (.DAT) naming the program
+ * and data file per assembly number, and the Intel HEX flash files (.0PA,
+ * .0DA). Published as `kfpDaten`.
  *
- * A flash file is Intel HEX with BMW's comment header: data records (type 00,
- * and type 10 for the last bytes of each 64 KB page, which carry data like
- * any other), a linear base (04) and a segment base (02) that add up, and an
- * end record. WinKFP hands the file to the programming script as a stream
- * of blocks at the file's own addresses; `blocks` does the same. The address
- * is the module's, unchanged: the SGBD maps it onto the telegram (the MS45's
- * internal flash at 0 goes out as 06 00 00 00).
+ * - Record type 10 carries data like 00; linear and segment bases add up.
+ * - Block addresses are the module's own, unchanged.
  *
- * The ZB table is the .DAT's comma rows under ";ZB-NR TYP-NR HW-NR IX SW-NR
- * ...". The program file is named by the hardware number and index
- * (7561382A.0PA); the data file by the software number with a letter in
- * front that varies by module (P7561533.0DA for the MS45, A7504696.0DA for
- * the GS20), so it is found by its number.
- *
- * app/renderer/core/*.js style: browser global, no imports; dual-exported for
- * require() so a headless test can drive it.
+ * Browser global, no imports; also exported for require() so a headless
+ * test can drive it.
  */
 
 /**
  * One data record, at the module's address.
  * @typedef {Object} KfpRecord
- * @property {number} address - Where its first byte goes.
- * @property {Uint8Array} bytes - Its data.
+ * @property {number} address
+ * @property {Uint8Array} bytes
  */
 
 /**
  * A parsed flash file.
  * @typedef {Object} KfpFile
- * @property {string|null} reference - The $REFERENZ header line's value.
- * @property {KfpRecord[]} records - Data records in file order, empty ones left out.
+ * @property {string|null} reference - $REFERENZ header value
+ * @property {KfpRecord[]} records - non-empty data records in file order
  */
 
 /**
  * One row of a module's ZB table.
  * @typedef {Object} KfpZbRow
- * @property {string} zb - The assembly (ZB) number.
- * @property {string} hw - The hardware number the program file is named by.
- * @property {string} ix - The hardware index.
- * @property {string} typ - TYP-NR, the record's approval number.
- * @property {string} sw - The software number the data file is named by ('' when none).
- * @property {string} swIndex - What follows it in the table ("DA" of
- *   "7561533DA"): the change index WinKFP writes into the programming record.
+ * @property {string} zb - assembly number
+ * @property {string} hw - hardware number (names the program file)
+ * @property {string} ix - hardware index
+ * @property {string} typ - approval number
+ * @property {string} sw - software number (names the data file), '' if none
+ * @property {string} swIndex - change index after it ("DA" of "7561533DA")
  */
 
 (function (root) {
@@ -53,10 +40,9 @@
 
   /**
    * Parse a .0PA / .0DA file.
-   * @param {string} text - The file's text.
+   * @param {string} text
    * @returns {KfpFile}
-   * @throws {Error} On a malformed record, a bad checksum, an unknown record
-   *   type, no data, or no end record.
+   * @throws {Error} on a bad record or checksum, no data, or no end record
    */
   function parseFile(text) {
     if (text == null) throw new Error('no file text');
@@ -95,9 +81,7 @@
       switch (record[3]) {
         case 0x00:
         case 0x10:
-          // the linear and segment bases add up and neither clears the other:
-          // the MS45's data file sets the segment (4000) before the linear
-          // base (0200) for its calibration at 0x2040000
+          // the linear and segment bases add up; neither clears the other
           if (count)
             out.records.push({
               address: linear + segment + offset,
@@ -129,10 +113,8 @@
   }
 
   /**
-   * The file's runs of consecutive addresses, in file order: records that
-   * follow on from each other join up, and a new run starts wherever the
-   * address jumps.
-   * @param {KfpFile} file - The parsed file.
+   * The file's runs of consecutive addresses, in file order.
+   * @param {KfpFile} file
    * @returns {KfpRecord[]}
    */
   function runs(file) {
@@ -164,11 +146,10 @@
   }
 
   /**
-   * The file as the blocks a programming script is dealt: each run cut into
-   * pieces of at most `maxData` bytes.
-   * @param {KfpFile} file - The parsed file.
-   * @param {number} maxData - The script's block limit in bytes.
-   * @returns {KfpRecord[]} In file order.
+   * The file's runs cut into blocks of at most `maxData` bytes.
+   * @param {KfpFile} file
+   * @param {number} maxData
+   * @returns {KfpRecord[]}
    */
   function blocks(file, maxData) {
     const cap = Math.max(1, maxData | 0);
@@ -184,8 +165,8 @@
 
   /**
    * Read a module's ZB table from its .DAT.
-   * @param {string} text - The .DAT's text.
-   * @returns {KfpZbRow[]} The rows, in file order.
+   * @param {string} text
+   * @returns {KfpZbRow[]}
    */
   function parseZbTable(text) {
     const rows = [];
@@ -196,12 +177,10 @@
       if (cols.length < 5 || !/^\d{7}$/.test(cols[0])) continue;
       rows.push({
         zb: cols[0],
-        // TYP-NR: WinKFP records it as the record's approval number
-        // (AIF_BEHOERDEN_NR, its SY_TYPNR)
         typ: cols[1],
         hw: cols[2],
         ix: cols[3],
-        // "7561533DA": the number, then what kind of file it names
+        // "7561533DA": number, then index
         sw: /^(\d{7})/.test(cols[4]) ? cols[4].slice(0, 7) : '',
         swIndex: /^(\d{7})/.test(cols[4]) ? cols[4].slice(7) : '',
       });
@@ -210,9 +189,9 @@
   }
 
   /**
-   * The files a ZB row names, among those the module's folder holds.
-   * @param {KfpZbRow} row - The row.
-   * @param {string[]} names - The folder's file names.
+   * The program and data files a ZB row names, from the folder's files.
+   * @param {KfpZbRow} row
+   * @param {string[]} names
    * @returns {{program: string|null, data: string|null}}
    */
   function filesFor(row, names) {
@@ -227,10 +206,9 @@
   }
 
   /**
-   * Read a module family's ZB history (<family>.HIS): each line names a ZB
-   * and the one that replaced it.
-   * @param {string} text - The .HIS's text.
-   * @returns {Map<string, string>} old ZB -> new ZB.
+   * Read a family's ZB history (.HIS).
+   * @param {string} text
+   * @returns {Map<string, string>} old ZB -> new ZB
    */
   function parseHistory(text) {
     const next = new Map();
@@ -242,14 +220,11 @@
   }
 
   /**
-   * The newest ZB a module's current one leads to, the way WinKFP's
-   * Prog. ZB-Update finds it: follow the history from ZB to successor
-   * while the successor is one the ZB table still lists.
-   * @param {Map<string, string>} history - parseHistory's map.
-   * @param {string} zb - The module's current ZB (ID_BMW_NR).
-   * @param {KfpZbRow[]} rows - The family's ZB table.
-   * @returns {KfpZbRow|null} The newest row, or null when the table has
-   *   neither the ZB nor any successor of it.
+   * The newest listed ZB the history leads to from the current one.
+   * @param {Map<string, string>} history
+   * @param {string} zb - current ZB
+   * @param {KfpZbRow[]} rows
+   * @returns {KfpZbRow|null}
    */
   function latestZb(history, zb, rows) {
     const byZb = new Map(rows.map((r) => [r.zb, r]));
@@ -263,11 +238,9 @@
   }
 
   /**
-   * One ZB table from several: a family sold for several chassis (MDS450:
-   * E60, E65, E83, E85) has a table per chassis, and a module carries a ZB
-   * only its own chassis's table lists. A ZB in more than one is taken once.
-   * @param {string[]} texts - Each chassis's table text.
-   * @returns {KfpZbRow[]} Every ZB the tables list, in their order.
+   * Merge per-chassis ZB tables; the first row for a ZB wins.
+   * @param {string[]} texts
+   * @returns {KfpZbRow[]}
    */
   function mergeZbTables(texts) {
     const byZb = new Map();
@@ -278,10 +251,9 @@
   }
 
   /**
-   * One history from several (see mergeZbTables): the first to name a ZB's
-   * successor is kept.
-   * @param {string[]} texts - Each chassis's .HIS text.
-   * @returns {Map<string, string>} old ZB -> new ZB.
+   * Merge per-chassis histories; the first successor for a ZB wins.
+   * @param {string[]} texts
+   * @returns {Map<string, string>} old ZB -> new ZB
    */
   function mergeHistories(texts) {
     const next = new Map();
@@ -291,12 +263,12 @@
     return next;
   }
 
-  /** The CRC-32 table, made on first use. @type {Uint32Array|null} */
+  /** @type {Uint32Array|null} */
   let crcTable = null;
   /**
-   * CRC-32 (the zlib one) of some bytes.
-   * @param {Uint8Array} bytes - What to sum.
-   * @returns {number} Unsigned.
+   * zlib CRC-32.
+   * @param {Uint8Array} bytes
+   * @returns {number} unsigned
    */
   function crc32(bytes) {
     if (!crcTable) {
@@ -318,23 +290,13 @@
   const HEX_DIGITS = new TextEncoder().encode('0123456789ABCDEF');
 
   /**
-   * An SP-Daten pack, opened (tools/export/kfp_spdaten_pack.py, which
-   * documents the format). A pack holds its files taken apart: every hex
-   * record's data bytes in one PAYLOAD stream, and a SKELETON of one op per
-   * line that says how to write the lines back around them. Both streams
-   * are zstd frames; opening a pack unpacks both once, and `read` then
-   * rebuilds any of its files.
-   *
-   * `read` REFUSES a file whose length or CRC-32 is not what the pack
-   * recorded. A flash file that came back different must never reach a
-   * module, whatever went wrong on the way: a damaged pack, or a
-   * decompressor that got it wrong.
-   * @param {Uint8Array} pack - The whole pack.
-   * @param {(z: Uint8Array) => Uint8Array} decompress - zstd (fzstd.decompress).
+   * Open an SP-Daten pack (format: tools/export/kfp_spdaten_pack.py).
+   * Never pass on a file whose length or CRC-32 differs from the pack's record.
+   * @param {Uint8Array} pack
+   * @param {(z: Uint8Array) => Uint8Array} decompress - zstd
    * @returns {{files: {name: string, size: number}[],
    *   read: (place: number) => {name: string, bytes: Uint8Array}}}
-   * @throws {Error} When the pack is not one, or a stream is not the length
-   *   it says.
+   * @throws {Error} on a bad pack
    */
   function openPack(pack, decompress) {
     for (let i = 0; i < SPK_MAGIC.length; i++)
@@ -370,7 +332,7 @@
       const payEnd = p + file.pay[1];
       if (end > skel.length || payEnd > pay.length) throw bad();
       if (file.sk[1] === 1 && skel[i] === 3) {
-        // not a hex file: it is its payload, as it is
+        // not a hex file: stored as is
         if (file.pay[1] !== file.size) throw bad();
         out.set(pay.subarray(p, payEnd));
         o = file.size;

@@ -1,8 +1,4 @@
-// The whole-vehicle scan against a fake car: the script's fault-memory key
-// is found by caption and pressed, its reads fold into the app's report
-// (one module per group that answered, the silent one listed), the table
-// prints, and the share link decodes back to the same report through the
-// app's own codec.
+// The whole-vehicle scan presses the fault-read key and its share link decodes to the same report.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CliError } from '../src/args.ts';
@@ -72,15 +68,12 @@ test('scan: the read key is pressed, the report folds the reads, the table and l
   const text = r.lines.join('\n');
   assert.match(text, /Scan\s+E46 fault memories/);
   assert.match(text, /Modules\s+1 answered, 1 with faults, 2 faults, 1 silent/);
-  // the module is labelled as the report names it: the SGBD that answered
-  // (a real script's overview line would name it); the state column reads
-  // the wording the runtime translated
+  // labelled by the answering SGBD, state translated
   assert.match(text, /^ms450ds0\s+27C3\s+DMTL pump\s+3\s+present$/m);
   assert.match(text, /^ms450ds0\s+120\s+Lambda heater\s+1$/m);
   assert.match(text, /Silent \(1\):\n\s+D_0044/);
   assert.ok(r.link && r.link.startsWith('https://bmweb.danner.ink/#report/'));
   assert.match(text, /^Share: https:\/\/bmweb\.danner\.ink\/#report\//m);
-  // the progress window's lines reached the caller
   assert.ok(
     progress.some((l) => /FS lesen \(F1\)/.test(l)),
     `the key: ${progress}`
@@ -89,7 +82,7 @@ test('scan: the read key is pressed, the report folds the reads, the table and l
     progress.includes('Engine') && progress.includes('Gearbox'),
     `userbox lines: ${progress}`
   );
-  // the link carries the same report, VIN-free, through the app's decoder
+  // the link decodes to the same report
   const p = await decodeReport(r.link as string);
   assert.equal(p.chassis, 'E46');
   assert.equal(p.label, 'E46 325i');
@@ -120,7 +113,7 @@ test('scan refuses a chassis without a whole-vehicle script, and a script withou
     (e: unknown) =>
       e instanceof CliError && /no whole-vehicle script for E39/.test(e.message)
   );
-  // a script whose menu has no fault-read key: the keys it has are named
+  // no fault-read key: the error names the keys it has
   const R = loadRuntime();
   const src = VEHICLE_SOURCE.replace('"FS lesen"', '"Something else"');
   const r = R.ipofCompileSource(src, {

@@ -1,8 +1,5 @@
 /**
- * @file Where the CLI keeps what it fetched: $XDG_CACHE_HOME/bmweb-cli,
- * else ~/.cache/bmweb-cli. Shared by the search index and the site fetch
- * (the chassis archives, group bytecode, tables) so one directory holds
- * everything and one flag refreshes it.
+ * @file The CLI's cache directory: $XDG_CACHE_HOME/bmweb-cli or ~/.cache/bmweb-cli.
  */
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -12,8 +9,8 @@ export const CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The cache directory.
- * @param env - the environment (process.env unless a test says otherwise)
- * @returns the directory path
+ * @param env
+ * @returns
  */
 export function cacheDir(env: NodeJS.ProcessEnv = process.env): string {
   const base =
@@ -25,8 +22,8 @@ export function cacheDir(env: NodeJS.ProcessEnv = process.env): string {
 
 /**
  * The cached search index file.
- * @param env - the environment
- * @returns the file path
+ * @param env
+ * @returns
  */
 export function indexCachePath(env: NodeJS.ProcessEnv = process.env): string {
   return join(cacheDir(env), 'search-index.json.gz');

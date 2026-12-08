@@ -1,27 +1,12 @@
-// Flashing/Tuning: the transmission (GS20) side. Identify through BMW's own
-// gs20.prg (IDENT + AIF_LESEN) with a raw probe for the read patch, then the
-// raw-DS2 engine for everything else: Read Calibration, Load / Write
-// Calibration (a 64 KB .bin or a BMW .0DA), Load / Write Program (256 KB,
-// a 512 KB image or a .0PA), Install Read Patch, Read Full, and the
-// programming-log entry after a write.
+// Flashing/Tuning: the transmission (GS20) side: identify, read and write
+// calibration and program, the read patch and full read.
 /* exported fbTcuFreshState, fbTcuPanelHtml, fbTcuWire, fbTcuReset, fbTcuRefresh, fbTcuIdentify, fbTcuNoUpshiftBlockedReason, FB_TCU_VARIANTS */
 
-/**
- * The E46 automatic-transmission SGBDs BMW's D_EGS group dispatches to; GS20
- * first. The faults page's clear-after-a-DME-flash goes by this list (any
- * E46 automatic has fault memory to clear); identify on THIS page does not.
- */
+/** E46 automatic transmission SGBDs, GS20 first. */
 const FB_TCU_VARIANTS = ['gs20', 'gs8600', 'gs8602', 'gs8603', 'gs8604'];
-/**
- * The one transmission this page reads and writes: its calibration layout,
- * its checksum, its program and its read patch are the GS20's, so identify
- * asks as a GS20 and nothing else. It used to walk FB_TCU_VARIANTS and take
- * the first SGBD that answered IDENT: the others answer the same telegram,
- * so one unanswered first question put a GS20 down as gs8600 (or 8602, ...)
- * -- a different .prg on every identify, and every GS20 function greyed out.
- */
+/** This page reads and writes the GS20 only. */
 const FB_TCU_SGBD = 'gs20';
-/** How often identify asks before it calls the transmission silent, and the pause between, ms. */
+/** Identify tries, and the pause between them in ms. */
 const FB_TCU_IDENT_TRIES = 3;
 const FB_TCU_IDENT_PAUSE_MS = 400;
 
@@ -100,7 +85,7 @@ function fbTcuReset() {
   }
 }
 
-/** Every TCU control's visibility and enabled state, from the state. */
+/** Updates the TCU controls from the state. */
 function fbTcuRefresh() {
   const t = fbState.tcu;
   if (!t || !fbEls['tcu-panel']) return;
@@ -131,9 +116,9 @@ function fbTcuRefresh() {
 }
 
 /**
- * Run a TCU action with the cable checked, the screen busy and errors shown.
- * @param {string} title - The dialog title.
- * @param {() => Promise<void>} fn - The action.
+ * Runs a TCU action with the cable checked and errors shown.
+ * @param {string} title
+ * @param {() => Promise<void>} fn
  */
 async function fbTcuGuard(title, fn) {
   if (fbState.running) return;
@@ -152,7 +137,7 @@ async function fbTcuGuard(title, fn) {
   }
 }
 
-/** The transmission as identify named it, for dialogs. */
+/** The identified transmission's name, for dialogs. */
 function fbTcuDescribeSoftware() {
   const t = fbState.tcu;
   const sw = (t.identSw || '').trim() || null;
@@ -162,17 +147,9 @@ function fbTcuDescribeSoftware() {
   return sw || part;
 }
 
-// ---- identify --------------------------------------------------------------------------------------------
+// ---- identify ----
 /**
- * Ask the transmission for its IDENT as a GS20 (FB_TCU_SGBD), a few times
- * before giving up, then read its programming log and probe it for the read
- * patch.
- * @returns {Promise<void>}
- */
-/**
- * The job runner: on a shared car the owner's (core/webshim/job-runner.js's
- * webRunJobAnywhere), else this machine's webRunJob -- which a headless
- * test stands in for, so the choice is made per call.
+ * The job runner, the owner's on a shared car.
  * @returns {(sgbd: string, job: string, arg: string) => Promise<{sets?: object[]}>}
  */
 function fbTcuRunner() {
@@ -181,6 +158,10 @@ function fbTcuRunner() {
     : webRunJob;
 }
 
+/**
+ * Identifies the GS20, reads its programming log and probes for the read patch.
+ * @returns {Promise<void>}
+ */
 async function fbTcuIdentify() {
   const t = fbState.tcu;
   const found = FB_TCU_SGBD;
@@ -188,8 +169,7 @@ async function fbTcuIdentify() {
   let lastProblem = '';
   for (let attempt = 1; attempt <= FB_TCU_IDENT_TRIES && !res; attempt++) {
     if (attempt > 1) {
-      // the first question after the cable was busy elsewhere is the one
-      // that goes unanswered: a fresh session and a moment, then again
+      // Retry on a fresh session after a pause.
       if (typeof webDropSession === 'function') webDropSession(found);
       await new Promise((resolve) =>
         setTimeout(resolve, FB_TCU_IDENT_PAUSE_MS)
@@ -201,8 +181,6 @@ async function fbTcuIdentify() {
       if (status === 'OKAY') res = r;
       else lastProblem = status || 'no answer';
     } catch (e) {
-      // a job that could not even run (no job code, cable gone) is worth
-      // telling apart from a transmission that simply does not answer
       lastProblem = fbDescribeError(e);
     }
     if (!res)
@@ -224,7 +202,6 @@ async function fbTcuIdentify() {
   t.identSw = fbTcuField(res, 'ID_SW_NR');
   const hw = fbTcuField(res, 'ID_HW_NR');
   fbSetEcuBox(`TCU  ${hw}  ·  ${t.identSw}`);
-  // the programming log, through the diagnostic SGBD's own AIF_LESEN
   t.aif = {};
   try {
     const a = await fbTcuRunner()(found, 'AIF_LESEN', '0');
@@ -251,7 +228,6 @@ async function fbTcuIdentify() {
     /* the counter stays unknown */
   }
   fbTcuLogAif(t.aif);
-  // a module that already answers the patched read has nothing to install
   const problem = await gs20ProbeReadPatch();
   t.hasReadPatch = problem == null;
   fbSetStatus(
@@ -296,7 +272,7 @@ function fbTcuLogAif(aif) {
   if (extra.length) fbLog(`    ${extra.join(' · ')}`);
 }
 
-// ---- read ------------------------------------------------------------------------------------------------
+// ---- read ----
 async function fbTcuReadCal() {
   const t = fbState.tcu;
   if (!t.sgbd) {
@@ -428,7 +404,7 @@ async function fbTcuReadFull() {
   }
 }
 
-// ---- loading a calibration -----------------------------------------------------------------------------------
+// ---- loading a calibration ----
 async function fbTcuLoadCalClick() {
   const file = await fbPickFile('.bin,.0DA,.0da');
   if (!file) return;
@@ -437,10 +413,8 @@ async function fbTcuLoadCalClick() {
 }
 
 /**
- * Whether a calibration file belongs on the transmission that answered: the
- * four digits after the underscore of "G2210_0090C0ER10" are the release the
- * module reports as its software number.
- * @param {string|null} version - The calibration's version string.
+ * Whether a calibration's release matches the transmission's software number.
+ * @param {string|null} version - e.g. "G2210_0090C0ER10".
  * @returns {boolean}
  */
 function fbTcuCalMatches(version) {
@@ -452,11 +426,9 @@ function fbTcuCalMatches(version) {
 }
 
 /**
- * Load a calibration (raw 64 KB or a BMW .0DA) as the one to write. With
- * `forProgram` it is the calibration paired with a loaded program, used as
- * it is without the save-or-use question.
- * @param {File} file - The picked file.
- * @param {boolean} forProgram - Whether it follows a program.
+ * Loads a calibration (raw 64 KB or .0DA) to write.
+ * @param {File} file
+ * @param {boolean} forProgram - Paired with a loaded program; skip the save question.
  * @returns {Promise<boolean>} Whether a calibration is now loaded.
  */
 async function fbTcuLoadCalibration(file, forProgram) {
@@ -547,7 +519,7 @@ async function fbTcuLoadCalibration(file, forProgram) {
   }
 }
 
-/** Why the upshift patch cannot be offered, or null when it can. */
+/** Why the upshift patch cannot be offered, or null. */
 function fbTcuNoUpshiftBlockedReason() {
   const t = fbState.tcu;
   if (!t.cal)
@@ -559,7 +531,7 @@ function fbTcuNoUpshiftBlockedReason() {
   return null;
 }
 
-// ---- writing a calibration ------------------------------------------------------------------------------------
+// ---- writing a calibration ----
 async function fbTcuWriteCal() {
   const t = fbState.tcu;
   if (!t.cal) {
@@ -645,7 +617,7 @@ async function fbTcuWriteCal() {
   }
 }
 
-// ---- loading and writing a program ------------------------------------------------------------------------------
+// ---- loading and writing a program ----
 async function fbTcuLoadProgramClick() {
   const t = fbState.tcu;
   const file = await fbPickFile('.bin,.0PA,.0pa');
@@ -708,9 +680,7 @@ async function fbTcuLoadProgramClick() {
 }
 
 /**
- * After a program is loaded: a program of another release than the
- * transmission runs needs a calibration of its own release written after it;
- * for the same release the calibration is offered as an option.
+ * Asks for a calibration to follow the program: required when the release changes.
  * @param {string} release - The program's release.
  */
 async function fbTcuPairCalibrationWithProgram(release) {
@@ -804,18 +774,13 @@ async function fbTcuInstallReadPatch() {
   t.programName = 'Built-in 7552700 read-patch program  release 90';
   fbSetStatus('Built-in 7552700 read-patch program loaded');
   fbTcuRefresh();
-  // the program alone, as the button says ("the calibration is not
-  // touched"): a calibration that happened to be loaded for Write
-  // Calibration used to be written straight after it. The release was
-  // checked above to be the transmission's own, so none is needed.
+  // Program only; the release matches the transmission's.
   await fbTcuWriteProgram({ programOnly: true });
 }
 
 /**
- * Write Program: the loaded program, then the loaded calibration when there
- * is one.
- * @param {{programOnly?: boolean}} [opts] - programOnly: the loaded
- *   calibration is left out (Install Read Patch).
+ * Writes the loaded program, then the loaded calibration if any.
+ * @param {{programOnly?: boolean}} [opts] - programOnly: skip the calibration.
  * @returns {Promise<void>}
  */
 async function fbTcuWriteProgram(opts = {}) {
@@ -829,14 +794,12 @@ async function fbTcuWriteProgram(opts = {}) {
   const releaseChanges = release !== reported;
   const calibrationFollows = !!t.cal && !opts.programOnly;
   if (releaseChanges) {
-    // (the calibration that will be written: none with programOnly)
     const calRelease = calibrationFollows ? gs20Checksum.release(t.cal) : null;
+    // A release change needs a calibration of the same release.
     if (!release || !calRelease || calRelease !== release) {
       fbSetStatus(
         `Write cancelled: a calibration of release ${release || '?'} must be loaded first`
       );
-      // the transmission runs only a program and calibration of the same
-      // release, so a release change needs that calibration written after it
       await fbMessage(
         `This program is release ${release || 'unknown'}, and the transmission ${reported ? `runs release ${reported}` : 'has no software'}. Load a release-${release || '?'} calibration first; it will be written right after the program.` +
           (calibrationFollows
@@ -872,9 +835,7 @@ async function fbTcuWriteProgram(opts = {}) {
       `TCU gs20 / ident ${fbTcuDescribeSoftware()} / program release ${release} / checksum 0x${gs20ProgramChecksum.stored(image).toString(16).toUpperCase().padStart(4, '0')}` +
         (gs20ProgramHasReadPatch(image) ? ' / read patch present' : ' / stock')
     );
-    // the calibration goes in the same session straight after the program:
-    // one programming operation, confirmed and counted once, no question
-    // asked while the transmission holds a program it cannot run yet
+    // The calibration follows in the same session, without another question.
     let calImage = null;
     if (calibrationFollows) {
       calImage = t.noUpshift ? gs20NoUpshift.apply(t.cal) : t.cal;
@@ -927,8 +888,7 @@ async function fbTcuWriteProgram(opts = {}) {
     } else {
       erased = res.erasedSectors || 0;
       if (res.programWritten) {
-        // the program is on; it is the calibration write that failed, so the
-        // calibration write's own words apply
+        // The program is on; the calibration failed.
         fbSetStatus(`Calibration write failed: ${res.status}`);
         const aftermath = res.calibrationEraseStarted
           ? '\n\nThe transmission may be holding an incomplete calibration. Its boot block and program are untouched, so it still answers and can be written again: fix the cause, then write a known-good calibration before driving.'

@@ -1,8 +1,5 @@
 #!/usr/bin/env node
-// Holds live mode (screens/tuning/live-mode.js) on a build-7 DME to: editing
-// a pooled value in place, putting one breakpoint range over every open value
-// that needs it while that costs little, telling which edits wait for a save,
-// and giving a slot back when an edit is put back.
+// Live mode on a build-7 DME: in-place edits, shared breakpoint range, slot reuse.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -10,8 +7,7 @@ const vm = require('vm');
 const { LtError } = require('../../app/renderer/core/ms45/livetune.js');
 
 const CAL = 0x40000;
-// the map: single-value loads read 0x1000-0x1003 and 0x1010; something else
-// reads 0x3000-0x3001 (inside a table); block 0x1400 is read hard
+// the cursor map the tests run against
 const MAP = {
   direct: [
     [0x1000, 2, 5],

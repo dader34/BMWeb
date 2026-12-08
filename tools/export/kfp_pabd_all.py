@@ -41,7 +41,7 @@ SRC = os.path.join(HERE, "..", "..", "data", "ecu-src")
 
 
 def extract_meta(archives, meta):
-    """Each archive's sgdat/ and data/gdaten/KFCONF*.DA2, to meta/<CHASSIS>/."""
+    """Extract each archive's sgdat/ and KFCONF*.DA2 to meta/<CHASSIS>/."""
     for n in sorted(os.listdir(archives)):
         if not n.endswith(".tar.zst"):
             continue
@@ -87,9 +87,7 @@ def main(argv):
             if os.path.isdir(sg):
                 for n in os.listdir(sg):
                     pabds.setdefault(n.upper(), os.path.join(sg, n))
-        # every chassis's KFCONF line for a family: they differ (E89 names
-        # CID90's script 110000CID90.ipo where E60 says 00CID90.IPO), and
-        # only some name a script that some chassis ships
+        # every chassis's KFCONF line per family; they can name different scripts
         rows = {}
         for ch in chassis:
             g = os.path.join(meta, ch, "gdaten")
@@ -108,8 +106,7 @@ def main(argv):
         os.makedirs(OUT, exist_ok=True)
         fams, skipped, sgbds = [], defaultdict(list), set()
         for folder, cands in sorted(rows.items()):
-            # the first line whose script exists and whose SGBD we have,
-            # else the first whose script exists, else the first
+            # prefer a line whose script exists, then one whose SGBD we have
             def rank(c):
                 there = c[5].upper() in pabds
                 sg = c[6].rsplit(".", 1)[0].lower() in ecu
@@ -125,8 +122,7 @@ def main(argv):
             if not path:
                 skipped["PABD in no chassis"].append(folder)
                 continue
-            # BMW ships some as placeholders: MDS410's 00MDS410.IPO (and its
-            # .PRG) is a bare CRLF, 2 bytes -- nothing to convert
+            # some PABDs ship as empty placeholders
             if os.path.getsize(path) < 0x100:
                 skipped["placeholder PABD"].append(f"{folder}({os.path.getsize(path)} bytes)")
                 continue
@@ -137,7 +133,7 @@ def main(argv):
             if not os.path.exists(out):
                 try:
                     data = ipo_exec.export(path[: -len(".ipo")], coding=True)
-                except Exception as e:  # a script the converter cannot read
+                except Exception as e:
                     skipped["conversion failed"].append(f"{folder}({e})")
                     continue
                 if "cabimain" not in data.get("procs", {}):

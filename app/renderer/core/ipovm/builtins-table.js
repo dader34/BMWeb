@@ -1,13 +1,9 @@
 /**
- * @file The builtin dispatch table: every `call` token name the VM answers,
- * mapped to its implementation. Names the decoder could not resolve are
- * keyed by number (`builtin_<hex>`); each of those carries the name the
- * corpus proved it to be.
+ * @file The builtin table: every `call` name the VM answers.
  */
 
 /**
- * Builtin name -> implementation. A name absent here is a silent noop in
- * `_builtin` (still recorded in emissions.calls).
+ * Builtin name -> implementation; a missing name does nothing.
  * @type {Record<string, IpoBuiltin>}
  */
 const BUILTINS = {
@@ -45,8 +41,7 @@ const BUILTINS = {
   inttolong: bIntwiden,
   bytetoint: bIntwiden,
   realtostring: bInttostring,
-  // the binary-structure helpers are noops OFFLINE (the Python twin's
-  // behaviour, parity-diffed); a live run answers them in ipoDriveBuiltin
+  // no-ops offline; a live run answers them elsewhere
   SetStructureMode: bNoop,
   CreateStructure: bNoop,
   StructureByte: bNoop,
@@ -91,49 +86,42 @@ const BUILTINS = {
   StrArrayDelete: bNoop,
   INPAapiResultBinary: bResultBinary,
   GetBinaryDataString: bGetBinaryDataString,
-  // builtin_16 = togglelist: writes the picked row into an out variable.
-  // Offline a noop (the pick is runtime-only); when driven it stores the
-  // user's pick.
-  builtin_16: bToggleList,
+  builtin_16: bToggleList, // togglelist
   builtin_12: bNoop, // control (0x12)
-  // --- coverage sweep 2026-08-27: shapes proven against the corpus ---
+  // --- named by call shape ---
   stringtoreal: bStringtoreal,
   builtin_21: bStringtoint, // stringtoint
   builtin_22: bHexconvert, // hexconvert
-  builtin_23: bStrcat, // strcat (dest ref FIRST)
+  builtin_23: bStrcat, // strcat (destination first)
   builtin_26: bNumconvert, // inttoreal/realtoint family
-  // longtoreal(in long, out real): Inpa.h's extern after inttolong, and the
-  // fault printers use it that way (F_ORT_NR -> inttolong -> longtoreal ->
-  // realtostring). Unnamed, it was a no-op and every fault read "Nr: 5".
   builtin_2a: bNumconvert,
   longtoreal: bNumconvert,
-  formatnum: bInttostring, // (src, dst): number -> display
+  formatnum: bInttostring,
   getdate: bGetdate,
   gettime: bGettime,
   builtin_15: bGetapistring, // getapistring(out s)
-  INPAapiResultSets: bResultSets, // single-ref INPA form
+  INPAapiResultSets: bResultSets,
   INP1apiResultBinary: bResultBinary,
   builtin_74: bResult, // INP1apiResultReal(rc, val, KEY, set)
   builtin_14: bNoop, // stop
-  // named from their call shapes (builtin-helpers.js IPO_BUILTIN_CANON)
+  // named in IPO_BUILTIN_CANON
   callstatemachine: bCallStatemachine,
   returnstatemachine: bReturnStatemachine,
-  setjobstatus: bNoop, // the exit status for a calling program
-  delay: bNoop, // a live run waits (suspensions.js IPO_WAIT_BUILTIN)
-  inputnum: bInput, // (out real, title, text, min, max)
-  inputtext: bInput, // (out string, title, text)
+  setjobstatus: bNoop,
+  delay: bNoop, // a live run waits
+  inputnum: bInput,
+  inputtext: bInput,
   ftextclear: bFtextClear,
   clearrect: bClearRect,
   setitemrepeat: bNoop, // key auto-repeat
-  // the factory line's interfaces: PLC, order files, test management
+  // factory-line interfaces
   SPSInit: bUnavailable,
   SPSLeseVonSPS: bUnavailable,
   SPSSendeAnSPS: bUnavailable,
   ApiJobFsLesenFAB: bUnavailable,
   ApiResultFsLesenFAB: bUnavailable,
   ELDIOpenStartDialog: bUnavailable,
-  // DTM / PEM calls (an out-reference and a key): which of the family
-  // each number is cannot be told from the corpus; all are unavailable here
+  // unidentified factory calls
   builtin_0e: bUnavailable,
   builtin_2d: bUnavailable,
   builtin_36: bUnavailable,
@@ -146,7 +134,7 @@ const BUILTINS = {
   builtin_81: bUnavailable,
   builtin_87: bUnavailable,
   builtin_93: bUnavailable,
-  builtin_90: bStrArraySize, // string array length, out-param
+  builtin_90: bStrArraySize,
   builtin_1a: bSetcolor, // setcolor
   setcolor: bSetcolor,
   builtin_51: bBlankscreen, // blankscreen
@@ -155,10 +143,10 @@ const BUILTINS = {
   testtimer: bTesttimer,
   builtin_09: bSettimer,
   builtin_0a: bTesttimer,
-  // BMWeb's own (home/bmweb.h): a pick from the host, a status line
+  // the app's own (home/bmweb.h)
   bmweb_pick: bBmwebPick,
   bmweb_status: bBmwebStatus,
-  // the recovery script's (home/bmweb-recovery.h)
+  // recovery script (home/bmweb-recovery.h)
   bmweb_recovery: bBmwebRecovery,
   bmweb_recovery_read: bBmwebRecoveryRead,
   builtin_57: bUserboxClear, // userboxclear

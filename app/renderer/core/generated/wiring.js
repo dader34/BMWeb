@@ -511,7 +511,6 @@ var wiring = (() => {
       matchRule,
       ready: () => !!INDEX,
       istaBody,
-      // the car's characteristic ids and facts, for tests and the docs screen
       keys: keysFor,
     };
     window.istaBodyOf = istaBody;
@@ -748,7 +747,6 @@ var wiring = (() => {
       ],
       sections: [section],
       landscape: !!svg,
-      // a diagram wants landscape; a description reads portrait
       footer: `BMWeb \xB7 ${dispChassis(chassisId)} \xB7 printed ${/* @__PURE__ */ new Date().toLocaleDateString()}`,
     });
   }
@@ -808,13 +806,10 @@ var wiring = (() => {
       ],
       back: showWiringChassis,
       savedKey: WIRING_VINS_KEY,
-      // wiring keeps its own saved-vehicles list
       resolvable: (chassis) => wiringHasChassis(chassis),
       openLabel: (disp) => `Open ${disp} diagrams \u2192`,
       unavailable: (disp) =>
         `\u26A0 No wiring diagrams shipped for ${disp} yet.`,
-      // carry the decoded VIN into the diagram view so it can filter by build
-      // engine / body, from ISTA's applicability data
       onResolve: (hit) => showWiring(hit.chassis, null, hit),
     });
   }
@@ -1116,7 +1111,7 @@ var wiring = (() => {
   }
   var WiringPanZoom = class {
     /**
-     * @param {SVGSVGElement} svg - the schematic
+     * @param {SVGSVGElement} svg
      * @param {HTMLElement} stage - the box the schematic fills
      */
     constructor(svg, stage) {
@@ -1140,7 +1135,7 @@ var wiring = (() => {
       this.svg.setAttribute("viewBox", `${c.x} ${c.y} ${c.w} ${c.h}`);
     }
     /**
-     * User units per screen pixel at the current zoom, with the stage's box.
+     * User units per screen pixel, and the stage's box.
      * @returns {{r: DOMRect, k: number}}
      */
     metrics() {
@@ -1152,10 +1147,9 @@ var wiring = (() => {
       return { r, k };
     }
     /**
-     * Where a screen point sits in the current view, as fractions of its width
-     * and height (unclamped: a point in the letterbox falls outside 0..1).
-     * @param {number} clientX - screen x
-     * @param {number} clientY - screen y
+     * A screen point as fractions of the view (unclamped).
+     * @param {number} clientX
+     * @param {number} clientY
      * @returns {{k: number, fx: number, fy: number}}
      */
     focusAt(clientX, clientY) {
@@ -1166,11 +1160,9 @@ var wiring = (() => {
       return { k, fx, fy };
     }
     /**
-     * Zoom by a factor about a point of the view. k > 1 widens the view (zooms
-     * out); the view is clamped between the diagram's own width divided by
-     * WIRING_ZOOM_IN_MAX and multiplied by WIRING_ZOOM_OUT_MAX.
+     * Zoom about a point of the view; k > 1 zooms out.
      * @param {number} k - width multiplier
-     * @param {number} [fx] - anchor x as a fraction of the view (0.5 = centre)
+     * @param {number} [fx] - anchor x as a fraction of the view
      * @param {number} [fy] - anchor y as a fraction of the view
      * @returns {void}
      */
@@ -1190,8 +1182,8 @@ var wiring = (() => {
     }
     /**
      * Move the view by an offset in user units.
-     * @param {number} dx - horizontal offset
-     * @param {number} dy - vertical offset
+     * @param {number} dx
+     * @param {number} dy
      * @returns {void}
      */
     panBy(dx, dy) {
@@ -1201,8 +1193,8 @@ var wiring = (() => {
     }
     /**
      * Put the view's top-left corner at a point in user units.
-     * @param {number} x - left edge
-     * @param {number} y - top edge
+     * @param {number} x
+     * @param {number} y
      * @returns {void}
      */
     panTo(x, y) {
@@ -1211,8 +1203,7 @@ var wiring = (() => {
       this.apply();
     }
     /**
-     * Show the whole diagram centred in the stage, letterboxed to the stage's
-     * aspect ratio, and mark the view untouched.
+     * Show the whole diagram centred and mark the view untouched.
      * @returns {void}
      */
     fit() {
@@ -1648,8 +1639,7 @@ var wiring = (() => {
         kind: "print",
         fn: () => printWiring(ctx.chassisId),
       },
-      // leaveWiring, not showWiringChassis: on a phone back from a diagram
-      // returns to the tree first (identical on desktop)
+      // on a phone, Back goes to the tree first
       {
         key: "Escape",
         keyLabel: "Esc",
@@ -1760,11 +1750,10 @@ var wiring = (() => {
   }
   var WiringTabStrip = class {
     /**
-     * @param {HTMLElement} el - the strip container (#wiring-tabs)
-     * @param {string} chassisId - chassis the workspace persists under
+     * @param {HTMLElement} el - the strip container
+     * @param {string} chassisId - chassis the tabs are saved under
      * @param {{render: (entry: WiringTabEntry) => void, empty: () => void}} hooks
-     *   - render draws a tab's document into the view pane; empty draws the
-     *   placeholder when the last tab closes
+     *   - draw a document; draw the placeholder
      */
     constructor(el, chassisId, hooks) {
       this.el = el;
@@ -1774,7 +1763,7 @@ var wiring = (() => {
       this.active = null;
     }
     /**
-     * Persist the workspace.
+     * Save the tabs.
      * @returns {void}
      */
     persist() {
@@ -1782,7 +1771,7 @@ var wiring = (() => {
     }
     /**
      * Is a tab for this entry open?
-     * @param {WiringTabEntry} entry - a tab entry
+     * @param {WiringTabEntry} entry
      * @returns {boolean}
      */
     has(entry) {
@@ -1790,14 +1779,14 @@ var wiring = (() => {
     }
     /**
      * Is this entry the active tab?
-     * @param {WiringTabEntry} entry - a tab entry
+     * @param {WiringTabEntry} entry
      * @returns {boolean}
      */
     isActive(entry) {
       return this.active === wiringTabKey(entry);
     }
     /**
-     * The entry of the active tab, if any.
+     * The active tab's entry.
      * @returns {WiringTabEntry | null}
      */
     activeEntry() {
@@ -1823,8 +1812,8 @@ var wiring = (() => {
       }
     }
     /**
-     * One tab: kind dot, name, close button; middle-click closes like a browser.
-     * @param {WiringTabEntry} entry - the tab's entry
+     * One tab element; middle-click closes it.
+     * @param {WiringTabEntry} entry
      * @returns {HTMLDivElement}
      */
     tabElement(entry) {
@@ -1852,8 +1841,8 @@ var wiring = (() => {
       return tab;
     }
     /**
-     * Open-or-focus: focus the tab if the doc is already open, else add it.
-     * @param {WiringTabEntry} entry - the document to open
+     * Focus the doc's tab, or open a new one.
+     * @param {WiringTabEntry} entry
      * @returns {void}
      */
     openTab(entry) {
@@ -1871,9 +1860,8 @@ var wiring = (() => {
       this.hooks.render(entry);
     }
     /**
-     * Make an open tab the active one and draw its document. Focusing the tab
-     * that is already active only redraws the strip.
-     * @param {WiringTabEntry} entry - an open tab's entry
+     * Make an open tab active and draw its document.
+     * @param {WiringTabEntry} entry
      * @returns {void}
      */
     focusTab(entry) {
@@ -1887,9 +1875,8 @@ var wiring = (() => {
       this.hooks.render(entry);
     }
     /**
-     * Close a tab. Closing the active one focuses the neighbour to the left,
-     * else the next one, else nothing (the placeholder).
-     * @param {WiringTabEntry} entry - an open tab's entry
+     * Close a tab; closing the active one focuses its left neighbour.
+     * @param {WiringTabEntry} entry
      * @returns {void}
      */
     closeTab(entry) {
@@ -1912,10 +1899,8 @@ var wiring = (() => {
       }
     }
     /**
-     * Swap the active tab's entry for another and draw it: prev/next moves the
-     * active tab through tree order rather than opening a new tab per step --
-     * stepping is browsing, not collecting.
-     * @param {WiringTabEntry} entry - the document to show in the active tab
+     * Show another document in the active tab (prev/next).
+     * @param {WiringTabEntry} entry
      * @returns {void}
      */
     replaceActive(entry) {
@@ -1927,7 +1912,7 @@ var wiring = (() => {
       this.hooks.render(entry);
     }
     /**
-     * Draw the active tab's document, or the placeholder when there is none.
+     * Draw the active tab's document, or the placeholder.
      * @returns {void}
      */
     renderActive() {
@@ -1936,12 +1921,9 @@ var wiring = (() => {
       else this.hooks.empty();
     }
     /**
-     * Restore a persisted workspace. Each saved tab is re-tied to a live entry
-     * by `resolve` (null skips it, e.g. a rebuilt archive that dropped a doc);
-     * the saved active key is kept when that tab survived, else the first tab
-     * becomes active.
-     * @param {WiringTabsState} saved - what wiringTabsLoad returned
-     * @param {(t: WiringTabEntry) => WiringTabEntry | null} resolve - saved tab -> live entry
+     * Restore saved tabs; `resolve` returning null drops a tab.
+     * @param {WiringTabsState} saved
+     * @param {(t: WiringTabEntry) => WiringTabEntry | null} resolve - saved tab to live entry
      * @returns {void}
      */
     restore(saved, resolve) {
@@ -2360,7 +2342,6 @@ var wiring = (() => {
       index: [],
       tabs: null,
       docsData: null,
-      // the .docs bundle, loaded on first non-diagram use
       cat: category || Settings.get("wiringCat", WIRING_DEFAULT_CATEGORY),
       atIndex: -1,
       refreshCount: () => {},

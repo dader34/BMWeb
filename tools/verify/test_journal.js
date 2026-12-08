@@ -32,7 +32,7 @@ assert.ok(
 );
 ok('journal: VINs scrubbed at write time');
 
-// ---- IFH auto-reports: one per code, capped, silent -------------------------
+// ---- IFH auto-reports: one per code, capped, silent ----
 (async () => {
   let posts = 0;
   global.fetch = async () => {
@@ -50,10 +50,7 @@ ok('journal: VINs scrubbed at write time');
     false,
     'non-IFH text must never auto-file'
   );
-  // A module that is not fitted answers IFH-0009 (silence) or IFH-0018 (its
-  // concept is out of this cable's reach): the expected result of asking,
-  // never filed (journal.js BETA_EXPECTED_WIRE; one week's reports were 45
-  // of 48 exactly that).
+  // IFH-0009 and IFH-0018 mean a module not fitted: never filed
   assert.strictEqual(
     await Journal.maybeAutoReport('IFH-0009 silence', 'job A'),
     false,

@@ -1,10 +1,6 @@
 /**
- * @file VIN identification for wiring. The decoder screen (VIN input, Save
- * button and the saved-vehicles panel) is the shared showVinDecoder, reused
- * 1:1 so Parts and Wiring never drift; wiring keeps its own saved list. Once a
- * VIN is decoded this piece scores every diagram and document against it
- * (match / off / neutral, from BMW's applicability data) and draws the
- * "my car" banner that toggles the filter.
+ * @file VIN identification for wiring: scores diagrams and documents against
+ * a decoded VIN and draws the "my car" filter banner.
  */
 
 import {
@@ -21,12 +17,12 @@ import { showWiringChassis } from './picker.mjs';
 import { showWiring } from './screen.mjs';
 
 /**
- * A decoded VIN, as the shared decoder hands it over.
+ * A decoded VIN.
  * @typedef {Object} WiringVinHit
  * @property {string} chassis - chassis code (E46, ...)
  * @property {string} [vin] - the VIN as typed, upper-cased
  * @property {string} [model] - model name (325i, ...)
- * @property {string} [body] - body code as the vin index spells it
+ * @property {string} [body] - body code
  * @property {string} [motor] - engine code
  * @property {string} [steer] - 'L' or 'R'
  * @property {string} [prod] - build date, YYYYMM(..)
@@ -36,15 +32,14 @@ import { showWiring } from './screen.mjs';
 export const WIRING_VINS_KEY = 'wiringVins';
 
 /**
- * The VIN the current wiring view is filtered against (set by showWiring's
- * vin arg). View-scoped; cleared when a chassis opens without a VIN.
+ * The VIN the current wiring view is filtered against.
  * @type {WiringVinHit | null}
  */
 export let wiringVinHit = null;
 
 /**
- * The decoded VIN the tree and the search filter by (the screen sets it).
- * @param {object|null} hit - a decoded VIN, or null for none
+ * Set the VIN the tree and search filter by.
+ * @param {object|null} hit
  * @returns {void}
  */
 export function setWiringVinHit(hit) {
@@ -52,16 +47,14 @@ export function setWiringVinHit(hit) {
 }
 
 /**
- * Whether the user has the "matches my vehicle" filter on. View-scoped.
+ * Whether the "my car" filter is on.
  * @type {boolean}
  */
 export let wiringVinFilterOn = false;
 
 /**
- * Tag a diagram against the current VIN using BMW's own applicability data
- * (SP-doc -> chassis/engine, decoded from ISTA). Keyed by the SP DOC ID
- * (leaf.doc), never the diagram name.
- * @param {string} doc - SP doc id
+ * Match a diagram against the current VIN, by doc id.
+ * @param {string} doc - doc id
  * @returns {WiringVinMatch}
  */
 export function wiringDiagramMatch(doc) {
@@ -71,14 +64,8 @@ export function wiringDiagramMatch(doc) {
 }
 
 /**
- * Should this folder stay visible under the "my car" filter? Keep it when its
- * subtree holds ANY diagram that isn't 'off' for the VIN (a match, or generic
- * neutral content), and hide it only when EVERY diagram in the subtree is
- * 'off' -- i.e. nothing in it applies to the car. This never hides a
- * container that holds real matches, and collapses only the folders that are
- * entirely wrong. (Off diagrams inside a kept folder are still hidden
- * individually.)
- * @param {WiringTreeNode} node - folder to test
+ * Whether a folder stays visible under the "my car" filter: hidden only when every diagram is 'off'.
+ * @param {WiringTreeNode} node
  * @returns {boolean}
  */
 export function wiringSubtreeHasMatch(node) {
@@ -93,12 +80,12 @@ export function wiringSubtreeHasMatch(node) {
       } else if (c.children) stack.push(c);
     }
   }
-  return !sawDoc; // no diagrams at all -> keep (generic container)
+  return !sawDoc; // keep folders with no diagrams
 }
 
 /**
- * VIN match for an ISTA doc, from its embedded applicability {e, b}.
- * @param {DocsEntry} d - the document
+ * Match an ISTA document against the current VIN.
+ * @param {DocsEntry} d
  * @returns {WiringVinMatch}
  */
 export function docsVinMatch(d) {
@@ -107,9 +94,8 @@ export function docsVinMatch(d) {
 }
 
 /**
- * The docs-tree counterpart of wiringSubtreeHasMatch: keep a folder while any
- * document under it is not 'off' for the VIN.
- * @param {DocsTreeNode} node - folder to test
+ * Whether a docs folder has any document not 'off' for the VIN.
+ * @param {DocsTreeNode} node
  * @returns {boolean}
  */
 export function docsSubtreeHasMatch(node) {
@@ -120,8 +106,7 @@ export function docsSubtreeHasMatch(node) {
 }
 
 /**
- * The wiring VIN decoder: the SAME screen the Parts catalogue uses (VIN box +
- * identify-by-attributes), retargeted to open wiring and remember the VIN.
+ * The parts catalogue's VIN decoder, set up to open wiring.
  * @returns {void}
  */
 export function showWiringVinDecoder() {
@@ -141,20 +126,16 @@ export function showWiringVinDecoder() {
       { label: 'VIN' },
     ],
     back: showWiringChassis,
-    savedKey: WIRING_VINS_KEY, // wiring keeps its own saved-vehicles list
+    savedKey: WIRING_VINS_KEY,
     resolvable: (chassis) => wiringHasChassis(chassis),
     openLabel: (disp) => `Open ${disp} diagrams →`,
     unavailable: (disp) => `⚠ No wiring diagrams shipped for ${disp} yet.`,
-    // carry the decoded VIN into the diagram view so it can filter by build
-    // engine / body, from ISTA's applicability data
     onResolve: (hit) => showWiring(hit.chassis, null, hit),
   });
 }
 
 /**
- * The "Identify by VIN" entry card shown atop the wiring chassis picker. It
- * opens the full decoder submenu, where the VIN input, Save button and the
- * saved-vehicles panel live.
+ * The "Identify by VIN" card on the wiring chassis picker.
  * @returns {HTMLButtonElement}
  */
 export function buildWiringVinBox() {
@@ -172,9 +153,8 @@ export function buildWiringVinBox() {
 }
 
 /**
- * One-line description of the decoded car for the banner: model, body,
- * engine and build month, whichever are known.
- * @param {WiringVinHit} hit - the decoded VIN
+ * One-line description of the decoded car.
+ * @param {WiringVinHit} hit
  * @returns {string}
  */
 export function wiringVinDescription(hit) {
@@ -191,14 +171,10 @@ export function wiringVinDescription(hit) {
 }
 
 /**
- * VIN mode: a "your car" header at the top of the tree with a Show all / My
- * car toggle. Opening via a VIN defaults to MY CAR (filtered) -- that is the
- * whole point -- and the toggle flips to the full tree. The returned element
- * carries `_applyFilter(on)`; the caller invokes it once the tree exists
- * (folders must be present for the CSS filter to have anything to hide).
- * @param {WiringVinHit} hit - the decoded VIN
- * @param {HTMLElement | null} body - the .wiring-body whose class carries the filter
- * @param {() => void} refreshCount - re-count the documents the filter shows
+ * The "my car" banner with a My car / Show all toggle; call `_applyFilter` once the tree exists.
+ * @param {WiringVinHit} hit
+ * @param {HTMLElement | null} body - the element whose class carries the filter
+ * @param {() => void} refreshCount - re-count the shown documents
  * @returns {HTMLDivElement & {_applyFilter: (on: boolean) => void}}
  */
 export function buildWiringVinBanner(hit, body, refreshCount) {
@@ -216,7 +192,7 @@ export function buildWiringVinBanner(hit, body, refreshCount) {
   const seg = banner.querySelector('.wiring-vinseg');
   const applyFilter = (on) => {
     wiringVinFilterOn = on;
-    body?.classList.toggle('vin-filtered', on); // CSS hides off leaves + empty folders
+    body?.classList.toggle('vin-filtered', on);
     seg
       .querySelectorAll('.wiring-vinseg-btn')
       .forEach((b) =>
@@ -227,7 +203,6 @@ export function buildWiringVinBanner(hit, body, refreshCount) {
   seg
     .querySelectorAll('.wiring-vinseg-btn')
     .forEach((b) => (b.onclick = () => applyFilter(b.dataset.mode === 'mine')));
-  // default ON when opened via a VIN
   wiringVinFilterOn = true;
   banner._applyFilter = applyFilter;
   return banner;

@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// What a beta report is ALLOWED to file, and what a whole-car script is
-// allowed to put on the wire. Both guard the same thing from opposite ends:
-// a scan asks about every module a series can carry, most of which are not
-// fitted, and the routine silence that produces must not be filed as a fault
-// or logged as a failure -- it buried the real ones.
-//
-//   node tools/verify/test_report_noise.js
+// Checks a whole-car scan's routine silences are not reported or logged as failures.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -19,10 +13,7 @@ const ok = (what) => {
 };
 
 // ---- the auto-reporter ------------------------------------------------------
-// journal.js installs against a live window on load, so rather than stub a
-// browser this reads the classifier out of the source and exercises it
-// directly: the classifier IS the fix, and the surrounding bookkeeping
-// (dedupe, per-session cap) was already covered and unchanged.
+// the classifier is read out of journal.js's source
 function expectedWireRe() {
   const src = fs.readFileSync(
     path.join(ROOT, 'app/renderer/core/journal.js'),
@@ -38,19 +29,18 @@ function expectedWireRe() {
   {
     const { re, src } = expectedWireRe();
 
-    // the routine silences a whole-car scan produces on every single run
+    // routine silences
     assert.ok(re.test('IFH-0009'), 'an unanswered address is expected');
     assert.ok(re.test('IFH-0018'), 'an unreachable bus concept is expected');
     ok('an absent module and an unreachable bus concept are not reported');
 
-    // the ones that mean something really did go wrong
+    // real failures
     for (const code of ['IFH-0019', 'IFH-0006', 'IFH-0003', 'IFH-1000']) {
       assert.ok(!re.test(code), `${code} must still be reported`);
     }
     ok('a genuine wire error still files a report');
 
-    // the guard has to run BEFORE the dedupe, or an expected code would
-    // still burn one of the five per-session slots
+    // the guard must run before the dedupe
     const guard = src.indexOf('BETA_EXPECTED_WIRE.test');
     const dedupe = src.indexOf('this._auto.seen.has');
     assert.ok(
@@ -60,12 +50,7 @@ function expectedWireRe() {
     ok('expected silence never consumes a report slot');
   }
 
-  // The vehicle-script plumbing skip that used to live here was REVERTED.
-  // It suppressed a job whose target fell back to the vehicle's own name,
-  // on the theory that "no job code shipped for e46" was noise. It is not:
-  // those are the whole-car script's own Ident sweep, and blocking them
-  // emptied the identification report entirely (test_ipo_runtime's F2 Ident).
-  // The journal lines are honest records of groups that did not answer.
+  // the whole-car Ident sweep's jobs stay in the journal
 
   console.log(`report noise: ${passed} checks passed`);
 })().catch((e) => {

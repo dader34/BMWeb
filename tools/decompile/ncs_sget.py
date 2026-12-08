@@ -3,7 +3,7 @@
 
 An SGET file lists every control unit a chassis can carry. Each row names the
 SGBD/CABD to talk to it, and carries an AUFTRAGSAUSDRUCK: a byte-coded boolean
-expression over the car's equipment codes deciding whether THIS car has it.
+expression over the car's equipment codes deciding whether this car has it.
 Evaluating it is what turns "every module an E46 could ever have" into "the
 modules in front of you".
 
@@ -11,14 +11,10 @@ modules in front of you".
     python3 tools/decompile/ncs_sget.py --write         # -> data/ncs-sget.json
     python3 tools/decompile/ncs_sget.py --check         # invariants, exit 1 on fail
 
-CONTAINER. The same frames as a .C0x file (ncs_daten.records()), in three
-row blocks of different shapes -- see parse_file().
-
-The `A` field also differs in meaning: in .C0x it is a CABD OPERATION list
-(fixed 5-byte entries), here it is the raw AUFTRAGSAUSDRUCK blob. ncs_daten's
-decoder is deliberately left alone -- it is load-bearing for the .C0x corpus
-(6173 rows, 0 fails) and must not learn a second meaning for `A`.
-
+Frames as in a .C0x file (ncs_daten.records()), in three row blocks of
+different shapes (see parse_file). Here the `A` field is the raw
+AUFTRAGSAUSDRUCK blob, not a CABD OPERATION list; ncs_daten's decoder is left
+unchanged for the .C0x files.
 """
 
 import json
@@ -34,16 +30,11 @@ import ncs_daten as N                                           # noqa: E402
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
 DATEN = os.path.join(ROOT, 'vendor', 'EC-APPS', 'NCSEXPER', 'DATEN')
 OUT = os.path.join(ROOT, 'data', 'ncs-sget.json')
-# The renderer loads shipped data as a JS file assigning a global, lazily
-# (see translate.js _lazyScript), so emit that shape too -- same convention as
-# datenmap.js / codingmap.js.
+# JS file assigning a global, lazily loaded by the renderer
 OUT_JS = os.path.join(ROOT, 'app', 'renderer', 'data', 'sget.js')
 
-# ---- the predicate, decoded to text ---------------------------------------
-#
-# Mirrors app/renderer/core/coding/auftrag.js. Kept as TEXT here (not a tree):
-# the JS side owns evaluation, this side just has to hand it the bytes and a
-# human-readable form for tooling. Verified equal by test_coding_auftrag.js.
+# ---- predicate to text ----
+# Mirrors app/renderer/core/coding/auftrag.js, which evaluates it.
 
 def expr_text(b):
     """Predicate bytes -> "(S99,S92+S3,S287)+!S420". '' when empty."""
@@ -82,10 +73,8 @@ def refs_of(b):
     return out
 
 
-# The three row blocks of an SGET file and the strings each row opens with
-# (the file's own schema: SGAUSWAHL_VM is SSSSA.., _SGBD is SSSSSA.., _VMSGBD
-# is SSSSSSA..). After the strings comes the AUFTRAGSAUSDRUCK, a u8 length
-# and that many predicate bytes, then an optional INDEX.
+# The SGET row blocks and their leading strings; each row then holds a u8
+# length, that many predicate bytes, and an optional INDEX.
 BLOCKS = (
     ('SGAUSWAHL_VMSGBD', ('SGNAME', 'CBD', 'CABD', 'SGBD', 'UMRSG', 'VMG')),
     ('SGAUSWAHL_SGBD', ('SGNAME', 'CBD', 'CABD', 'SGBD', 'UMRSG')),
@@ -130,24 +119,7 @@ def _row(payload, columns):
 def parse_file(path):
     """One SGET file -> {'chassis', 'rows': [...], 'failed': n}.
 
-    THE FILE IS FRAMED like every other DATEN file -- <len><seq><00><payload>
-    <xor>, ncs_daten.records() -- and its rows come in three blocks that the
-    schema names and that DIFFER IN SHAPE:
-
-        SGAUSWAHL_VM       SGNAME CBD UMRSG VMG                  (4 strings)
-        SGAUSWAHL_SGBD     SGNAME CBD CABD SGBD UMRSG            (5 strings)
-        SGAUSWAHL_VMSGBD   SGNAME CBD CABD SGBD UMRSG VMG        (6 strings)
-
-    An earlier reader took the rows for an unframed run of five strings and
-    looked for them by pattern. On the E46, whose rows are all of the middle
-    kind, that found 146 of 148 (it wanted a name to start with a capital,
-    and lost CVM_e46). On chassis that use the other two blocks the columns
-    came out shifted by one, or nothing was found at all (E32, E34).
-
-    Each row keeps the columns its block has, with '' for the ones it lacks,
-    and says which block it came from in `kind`. verified against
-    E46SGET.000, whose MRS3 row reads MRS3/C31/A_MRS3/C_MRS3/ABG +
-    "(S99,S92+S3,S287)+!S420".
+    Missing columns are ''; `kind` names the block a row came from.
     """
     data = open(path, 'rb').read()
     secs = N.schema(data)
@@ -162,7 +134,7 @@ def parse_file(path):
                 continue
             got = _row(bytes(payload), columns)
             if not got:
-                continue          # a stretch of the schema that framed by chance
+                continue
             names, blob = got
             try:
                 text = expr_text(blob)
@@ -194,8 +166,7 @@ def corpus():
 
 
 def main():
-    """CLI entry: summarise the corpus, ``--check`` its invariants (exit 1 on
-    failure), or ``--write`` the JSON and JS outputs."""
+    """CLI entry: summarise, --check or --write the corpus."""
     ns = parse_args(__doc__,
                     flags={'--write': 'write data/ncs-sget.json and the renderer JS',
                            '--check': 'verify the invariants; exit 1 on failure'})
@@ -211,7 +182,7 @@ def main():
         r = parse_file(f)
         ch = r['chassis']
         if ch in seen and len(seen[ch]['rows']) >= len(r['rows']):
-            continue                        # same chassis shipped twice: keep richer
+            continue                        # duplicate chassis: keep the larger
         seen[ch] = r
     for ch, r in sorted(seen.items()):
         tot_rows += len(r['rows'])
@@ -229,13 +200,11 @@ def main():
         bad = 0
         if tot_rows == 0:
             print('FAIL: no rows parsed'); bad += 1
-        # A wholesale misread shows up as mass parse failure, not a few odd rows.
         if tot_fail > tot_rows * 0.05:
             print(f'FAIL: {tot_fail}/{tot_rows} rows unparsed (>5%)'); bad += 1
         if with_expr == 0:
             print('FAIL: no predicates found'); bad += 1
-        # Every predicate must re-lex: text is derived from bytes, so a
-        # round-trip failure means the byte reading is wrong.
+        # every predicate must re-lex
         for ch, r in seen.items():
             for row in r['rows']:
                 if row['expr'] and not re.fullmatch(r'[S0-9+,!()]+', row['expr']):

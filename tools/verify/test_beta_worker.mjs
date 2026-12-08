@@ -1,16 +1,12 @@
 #!/usr/bin/env node
-// The beta collector (tools/beta/worker.js) as the app's two senders meet
-// it: a bug report and a feedback answer through the same door, each on its
-// own shelf, read back only with the token.
+// The beta collector (tools/beta/worker.js) stores reports and feedback apart
+// and reads them back only with the token.
 //
 //   node tools/verify/test_beta_worker.mjs
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 
-// The worker is an ES module in a .js file, which wrangler takes as it is
-// and Node before 22 does not (the repository's package.json is not
-// "type": "module", and the renderer's scripts must not become modules by
-// making it so). Imported from its text, it loads on any Node.
+// Imported from its text: the repo is not "type": "module".
 const source = readFileSync(new URL('../beta/worker.js', import.meta.url));
 const { default: worker } = await import(
   `data:text/javascript;base64,${source.toString('base64')}`
@@ -57,7 +53,7 @@ const read = (path, token) =>
     env
   );
 
-// ---- each kind on its own shelf ----------------------------------------------
+// ---- each kind stored apart ----
 {
   const bug = await (
     await post({ v: 1, tester: 'ab12cd34', desc: 'x' })
@@ -77,7 +73,7 @@ const read = (path, token) =>
   assert.ok(fb.ok && /^f\/\d{4}-\d\d-\d\d\/\d+-ab12cd34-/.test(fb.key), fb.key);
   ok('a bug report is kept under r/, feedback under f/');
 
-  // the default listing is the bug reports, as it was; f/ is asked for
+  // the default listing is the bug reports; f/ is asked for
   const bugs = await (await read('/reports', env.TOKEN)).json();
   assert.deepStrictEqual(
     bugs.keys.map((k) => k.key),
@@ -101,14 +97,14 @@ const read = (path, token) =>
   ok('each shelf lists its own, and feedback reads back whole');
 }
 
-// ---- reading is the owner's alone ---------------------------------------------
+// ---- reading is the owner's alone ----
 {
   assert.strictEqual((await read('/reports?prefix=f/')).status, 401);
   assert.strictEqual((await read('/reports?prefix=f/', 'guess')).status, 401);
   ok('no token, no reading');
 }
 
-// ---- what is not a report is refused, not stored and not a crash --------------
+// ---- non-reports are refused ----
 {
   const before = env.BETA.data.size;
   for (const raw of ['null', '42', '[1,2]', '"text"', 'not json'])

@@ -1,22 +1,6 @@
 #!/usr/bin/env node
-// NCS Expert's way to a module's coding (screens/coding/ncs-slots.js), with
-// no names matched: the chassis's module list (SGFAM), the coding index read
-// through the slot's coding SGBD, the selection table (SGET) for the coding
-// file, SGBD and script, then the coding file under the name SGET gives it.
-//
-// WHAT THIS PROVES
-//   1. Every E46 slot NCS can code resolves, for every coding index the
-//      selection table lists for it, to a shipped coding file with a layout,
-//      the coding SGBD and the coding script SGET names -- no SGBD-name
-//      matching anywhere.
-//   2. The cases met on a real 2005 325i: GM5 index 05 is GM5.C05 on
-//      ZKE5_S12; the climate module's 17 is IHK_E46.C17 on C_IHK; the
-//      light module's 34 is LSZ.C34 on C_LSZA (ALSZ slot).
-//   3. A coding index the selection table does not list is refused the way
-//      NCS refuses it ("CBD nicht in SGET vorhanden").
-//   4. The block-addressing proof (core/coding/write.js) asked of the jobs
-//      themselves: the LSZ's and the GM5's two-block SGBDs pass, C_GM5 (its
-//      write divides the address by 20) does not.
+// Checks every E46 slot and coding index resolves to a shipped coding file,
+// SGBD and script, and an unlisted index is refused.
 //
 //   node tools/verify/test_ncs_slots.js
 
@@ -64,10 +48,7 @@ page.loadDatenMap = async () => {};
 page.loadCodingMap = async () => {};
 page.loadSget = async () => {};
 page.loadTables = async () => {};
-// A file the page fetches: beside the renderer where a dev tree keeps a
-// copy, else the repository's own data/, which a build lays beside the page
-// (data/coding-dispatch is fetched there and nowhere under app/renderer, so
-// on a fresh checkout every coding script read as "not shipped").
+// A file the page fetches: beside the renderer, else data/.
 page.webFetchJson = async (rel) => {
   const p = [R(rel), path.join(ROOT, rel)].find((f) => fs.existsSync(f));
   return p ? JSON.parse(fs.readFileSync(p, 'utf8')) : null;
@@ -80,8 +61,7 @@ for (const f of [
 ])
   load(f);
 
-// the car: the coding index each slot's script reads (set per case), and a
-// read that is not under test here
+// the car: the coding index each slot's script reads, set per case
 let index = '';
 page.webCodingReadJob = async (sgbd, o) => ({
   ok: true,
@@ -124,9 +104,7 @@ page.codingReadImage = async () => null;
       if (!good) unresolved.push(`${slot.umrsg} ${cbd}: ${got.why}`);
     }
   }
-  // The one script not shipped: the airbag's A_ZAE2 has no Cod procedure
-  // in the shape every other coding script has (coding_dispatch_export.py
-  // skips it) -- left out on purpose, and said so.
+  // The airbag's A_ZAE2 is deliberately not shipped.
   const unshipped = unresolved.filter((u) => /A_ZAE2 is not shipped/.test(u));
   const other = unresolved.filter((u) => !unshipped.includes(u));
   ok(

@@ -1,10 +1,10 @@
 /**
- * @file Map switch builder: the public surface (mapSwitch), which builds a program pair from a flash, its MPC image and the maps.
+ * @file Map switch builder: patches a program pair (flash + MPC) to carry several maps.
  */
 
 /* exported mapSwitch */
 
-// ---- the public surface ---------------------------------------------------------------------------
+// ---- public surface ----
 const mapSwitch = {
   SUPPORTED_PROGRAM_VERSION: MAPSWITCH_PROGRAM_VERSION,
   FULL_FLASH_LENGTH: MAPSWITCH_FULL_FLASH_LENGTH,
@@ -18,7 +18,7 @@ const mapSwitch = {
   MAP2_DATA_VERSION_OFFSET:
     MAPSWITCH_MAP2_START + MAPSWITCH_DATA_VERSION_OFFSET,
   DATA_VERSION_LENGTH: MAPSWITCH_DATA_VERSION_LENGTH,
-  /** Generation 4: the header and block tables, read whole from a car. */
+  /** The header and block tables. */
   TABLES_OFFSET: MS_HEADER,
   TABLES_LENGTH: MS_TABLES_LENGTH,
   BLOCK_LENGTH: MS_BLOCK,
@@ -27,7 +27,7 @@ const mapSwitch = {
   DSC_PRESS_CHOICES: MS_DSC_PRESS_CHOICES,
   DEFAULT_DSC_PRESSES: MS_DEFAULT_DSC_PRESSES,
   DEFAULT_TRIGGER: 'dsc',
-  /** RAM worth reading on a car to see the trigger work. */
+  /** RAM to watch the trigger work. */
   RAM: {
     canAsc1: 0x3fdcac,
     canEgs1: MS_RAM_EGS1,
@@ -39,7 +39,7 @@ const mapSwitch = {
   },
 
   /**
-   * @param {'dsc'|'shifter'|'pedals'} trigger - The trigger.
+   * @param {'dsc'|'shifter'|'pedals'} trigger
    * @param {number} [presses] - DSC presses.
    * @returns {string}
    */
@@ -48,7 +48,7 @@ const mapSwitch = {
     if (trigger === 'shifter') return 'gear lever activation style';
     return 'brake + full throttle held 5 s';
   },
-  /** @param {'fullTune'|'mapsOnly'} scope - The scope. @returns {string} */
+  /** @param {'fullTune'|'mapsOnly'} scope @returns {string} */
   describeScope(scope) {
     return scope === 'fullTune' ? 'full tune' : 'maps only';
   },
@@ -71,8 +71,7 @@ const mapSwitch = {
       : null;
   },
   /**
-   * The index (0 = map 1) a flag byte read from a car selects, given the
-   * layout stateOnCar reported.
+   * The map index (0 = map 1) a flag byte selects.
    * @param {number} flag
    * @param {'blocks'|'copy'|null} layout
    * @returns {number}
@@ -83,11 +82,11 @@ const mapSwitch = {
       ? (flag & MS_FLAG_INDEX_MASK) >> MS_FLAG_INDEX_SHIFT
       : flag & 1;
   },
-  /** How many maps a header-and-tables area read from a car says are stored, or null. */
+  /** How many maps a header-and-tables area says are stored, or null. */
   mapCountFrom(area) {
     return msHeaderMapCount(area);
   },
-  /** How much to read from TABLES_OFFSET for a layout's header and tables. */
+  /** Bytes to read from TABLES_OFFSET for a layout. */
   tablesLength(layout) {
     return layout === 'chunks'
       ? MS_CHUNK_TABLES_END - MS_HEADER
@@ -97,11 +96,7 @@ const mapSwitch = {
   isChunksLayout(area) {
     return !!msHeaderIsChunks(area);
   },
-  /**
-   * The flash ranges to read for map `index` (1 = map 2), from the
-   * header-and-tables area. With the chunk layout the first range is the
-   * site area, whose values the map needs too.
-   */
+  /** The flash ranges to read for map `index` (1 = map 2). */
   blockRangesFrom(area, index) {
     if (msHeaderIsChunks(area)) {
       const end = msRead32(area, MS_HEADER_SITES_END);
@@ -120,8 +115,7 @@ const mapSwitch = {
     return msTableRanges(msTableFrom(area, index));
   },
   /**
-   * Map `index` from map 1, the header-and-tables area and the ranges read
-   * (`chunks`: [{start, data}] as blockRangesFrom asked for them).
+   * Rebuild map `index` from map 1 and the ranges blockRangesFrom asked for.
    * @returns {Uint8Array|null}
    */
   mapFromChunks(map1, area, index, chunks) {
@@ -149,12 +143,7 @@ const mapSwitch = {
       return null;
     });
   },
-  /**
-   * Where a calibration offset of map `index` lies in the flash, given the
-   * header-and-tables area: in the stored block or chunk, or in map 1. With
-   * the chunk layout the single values a map switches at their load sites
-   * are not here: see scalarsFrom.
-   */
+  /** The flash address of a calibration offset in map `index` (single values: see scalarsFrom). */
   locateFrom(area, index, calOffset) {
     if (msHeaderIsChunks(area)) {
       const entry = index
@@ -171,17 +160,17 @@ const mapSwitch = {
       ? MAPSWITCH_CAL_START + calOffset
       : entry * MS_BLOCK + (calOffset & (MS_BLOCK - 1));
   },
-  /** The granularity locateFrom works at for a header-and-tables area. */
+  /** The granularity locateFrom works at. */
   pieceLength(area) {
     return msHeaderIsChunks(area) ? MS_CHUNK : MS_BLOCK;
   },
-  /** The site area's flash range for a chunk-layout header, [start, end), or null. */
+  /** The site area's flash range, or null. */
   siteRangeFrom(area) {
     return msHeaderIsChunks(area)
       ? { start: MS_SITES, end: msRead32(area, MS_HEADER_SITES_END) }
       : null;
   },
-  /** The single values map `index` switches at their load sites, from the site area read: [{offset, data}]. */
+  /** Map `index`'s single values from the site area: [{offset, data}]. */
   scalarsFrom(siteArea, index) {
     const dir = msReadSites(siteArea);
     if (!dir) return [];
@@ -196,18 +185,14 @@ const mapSwitch = {
     return !!maps && maps.length > 0;
   },
   /**
-   * The maps 2..N a pair carries, as calibrations (map 2's safety-monitor
-   * sum is map 1's, as stored); null when the pair carries no build.
+   * The maps 2..N a pair carries, as calibrations, or null.
    * @returns {Uint8Array[]|null}
    */
   storedMaps(flash, mpc) {
     return msStoredMaps(flash, mpc);
   },
   /**
-   * Copies of `flash` and `mpc` with the stored maps replaced by `maps`
-   * (calibrations of maps 2..N), laid out against the calibration in the
-   * image, for the build the MPC carries; from generation 6 the MPC changes
-   * too (the load sites). The count must stay what the code was built for.
+   * Copies of the pair with maps 2..N replaced; the map count must not change.
    * @returns {{flash: Uint8Array, mpc: Uint8Array}}
    */
   replaceStoredMaps(flash, mpc, maps) {
@@ -251,9 +236,7 @@ const mapSwitch = {
     return { flash: out, mpc: Uint8Array.from(mpc) };
   },
   /**
-   * Whether `maps` (calibrations of maps 2..N) fit beside `map1`, how much
-   * flash they take and whether one more would fit. `map1` null assumes
-   * maps identical to it.
+   * Whether maps 2..N fit beside `map1`, the flash they take, and whether one more fits.
    * @returns {{ok: boolean, reason: string|null, kbUsed: number, kbTotal: number, perMapKb: number[], canAddAnother: boolean, maxMaps: number}}
    */
   plan(map1, maps, flash = null, mpc = null) {
@@ -262,7 +245,7 @@ const mapSwitch = {
       (maps.find((m) => m) ?? new Uint8Array(MAPSWITCH_CAL_LENGTH).fill(0xff));
     const list = (maps || []).map((m) => m || base);
     if (MS_CURRENT_GEN >= MS_SITE_GEN) {
-      // without the program to scan, every differing byte counts as table data: the most it can cost
+      // without the program, assume the worst case
       const scan =
         flash &&
         mpc &&
@@ -321,7 +304,7 @@ const mapSwitch = {
     return v != null && msIsCurrent(v);
   },
   /**
-   * The trigger, presses, scope, map count and layout a patched MPC carries; null when it is not patched.
+   * The settings a patched MPC carries, or null.
    * @param {Uint8Array} mpc
    * @returns {{trigger: string, presses: number, scope: string, maps: number, layout: string}|null}
    */
@@ -330,9 +313,7 @@ const mapSwitch = {
     return v ? msVersionSummary(v) : null;
   },
   /**
-   * What the first CAR_CHECK_LENGTH bytes of the MPC's free area, as read from
-   * a car, say: 'notInstalled', 'current', 'earlier' or 'unrecognised', with the
-   * trigger / presses / scope / maps / layout when known.
+   * What the start of the MPC's free area read from a car says is installed.
    * @param {Uint8Array} freeArea
    * @returns {{state: string, trigger: string|null, presses: number|null, scope: string|null, maps: number|null, layout: string|null}}
    */
@@ -352,15 +333,9 @@ const mapSwitch = {
     };
   },
   /**
-   * stateOnCar from the START of the free area, when that much already
-   * settles it: reading the area off a car is the slow part of recognising a
-   * build, and most of it is often not needed. Only the two answers that no
-   * later byte can change are given early -- bytes that are not blank and
-   * match no known build are 'earlier' or 'unrecognised' whatever follows.
-   * A blank start, or one a known build still fits, says nothing yet.
-   * @param {Uint8Array} start - The first bytes of the free area, any length.
-   * @returns {ReturnType<typeof mapSwitch.stateOnCar>|null} null while the
-   *   rest could still change the answer.
+   * stateOnCar from a partial read, once the bytes so far settle it.
+   * @param {Uint8Array} start - The first bytes of the free area.
+   * @returns {ReturnType<typeof mapSwitch.stateOnCar>|null} null until settled.
    */
   stateFromStart(start) {
     if (start.length >= MS_CAR_CHECK_LENGTH)
@@ -374,8 +349,7 @@ const mapSwitch = {
         if (start[i] !== (i < code.length ? code[i] : 0xff)) fits = false;
       if (fits) return null; // this build is still possible
     }
-    // no known build: ours-but-changed or somebody else's, by the lookup
-    // stubs at the very start -- once enough of them has been read to tell
+    // no known build: tell ours from someone else's by the lookup stubs
     let ours = false;
     for (const sample of msOurCodeSamples()) {
       const built = msBuildCode(sample);
@@ -394,8 +368,8 @@ const mapSwitch = {
     };
   },
   /**
-   * Turn the map 2 area of an earlier build, as read from a car, back into the tune it was stored from.
-   * @param {Uint8Array} map2Area - The 0x18000 bytes at 0xE0000.
+   * An earlier build's map 2 area as a calibration.
+   * @param {Uint8Array} map2Area
    * @returns {Uint8Array|null}
    */
   map2AsCalibration(map2Area) {
@@ -417,8 +391,7 @@ const mapSwitch = {
     return cal;
   },
   /**
-   * A tune in any accepted form (a 0x1D000-0x20000 partial, or a full 1 MB
-   * image) as the 0x1D000-byte calibration.
+   * The calibration from a partial or a full 1 MB image.
    * @param {Uint8Array} file
    * @returns {Uint8Array}
    */
@@ -438,8 +411,7 @@ const mapSwitch = {
     );
   },
   /**
-   * Why this pair cannot be patched, or null when it can. A pair that is
-   * already patched is accepted (its maps can be replaced).
+   * Why this pair cannot be patched, or null; an already patched pair is accepted.
    * @param {Uint8Array} flash
    * @param {Uint8Array} mpc
    * @returns {string|null}
@@ -517,7 +489,7 @@ const mapSwitch = {
     }
     return null;
   },
-  /** The earlier builds' rule for map 2, which also had to fit the full copy. */
+  /** Map 2 rule for earlier builds, which store it whole. */
   map2BlockedReason(calibration, map1) {
     const r = mapSwitch.mapBlockedReason(calibration, map1, 2);
     if (r) return r;
@@ -529,15 +501,11 @@ const mapSwitch = {
     return null;
   },
   /**
-   * Patched copies of the pair. `map1` null keeps the calibration already in
-   * the image; `maps` are the calibrations of maps 2..N (a single one may be
-   * passed bare; null or empty stores one copy of map 1, so the build has
-   * two maps). The caller's arrays are left alone. Checksums and signatures
-   * are the caller's job afterwards.
+   * Patched copies of the pair; checksums and signatures are the caller's job.
    * @param {Uint8Array} flash
    * @param {Uint8Array} mpc
-   * @param {Uint8Array|null} map1
-   * @param {Uint8Array[]|Uint8Array|null} maps
+   * @param {Uint8Array|null} map1 - null keeps the image's calibration.
+   * @param {Uint8Array[]|Uint8Array|null} maps - Maps 2..N; none stores a copy of map 1.
    * @param {'dsc'|'shifter'|'pedals'} [trigger]
    * @param {number} [dscPresses]
    * @returns {{flash: Uint8Array, mpc: Uint8Array, wasAlreadyPatched: boolean, wasUpdated: boolean, mapsIdentical: boolean, maps: number, kbUsed: number, kbTotal: number, codeBytes: number, log: string[]}}
@@ -599,11 +567,7 @@ function msMapList(maps) {
   return maps.filter((m) => m);
 }
 
-/**
- * Generation 6's data: the stock instructions back at any earlier sites,
- * the scan, the plan, the site area and the chunks. Fills result.kbUsed /
- * kbTotal and logs per map.
- */
+/** Write the site area and chunks for site-generation builds; fills sizes and log. */
 function msBuildSites(result, map1, maps, version) {
   const restored = result.wasAlreadyPatched ? msRestoreSites(result) : 0;
   if (result.wasAlreadyPatched) msEraseMapAreas(result.flash);
@@ -665,8 +629,7 @@ function msBuild(flash, mpc, map1, maps, version) {
     codeBytes: 0,
     log: [],
   };
-  // an unpatched pair must carry the sum its own code gives; a patched one
-  // may not: earlier builds left the stock value
+  // only an unpatched pair must already carry the right code sum
   if (
     !result.wasAlreadyPatched &&
     msReadRomTestSum(flash) !== msRomTestSum(flash, mpc)
@@ -693,8 +656,7 @@ function msBuild(flash, mpc, map1, maps, version) {
     throw new Error(
       'the external flash has no tune in it; choose a map 1 tune'
     );
-  // the monitor sums map 1's range through absolute addresses but reads the
-  // value to compare with through r2, i.e. from whichever map is selected
+  // the monitor sums map 1 but reads the expected sum from the selected map
   if (
     msRead32(result.flash, MS_CAL_TEST_RANGE_OFFSET) !==
       MS_CAL_TEST_RANGE_START ||
@@ -816,7 +778,7 @@ function msBuild(flash, mpc, map1, maps, version) {
   const describe = (v) =>
     `${mapSwitch.describeTrigger(v.trigger, v.presses)}, ${mapSwitch.describeScope(v.scope)}, ${v.maps} maps`;
   const rewriteUpper = () => {
-    if (version.gen !== MS_WINDOW_POINTER_GEN) return; // generation 5's way; 6 leaves r2 at map 1
+    if (version.gen !== MS_WINDOW_POINTER_GEN) return;
     const n = msRewriteUpper(result);
     result.log.push(
       n

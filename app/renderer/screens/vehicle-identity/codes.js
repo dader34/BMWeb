@@ -1,10 +1,6 @@
 /**
- * @file Vehicle identity: THE IDENTITY READ, WITHOUT THE SCREEN.
- *
- * Third piece of screens/vehicle-identity/. The coding hub needs the car's
- * equipment codes before it can decide which module fills each slot, and it
- * needs them as data, not as a rendered card. This is that read: same
- * discovery, same job, same decoding, no DOM.
+ * @file Vehicle identity: reads the car's equipment codes as data, with no
+ * DOM, for the coding hub.
  */
 
 /* exported readIdentityCodes */
@@ -12,38 +8,33 @@
 /**
  * The car's equipment as data.
  * @typedef {object} ViIdentityCodes
- * @property {string[]} codes - SA catalogue numbers, the namespace SGET
- *   predicates use. An empty list means the car did not say, and callers
- *   must treat that as "nothing known" rather than "no equipment": selecting
- *   modules off an empty list would re-point them against nothing.
- * @property {Object<string, number>} ci - Coding-index stamps from the ZCS
- *   bridge (empty on an FA car).
- * @property {FaOrder|null} fa - The parsed order, on an FA car.
- * @property {ViReadKeys|null} keys - The coding keys, on a ZCS car.
- * @property {boolean} [blank] - The key read back blank.
- * @property {string|null} source - "sgbd:JOB" the answer came from.
+ * @property {string[]} codes - SA numbers. Empty means unknown, not no
+ *   equipment.
+ * @property {Object<string, number>} ci - Coding-index stamps (ZCS cars).
+ * @property {FaOrder|null} fa - Parsed order (FA cars).
+ * @property {ViReadKeys|null} keys - Coding keys (ZCS cars).
+ * @property {boolean} [blank] - Key read back blank.
+ * @property {string|null} source - "sgbd:JOB".
  */
 
 /**
- * Cache of readIdentityCodes by chassis, for the session.
+ * Session cache by chassis.
  * @type {Map<string, Promise<ViIdentityCodes>>}
  */
 const _viCodesCache = new Map();
 
 /**
- * The empty answer: nothing known.
- * @returns {ViIdentityCodes} Empty codes.
+ * Empty answer: nothing known.
+ * @returns {ViIdentityCodes}
  */
 function viNoCodes() {
   return { codes: [], ci: {}, fa: null, keys: null, source: null };
 }
 
 /**
- * Read the order off one master and translate it. The order's tokens are
- * already catalogue numbers, so nothing else is needed.
+ * Read the vehicle order (FA) from one master.
  * @param {ViIdentityModule} m - A master with `fa`.
- * @returns {Promise<ViIdentityCodes|null>} The codes, or null when the
- *   master answered with no order.
+ * @returns {Promise<ViIdentityCodes|null>} null if no order.
  */
 async function viCodesFromOrder(m) {
   const d = await api(`/api/ecu/${m.sgbd}/run/${m.faJob.job}`, {
@@ -62,12 +53,10 @@ async function viCodesFromOrder(m) {
 }
 
 /**
- * Read the coding key off one master and translate it through BMW's
- * chassis tables.
+ * Read the coding key (ZCS) from one master and decode it.
  * @param {ViIdentityModule} m - A master with `zcs`.
  * @param {string} id - Upper-case chassis id.
- * @returns {Promise<ViIdentityCodes|null>} The codes (possibly blank and
- *   unresolved), or null when the reply held no valid key.
+ * @returns {Promise<ViIdentityCodes|null>} null if no valid key.
  */
 async function viCodesFromKey(m, id) {
   const d = await api(`/api/ecu/${m.sgbd}/run/${m.zcsJob.job}`, {
@@ -87,11 +76,9 @@ async function viCodesFromKey(m, id) {
 }
 
 /**
- * The car's equipment codes, read from its identity masters and memoised
- * per chassis for the session.
- * @param {string|null|undefined} chassisId - Chassis id, any case.
- * @returns {Promise<ViIdentityCodes>} The codes; empty when nothing
- *   answered.
+ * The car's equipment codes, cached per chassis.
+ * @param {string|null|undefined} chassisId - Any case.
+ * @returns {Promise<ViIdentityCodes>}
  */
 async function readIdentityCodes(chassisId) {
   const id = String(chassisId || '').toUpperCase();
@@ -107,7 +94,7 @@ async function readIdentityCodes(chassisId) {
     }
     if (!masters.length) return viNoCodes();
 
-    // The order first: its tokens are already catalogue numbers.
+    // Order first.
     for (const m of masters.filter((x) => x.fa)) {
       try {
         const got = await viCodesFromOrder(m);
@@ -117,17 +104,13 @@ async function readIdentityCodes(chassisId) {
       }
     }
 
-    // Then the coding key, translated through BMW's chassis tables. A key
-    // whose SA body is blank (all-FF) carries no equipment -- keep it only as
-    // a last resort so a real FA/ZCS on another master still wins, and never
-    // let a blank key fabricate an option list.
+    // Then the coding key; a blank key is only a last resort.
     let blankFallback = null;
     for (const m of masters.filter((x) => x.zcs)) {
       try {
         const result = await viCodesFromKey(m, id);
         if (!result) continue;
         if (result.blank || !result.codes.length) {
-          // remember the first blank/unresolved key, but keep looking
           if (!blankFallback) blankFallback = result;
           continue;
         }
@@ -136,8 +119,6 @@ async function readIdentityCodes(chassisId) {
         /* try the next master */
       }
     }
-    // nothing resolved: return the blank key honestly (codes:[]) so the UI
-    // shows "no options decoded" rather than inventing any
     return blankFallback || viNoCodes();
   })();
   _viCodesCache.set(id, p);

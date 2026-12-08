@@ -1,88 +1,66 @@
 /**
- * @file Coding WRITE by EXECUTING BMW's own per-CABD dispatcher -- piece 3 of
- * 3 (see the coding-dispatch-derived-json plan). Published as the
- * `codingDispatch` global, with `runCodingDispatch` as the entry point.
+ * @file Coding write by running BMW's own per-CABD coding script (A_<cabd>)
+ * on a small token interpreter, with the callbacks in dispatch-host.js.
+ * Published as `codingDispatch`; entry point `runCodingDispatch`.
  *
- * Instead of hand-sequencing SGBD jobs (the strategy switch in
- * core/coding/write.js, whose on-wire packet is wrong for real E46 modules),
- * we run the derived A_<cabd> dispatcher program (tools/export/ipo_exec.py
- * --coding, shape {procs, byid, coding}) on a small token interpreter,
- * implementing the CDH host callbacks it calls (core/coding/dispatch-host.js).
- * The dispatcher itself decides the job order, the arguments, and --
- * crucially -- builds the wire packet through the CDHBinBuf callbacks and
- * CDHGetApiJobData, so
- * the 22-byte header rules (word-unit addresses, data at offset 0x15, the dual
- * count fields, payload round-up, the record cap) come from executing BMW's
- * code, not from us hand-guessing them.
+ * - A write needs opts.confirmed from the UI; reads run with writes gated off.
+ * - The caller verifies by re-read and keeps the pre-write backup (write.js).
  *
- * SAFETY. Reads run with the SGBD VM's write gate CLOSED; only the steps the
- * dispatcher issues after we arm the write flag transmit a write job. The
- * public entry (runCodingDispatch) refuses unless opts.confirmed is set by the
- * UI, exactly like writeCoding. The caller still proves the write by re-read
- * and keeps the pre-write backup (core/coding/write.js) -- this module
- * replaces only HOW the write telegrams are produced, not those guardrails.
- *
- * app/renderer/core/*.js style: browser global, no imports; dual-exported for
- * require() so a headless test can drive it.
+ * Browser global, no imports; also exported for require() so a headless
+ * test can drive it.
  */
 
 /**
- * A derived A_<cabd> dispatcher program as data/coding-dispatch ships it.
+ * A derived coding script as data/coding-dispatch ships it.
  * @typedef {Object} DispatcherProgram
  * @property {Record<string, DispatchToken[]>} procs - token streams by proc name.
- * @property {Record<string, string>} byid - `type:id` -> name lookups.
- * @property {boolean} coding - marks a coding dispatcher (required).
- * @property {DataOrg} [dataOrg] - the CABD's SPEICHERORG.
+ * @property {Record<string, string>} byid - `type:id` -> name.
+ * @property {boolean} coding - required.
+ * @property {DataOrg} [dataOrg]
  */
 
 /**
- * One interpreter token (the same shapes ipovm.js runs).
+ * One interpreter token.
  * @typedef {Object} DispatchToken
- * @property {string} op - opcode name (`frame`, `const`, `var`, `procref`,
- *   `store`, `binop`, `jfalse`, `jump`, `call`, `calluser`, `ret`, `endproc`, `unk`).
+ * @property {string} op
  * @property {number} [at] - byte offset, the target of jumps.
- * @property {unknown} [v] - a `const` value.
- * @property {number} [sc] - scope of a `var`/`store`: 0 global, else local.
+ * @property {unknown} [v] - `const` value.
+ * @property {number} [sc] - scope: 0 global, else local.
  * @property {number} [n] - slot / proc / func index.
- * @property {number} [kind] - a `procref` kind: 2 = local scope.
- * @property {string} [name] - a `binop` operator or a `call` target.
- * @property {number} [to] - a jump target offset.
+ * @property {number} [kind] - `procref` kind: 2 = local.
+ * @property {string} [name] - operator or call target.
+ * @property {number} [to] - jump target.
  */
 
 /**
  * Options for runCodingDispatch.
  * @typedef {Object} DispatchOptions
- * @property {boolean} [confirmed] - REQUIRED true for a write (the UI's
- *   confirmation); a read run does not need it.
- * @property {CdhRunJob} runJob - the bus job runner.
- * @property {string} [sgbd] - the coding SGBD name.
- * @property {ArrayLike<number>} [netto] - the module's full coding image.
- * @property {CabdLayout} [cabd] - the coding description's functions, groups
- *   and coding indexes, for the script's selections.
- * @property {Record<string, string>} [systemData] - FAHRGESTELL_NR and the like.
- * @property {'write'|'read'} [mode] - `read` fills the image from the module.
- * @property {ArrayLike<number>} [changed] - write: the byte addresses the
- *   run may send -- the module's coding region.
- * @property {ArrayLike<number>} [held] - write: the image as the module
- *   holds it, for bytes that ride along in a word without being selected.
- * @property {ArrayLike<number>} [readAddrs] - read: the byte addresses wanted.
- * @property {string} [jobname] - which cabimain jobname to run (default SG_CODIEREN).
- * @property {DataOrg} [dataOrg] - overrides the program's own dataOrg.
+ * @property {boolean} [confirmed] - required for a write.
+ * @property {CdhRunJob} runJob
+ * @property {string} [sgbd]
+ * @property {ArrayLike<number>} [netto] - the full coding image.
+ * @property {CabdLayout} [cabd]
+ * @property {Record<string, string>} [systemData]
+ * @property {'write'|'read'} [mode]
+ * @property {ArrayLike<number>} [changed] - write: addresses it may send.
+ * @property {ArrayLike<number>} [held] - write: the image as the module holds it.
+ * @property {ArrayLike<number>} [readAddrs] - read: addresses wanted.
+ * @property {string} [jobname] - default SG_CODIEREN.
+ * @property {DataOrg} [dataOrg] - overrides the program's.
  */
 
 /**
  * What runCodingDispatch returns.
  * @typedef {Object} DispatchResult
- * @property {boolean} ok - no error recorded and return value 0.
- * @property {number} err - the host's error scratchpad.
- * @property {number} ret - the dispatcher's return value.
- * @property {WireLogEntry[]} log - the wire jobs issued, in order.
- * @property {NettoSlot[]} slots - the slot table after the run.
- * @property {string} info - the recorded error text, '' when none.
- * @property {number[]} netto - the image after the run (read mode fills it).
- * @property {number[]} written - byte addresses a write job carried.
- * @property {number} writesTried - write telegrams started, including one
- *   that failed on the wire.
+ * @property {boolean} ok
+ * @property {number} err
+ * @property {number} ret
+ * @property {WireLogEntry[]} log
+ * @property {NettoSlot[]} slots
+ * @property {string} info - error text, '' when none.
+ * @property {number[]} netto - the image after the run.
+ * @property {number[]} written - byte addresses a write carried.
+ * @property {number} writesTried - write telegrams started, failed ones included.
  * @property {number[]} read - byte addresses a read filled in.
  */
 
@@ -106,19 +84,14 @@
     CDH_SIG,
   } = Host;
 
-  /** Interpreter step budget: a runaway dispatcher stops here. */
+  /** A runaway script stops after this many steps. */
   const STEP_BUDGET = 200000;
 
-  /**
-   * Thrown to unwind the whole run: the dispatcher's own `exit` (BMW's
-   * TestCDHFehler / TestApiFehler call it after recording the error, so a
-   * failed job stops the sequence instead of going on to the next write), or
-   * a call this host cannot serve.
-   */
+  /** Thrown to end the whole run: the script's `exit`, or an unserved call. */
   class DispatchAbort extends Error {
     /**
-     * @param {string} why - what stopped the run.
-     * @param {boolean} unsupported - true when a host call is not implemented.
+     * @param {string} why
+     * @param {boolean} unsupported - a host call is not implemented.
      */
     constructor(why, unsupported) {
       super(why);
@@ -127,41 +100,31 @@
     }
   }
 
-  /** The error number recorded when the run stops on an unserved host call. */
+  /** Error number for an unserved host call. */
   const ERR_UNSUPPORTED_CALL = 9001;
 
   /**
-   * CDH callbacks the IR knows only by number, under their CABI.H names
-   * (told apart by how the scripts call them).
+   * Callbacks the IR knows only by number, under their real names.
    * @type {Record<string, string>}
    */
   const CALL_ALIASES = {
-    // (src, dst, srcPos, dstPos, len, ->ret): WASBufferKopieren's copy,
-    // Authentisierung's key into the job data at 21
+    // (src, dst, srcPos, dstPos, len, ->ret)
     builtin_64: 'CDHBinBufCopy',
-    // (src, dst, srcPos, len, ->ret): the CCC/CIC download scripts
-    // (50CC6360, 51CCA060 FlashDLE) append a data block's bytes from 21 to
-    // the end of the telegram they are building -- the slot before
-    // CDHBinBufCopy in CABI.H, named here by what it does
+    // (src, dst, srcPos, len, ->ret)
     builtin_63: 'CDHBinBufAppend',
-    // the PC text file the diesel PABDs (05DDE608, 14DDE60x ...) keep a value
-    // in across a programming run (WerteDDE.txt): fileopen(name, mode),
-    // filewrite(line), fileread(->line, ->eof), fileclose()
+    // A PC text file kept across a programming run.
     builtin_21: 'fileopen',
     builtin_22: 'fileclose',
     builtin_23: 'filewrite',
     builtin_65: 'fileread',
   };
 
-  // The language's own library, which the dispatchers lean on: every error
-  // text is built with strcat, the coding index is padded by strlen, and the
-  // cluster decides whether to rewrite the VIN from midstr(FAHRGESTELL_NR).
-  // Each takes its destination as the first (out) argument.
+  // Library calls; each takes its destination as the first (out) argument.
   /** @type {Record<string, {sig: Array<'in'|'out'>, fn: (this: any, ...a: any[]) => unknown}>} */
   const BUILTINS = {
     strcat: { sig: ['out', 'in', 'in'], fn: (a, b) => asStr(a) + asStr(b) },
     strlen: { sig: ['out', 'in'], fn: (a) => asStr(a).length },
-    // midstr(dest, source, start, count): start counts from 0
+    // midstr(dest, source, start, count), start from 0
     midstr: {
       sig: ['out', 'in', 'in', 'in'],
       fn: (src, start, count) =>
@@ -169,13 +132,13 @@
     },
     inttostring: { sig: ['in', 'out'], fn: (n) => String(asInt(n)) },
   };
-  /** The cabimain jobname that means "code the module". */
+  /** The jobname that means "code the module". */
   const DEFAULT_JOBNAME = 'SG_CODIEREN';
 
   /**
-   * Every library or host call a script makes, by name, aliases resolved.
-   * @param {DispatcherProgram} exec - the script.
-   * @returns {string[]} the names, each once.
+   * Every call a script makes, by name, each once.
+   * @param {DispatcherProgram} exec
+   * @returns {string[]}
    */
   function scriptCalls(exec) {
     const out = new Set();
@@ -187,13 +150,11 @@
   }
 
   /**
-   * The text constants a script hands a call as its first argument, at every
-   * place it makes it: the call's first argument is pushed `argc` tokens
-   * before it. Used to ask, before anything is sent, what a script will want.
-   * @param {DispatcherProgram} exec - the script.
-   * @param {string} name - the call.
-   * @param {number} argc - how many arguments it takes.
-   * @returns {string[]} the constants (a non-constant argument is left out).
+   * The constant first arguments a script passes to a call, at every call site.
+   * @param {DispatcherProgram} exec
+   * @param {string} name
+   * @param {number} argc
+   * @returns {string[]} non-constant arguments left out.
    */
   function scriptCallArgs(exec, name, argc) {
     const out = [];
@@ -206,17 +167,12 @@
     return out;
   }
 
-  // ---- the interpreter ----------------------------------------------------
-  //
-  // Executes the dispatcher's token stream (same token shapes ipovm.js runs),
-  // routing `call` to the CDH host. Only the opcodes a dispatcher uses are
-  // handled; anything else is a no-op (the write engine is arithmetic + calls +
-  // branches, no screen/menu machinery).
-  /** The dispatcher token interpreter. */
+  // ---- interpreter ----
+  /** Runs the script's tokens, routing calls to the host; unknown opcodes are no-ops. */
   class Interp {
     /**
-     * @param {DispatcherProgram} exec - the program.
-     * @param {CdhHost} host - the CDH host the calls route to.
+     * @param {DispatcherProgram} exec
+     * @param {CdhHost} host
      */
     constructor(exec, host) {
       /** @type {Record<string, DispatchToken[]>} */
@@ -231,18 +187,18 @@
     /**
      * Look up a name by type and id.
      * @param {string} type - e.g. `func`.
-     * @param {number} id - the id.
-     * @returns {string|undefined} the name.
+     * @param {number} id
+     * @returns {string|undefined}
      */
     byid(type, id) {
       return this.byidRaw[`${type}:${id}`];
     }
 
     /**
-     * Run one proc by name in a fresh local frame.
-     * @param {string} proc - proc name.
-     * @returns {Promise<void>} resolves when the proc ends.
-     * @throws {Error} when the proc does not exist or the step budget is hit.
+     * Run one proc in a fresh frame.
+     * @param {string} proc
+     * @returns {Promise<void>}
+     * @throws {Error} when the proc is missing or the step budget is hit.
      */
     async run(proc) {
       const toks = this.procs[proc];
@@ -251,16 +207,11 @@
     }
 
     /**
-     * A proc opens with its local declarations: after `block`, one token per
-     * local in slot order behind the parameters -- a bare `decl`, or a `const`
-     * that is a local declared WITH its initial value -- closed by the first
-     * statement terminator. BMW's handlers carry real values there (the proc
-     * name for error texts, the loop flag, and MaxData: 30 for the body
-     * module, 12 for the cluster's write and 16 for its read), so dropping
-     * them sent 32 records where the script asks for 12.
-     * @param {DispatchToken[]} toks - the proc's tokens.
-     * @param {Map<number, unknown>} frame - the frame holding the parameters.
-     * @returns {Map<number, unknown>} the same frame, locals initialised.
+     * Initialise a proc's locals from its leading declarations (`decl`, or
+     * `const` with an initial value), closed by the first terminator.
+     * @param {DispatchToken[]} toks
+     * @param {Map<number, unknown>} frame - holds the parameters.
+     * @returns {Map<number, unknown>} the same frame.
      */
     _locals(toks, frame) {
       let i = toks.length && toks[0].op === 'block' ? 1 : 0;
@@ -269,9 +220,7 @@
         const op = toks[i].op;
         if (op === 'decl' || op === 'const') header.push(toks[i]);
         else if (
-          // a negative initial value is `const n; neg` (the ARS70 script's
-          // Authentisierung ends its locals with -1): one local, not the
-          // end of the header -- stopping there left every local unset
+          // `const n; neg` is one negative initial value.
           op === 'binop' &&
           toks[i].name === 'neg' &&
           header.length &&
@@ -281,8 +230,7 @@
           header[header.length - 1] = { ...last, v: -asInt(last.v) };
         } else break;
       }
-      // only a run of declarations CLOSED by a terminator is a header; a proc
-      // without locals starts straight into its first expression
+      // A header must end in a terminator; otherwise there are no locals.
       if (i >= toks.length || toks[i].op !== 'ret') return frame;
       if (!header.some((t) => t.op === 'decl' || t.op === 'const'))
         return frame;
@@ -295,10 +243,10 @@
     }
 
     /**
-     * Read a variable; an unset one yields a slot ref for out-param writes.
-     * @param {DispatchToken} t - the `var` token.
-     * @param {Map<number, unknown>} frame - the local frame.
-     * @returns {unknown} the value or a slot ref.
+     * Read a variable; an unset one yields a slot ref.
+     * @param {DispatchToken} t
+     * @param {Map<number, unknown>} frame
+     * @returns {unknown}
      */
     _read(t, frame) {
       const sc = t.sc == null ? 0 : t.sc;
@@ -307,10 +255,10 @@
     }
     /**
      * Write a variable.
-     * @param {number} sc - scope: 0 global, else local.
-     * @param {number} n - slot index.
-     * @param {Map<number, unknown>} frame - the local frame.
-     * @param {unknown} val - the value.
+     * @param {number} sc - 0 global, else local.
+     * @param {number} n
+     * @param {Map<number, unknown>} frame
+     * @param {unknown} val
      * @returns {void}
      */
     _write(sc, n, frame, val) {
@@ -318,10 +266,10 @@
       else frame.set(n, val);
     }
     /**
-     * Write through a slot ref (no-op for a non-ref).
-     * @param {unknown} ref - the ref.
-     * @param {Map<number, unknown>} frame - the local frame.
-     * @param {unknown} val - the value.
+     * Write through a slot ref; no-op for a non-ref.
+     * @param {unknown} ref
+     * @param {Map<number, unknown>} frame
+     * @param {unknown} val
      * @returns {void}
      */
     _writeRef(ref, frame, val) {
@@ -331,11 +279,11 @@
 
     /**
      * Execute a token stream.
-     * @param {DispatchToken[]} toks - the tokens.
-     * @param {Map<number, unknown>} frame - the local frame.
-     * @param {number} [startAt] - first token index.
-     * @param {number|null} [stopAt] - one past the last token index.
-     * @returns {Promise<void>} resolves when the stream ends or returns.
+     * @param {DispatchToken[]} toks
+     * @param {Map<number, unknown>} frame
+     * @param {number} [startAt]
+     * @param {number|null} [stopAt] - exclusive.
+     * @returns {Promise<void>}
      * @throws {Error} when the step budget is exhausted.
      */
     async _exec(toks, frame, startAt = 0, stopAt = null) {
@@ -363,10 +311,7 @@
         } else if (op === 'var') {
           stack.push(this._read(t, frame));
         } else if (op === 'procref') {
-          // A procref feeding a CALL is that call's out-param slot (kind 2 =
-          // local). A procref feeding calluser is a real proc reference; but
-          // the coding dispatchers only pass procrefs as call out-params, so
-          // normalising to a slot ref is safe here.
+          // A procref is a call's out-parameter slot.
           stack.push(procrefToSlot(t.kind, t.n));
         } else if (op === 'store') {
           const val = stack.length ? stack.pop() : '';
@@ -399,12 +344,7 @@
           await this._callUser(t, stack, frame);
           stack = [];
         } else if (op === 'ret') {
-          // In the A_ (coding dispatcher) dialect, 0e is a per-statement
-          // terminator, not a function return -- cabimain has 14 of them but
-          // returns once. It clears the operand stack and falls through; the
-          // real end of a proc is `endproc` (0d) or the token end. Treating it
-          // as a return here stopped cabimain at its first statement, so no
-          // handler ever ran.
+          // Here `ret` only ends a statement; a proc ends at `endproc`.
           stack = [];
         } else if (op === 'endproc') {
           return;
@@ -414,16 +354,12 @@
     }
 
     /**
-     * Call a user proc with the operand stack as its positional locals. An
-     * argument passed by reference (a procref, or a variable not yet set)
-     * goes in as the variable's value and comes back out: what the proc
-     * leaves in that parameter is written to the caller's variable. BMW's
-     * PABDs depend on it -- TestApiFehlerNoExit clears the caller's error
-     * variable through it, and MDS43Prog stops on a stale one otherwise.
-     * @param {DispatchToken} t - the `calluser` token.
-     * @param {unknown[]} stack - the operand stack.
-     * @param {Map<number, unknown>} caller - the caller's local frame.
-     * @returns {Promise<void>} resolves when the proc ends.
+     * Call a user proc with the stack as its parameters; by-reference
+     * parameters are written back to the caller.
+     * @param {DispatchToken} t
+     * @param {unknown[]} stack
+     * @param {Map<number, unknown>} caller
+     * @returns {Promise<void>}
      */
     async _callUser(t, stack, caller) {
       const name = this.byid('func', t.n);
@@ -444,19 +380,16 @@
     }
 
     /**
-     * Call a CDH host callback, splitting the stack into value-ins and
-     * out-refs by the signature table and distributing the result.
-     * @param {DispatchToken} t - the `call` token.
-     * @param {unknown[]} stack - the operand stack.
-     * @param {Map<number, unknown>} frame - the local frame.
-     * @returns {Promise<void>} resolves when the callback has run.
+     * Call a library or host callback, routing ins and out-refs by its signature.
+     * @param {DispatchToken} t
+     * @param {unknown[]} stack
+     * @param {Map<number, unknown>} frame
+     * @returns {Promise<void>}
      */
     async _call(t, stack, frame) {
       const name = CALL_ALIASES[t.name] || t.name;
       const host = this.host;
-      // `exit` ends the whole run, wherever it is called from. BMW's error
-      // checks record the failure and then call it, so nothing after a failed
-      // job is sent.
+      // `exit` ends the whole run, so nothing after a failed job is sent.
       if (name === 'exit') throw new DispatchAbort('exit', false);
       const builtin = BUILTINS[name];
       if (builtin) {
@@ -475,16 +408,12 @@
       }
       const fn = host[name];
       if (typeof fn !== 'function') {
-        // A call this host cannot serve must not be skipped: the script would
-        // carry on with whatever it was meant to set up missing. Stop the run
-        // and say which call it was.
+        // Never skip an unserved call: stop the run.
         host.err = ERR_UNSUPPORTED_CALL;
         host.errInfo = `host call ${name} is not supported`;
         throw new DispatchAbort(host.errInfo, true);
       }
-      // Split args into value-ins and out-refs by the CDH signature order.
       const sig = CDH_SIG[name] || [];
-      // Args are the top `sig.length` stack entries in order.
       const args = sig.length ? stack.slice(-sig.length) : [];
       const ins = [];
       const outRefs = [];
@@ -495,10 +424,8 @@
       });
       let result = fn.apply(host, ins);
       if (result && typeof result.then === 'function') result = await result;
-      // a callback that could not serve the script (no vehicle order, another
-      // module to code ...) ends the run here, before the script acts on it
+      // A callback that could not serve the script ends the run.
       if (host.hostFault) throw new DispatchAbort(host.hostFault, true);
-      // distribute results to out-refs
       const multi = OUT_MULTI[name];
       if (multi && result && typeof result === 'object') {
         multi.forEach((key, k) => {
@@ -506,13 +433,9 @@
             this._writeRef(outRefs[k], frame, result[key]);
         });
       } else if (outRefs.length === 1 || OUT_FIRST.has(name)) {
-        // scalar result -> the first out-ref.
         if (outRefs[0] != null) this._writeRef(outRefs[0], frame, result);
       }
-      // The trailing out-ref of a CDH callback is its retVal (0 = success).
-      // The dispatcher checks it (e.g. TestCDHFehler compares it to 0 and
-      // exit()s on non-zero), so an unwritten retVal reads as a ref/non-zero
-      // and aborts the whole dispatch. Set every not-yet-written out-ref to 0.
+      // Remaining out-refs are return codes: 0 = success.
       const written = multi
         ? multi.length
         : outRefs.length === 1 || OUT_FIRST.has(name)
@@ -521,15 +444,13 @@
       for (let k = written; k < outRefs.length; k++) {
         if (outRefs[k] != null) this._writeRef(outRefs[k], frame, 0);
       }
-      // callbacks with no out-ref (CDHapiJob etc.) push nothing.
     }
   }
 
-  // ---- binop (subset the dispatcher uses) ---------------------------------
+  // ---- binop ----
   /**
-   * A string that is not a number's text ('0x', ';', '0x23;'): an operand
-   * that makes + concatenate.
-   * @param {unknown} x - an operand.
+   * A non-numeric string, which makes + concatenate.
+   * @param {unknown} x
    * @returns {boolean}
    */
   function isText(x) {
@@ -537,21 +458,16 @@
   }
 
   /**
-   * Evaluate a binary operator on two stack values.
-   * @param {string} name - operator name.
-   * @param {unknown} a - left operand.
-   * @param {unknown} b - right operand.
-   * @returns {number} the result (0 for an unknown operator).
+   * Evaluate a binary operator.
+   * @param {string} name
+   * @param {unknown} a
+   * @param {unknown} b
+   * @returns {number} 0 for an unknown operator.
    */
   function binop(name, a, b) {
     switch (name) {
       case 'add':
-        // + on strings is concatenation: the ARS70 PABD's SetEcuAdr builds
-        // FLASH_PARAMETER_SETZEN's "0x23;2;18;1;simple" this way, and summing
-        // the pieces sent "355". Numbers, and numeric text beside a number,
-        // still add. Two strings always join, digits or not: 12MDS451 pads
-        // the dealer number as "000000" + AIF_HAENDLER_NR, and summing
-        // "000000" + "" sent "0" (the DME refused it, ERROR_REPAIR_SHOP_NR).
+        // Two strings, or any non-numeric text, concatenate; otherwise add.
         if (
           (typeof a === 'string' && typeof b === 'string') ||
           isText(a) ||
@@ -594,11 +510,10 @@
     }
   }
   /**
-   * Dispatcher equality: string compare when either side is a string, else
-   * integer compare.
-   * @param {unknown} a - left.
-   * @param {unknown} b - right.
-   * @returns {boolean} equal?
+   * String compare if either side is a string, else integer compare.
+   * @param {unknown} a
+   * @param {unknown} b
+   * @returns {boolean}
    */
   function eqv(a, b) {
     if (typeof a === 'string' || typeof b === 'string')
@@ -606,18 +521,16 @@
     return asInt(a) === asInt(b);
   }
 
-  // ---- entry point --------------------------------------------------------
+  // ---- entry point ----
   /**
-   * Run a derived coding dispatcher against the bus.
-   * @param {DispatcherProgram} exec - the derived program {procs, byid, coding:true}.
-   * @param {DispatchOptions} opts - see {@link DispatchOptions}.
-   * @returns {Promise<DispatchResult>} the outcome, wire log and slot table.
-   * @throws {Error} when not confirmed, no runJob is given, the program is not
-   *   a coding dispatcher, or it has no cabimain/Cod entry proc.
+   * Run a coding script against the bus.
+   * @param {DispatcherProgram} exec
+   * @param {DispatchOptions} opts
+   * @returns {Promise<DispatchResult>}
+   * @throws {Error} when unconfirmed, no runJob, not a coding script, or no entry proc.
    */
   async function runCodingDispatch(exec, opts = /** @type {any} */ ({})) {
-    // A write needs the UI's confirmation. A read run does not: its gate is
-    // shut, so nothing it issues can be a write.
+    // Only a write needs confirmation; a read run has writes gated off.
     if (opts.mode !== 'read' && !opts.confirmed) {
       throw new Error('coding dispatch refused: opts.confirmed must be set');
     }
@@ -629,16 +542,7 @@
         'coding dispatch refused: not a coding-dispatcher program'
       );
     }
-    // A module whose coding description numbers its blocks (SPEICHERORG TYP
-    // BLOCK: the body module, the light module) is addressed by block, and its
-    // jobs disagree on how: the body module's read job puts the address on
-    // the wire as the block number, its write job divides the address by 20
-    // first. Which address the factory tool hands them is not known, so such
-    // a module is not written through here until it is.
-    // A description the coding path has laid flat (write.js flattenBlocked:
-    // address = block * 256 + offset, `blockStride` set) is dealt out a
-    // whole block per request by the host; only a raw, still-numbered one
-    // is refused here.
+    // Never run a block-addressed description here unless write.js has flattened it.
     const cabd = opts.cabd || null;
     const blocked =
       cabd &&
@@ -653,10 +557,7 @@
       );
     }
     const mode = opts.mode === 'read' ? 'read' : 'write';
-    // EVERY CALL SERVED, OR NOTHING SENT. A write run that reaches a call
-    // this host does not have stops there -- possibly after its first write
-    // telegrams. So a write is refused up front when the script calls one
-    // anywhere, or goes on to code another module (CDHSetSgName).
+    // Refuse a write up front if the script makes any call the host can't serve.
     if (mode === 'write') {
       const missing = scriptCalls(exec).filter(
         (n) =>
@@ -684,28 +585,18 @@
       mode,
       runJob: opts.runJob,
     });
-    // The write handler reads (ident, coding index, a status word) and then
-    // writes, so the gate is open for the whole handler; a read run keeps it
-    // shut, so nothing it issues can be a write. The caller still gates the
-    // WHOLE dispatch on opts.confirmed above.
     host.allowWrites = mode === 'write';
-    // Seed the data-org from the CABD SPEICHERORG (exec.dataOrg / opts.dataOrg):
-    // NCSEXPER's C layer sets it at CABD load, before the IPO runs, and the
-    // dispatcher only re-sets it if it wants to override. Without this, a
-    // word-mode module (E46 KMB, wortBreite 2) frames its packet as byte mode
-    // and the SGBD rejects it (len != 22 + N*wortBreite).
+    // Seed the data org before the script runs; it may override it.
     const org = opts.dataOrg || exec.dataOrg;
     if (org)
       host.CDHSetDataOrg(org.wortBreite, org.byteFolge, org.adrMode || 0);
     const interp = new Interp(exec, host);
-    // cabimain routes by JOBNAME; seed it and run the router.
+    // cabimain routes by JOBNAME.
     const jobname = opts.jobname || DEFAULT_JOBNAME;
     host.CDHSetCabdPar('JOBNAME', jobname);
     host.sys.set('JOBNAME', jobname);
-    // The file's own startup proc sets its globals -- the error numbers every
-    // check passes on and the module name -- and then calls cabimain itself.
-    // Starting at cabimain left them unset, so a failure was recorded as
-    // error 0, which reads as success.
+    // The file's own startup proc sets its globals (the error numbers and the
+    // module name) and then calls cabimain itself, so start there.
     const entry = interp.procs.__inpa_startup__
       ? '__inpa_startup__'
       : interp.procs.cabimain
@@ -720,17 +611,13 @@
     } catch (e) {
       if (e && e.dispatchAbort) aborted = e;
       else {
-        // Anything else -- the cable gone, a module that stopped answering,
-        // a job the VM could not run -- ends the run as a failure like any
-        // other, so the caller still learns what had been sent by then.
+        // Any other error fails the run; the log still shows what was sent.
         aborted = new DispatchAbort(String((e && e.message) || e), true);
         if (!host.err) host.err = -1;
         host.errInfo = `the run stopped: ${aborted.message}`;
       }
     }
-    // An `exit` after a clean handler is how some scripts end; what makes a
-    // run a failure is what was recorded before it: an error number, a
-    // non-zero return value, or a call this host could not serve.
+    // `exit` alone is not a failure; an error, a non-zero return or an unserved call is.
     const failed =
       host.err !== 0 || host.ret !== 0 || !!(aborted && aborted.unsupported);
     return {
@@ -744,8 +631,7 @@
       written: host.writtenAddrs(),
       writesTried: host.writesTried,
       read: host.readAddrs(),
-      // what the script handed back (CDHSetCabdPar): a key or order read's
-      // GM/SA/VN_SCHLUESSEL, FAHRGESTELL_NR, FA_STREAM, ...
+      // Values the script handed back (keys, VIN, vehicle order).
       pars: Object.fromEntries(host.cabdPar),
     };
   }

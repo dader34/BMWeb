@@ -1,29 +1,21 @@
 /**
- * @file ENGLISH FOR WHAT A JOB RETURNS. The script reads F_ORT_TEXT,
- * F_SYMPTOM_TEXT, F_READY_TEXT... and glues them into its own lines before
- * it paints, so by paint time there is one string nobody can split; the swap
- * has to happen on the result values as they are fed to the VM. Exact
- * dictionary lookups only (phraseText: the fault phrase tables and the
- * generated fault-location dictionary), plus the fault-code lookup the fault
- * screen uses for a location whose text has no entry but whose number the
- * ECU's own codespace knows. A string without an entry is fed exactly as the
- * ECU sent it; Original mode feeds everything untouched. Captions the .IPO
- * prints itself are not this: irLabel handles those at paint.
+ * @file Translates job results to English before the VM sees them, since
+ * scripts build their own lines from them. Exact dictionary lookups only;
+ * anything without an entry stays as the ECU sent it.
  */
 
-/** A P-code text: "P1128 " + the fault location + " - " + the fault type. */
+/** A P-code text: code, then location " - " type. */
 const IPO_PCODE_RE = /^(P[0-9A-F]{4}\s+)([\s\S]*)$/i;
 
-/** The result keys of a fault's freeze-frame (Umwelt) labels and values. */
+/** Result keys of freeze-frame labels and values. */
 const IPO_ENV_TEXT_KEY_RE = /^F_(UW|FF)\d*_TEXT$/;
 const IPO_ENV_VALUE_KEY_RE = /^F_(UW|FF)\d*_WERT$/;
 
-/** The result keys of a fault's P-code text. */
+/** Result keys of a fault's P-code text. */
 const IPO_PCODE_KEY_RE = /^F_PCODE7?_TEXT$/;
 
 /**
- * Whether fed results are translated: the dictionaries are loaded and the
- * language setting is not Original.
+ * Whether results are translated: dictionaries loaded and language not Original.
  * @returns {boolean}
  */
 function ipoTranslating() {
@@ -35,15 +27,10 @@ function ipoTranslating() {
 }
 
 /**
- * F_ORT_TEXT: the phrase dictionary, else the code. The code is the one the
- * text leads with ("27DA BSD-Generator", kept as a prefix because the ECU
- * wrote it there) or F_HEX_CODE, else the 16-bit F_ORT_NR when a codespace
- * knows it whole (a DTC, not a location+detail word). The ECU's own
- * codespace outranks the flat DB: 27C3 is the oil-level sensor on the E46
- * MS45 and something else elsewhere.
+ * Translate F_ORT_TEXT by phrase, else by fault code; the ECU's own codes win.
  * @param {Record<string, string>} set - the result set the text belongs to
  * @param {string} text - the F_ORT_TEXT value
- * @param {string} sgbd - the SGBD that answered (its codespace)
+ * @param {string} sgbd - the SGBD that answered
  * @returns {string}
  */
 function ipoLocationText(set, text, sgbd) {
@@ -71,9 +58,7 @@ function ipoLocationText(set, text, sgbd) {
 }
 
 /**
- * F_PCODE_TEXT, translated part by part: the code prefix is kept, the fault
- * location (FO) and the fault type (FA) are each a dictionary string of
- * their own; a part with no entry stays German.
+ * Translate F_PCODE_TEXT part by part, keeping the code prefix.
  * @param {string} v - the value
  * @returns {string}
  */
@@ -91,9 +76,7 @@ function ipoPcodeText(v) {
 }
 
 /**
- * Freeze-frame (Umwelt) labels and their enum values have their own curated
- * dictionary (envLabel over envmap.js): "(Motor) - Öltemperatur" -> "Engine
- * oil temperature", "0 ES - Motor steht" -> "0 ES - engine stopped".
+ * Translate a freeze-frame label or enum value.
  * @param {string} v - the value
  * @returns {string}
  */
@@ -103,9 +86,7 @@ function ipoEnvText(v) {
 }
 
 /**
- * One result set with its *_TEXT strings in English where a dictionary
- * carries them; every other value, and every string without an entry, as
- * sent. A new object: the wire's answer is not rewritten in place.
+ * A copy of a result set with its text values translated.
  * @param {Record<string, *>} set - a result set
  * @param {string} sgbd - the SGBD that answered
  * @returns {Record<string, *>}
@@ -120,7 +101,7 @@ function ipoTranslateSet(set, sgbd) {
       else if (IPO_ENV_TEXT_KEY_RE.test(k)) t = ipoEnvText(v);
       else if (IPO_ENV_VALUE_KEY_RE.test(k) && /[A-Za-z]/.test(v))
         t = ipoEnvText(v); // an enum value, not a number
-      else if (/_TEXT$/.test(k)) t = ipoEnvText(v); // MESSWERTBLOCK rows carry FUMWELTTEXTE labels
+      else if (/_TEXT$/.test(k)) t = ipoEnvText(v);
     }
     out[k] = t;
   }

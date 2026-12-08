@@ -6,6 +6,7 @@
       "screens/tuning/",
       "screens/logging/",
       "core/xdf/",
+      "core/generated/livetune-map.js",
       "core/ms45/livetune.js",
       "core/ms45/livetune-cursor.js",
       "core/generated/ms45-cursor-map.js",

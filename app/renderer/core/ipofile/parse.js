@@ -1,18 +1,9 @@
 /**
- * @file Parser for INPA's script language: tokens -> an AST.
- *
- * The grammar is the one tools/decompile/ipo_source.py emits, which is the one
- * BMW's own shipped .SRC files are written in -- globals with initialisers,
- * `#include`, functions with in:/out:/inout: parameters, MENU with INIT and
- * ITEM(nr,"label") blocks, SCREEN with LINE("label","keys") blocks,
- * STATEMACHINE with %labels, if/else/while, and C-precedence expressions.
- *
- * The AST is deliberately thin: the emitter walks it once and never revisits a
- * node, so nodes carry only what the emitter needs plus the line number an
- * error has to report.
+ * @file Parser for INPA's script language: tokens -> AST. Accepts what
+ * tools/decompile/ipo_source.py emits and the shipped .SRC files use.
  */
 
-/** Binary operator precedence, the decompiler's table read backwards. */
+/** Binary operator precedence. */
 const IPOF_PREC = {
   '||': 1,
   '^^': 1,
@@ -32,7 +23,7 @@ const IPOF_PREC = {
   '/': 7,
 };
 
-/** Source operator text -> the binop opcode the walker names. */
+/** Operator text -> binop opcode. */
 const IPOF_OP_CODE = {
   '+': 0x60,
   '-': 0x61,
@@ -55,7 +46,6 @@ const IPOF_OP_CODE = {
 /** Unary operator text -> opcode. */
 const IPOF_UNOP_CODE = { '-': 0x6d, '!': 0x6e };
 
-/** The declared value types. */
 const IPOF_TYPES = new Set(['bool', 'byte', 'int', 'long', 'real', 'string']);
 
 /**
@@ -63,7 +53,7 @@ const IPOF_TYPES = new Set(['bool', 'byte', 'int', 'long', 'real', 'string']);
  */
 class IpofParser {
   /**
-   * @param {Array<Object>} toks Tokens from ipofLex.
+   * @param {Array<Object>} toks From ipofLex.
    */
   constructor(toks) {
     this.toks = toks;
@@ -71,16 +61,15 @@ class IpofParser {
   }
 
   /**
-   * The current token.
-   * @returns {Object} The token.
+   * @returns {Object} The current token.
    */
   peek() {
     return this.toks[this.i];
   }
 
   /**
-   * Consume and return the current token.
-   * @returns {Object} The token.
+   * Consume the current token.
+   * @returns {Object}
    */
   next() {
     const t = this.toks[this.i];
@@ -89,10 +78,10 @@ class IpofParser {
   }
 
   /**
-   * Whether the current token matches a kind and (optionally) a value.
-   * @param {string} kind The token kind.
-   * @param {*} [value] The required value.
-   * @returns {boolean} True on a match.
+   * Whether the current token matches.
+   * @param {string} kind
+   * @param {*} [value]
+   * @returns {boolean}
    */
   at(kind, value) {
     const t = this.peek();
@@ -100,20 +89,20 @@ class IpofParser {
   }
 
   /**
-   * Consume the current token if it matches, else return null.
-   * @param {string} kind The token kind.
-   * @param {*} [value] The required value.
-   * @returns {Object|null} The token, or null.
+   * Consume the current token if it matches.
+   * @param {string} kind
+   * @param {*} [value]
+   * @returns {Object|null}
    */
   accept(kind, value) {
     return this.at(kind, value) ? this.next() : null;
   }
 
   /**
-   * Consume the current token, requiring a match.
-   * @param {string} kind The token kind.
-   * @param {*} [value] The required value.
-   * @returns {Object} The token.
+   * Consume the current token, which must match.
+   * @param {string} kind
+   * @param {*} [value]
+   * @returns {Object}
    * @throws {IpofSyntaxError} When it does not match.
    */
   expect(kind, value) {
@@ -129,7 +118,7 @@ class IpofParser {
 
   /**
    * Parse a whole file.
-   * @returns {{includes: string[], globals: Object[], procs: Object[]}} The AST.
+   * @returns {{includes: string[], globals: Object[], procs: Object[]}}
    */
   parseFile() {
     const includes = [];
@@ -174,8 +163,8 @@ class IpofParser {
   }
 
   /**
-   * Parse one procedure: a function, MENU, SCREEN or STATEMACHINE.
-   * @returns {Object} The proc node.
+   * Parse a function, MENU, SCREEN or STATEMACHINE.
+   * @returns {Object}
    */
   parseProc() {
     const t = this.peek();
@@ -217,8 +206,8 @@ class IpofParser {
   }
 
   /**
-   * Parse a parameter list: `in: type name, out: type name, ...`.
-   * @returns {Array<{mode: string, type: string, name: string}>} The params.
+   * Parse `in: type name, out: type name, ...`.
+   * @returns {Array<{mode: string, type: string, name: string}>}
    */
   parseParams() {
     const out = [];
@@ -249,7 +238,7 @@ class IpofParser {
 
   /**
    * Parse the local declarations at a body's top.
-   * @returns {Object[]} The local nodes.
+   * @returns {Object[]}
    */
   parseLocals() {
     const out = [];
@@ -259,11 +248,11 @@ class IpofParser {
   }
 
   /**
-   * Parse a MENU / SCREEN / STATEMACHINE body, whose sections are its blocks.
-   * @param {string} kind The proc kind.
-   * @param {string} name The proc name.
-   * @param {number} line The declaration's line.
-   * @returns {Object} The proc node.
+   * Parse a MENU / SCREEN / STATEMACHINE body into its sections.
+   * @param {string} kind
+   * @param {string} name
+   * @param {number} line
+   * @returns {Object}
    */
   parseProcBody(kind, name, line) {
     const locals = this.parseLocals();
@@ -273,8 +262,7 @@ class IpofParser {
       if (this.at('kw', 'INIT')) {
         this.next();
         this.expect('op', '{');
-        // INIT is the menu's prologue: it runs before any item, so its
-        // statements belong with the ones written bare above it
+        // INIT runs before any item, like bare statements
         pre.push(...this.parseStmts());
         this.expect('op', '}');
         continue;
@@ -338,7 +326,7 @@ class IpofParser {
 
   /**
    * Parse statements up to a closing brace.
-   * @returns {Object[]} The statement nodes.
+   * @returns {Object[]}
    */
   parseStmts() {
     const out = [];
@@ -347,8 +335,7 @@ class IpofParser {
   }
 
   /**
-   * Parse one statement.
-   * @returns {Object} The statement node.
+   * @returns {Object} One statement.
    */
   parseStmt() {
     const t = this.peek();
@@ -425,8 +412,8 @@ class IpofParser {
 
   /**
    * Parse an expression with C precedence.
-   * @param {number} [minPrec] The lowest precedence to bind at.
-   * @returns {Object} The expression node.
+   * @param {number} [minPrec] Lowest precedence to bind.
+   * @returns {Object}
    */
   parseExpr(minPrec) {
     const min = minPrec || 0;
@@ -450,8 +437,7 @@ class IpofParser {
   }
 
   /**
-   * Parse a unary expression.
-   * @returns {Object} The expression node.
+   * @returns {Object} A unary expression.
    */
   parseUnary() {
     const t = this.peek();
@@ -468,8 +454,8 @@ class IpofParser {
   }
 
   /**
-   * Parse an atom: a literal, a name, a call, or a parenthesised expression.
-   * @returns {Object} The expression node.
+   * Parse a literal, name, call or parenthesised expression.
+   * @returns {Object}
    */
   parseAtom() {
     const t = this.next();
@@ -529,10 +515,9 @@ class IpofParser {
 
 /**
  * Parse one INPA source file.
- *
- * @param {string} src The source text.
- * @returns {{includes: string[], globals: Object[], procs: Object[]}} The AST.
- * @throws {IpofSyntaxError} On a syntax error, naming the line.
+ * @param {string} src
+ * @returns {{includes: string[], globals: Object[], procs: Object[]}}
+ * @throws {IpofSyntaxError}
  */
 function ipofParse(src) {
   return new IpofParser(ipofLex(src)).parseFile();

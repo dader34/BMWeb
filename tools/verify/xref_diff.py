@@ -1,26 +1,11 @@
 #!/usr/bin/env python3
 """Cross-check our decode and execution against a second implementation.
 
-WHY THIS EXISTS. ir_vm_diff.py scores the VM against data/inpa-ir, but that
-IR is the output of the inference layer the VM is meant to replace: 14.6% of
-its keys are within-screen repeats it produced by walking loop bodies it never
-executed, and it misses screens outright (ACSM3's s_status_analog records no
-gauges where the bytecode has five analogout calls). Agreeing with it is not
-evidence of being right, and disagreeing with it is not evidence of being
-wrong.
-
-An independent implementation of the same format is a real reference. Where
-two decoders written from the same bytecode agree, the reading is almost
-certainly correct; where they differ, exactly one is wrong and the bytes
-settle which. This runs an external disassembler over the same .IPO files and
-compares, per screen:
-
-    the draw calls each side sees, in order, and the result keys each names
-
-The external tool is configured, not vendored -- set XREF_CMD to a command
-taking the .IPO path and emitting its disassembly on stdout. Nothing from it
-is copied into this repository; it is run as a black box and only its output
-is read.
+Agreeing with data/inpa-ir proves little; an independent decoder of the same
+format is a real reference. This runs an external disassembler (XREF_CMD, a
+command taking the .IPO path and printing its disassembly; run as a black
+box, nothing copied into this repository) and compares, per screen, the draw
+calls each side sees in order and the result keys each names.
 
     XREF_CMD='node /path/to/cli decompile {ipo} --no-color --no-raw' \
         python3 tools/verify/xref_diff.py ACSM3
@@ -40,28 +25,23 @@ from _cli import parse_args                                   # noqa: E402
 
 XREF_CMD = os.environ.get("XREF_CMD")
 
-# the builtins that put something on the screen, and nothing else
+# builtins that draw on the screen
 DRAWS = ("ftextout", "textout", "text", "userboxftextout",
          "analogout", "digitalout")
 READS = ("INPAapiResultText", "INPAapiResultInt", "INPAapiResultAnalog",
          "INPAapiResultDigital", "INP1apiResultText", "INP1apiResultInt")
 
 _SCREEN = re.compile(r"^; Screen:\s*(\S+)")
-# any other declaration header ENDS the screen. Reading to the next
-# "; Screen:" swallowed the menus that follow the last one, which made their
-# side of ACSM3's s_status_digital look like 31 draws instead of 19.
+# any other declaration header ends the screen
 _OTHER = re.compile(r"^; (Menu|Function|State machine|State):|^; =+ ")
 _CALL = re.compile(r"^\s*[0-9a-f]{4}:\s+CALL\s+sys\s+(\S+)")
-# FRAME opens a new argument list, and any CALL closes one. Resetting only on
-# `CALL sys` let a preceding `CALL user`'s arguments leak forward, so a screen
-# whose row reads `ergebnisAnalogAusgabe(..., "STAT_X_WERT")` before
-# `INPAapiResultText(..., "STAT_X_EINH")` reported the WERT as the read's key.
+# FRAME opens a new argument list and any CALL closes one
 _FRAME = re.compile(r"^\s*[0-9a-f]{4}:\s+(FRAME|CALL)\b")
 _STR = re.compile(r'^\s*[0-9a-f]{4}:\s+LOAD\s+const\[\d+\]\s*;\s*string\s+"(.*)"')
 
 
 def xref_screens(ipo_path):
-    """{screen: {"draws": [...], "keys": [...]}} from the external tool."""
+    """Per-screen draws and result keys from the external tool."""
     if not XREF_CMD:
         raise SystemExit("set XREF_CMD to the external disassembler command")
     cmd = XREF_CMD.replace("{ipo}", ipo_path)
@@ -96,19 +76,13 @@ def xref_screens(ipo_path):
             if fn in DRAWS:
                 cur["draws"].append(fn)
             elif fn in READS and pending:
-                # the result key is the first string argument of the call
                 cur["keys"].append(pending[0])
             pending = []
     return screens
 
 
 def ours(ecu, kind="screen"):
-    """The same census, taken from our own decode.
-
-    SCREENS ONLY, by declaration type -- not by name. Comparing every
-    declaration counted our functions and menus as screens the other decoder
-    had missed, which reported 8,273 phantom disagreements.
-    """
+    """Per-screen draws and result keys from our own decode."""
     data, ps, pool, decls = D.load(ecu)
     out = {}
     for k, (off, typ, name, pid) in enumerate(decls):
@@ -139,13 +113,7 @@ def ours(ecu, kind="screen"):
 
 
 def _same_keys(ref, got):
-    """Key lists agree, allowing for the reference's display truncation.
-
-    The external listing clips a long constant when it prints it, so
-    STAT_VVT_VERSTELLBEREICH_LERNROUTINE_WERT arrives as ..._WER. Comparing
-    on the prefix both sides actually printed keeps that from reading as a
-    decode disagreement.
-    """
+    """Key lists agree on the prefix both sides printed (the reference clips long keys)."""
     if len(ref) != len(got):
         return False
     return all(a[:min(len(a), len(b))] == b[:min(len(a), len(b))]
@@ -156,8 +124,7 @@ def compare(ecu, verbose=False):
     """Count how one ECU's screens agree between the two decoders.
 
     Returns:
-        A Counter of screens, exact/differing draw sequences and key sets,
-        and screens only one side found.
+        Counter of agreement outcomes.
     """
     path = D.L1.ipo_path(ecu)
     theirs = xref_screens(path)
@@ -195,13 +162,10 @@ def compare(ecu, verbose=False):
 
 
 def main(argv):
-    """CLI entry: one ECU verbosely, or ``--corpus`` every .IPO as totals.
+    """Compare one ECU verbosely, or every .IPO as totals with ``--corpus``.
 
     Args:
-        argv: The full command line, program name included.
-
-    Returns:
-        0, for the process exit code.
+        argv: Full command line.
     """
     ns = parse_args(__doc__, positional=("ecu", "?", "an ECU (.IPO stem)"),
                     flags={"--corpus": "every .IPO in SGDAT, totals only"},
@@ -209,8 +173,7 @@ def main(argv):
     if ns.corpus:
         import glob
         import time
-        # the tree holds both .IPO and .ipo -- a case-sensitive glob saw
-        # only 763 of the 1,788 scripts
+        # both .IPO and .ipo exist
         sgdat = os.path.join(R, "vendor", "EC-APPS", "INPA", "SGDAT")
         names = sorted({os.path.basename(p)[:-4]
                         for p in glob.glob(os.path.join(sgdat, "*.IPO"))

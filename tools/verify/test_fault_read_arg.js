@@ -1,15 +1,5 @@
 #!/usr/bin/env node
-// The fault read's ARGUMENT. Most modules declare none and a bare FS_LESEN is
-// right; some do not, and calling those bare hides real faults.
-//
-// E46's light switch centre (lsz_2) stores faults in EIGHT blocks and declares
-// FS_LESEN(ALL_BLOCKS). Called bare it answers F_ZAHL 0 -- which the SGBD
-// documents as "Gesamtfehler der Bloecke 1 bis 3 (schwere Fehler)" -- so a
-// fault sitting in block 5 reads as a clean module. On a real E46 a CURRENT
-// "Fernlicht rechts defekt" (3A21) was invisible exactly this way in the
-// sweep, the fault screen, the tree scan and INPA's own script alike.
-//
-//   node tools/verify/test_fault_read_arg.js
+// Checks a module's declared fault-read argument (e.g. lsz_2 ALL_BLOCKS) is sent.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -23,7 +13,7 @@ const ok = (what) => {
   if (process.env.V) console.log('  ok', what);
 };
 
-/** the routes a fake car answers, and what each call asked for */
+/** Load wire.js against a fake car answering `routes`. */
 function load(routes) {
   const asked = [];
   const ctx = {
@@ -59,7 +49,7 @@ function load(routes) {
 }
 
 (async () => {
-  // ---- the module that declares one -----------------------------------
+  // ---- a module that declares one ----
   {
     const { ctx } = load({
       'lsz_2/FS_LESEN': {
@@ -69,8 +59,7 @@ function load(routes) {
     assert.strictEqual(await ctx.faultReadArg('lsz_2'), 'ALL_BLOCKS');
     ok('a declared single argument is found by name');
 
-    // the route spells it ARG; reading `name` instead returned '' and was why
-    // two earlier attempts at this fix changed nothing on the car
+    // the route names the field ARG
     const q = await ctx.faultReadQuery({ sgbd: 'lsz_2' });
     assert.strictEqual(q, '?arg=ALL_BLOCKS');
     ok('the query carries the argument');
@@ -80,7 +69,7 @@ function load(routes) {
     ok('the group and the argument travel together, both independent');
   }
 
-  // ---- the ordinary module: nothing changes ----------------------------
+  // ---- a module without one ----
   {
     const { ctx, asked } = load({});
     assert.strictEqual(await ctx.faultReadArg('ms450ds0'), '');
@@ -97,17 +86,17 @@ function load(routes) {
     void asked;
   }
 
-  // ---- a read wanting values nothing can supply ------------------------
+  // ---- several arguments ----
   {
     const { ctx } = load({
       'weird/FS_LESEN': { arguments: [{ ARG: 'BLOCK' }, { ARG: 'INDEX' }] },
     });
-    // a half-filled argument list is worse than none: leave it bare
+    // left bare rather than half-filled
     assert.strictEqual(await ctx.faultReadArg('weird'), '');
     ok('a multi-argument read is left bare rather than half-asked');
   }
 
-  // ---- the lookup is cached per module ---------------------------------
+  // ---- cached per module ----
   {
     const { ctx, asked } = load({
       'lsz_2/FS_LESEN': { arguments: [{ ARG: 'ALL_BLOCKS' }] },
@@ -120,7 +109,7 @@ function load(routes) {
     ok('the declaration is fetched once per module, not once per read');
   }
 
-  // ---- readFaults itself sends it --------------------------------------
+  // ---- readFaults sends it ----
   {
     const { ctx, asked } = load({
       'lsz_2/FS_LESEN': { arguments: [{ ARG: 'ALL_BLOCKS' }] },

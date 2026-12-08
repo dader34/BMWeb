@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
 """Pack each chassis's ISTA data into one .ista archive.
 
-WHY A BUNDLE. The app and the release build both need a car's test modules,
-schematics and diagnosis documents, and asking for them one file at a time is
-26,037 requests for a release and hundreds for a technician who opens a few
-screens -- enough to be rate limited part way through either. The .chassis
-archives already took this bet for the SGBDs, and the comment in
-api-router.js records why: "loose copies duplicated all 310 for 47 MB and
-nothing read them". The ISTA data has exactly that shape.
+One archive per chassis, so a car's test modules, schematics and diagnosis
+documents are one request instead of thousands (which get rate limited).
 
 One zip per chassis, laid out the way the app asks for the files:
 
@@ -19,9 +14,7 @@ One zip per chassis, laid out the way the app asks for the files:
       wiring/body/*.json      document bodies
       diag/*                  diagnosis structures
 
-Modules shared between chassis are stored in each bundle that needs them --
-about 48 MB across all 26, the same duplication the .chassis archives accept,
-and cheap against one fetch per car.
+Modules shared between chassis are stored in each bundle that needs them.
 
     python3 tools/ista/build_bundles.py --out data/ista/bundles
 """
@@ -100,9 +93,7 @@ def main():
             continue
         path = os.path.join(ns.out, f"{chassis}.ista")
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-            # the index, uncompressed inside since it is already gzip
-            # under the name the app asks for, so istaAblIndex needs no
-            # special case: it requests <CHASSIS>.json.gz either way
+            # the index, stored as-is under the name the app asks for
             zf.write(idx, f"abl/{chassis}.json.gz", compress_type=zipfile.ZIP_STORED)
             for arc, full in mods:
                 zf.write(full, arc, compress_type=zipfile.ZIP_STORED)

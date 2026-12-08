@@ -1,34 +1,18 @@
-// Guard: core/coding/encode.js is the EXACT inverse of the coding read decode, so a
-// write that stages a value produces bytes an equal read recovers unchanged.
-// A coding write is an EEPROM write against a real ECU -- a decode/encode that
-// disagree by one bit corrupt the car. Every assertion here was a real hazard:
-//
-//   - Mod-36 / VIN check chars gate identity writes (SGBD strlen==18, then a
-//     re-computed check-char compare). One wrong char = ERROR_NUMBER_ARGUMENT
-//     or a bricked VIN slot. Locked to the doc's known vectors.
-//   - encode(decode(x)) must equal x for the raw netto image (idempotent
-//     re-write), and decode(encode(v)) must equal v for every field shape --
-//     hex, ASCII ('a'), decimal ('d'), the '!' XOR-invert and the '-48'
-//     ASCII-digit op. A lossy inverse silently writes the wrong byte.
-//   - splice must be NON-DESTRUCTIVE: two FSWs sharing one netto byte (a
-//     sub-byte mask each) -- editing one must leave the other's bits intact.
-//
-//   node tools/verify/test_coding_encode.js
+// core/coding/encode.js is the exact inverse of the decode, and edits never
+// disturb a neighbour's bits in a shared byte.
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const R = path.join(__dirname, '..', '..');
 
-// Load the module under test the way the app would -- as a browser global.
-// eval into a window shim so we test the shipped file, not a copy.
+// load the shipped file as a browser global
 const window = {};
 eval(
   fs.readFileSync(path.join(R, 'app/renderer/core/coding/encode.js'), 'utf8')
 );
 const CE = window.CodingEncode;
 
-// Every chassis's coding files (data/daten/<CHASSIS>.json, NCS's own names),
-// for live field fixtures: module -> {chassis: {CH: variants}}.
+// every chassis's coding files: module -> {chassis: {CH: variants}}
 const MAP = {};
 for (const f of fs.readdirSync(path.join(R, 'app/renderer/data/daten'))) {
   if (!f.endsWith('.json')) continue;
@@ -44,9 +28,7 @@ const ok = (cond, msg) => {
   if (!cond) fails.push(msg);
 };
 
-// ============================================================================
-// (a) Mod-36 + VIN vectors -- EXACT (docs/zcs-write.md §2, fahrgestell §TL;DR)
-// ============================================================================
+// ---- (a) Mod-36 and VIN check characters ----
 for (const [prefix, body, want] of [
   ['C1', 'FFFFFFFF', 'P'], // GM
   ['C1', '61630000', '5'], // GM
@@ -80,11 +62,7 @@ ok(
   `formatFahrgestellNr = ${CE.formatFahrgestellNr('WBAAA00000PM10277')}`
 );
 
-// ============================================================================
-// (b) Round-trip decode/encode over REAL datenmap fields
-// ============================================================================
-// Walk the map, collecting one fixture of every shape we can prove: hex
-// (omitted unit), 'a' ASCII, 'd' decimal, the '!' op, and the '-48' op.
+// ---- (b) round-trip over real fields, one per shape ----
 function* walkFields() {
   for (const mod of Object.keys(MAP)) {
     const ch = MAP[mod].chassis || {};
@@ -94,26 +72,17 @@ function* walkFields() {
   }
 }
 
-// Round-trip both directions on a rule. The two invariants a codec must hold:
-//
-//   encode(decode(image)) == image   over the bytes the field OWNS -- an
-//     idempotent re-write of what the ECU already holds must not flip a bit.
-//   decode(encode(v)) == v           for every v the field can actually
-//     DECODE TO -- probes are derived by decoding real byte patterns, because
-//     ops like '!' (XOR 0xFFFFFFFF) map a byte into a 32-bit value that plain
-//     integers 0/1 never hit; feeding those would test an impossible input.
+// encode(decode(image)) == image, and decode(encode(v)) == v for decodable v
 function roundTrip(rule) {
   const width = rule.byte || 1;
   const at = rule.word || 0;
   const bufLen = at + width + 2; // + a neighbour byte to prove non-destruction
   const m0 = rule.mask === undefined ? 0xff : rule.mask & 0xff;
 
-  // (1) encode(decode(image)) == image over the owned footprint, for a spread
-  // of arbitrary starting bytes, AND collect the decoded values as legal probes.
+  // (1) encode(decode(image)) == image; decoded values become probes
   const probes = new Set();
   for (const seed of [0x00, 0xff, 0x5a, 0xa5, 0x01, 0x80]) {
     const img = new Uint8Array(bufLen).fill(seed);
-    // also vary the field's own bytes so the probe set spans its range
     for (let i = 0; i < width; i++) img[at + i] = (seed ^ (i * 0x33)) & 0xff;
     const val = CE.decodeField(rule, img);
     probes.add(val);
@@ -131,8 +100,7 @@ function roundTrip(rule) {
     }
   }
 
-  // (2) decode(encode(v)) == v for every legal (decodable) v. Buffer fields
-  // decode to a hex string; integer fields to a number.
+  // (2) decode(encode(v)) == v
   for (const v of probes) {
     const buf = new Uint8Array(bufLen).fill(0);
     CE.encodeField(rule, v, buf);
@@ -174,7 +142,7 @@ for (const [name, f] of Object.entries(shapes)) {
     if (!err) covered++;
   }
 }
-// the two op shapes and the ASCII/decimal units are the load-bearing ones
+// the op shapes and ASCII/decimal units must be present
 ok(
   shapes.opInvert && shapes.opInvert.ops[0][0] === '!',
   'no "!" XOR-invert op field found in datenmap'
@@ -184,8 +152,7 @@ ok(
   'no "-48" ASCII-digit op field found in datenmap'
 );
 
-// bulk sweep: EVERY field with an op or a non-hex unit must round-trip, and a
-// broad sample of plain hex fields too (39k total is too slow to fully sweep).
+// every op or non-hex field, plus a sample of hex fields
 let swept = 0,
   sweepFail = 0;
 let idx = 0;
@@ -202,11 +169,7 @@ for (const [, f] of walkFields()) {
 }
 ok(sweepFail === 0, `${sweepFail} of ${swept} swept fields failed round-trip`);
 
-// ============================================================================
-// (c) splice is non-destructive across a SHARED byte
-// ============================================================================
-// Two FSWs on the same netto byte, disjoint sub-byte masks -- the classic
-// coding-flow.md §5 case (KEYCARDREADER / SWA share netto[4]).
+// ---- (c) splice keeps neighbours in a shared byte ----
 {
   const kcr = {
     name: 'KCR',
@@ -280,12 +243,7 @@ ok(sweepFail === 0, `${sweepFail} of ${swept} swept fields failed round-trip`);
   );
 }
 
-// ============================================================================
-// (d) synthetic coverage for the unit chars datenmap does not carry ('A','b')
-// ============================================================================
-// No 'A' or 'b' field ships today, but the encoder implements them per
-// daten-format.md §1.8 -- prove the inverse holds so the read side can add
-// them without a silent codec bug.
+// ---- (d) synthetic 'A' and 'b' units (none ship) ----
 {
   const aRule = {
     name: 'A2',
@@ -302,7 +260,7 @@ ok(sweepFail === 0, `${sweepFail} of ${swept} swept fields failed round-trip`);
     CE.encodeField(aRule, v, buf);
     ok(CE.decodeField(aRule, buf) === v, `unit 'A' round-trip failed for ${v}`);
   }
-  // a 'b' bitstring stores one BIT per byte, so a width-4 field holds 4 bits.
+  // 'b' stores one bit per byte
   const bRule = {
     name: 'B4',
     word: 0,
@@ -346,9 +304,7 @@ ok(sweepFail === 0, `${sweepFail} of ${swept} swept fields failed round-trip`);
   );
 }
 
-// ============================================================================
-// report -- FAIL LOUDLY, no silent skips
-// ============================================================================
+// ---- report ----
 if (fails.length) {
   console.error(`coding-encode: ${fails.length} FAILED`);
   for (const f of fails) console.error('  x ' + f);

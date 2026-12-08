@@ -1,7 +1,5 @@
-// The scanner's reference data pack for the tests. It is not in the
-// repository (app/renderer/screens/scanner/scanner-assets.js): the tests
-// read the local copy the app also reads first, data/scanner/..., and the
-// ones that need it skip when it is not there. Fetch it with
+// Loads the scanner's reference data pack (not in the repo); tests skip
+// without it. Fetch with
 //   curl -L -o data/scanner/reference-1.4.0.7.json.gz --create-dirs \
 //     https://huggingface.co/datasets/CraigFf/bmweb-etk/resolve/main/scanner/reference-1.4.0.7.json.gz
 const fs = require('fs');
@@ -12,7 +10,7 @@ const {
 } = require('../../app/renderer/screens/scanner/scanner-assets.js');
 
 /**
- * @returns {object|null} The pack, or null when there is no local copy.
+ * @returns {object|null} null without a local copy
  */
 function scannerPack() {
   const p = path.join(__dirname, '../../data', SCANNER_ASSETS_REL);
@@ -22,7 +20,7 @@ function scannerPack() {
 
 /**
  * The pack, or end the test as skipped.
- * @param {string} what - The test's name, for the message.
+ * @param {string} what - test name
  * @returns {object}
  */
 function scannerPackOrSkip(what) {

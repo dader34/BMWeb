@@ -1,28 +1,11 @@
 #!/usr/bin/env python3
-"""Fetch the generated data the tools and the build read.
+"""Fetch and unpack the generated data archive (not in the repo) the tools and build read.
 
     python3 scripts/setup/fetch_repo_data.py [--force]
 
-data/, app/renderer/data/, the ISTA test fixtures and the caption dictionary
-are generated from a BMW Standard Tools install and are not in this
-repository. They are published as one archive, repo-data/repo-data.tar, in
-the bmw-files dataset, and unpacked here to the paths everything has always
-read them from. CI runs this before it builds; a fresh clone runs it once.
-
-One member is not generated: app/renderer/data/gs20_7552700_readpatch_program.bin,
-the GS20 program image the TCU read patch installs. It is BMW's program with
-our patch applied, so it travels with the data rather than in the repository.
-
-The archive is pinned by checksum in scripts/setup/repo-data.sha256, so a
-build knows it got the data it was written against. After regenerating data,
-repack the archive, publish it, and commit the new checksum.
-
-ONE ARCHIVE, NOT LOOSE FILES. This is 6,300 files, and Hugging Face rate
-limits anonymous downloads at 500 per 300 s, so fetching them one at a time
-fails part way through.
-
-REPO_DATA overrides the source with a local file or a URL, for testing an
-archive before it is published. Standard library only.
+The archive is pinned in scripts/setup/repo-data.sha256; after regenerating
+data, republish it and commit the new checksum. REPO_DATA overrides the
+source with a local file or URL.
 """
 import hashlib
 import os
@@ -34,7 +17,7 @@ import urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PIN = os.path.join(ROOT, "scripts", "setup", "repo-data.sha256")
-# the checksum last unpacked, so a second run is a no-op (data/ is ignored)
+# the checksum last unpacked; a match skips the run
 STAMP = os.path.join(ROOT, "data", ".repo-data")
 MIRRORS = ["CraigFf/bmw-files", "HarryG8/bmw-files", "VerilP0/bmw-files"]
 # only these are unpacked, whatever the archive holds
@@ -44,7 +27,7 @@ ROOTS = (
     "tools/verify/fixtures/",
     "tools/decompile/env_i18n_de.json",
 )
-# hand-maintained and committed; an archive copy must not overwrite it
+# committed by hand; never overwrite from the archive
 KEEP = ("data/service-functions.json",)
 
 
@@ -63,7 +46,7 @@ def download(urls, dest):
             except urllib.error.HTTPError as e:
                 last = e
                 if e.code in (401, 403, 404):
-                    break  # this mirror does not have it; try the next
+                    break  # try the next mirror
             except (urllib.error.URLError, OSError) as e:
                 last = e
             time.sleep(3 * (attempt + 1))

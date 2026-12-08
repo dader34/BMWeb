@@ -66,7 +66,7 @@ def main():
     tk_all = vr.read_typekeys(con)
     variants = json.loads(zipfile.ZipFile(args.etk).read("tree.json"))["variants"]
 
-    # the rules: every leaf kind the corpus has gets a quota, the rest random
+    # rules: a quota per leaf kind, the rest random
     by_op = collections.defaultdict(list)
     for rid, r in idx["rules"].items():
         for op in ops_of(r, set()):
@@ -89,7 +89,7 @@ def main():
         paths = [[idx["rules"].get(i) for i in p] for p in rec["p"]]
         picked.append(vr.compose_rule(own, paths))
 
-    # the cars: type keys with their ids, at three build months each
+    # cars: type keys at two build months each
     cars = []
     keys = [v for v in variants if v["key"] in tk_all]
     for v in rnd.sample(keys, min(args.cars, len(keys))):

@@ -7,45 +7,23 @@
 
 e.g. ~/Development/code/BMWFILES/sp-daten  ~/Development/code/BMWFILES/sp-daten-packed
 
-The loose layout (kfp_spdaten.py) is one file per file, unchanged. That is
-22,508 files and 40 GB, which no offline build can carry and which an
-anonymous client cannot even fetch without being rate limited.
+The loose layout (kfp_spdaten.py) is too large to ship. Packing:
 
-WHY IT PACKS SO WELL. A program or data file is Intel HEX text, and a
-module's folder holds every released version of it: dozens of files that are
-mostly the same bytes, often SHIFTED (a recompiled program moves everything
-after the change). Three things, in this order of effect:
+  1. Each Intel HEX record ":LLAAAATT<data>CC" becomes its data bytes in a
+     PAYLOAD stream plus one SKELETON op; non-record lines stay in the
+     skeleton as they are.
+  2. A module's versions are compressed together (zstd --long=25), so each
+     costs only what is new in it.
+  3. A file shared by several chassis is stored once.
 
-  1. THE HEX IS TAKEN APART. Each record line ":LLAAAATT<data>CC" becomes its
-     data bytes, appended to one PAYLOAD stream, and one byte of SKELETON
-     saying "the next record, where the last one ended, same length". The
-     address and checksum that made every line differ from its twin in the
-     next version are gone: the payload is the module's memory image, and
-     two versions of it are long identical runs wherever they agree, however
-     the lines fell. Comment lines and anything that is not a clean record
-     stay in the skeleton as they are.
-  2. THE PAYLOADS OF A MODULE'S VERSIONS ARE COMPRESSED TOGETHER, with a
-     32 MB window (zstd --long=25), so each version costs only what is new
-     in it.
-  3. THE SAME FILE UNDER SEVERAL CHASSIS IS KEPT ONCE (15 GB of the 40).
+--skip leaves out the already-compressed head-unit, navigation and telephone
+images (WebKFP reads them online). Files come back byte for byte; --verify
+unpacks every file and compares it with the original.
 
-WHAT DOES NOT PACK. A dozen families are head-unit, navigation and telephone
-images: firmware that is already compressed, hundreds of megabytes a file,
-so neither the split nor the window finds anything, and a gigabyte is a
-gigabyte. --skip leaves them out (they stay in the loose set, which WebKFP
-still reads online). Everything else, 546 families, is under 1 GB.
+The window is 2^25 because the browser's decoder (fzstd) decodes match
+offsets of 64 MB or more wrongly.
 
-A file comes back exactly: every record is rebuilt as upper-case hex with
-its checksum recomputed, which is only done for a line that was written
-that way (anything else is kept verbatim), and --verify unpacks every file
-of every pack and compares it with the original byte for byte.
-
-THE 32 MB WINDOW IS DELIBERATE. The browser's decoder (fzstd) reads a match
-offset through 32 bits and gets offsets of 64 MB and more wrong, silently.
-A window of 2^25 keeps every offset under that, and costs nothing here: a
-version's twin is the file before it, a megabyte or two back.
-
-THE LAYOUT
+Layout:
 
     <out>/index.json            the loose index, plus where each file is:
                                   "packs": ["GD20.0.spk", ...]
@@ -56,9 +34,9 @@ THE LAYOUT
     <out>/packs/<MODULE>.<n>.spk
 
 A module's files are split over packs of about PACK_BYTES of original text,
-so reading one file never means unpacking a whole gigabyte module.
+so reading one file never unpacks a whole module.
 
-A PACK
+A pack:
     "BSPK2\\n"
     u32 LE   length of the header
     header   JSON: {"files": [{"name", "size", "crc",
@@ -70,7 +48,7 @@ A PACK
     skeleton one zstd frame
     payload  one zstd frame
 
-THE SKELETON of a file is one op per line, the lines joined by "\\n":
+The skeleton of a file is one op per line, the lines joined by "\\n":
     0                      a record that follows the last: same length and
                            type, at the address where the last one ended,
                            ending in a carriage return or not as the last did
@@ -92,10 +70,10 @@ import zlib
 from concurrent.futures import ProcessPoolExecutor
 
 MAGIC = b"BSPK2\n"
-# original text per pack: what one read costs a browser in memory and time
+# original bytes per pack, bounding one browser read
 PACK_BYTES = 160 * 1024 * 1024
 HEX = set(b"0123456789ABCDEF")
-# 2^25: every match offset stays below what the browser's decoder reads right
+# keep at 25 or below; the browser's decoder misreads larger match offsets
 WINDOW_LOG = 25
 
 
@@ -115,7 +93,7 @@ def split(data):
         cr = 1 if ln.endswith(b"\r") else 0
         body = ln[:-1] if cr else ln
         rec = None
-        # a clean record: upper-case hex, its length byte true, its checksum right
+        # a clean record: upper-case hex, correct length byte and checksum
         if len(body) >= 11 and body[:1] == b":" and len(body) % 2 == 1 and HEX.issuperset(body[1:]):
             b = binascii.unhexlify(body[1:])
             if b[0] == len(b) - 5 and (sum(b) & 0xFF) == 0:
@@ -132,15 +110,14 @@ def split(data):
             sk.append(2)
             varint(len(ln), sk)
             sk += ln
-    # not a hex file (the records are not most of it): keep it whole, in the
-    # payload, where the long window is
+    # not a hex file: keep it whole in the payload
     if len(pay) * 8 < len(data):
         return b"\x03", data
     return bytes(sk), bytes(pay)
 
 
 def join(sk, pay, size):
-    """The file a skeleton and its payload spell. The reference for the JS reader."""
+    """Rebuild a file from its skeleton and payload."""
     if sk == b"\x03":
         return bytes(pay)
     out = bytearray()
@@ -254,7 +231,7 @@ def digest(path):
 def pack_module(job):
     """One module family over every chassis: its packs and where each file is."""
     module, entries, src, out, verify = job
-    # the distinct files, by content; a chassis's name for one -> its content
+    # distinct files by content, and each chassis's name for one
     unique = {}
     where = {}
     for chassis, entry in entries.items():
@@ -263,8 +240,7 @@ def pack_module(job):
             key = digest(path)
             unique.setdefault(key, (name, path))
             where[(chassis, name)] = key
-    # like beside like: the same kind of file, then by size, so a version
-    # lands next to its neighbours and inside the window that can see them
+    # sort by type then size so versions sit close within the window
     order = sorted(unique.items(), key=lambda kv: (
         kv[1][0].rsplit(".", 1)[-1].upper(), os.path.getsize(kv[1][1]), kv[1][0].upper()))
     groups, group, held = [], [], 0
@@ -332,7 +308,7 @@ def main():
     packs = []
     modules = {}
     raw = packed = 0
-    # the biggest first, so the long ones do not all end up last on one core
+    # biggest first, so the long ones spread over the cores
     jobs.sort(key=lambda j: -sum(sum(e["files"].values()) for e in j[1].values()))
     with ProcessPoolExecutor(max_workers=ns.jobs) as pool:
         for n, (module, names, at, r, p) in enumerate(pool.map(pack_module, jobs), 1):
@@ -350,8 +326,6 @@ def main():
     sizes = [os.path.getsize(os.path.join(ns.out, "packs", name)) for name in packs]
     out_index = {"version": 2, "packs": packs, "sizes": sizes,
                  "modules": dict(sorted(modules.items())),
-                 # what the source has and this does not: WebKFP lists these
-                 # from the loose set when there is internet
                  "leftOut": sorted(m for m in index["modules"] if m.upper() in skip)}
     if only:
         out_index["chassis"] = sorted(only)

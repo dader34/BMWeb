@@ -1,34 +1,28 @@
 /**
  * @file Persistent settings, the API base, and the skin (theme) machinery.
- *
- * First piece of the core: everything here is read by the pieces that follow
- * (ui.js, api.js, ...) and by every screen. `APP_NAME` is declared inline in
- * index.html so the name lands before first paint.
+ * Loads first; the rest of the core reads it.
  */
 
 /* exported API, THEMES, DEFAULT_THEME, itemLabel */
 
 /**
- * Base URL of the diagnostic engine. The fetch shim (core/webshim) answers
- * its routes in the page, so the value is only a prefix. `?api=` on the page
- * URL overrides it for development.
+ * Base URL of the diagnostic engine, answered in-page by the fetch shim; `?api=` overrides.
  * @type {string}
  */
 const API =
   new URLSearchParams(location.search).get('api') || 'http://127.0.0.1:8777';
 
 /**
- * The keys the app persists. Every key is optional; readers pass a default.
+ * The keys the app persists; all optional.
  * @typedef {Object} AppSettings
- * @property {string} [theme] - Skin id from {@link THEMES} (DEFAULT_THEME, 'instrument', by default).
+ * @property {string} [theme] - Skin id from {@link THEMES}.
  * @property {'en'|'orig'} [lang] - Translated captions, or raw EDIABAS names.
- * @property {'on'|'off'} [inpaScreens] - INPA-faithful layout on desktop; off (the modern layout) by default.
+ * @property {'on'|'off'} [inpaScreens] - INPA layout on desktop; off by default.
  * @property {'on'|'off'} [confirmActuators] - Ask before firing an actuator test.
  * @property {boolean} [betaReports] - Show the Report button and auto-file wire errors.
  * @property {string} [betaEndpoint] - Collector / signaling worker URL.
- * @property {string} [gatewayUrl] - A cable another machine is serving
- *   (`bmweb gateway`), as a ws:// or wss:// URL. Empty means this
- *   machine's own cable over Web Serial.
+ * @property {string} [gatewayUrl] - ws:// URL of a cable another machine
+ *   serves; empty for the local cable.
  * @property {{urls: string, username?: string, credential?: string}} [turn] - TURN server for remote sessions.
  * @property {string} [startChassis] - Chassis to open at boot.
  * @property {string} [startEcu] - "sgbd|code|label" of a module to open at boot.
@@ -39,8 +33,7 @@ const API =
  */
 const Settings = {
   /** @type {AppSettings & Object<string, any>} */
-  // bmacw.settings is the key before the rename: read once, so nobody's
-  // settings reset; every write goes to the new key
+  // Falls back to the old storage key.
   data: JSON.parse(
     localStorage.getItem('bmweb.settings') ||
       localStorage.getItem('bmacw.settings') ||
@@ -50,9 +43,9 @@ const Settings = {
   /**
    * Read one setting.
    * @template T
-   * @param {string} key - Setting name.
-   * @param {T} [def] - Value when the key was never set.
-   * @returns {T} The stored value, or `def`.
+   * @param {string} key
+   * @param {T} [def] - when the key was never set
+   * @returns {T}
    */
   get(key, def) {
     return key in this.data ? this.data[key] : def;
@@ -60,8 +53,8 @@ const Settings = {
 
   /**
    * Write one setting and persist the whole map.
-   * @param {string} key - Setting name.
-   * @param {any} val - New value.
+   * @param {string} key
+   * @param {any} val
    * @returns {void}
    */
   set(key, val) {
@@ -71,14 +64,13 @@ const Settings = {
   },
 };
 
-/**
- * The skins the Settings screen offers. `instrument` is the default and is
- * drawn with no `data-theme` attribute at all.
- * @type {Array<{id: string, name: string}>}
- */
 /** The skin a first-time user gets (no theme saved yet). */
 const DEFAULT_THEME = 'instrument';
 
+/**
+ * The skins the Settings screen offers.
+ * @type {Array<{id: string, name: string}>}
+ */
 const THEMES = [
   { id: 'instrument', name: 'Instrument' },
   { id: 'inpa', name: 'INPA' },
@@ -88,22 +80,17 @@ const THEMES = [
   { id: 'gt1', name: 'GT1' },
 ];
 
-/** The rendered logo's edge, in CSS pixels, for the dock icon / favicon. */
+/** Favicon edge, px. */
 const LOGO_PNG_SIZE = 256;
-/**
- * The cursor logo's edge, in CSS pixels. Browsers refuse a cursor image
- * wider than 128px, and a pointer has to stay small enough to see past, so
- * this is drawn separately from the 256px favicon rather than scaled down.
- */
+/** Cursor logo edge, px; browsers refuse cursors over 128px. */
 const LOGO_CURSOR_SIZE = 28;
-/** Delay before re-rendering the logo after a theme swap, so the new colours have applied. */
+/** Delay before redrawing the logo after a theme swap. */
 const LOGO_REPAINT_MS = 100;
-/** Panel translucency under the aero skin (a CSS custom property). */
+/** Panel translucency under the aero skin. */
 const AERO_OPACITY = '0.82';
 
 /**
- * Apply a skin: set the root attribute, repaint the F-key bar, toggle the
- * native window's translucency, and re-render the logo in the new colours.
+ * Apply a skin and redraw the parts that depend on it.
  * @param {string} id - Theme id from {@link THEMES}.
  * @returns {void}
  */
@@ -111,9 +98,6 @@ function applyTheme(id) {
   if (!id || id === 'instrument')
     document.documentElement.removeAttribute('data-theme');
   else document.documentElement.setAttribute('data-theme', id);
-  // repaint the F-key bar (its chrome is theme-dependent). Guarded: this runs
-  // once at load before actionbar.js has declared the bar, and that early
-  // call must simply do nothing.
   try {
     actionBar.paint(actionBar.current);
   } catch {
@@ -121,13 +105,11 @@ function applyTheme(id) {
   }
   applyAeroOpacity();
   setTimeout(updateFavicon, LOGO_REPAINT_MS);
-  // the pointer wears the same logo, so it is redrawn in the new colours too
   setTimeout(applyCursor, LOGO_REPAINT_MS);
 }
 
 /**
- * Is the BMWeb cursor turned on? Off unless the setting says otherwise, so
- * the app keeps the system pointer by default.
+ * Is the logo cursor turned on? Off by default.
  * @returns {boolean}
  */
 function bmwebCursor() {
@@ -135,14 +117,7 @@ function bmwebCursor() {
 }
 
 /**
- * Draw the app's logo as the mouse pointer, in the current theme's colours,
- * or hand the system pointer back when the setting is off.
- *
- * The logo is published as a CSS custom property rather than written onto
- * every element: one rule on the root carries it, and `cursor: inherit`
- * lets a control that wants its own pointer (a text field, a resize grip)
- * keep saying so. The hotspot sits at the disc's centre because the mark is
- * a roundel with no point to aim.
+ * Use the logo as the mouse pointer, or restore the system pointer when off.
  * @returns {void}
  */
 function applyCursor() {
@@ -170,8 +145,7 @@ function applyAeroOpacity() {
 }
 
 /**
- * Point the page's favicon at a data URL, creating the link tag if the page
- * shipped without one.
+ * Point the page's favicon at a data URL.
  * @param {string} dataUrl - PNG data URL.
  * @returns {void}
  */
@@ -187,13 +161,12 @@ function setFavicon(dataUrl) {
 }
 
 /**
- * Render the logo SVG to a PNG in the current theme's colours and hand it to
- * the dock (native shell) or the favicon (web).
- * @returns {void}
+ * The logo as SVG text, in the current theme's colours.
+ * @param {number} size - Width and height, px.
+ * @returns {string}
  */
 function logoSvg(size) {
   const styles = getComputedStyle(document.documentElement);
-  // the bolt B in the theme's four logo colours: ground, border, accent, white
   const bg = styles.getPropertyValue('--logo-bg').trim() || '#11161c';
   const border = styles.getPropertyValue('--logo-border').trim() || '#9aa6b2';
   const q1 = styles.getPropertyValue('--logo-quad-1').trim() || '#eef2f5';
@@ -207,14 +180,13 @@ function logoSvg(size) {
 }
 
 /**
- * Render the logo SVG to a PNG in the current theme's colours and make it
- * the favicon.
+ * Render the logo to a PNG favicon in the current theme's colours.
  * @returns {void}
  */
 function updateFavicon() {
   const resolvedSvg = logoSvg(LOGO_PNG_SIZE);
 
-  // the spinners are this logo turning (styles.css --app-logo)
+  // The spinners use the same logo.
   document.documentElement.style.setProperty(
     '--app-logo',
     `url("data:image/svg+xml,${encodeURIComponent(resolvedSvg)}")`
@@ -252,14 +224,11 @@ applyCursor();
 const lang = () => Settings.get('lang', 'en');
 
 /**
- * Caption for a mined layout item: the raw job name in Original mode, else the
- * .IPO caption through the open ECU's own i18n map.
+ * Caption for a layout item: the raw job name in Original mode, else the translated caption.
  * @param {{job: string, label: string}} it - A layout item.
  * @returns {string}
  */
 const itemLabel = (it) => (lang() === 'orig' ? it.job : irLabel(it.label));
 
-// the ES-module screens (screens/*/shell.mjs) read these off globalThis; a
-// top-level const is not a property of it (and a minifier may rename it), so
-// each is put there by name
+// For the ES-module screens.
 globalThis.Settings = Settings;

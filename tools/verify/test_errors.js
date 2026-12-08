@@ -1,19 +1,5 @@
 #!/usr/bin/env node
-// What the app says when something fails (core/errors.js explainError): each
-// message the app's own code throws, held to the explanation it must get.
-//
-// THE BUG THIS PINS. The explainer used to look for loose words anywhere in
-// the text -- 'connect', 'denied', 'sequence', 'echo', 'checksum', 'timeout'
-// -- and tried the job-not-found case last. So the message thrown when there
-// is NO cable ("No adapter connected") was explained as "the cable is
-// present but the DME did not answer"; a module out of the cable's reach
-// (IFH-0018) got "turn the ignition on"; "no job code shipped for ms450ds0"
-// told the user the car's variant does not implement a job called ms450ds0;
-// and a wiring archive that failed to download said to check the ignition.
-// Now the interface code and the app's own phrases decide, and a message
-// nothing recognises is shown as it is.
-//
-//   node tools/verify/test_errors.js
+// Checks explainError gives each thrown message the right explanation and shows unknown ones as is.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -32,15 +18,15 @@ global.esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, '');
 const { explainError, errorBlock } = loadClassic('core/errors.js');
 const title = (m) => explainError(m).title;
 
-// ---- every message, as the code throws it -----------------------------------
+// ---- every message, as thrown ----
 const NO_CABLE = 'No adapter connected';
 const APP = 'App error — not the car';
 const CASES = [
-  // no cable: the router, the tree scan, the bus
+  // no cable
   ['no cable connected', NO_CABLE],
   ['No adapter connected', NO_CABLE],
   ['no cable is open', NO_CABLE],
-  // the interface codes, with the texts framing.js / exchange.js give them
+  // interface codes
   [
     'IFH-0009: no answer from ECU (timeout)',
     'No response from the ECU (IFH-0009)',
@@ -81,7 +67,7 @@ const CASES = [
     'IFH-0006: concept 2 needs the ADS interface (L line, OBD pin 20); a K+DCAN cable cannot reach this module',
     'This module needs a different cable (IFH-0006)',
   ],
-  // the interpreter's own failures: never a wire explanation
+  // interpreter failures are app errors
   ['IFH-0056: no CommParameter set before the telegram', APP],
   ['unimplemented opcode xfoo at 12', APP],
   ['step limit at op 4711', APP],
@@ -90,7 +76,7 @@ const CASES = [
     APP,
   ],
   ['SGBD raised error via eerr (trap 3)', APP],
-  // a job, or a module, this build or this variant does not have
+  // missing job or module data
   ['no job DPRAM_LESEN', 'Not available on this control unit'],
   ['no job code shipped for ms450ds0', 'No data for this control unit'],
   ['no coding script shipped for kombi46', 'No data for this control unit'],
@@ -104,7 +90,7 @@ const CASES = [
     'The shared session did not answer',
   ],
   ['remote session ended', 'The shared session did not answer'],
-  // the flasher's and the reader's own
+  // flasher and reader
   ['Security Access Denied', 'Security access denied'],
   ['read failed at 0x090000', 'Memory read failed'],
   [
@@ -112,7 +98,7 @@ const CASES = [
     'ECU rejected the request',
   ],
   ['engine failed to start', 'Engine failed to start'],
-  // the app's own data not arriving
+  // app data not loading
   ['Failed to load chassis E46: Not Found', 'Could not load the data'],
   ['ECU archive not found for ms450ds0', 'Could not load the data'],
   ['Failed to fetch', 'Could not load the data'],
@@ -128,9 +114,9 @@ for (const [msg, want] of CASES)
   );
 ok(`${CASES.length} messages get the explanation that fits them`);
 
-// ---- a word inside a name or a sentence decides nothing ----------------------
+// ---- a loose word decides nothing ----
 {
-  // a job's NAME may hold any word: it is still the job that is missing
+  // a job name's words do not change the explanation
   for (const job of [
     'STATUS_BUS_TIMEOUT',
     'FLASH_CHECKSUMME_LESEN',
@@ -152,7 +138,6 @@ ok(`${CASES.length} messages get the explanation that fits them`);
       ),
     'an SGBD with no job code is not "a job the variant does not implement"'
   );
-  // these words alone used to pick a wire explanation
   for (const [msg, never] of [
     ['the adapter connection is gone', 'Could not reach the ECU'],
     ['the gateway connection is gone', 'Could not reach the ECU'],
@@ -172,14 +157,13 @@ ok(`${CASES.length} messages get the explanation that fits them`);
       never,
       `"${msg}" must not read as "${never}"`
     );
-  // and a message nothing recognises is shown as it is
   const odd = explainError('pack E46 is shorter than its index says');
   assert.strictEqual(odd.title, 'Something went wrong');
   assert.strictEqual(odd.detail, 'pack E46 is shorter than its index says');
   ok('a loose word picks no explanation; the unknown is shown as written');
 }
 
-// ---- no interface code the transport raises is left to the fallback ----------
+// ---- every raised interface code is explained ----
 {
   const codes = new Set();
   const walk = (dir) => {
@@ -209,7 +193,7 @@ ok(`${CASES.length} messages get the explanation that fits them`);
   ok(`all ${codes.size} interface codes the transport raises are explained`);
 }
 
-// ---- the block ---------------------------------------------------------------
+// ---- the block ----
 {
   const html = errorBlock(
     'IFH-0018: concept 0x3 is not supported on this interface'

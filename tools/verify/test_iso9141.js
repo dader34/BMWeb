@@ -1,14 +1,5 @@
 #!/usr/bin/env node
-// ISO 9141-2 slow init: framing, config, and the wake handshake.
-//
-// WHY THIS EXISTS. The E46's DME sleeps until a 5-baud address byte wakes it.
-// webshim refused concept 0x10C outright ("this transport does not implement
-// it"), so every request went to a module that was never woken and came back
-// silent -- surfacing as IFH-0009 and looking exactly like a wiring fault.
-// On a real car this cost a diagnosis: a shop quoted $1k to rewire the DME
-// and CAN for a car whose DME answers fine once it is asked properly.
-//
-// The fixtures are REAL BYTES captured off an E46 M54/MS45:
+// ISO 9141-2 5-baud wake, framing and port config match captured bytes:
 //   5-baud 0x33 @ 10400 -> 55 08 08
 //   tester ~KB2 (f7)    -> ECU ack cc  (= ~0x33)
 //   mode01 pid00        -> 48 6b 12 41 00 bf 9f e8 91   (0x12 = DME)
@@ -42,13 +33,13 @@ console.log('concept 0x10C is no longer refused');
   ok(/ISO9141_BAUD = 10400/.test(src), 'ISO 9141 runs at 10400 baud, not 9600');
 }
 
-// Pull the pure functions out to exercise them directly.
+// pull out the pure functions
 const grab = (name) => {
   const m = src.match(new RegExp('function ' + name + '\\([\\s\\S]*?\\n\\}'));
   if (!m) throw new Error('could not find ' + name);
   return m[0];
 };
-// grab the const helpers (checksumOf, the concept sets) by name too
+// and the const helpers
 const grabConst = (name) => {
   const m = src.match(new RegExp('const ' + name + ' = [\\s\\S]*?;'));
   if (!m) throw new Error('could not find const ' + name);
@@ -89,8 +80,7 @@ console.log('\nport settings');
   const cfg = sandbox.portConfig({ concept: 0x10c });
   ok(cfg.baudRate === 10400, `ISO 9141 opens at 10400 (got ${cfg.baudRate})`);
   ok(cfg.parity === 'none', `8N1, not the K-line 8E1 (got ${cfg.parity})`);
-  // DS2/KWP2000* are 8E1 at the SGBD's own rate (EdInterfaceObd.cs case
-  // 0x0006: parity = Even, baudRate = CommParameter[1]).
+  // DS2/KWP2000* are 8E1 at the SGBD's own rate
   const kwp = sandbox.portConfig({ concept: 0x10d, baud: 9600 });
   ok(
     kwp.baudRate === 9600 && kwp.parity === 'even',
@@ -141,13 +131,7 @@ console.log('\nthe 5-baud bit pattern');
 console.log('\nsession lifecycle');
 {
   ok(/this\.inited = null;/.test(src), 'inited is reset somewhere');
-  // A woken session ends with the WIRE session (connect, reconnect,
-  // disconnect) and when the job runner moves to another module -- not when
-  // the port is reopened on other settings: a module that changes baud
-  // mid-session is still awake. (This block used to assert a reset on
-  // reopen. It was reading the native shell's transport, which had one and
-  // which no browser ever ran; Web Serial never did, and the native one is
-  // gone.)
+  // a wake lasts until the wire session ends or the module changes
   const wire = src.match(/_resetWireState\(\) \{[\s\S]*?\n {2}\}/)[0];
   ok(
     /this\.inited = null/.test(wire),
@@ -162,9 +146,7 @@ console.log('\nsession lifecycle');
     /if \(framed && !this\.inited && wantsWake\)/.test(src),
     'the wake runs once per PORT session, and only for a concept that wants one'
   );
-  // The session no longer PINS the wire: every xsetpar reconfigures it, which
-  // is how the SGBD moves from 115200 to 9600 to send its second telegram.
-  // sessionConcept is kept only so the K-line wake knows the module's kind.
+  // every xsetpar reconfigures the wire
   ok(
     /bus\.sessionConcept = conceptOf\(comm\);/.test(src),
     'the session tracks the current concept, and every xsetpar updates it'
@@ -183,9 +165,7 @@ console.log('\nBMW K-line fast init (the wake that was missing)');
     /dataTerminalReady: true, break: true/.test(fi),
     'DTR is asserted together with the break (EdiabasLib SendWakeFastInit)'
   );
-  // Deadline-based, not two sleeps: EdiabasLib measures the 50 ms from the
-  // START of the break (SendWakeFastInit, EdInterfaceObd.cs:3521-3530), so
-  // sleeping 25+25 plus four awaits' latency overshot it (61 ms, measured).
+  // the 50 ms count from the start of the break
   ok(
     /const FAST_INIT_BREAK_MS = 25;/.test(src) &&
       /await until\(FAST_INIT_BREAK_MS\)/.test(fi),
@@ -211,9 +191,7 @@ console.log('\nBMW K-line fast init (the wake that was missing)');
 
 console.log('\nK-line wire settings follow the SGBD, not a guess');
 {
-  // An earlier revision forced 10400 8N1 here from an ISO 9141 experiment.
-  // DS2 is 8E1 at the rate its CommParameter names; the silence that override
-  // was chasing turned out to be the missing DTR transmit-enable instead.
+  // DS2 is 8E1 at the rate its CommParameter names
   const ds2 = sandbox.portConfig({ concept: 0x06, baud: 9600 });
   ok(ds2.baudRate === 9600, `DS2 uses the SGBD rate (got ${ds2.baudRate})`);
   ok(ds2.parity === 'even', `DS2 is 8E1 (got ${ds2.parity})`);
@@ -223,10 +201,7 @@ console.log('\nK-line wire settings follow the SGBD, not a guess');
 
 console.log('\nDTR is asserted for every K-line write');
 {
-  // THE BUG THIS GUARDS: on a K+DCAN cable DTR is the transmit enable.
-  // EdiabasLib raises it around every telegram (EdInterfaceObd.cs:3343) and
-  // DS2 sets ParSendSetDtr. Without it the bytes are framed correctly, leave
-  // the UART, and never reach the K line -- silence that reads as a dead ECU.
+  // K+DCAN: raise DTR around every telegram
   const web = src.slice(
     src.indexOf('class WebSerialBus'),
     src.indexOf('const webBus =')
@@ -243,22 +218,14 @@ console.log('\nDTR is asserted for every K-line write');
 
 console.log('\nthe wake lives on the bus that owns the wires');
 {
-  // THE MISTAKE THIS GUARDS: fastInit/slowInit were first added to a
-  // transport the browser never used (the native shell's, since removed),
-  // while the cable is driven through WebSerialBus. The code was correct and
-  // simply never ran -- the car stayed silent and nothing about the app said
-  // why.
+  // the wake lives in WebSerialBus, the transport the browser uses
   const web = src.slice(
     src.indexOf('class WebSerialBus'),
     src.indexOf('const webBus =')
   );
   ok(/async fastInit/.test(web), 'fastInit is defined on WebSerialBus');
   ok(/async slowInit/.test(web), 'slowInit is defined on WebSerialBus');
-  // fastInit is NO LONGER called for DS2. EdiabasLib's SendWakeFastInit has
-  // one call site, inside TransKwp2000Bmw (EdInterfaceObd.cs:4698); TransDs2
-  // has no wake at all and concept 5/6 sets EcuConnected = true outright.
-  // Breaking a DS2 module that never expected one is what silenced the E46
-  // EGS (0x32) while the cluster (0x80) tolerated it.
+  // no fast init before DS2: a break silences some modules
   ok(
     /const wantsWake = isIso9141\(concept\) \|\| isIso9141\(this\.sessionConcept\)/.test(
       web

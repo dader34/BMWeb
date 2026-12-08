@@ -1,13 +1,12 @@
 /**
- * @file The fault detail modal: ISTA's service document for the clicked fault
- * (conditions, service measures, notes), the component's guided-diagnostic
- * procedure beneath it, and the printable sheet of both.
+ * @file The fault detail modal: ISTA's service document, the component's
+ * diagnostic procedure, and a printable sheet of both.
  */
 
 /* exported openFaultModal */
 
 /**
- * The service-document fields, in display order: [key in FaultInfo, label].
+ * Service-document fields in display order: [FaultInfo key, label].
  * @type {[string, string][]}
  */
 const LOOKUP_INFO_FIELDS = [
@@ -26,8 +25,8 @@ const LOOKUP_INFO_FIELDS = [
 ];
 
 /**
- * The service-document fields a fault actually has, in display order.
- * @param {FaultInfo} info - the service document
+ * The non-empty service-document fields, in display order.
+ * @param {FaultInfo} info
  * @returns {[string, string][]} [label, text] pairs
  */
 function lookupInfoRows(info) {
@@ -38,8 +37,8 @@ function lookupInfoRows(info) {
 
 /**
  * The service document as a key/value grid.
- * @param {FaultInfo|null} info - the service document
- * @returns {string} HTML, '' when there is nothing to show
+ * @param {FaultInfo|null} info
+ * @returns {string} HTML, '' when empty
  */
 function lookupInfoTable(info) {
   if (!info) return '';
@@ -54,13 +53,8 @@ function lookupInfoTable(info) {
 }
 
 /**
- * The ISTA guided-diagnostic document for the component this fault names:
- * how the system works and how to test it. Rendered as a collapsible section
- * below the service fields so it never crowds the fault description. The
- * typed-block rendering lives in ui/typed-block.js; the fault viewer wants
- * ISTA "legend" tables (key|label pairs) flattened to a key/label list, so it
- * renders with { legend: true }.
- * @param {IstaTestDoc|null} doc - the procedure
+ * The component's ISTA procedure as a collapsible section.
+ * @param {IstaTestDoc|null} doc
  * @returns {string} HTML, '' when there is no procedure
  */
 function lookupTestPlanSection(doc) {
@@ -77,12 +71,10 @@ function lookupTestPlanSection(doc) {
 }
 
 /**
- * Show ISTA detail for the ONE clicked entry (the search page already lists
- * every variant as its own row). The big info file is loaded on demand on
- * first open; the component procedure streams in after it.
+ * Show ISTA detail for the clicked fault.
  * @param {string} code - the fault code
- * @param {string} clickedName - the row label the user clicked (wins the title)
- * @param {string} sgbd - the module the row belongs to
+ * @param {string} clickedName - the clicked row's label, used as the title
+ * @param {string} sgbd - the row's module
  * @returns {Promise<void>}
  */
 async function openFaultModal(code, clickedName, sgbd) {
@@ -94,14 +86,12 @@ async function openFaultModal(code, clickedName, sgbd) {
     sgbd,
     clickedName || ''
   );
-  // the row's own text wins the title (it's what the user clicked)
   const title = clickedName || picked?.name || '';
 
   const pcodeBar = pcodes.length
     ? `<div class="fm-pcodes">${pcodes.map((p) => `<span class="fm-pcode">${esc(p)}</span>`).join('')}</div>`
     : '';
-  // reflect the open fault in the URL (?dtc=HEX) so it's shareable; strip it
-  // when the modal closes.
+  // shareable link while open
   setDtcParam(hex, sgbd, title);
   const { overlay, close } = openModal(
     `
@@ -131,16 +121,12 @@ async function openFaultModal(code, clickedName, sgbd) {
     lookupInfoTable(info) ||
     '<div class="fm-noinfo">No service document for this fault.</div>';
 
-  // Print builds a clean sheet from the data (hex, name, P-codes, service
-  // fields, ISTA plan) -- not the modal DOM -- so it's theme-agnostic. The
-  // test plan arrives async; print with whatever is loaded at the time.
+  // print from the data, with whatever has loaded
   let istaDoc = null;
   overlay.querySelector('.fm-print').onclick = () =>
     printFaultDetail(hex, title, pcodes, info, istaDoc);
 
-  // then bring in the ISTA diagnostic procedure for this component, if any.
-  // Loaded lazily (12 MB from Hugging Face on first open); the modal is
-  // already usable from the service fields above while it fetches.
+  // the component procedure loads in the background
   const tpSlot = document.createElement('div');
   tpSlot.className = 'fm-tp-slot';
   body.appendChild(tpSlot);
@@ -155,9 +141,8 @@ async function openFaultModal(code, clickedName, sgbd) {
 }
 
 /**
- * A chapter's typed blocks, tolerating the older flat `paras` shape ("• "
- * prefix = bullet).
- * @param {IstaChapter} ch - the chapter
+ * A chapter's typed blocks, also from the older flat `paras` shape.
+ * @param {IstaChapter} ch
  * @returns {{ t: string, s?: string }[]}
  */
 function lookupChapterBlocks(ch) {
@@ -170,25 +155,21 @@ function lookupChapterBlocks(ch) {
 }
 
 /**
- * A fault and its diagnostic plan as a clean, theme-agnostic printout. Built
- * from the data directly (not the modal DOM): the DTC, P-codes, the service
- * fields, then the ISTA procedure chapters as typed blocks.
+ * Print a fault with its service fields and diagnostic procedure.
  * @param {string} hex - the fault code
  * @param {string} title - the fault name
- * @param {string[]} pcodes - its SAE P-codes
- * @param {FaultInfo|null} info - the service document
- * @param {IstaTestDoc|null} doc - the component procedure, if it had arrived
+ * @param {string[]} pcodes - SAE P-codes
+ * @param {FaultInfo|null} info
+ * @param {IstaTestDoc|null} doc - the procedure, if loaded
  * @returns {void}
  */
 function printFaultDetail(hex, title, pcodes, info, doc) {
   const sections = [];
-  // service fields -> a two-column table
   if (info) {
     const rows = lookupInfoRows(info);
     if (rows.length)
       sections.push(printTable(['Field', 'Detail'], rows, ['pr-mono', '']));
   }
-  // ISTA diagnostic procedure -> heading + typed blocks per chapter
   if (doc && doc.chapters && doc.chapters.length) {
     sections.push(
       printHeading(

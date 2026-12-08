@@ -1,27 +1,23 @@
-// Shared single-select list box (the `.etk-lb` control). The ETK screen and
-// Tool32 each carried their own copy; this is the one implementation, a
-// superset of both. Items are { key, label, write? }.
-//
+// Shared single-select list box.
 /**
  * One list-box row.
  * @typedef {Object} ListBoxItem
- * @property {string} key - The value handed to onpick.
- * @property {string} label - The row text.
- * @property {boolean} [write] - Flag the row as a write job (with `writeTag`).
+ * @property {string} key - passed to onpick
+ * @property {string} label
+ * @property {boolean} [write] - a write job (with `writeTag`)
  */
 
 /**
  * Options for {@link makeListBox}.
  * @typedef {Object} ListBoxOpts
- * @property {string} [extraClass] - Extra class on the root (e.g. 't32-lb').
- * @property {boolean} [focusable] - Set tabIndex=0 (ETK wants keyboard focus).
- * @property {boolean} [writeTag] - Mark items with `write:true` -- adds
- *   .t32-row-write + a "W" badge (Tool32's write-job marker).
- * @property {string} [emptyText='—'] - Placeholder for an empty list.
+ * @property {string} [extraClass] - extra class on the root
+ * @property {boolean} [focusable] - keyboard focusable
+ * @property {boolean} [writeTag] - badge `write:true` items with "W"
+ * @property {string} [emptyText='—']
  */
 
 /**
- * The element {@link makeListBox} returns: a div carrying its own API.
+ * The list box element with its API.
  * @typedef {HTMLDivElement & {
  *   setItems: (arr: ListBoxItem[]) => void,
  *   setLoading: (msg: string) => void,
@@ -33,11 +29,8 @@
  */
 
 /**
- * Build a single-select list box. `.setItems(arr)` replaces the items, clears
- * the selection and renders; `.setLoading(msg)` shows one placeholder row;
- * `.clear()` empties it; `.selected()` is the picked item or null; the caller
- * assigns `.onpick(key, label)`.
- * @param {ListBoxOpts} [opts] - Skin and behaviour options.
+ * Build a single-select list box; the caller assigns `.onpick(key, label)`.
+ * @param {ListBoxOpts} [opts]
  * @returns {ListBoxElement}
  */
 function makeListBox(opts) {
@@ -102,9 +95,7 @@ function makeListBox(opts) {
     render();
   };
   box.selected = () => (value >= 0 ? items[value] : null);
-  // Select a row by key as if it were clicked (highlight, scroll, onpick).
-  // Returns false when no row carries that key. Lets a screen restore a
-  // remembered choice without reaching into the rows.
+  // Select a row by key as if clicked; false when no row has that key.
   box.select = (key) => {
     const i = items.findIndex((it) => it.key === key);
     if (i < 0) return false;

@@ -1,35 +1,21 @@
 /**
- * @file Tuning screen, table editor: everything that changes cells --
- * committing a typed value, the bulk set / offset / scale buttons,
- * interpolate / smooth / revert, the tab-separated clipboard, and the
- * keyboard shortcuts. Every write goes through the dialog's edit history so
- * it can be undone.
+ * @file Tuning screen, table editor: every action that changes cells. All
+ * writes go through the edit history so they can be undone.
  */
 
 /* exported tnTableApplyCell, tnTableCommitCell, tnTableWireTools, tnTableRunOp, tnTableWireClipboard, tnTableFocusProxy, tnTableOnKey */
 
-/** The smoothing blend: half original, half neighbourhood average. */
+/** Smoothing blend of original and neighbourhood average. */
 const TN_SMOOTH_ALPHA = 0.5;
 
 /**
- * One cell <- engineering value, via the same encoder the inline editor
- * uses.
- *
- * The bound is the CELL'S STORAGE, never the definition's declared <min>/
- * <max>. Those are display hints and are routinely wrong about the storage
- * (see tnStorageLimits): clamping a typed 8160 to a declared max of 255 in
- * a 16-bit table silently destroyed every selected cell. A value outside
- * what the bytes can hold is REFUSED, not substituted -- writing a number
- * the user did not ask for is the defect, and the caller reports the
- * refusal. Derived ops (offset, scale, smooth, interpolate) do clamp to the
- * storage ends so a bulk pass does not leave a ragged hole where cells
- * saturated; they pass `clampToStorage` and report how many were pinned.
+ * Write one cell from an engineering value; values the storage cannot hold
+ * are refused unless `clampToStorage`.
  * @param {TableModal} m
  * @param {number} r
  * @param {number} c
  * @param {number} v
- * @param {{ clampToStorage?: boolean }} [opts] - Pin to the storage ends
- *   instead of refusing (for derived bulk ops).
+ * @param {{ clampToStorage?: boolean }} [opts] - pin to the storage ends instead
  * @returns {{ ok: boolean, clamped: boolean, unrepresentable: boolean }}
  */
 function tnTableApplyCell(m, r, c, v, opts) {
@@ -45,8 +31,7 @@ function tnTableApplyCell(m, r, c, v, opts) {
       clamped = true;
     }
   }
-  // The encoder is the last word: it returns null for anything the cell's
-  // bytes cannot hold, so an out-of-storage value never reaches the image.
+  // The encoder returns null for values the bytes cannot hold; never bypass it.
   const enc = window.XDF.encodeTableCell(m.item, m.h, r, c, val);
   if (!enc) return { ok: false, clamped, unrepresentable: true };
   return {
@@ -57,10 +42,9 @@ function tnTableApplyCell(m, r, c, v, opts) {
 }
 
 /**
- * Why a value was refused, in the units the user is typing in. Names the
- * storage width so the limit is explainable rather than arbitrary.
+ * Why a value was refused, in the user's units.
  * @param {TableModal} m
- * @param {number} v - The value that would not fit.
+ * @param {number} v
  * @returns {string}
  */
 function tnStorageRefusalText(m, v) {
@@ -94,9 +78,7 @@ function tnTableCommitCell(m, input) {
     input.value = fmtNum(cur, dp);
     return;
   }
-  // Nothing typed: a click that focused the cell and a blur that left it
-  // is not an edit. Writing the same bytes back would still add an undo
-  // step and mark the cell changed.
+  // Unchanged: no undo step.
   if (cur != null && fmtNum(v, dp) === fmtNum(cur, dp)) {
     input.value = fmtNum(cur, dp);
     return;
@@ -106,8 +88,6 @@ function tnTableCommitCell(m, input) {
   m.history.end('cell edit');
   if (!res.ok) {
     shake(input);
-    // Say WHY rather than just refusing: the number is outside what this
-    // cell's bytes can hold, which is a different problem from a bad edit.
     if (res.unrepresentable) {
       input.value = fmtNum(cur, dp);
       tnTableFlashInfo(m, tnStorageRefusalText(m, v));
@@ -116,15 +96,11 @@ function tnTableCommitCell(m, input) {
   }
   m.t = window.XDF.decodeTable(m.item, tuningState.bin, m.h);
   tnTablePaint(m);
-  // paint deliberately skips the focused cell, so refresh this one by
-  // hand: the value it shows should be what the ECU will actually hold
-  // (quantised by the MATH equation), not the raw text that was typed.
+  // Paint skips the focused cell: show the stored (quantised) value by hand.
   const back = m.t.cells[r][c];
   input.value = back == null ? '' : fmtNum(back, dp);
   input.classList.add('tn-cell-edited');
-  // Say so when the stored value is not the typed one: the cell holds a
-  // raw integer, so only multiples of the MATH slope exist, and "4" in
-  // a 0.375-degree map can only be 4.125. Silent snapping read as a bug.
+  // Say when quantising changed the typed value.
   if (
     !res.clamped &&
     back != null &&
@@ -141,10 +117,9 @@ function tnTableCommitCell(m, input) {
  * Apply a list of [r, c, value] as one undo step, then refresh.
  * @param {TableModal} m
  * @param {CellValue[]} values
- * @param {string} label - The undo label.
- * @param {{ clampToStorage?: boolean }} [opts] - Passed to each cell write.
- * @returns {{ n: number, clamped: number, refused: number }} Cells written,
- *   cells pinned to a storage end, and cells refused as unrepresentable.
+ * @param {string} label - undo label
+ * @param {{ clampToStorage?: boolean }} [opts]
+ * @returns {{ n: number, clamped: number, refused: number }}
  */
 function tnTableApplyMany(m, values, label, opts) {
   let n = 0,
@@ -163,7 +138,7 @@ function tnTableApplyMany(m, values, label, opts) {
 }
 
 /**
- * The selected cells with their current finite values, as [r, c, value].
+ * Selected cells with finite values, as [r, c, value].
  * @param {TableModal} m
  * @returns {CellValue[]}
  */
@@ -179,9 +154,7 @@ function tnSelectedValues(m) {
 }
 
 /**
- * Wire the toolbar: BULK OPS over the selection (set: absolute, add: +/-
- * delta, scale: percentage of current -- the reason a modal earns its
- * place), the op buttons, and the heat / vs-original checkboxes.
+ * Wire the toolbar: bulk set/offset/scale, op buttons and view checkboxes.
  * @param {TableModal} m
  * @returns {void}
  */
@@ -203,10 +176,7 @@ function tnTableWireTools(m) {
         c,
         op === 'set' ? raw : op === 'add' ? cur + raw : cur * (1 + raw / 100),
       ]);
-      // `set` is the number the user typed, so a value the storage cannot
-      // hold is refused and explained. offset/scale are DERIVED from the
-      // cells themselves, so pin them to the storage ends instead of
-      // leaving a ragged hole where a few cells saturated.
+      // A typed `set` is refused out of range; offset and scale pin instead.
       const derived = op !== 'set';
       const { n, clamped, refused } = tnTableApplyMany(
         m,
@@ -246,9 +216,7 @@ function tnTableRevert(m, b) {
     tnTableFlashInfo(m, 'no original to revert to');
     return;
   }
-  // Live, with no file loaded, the original is what the DME's calibration
-  // holds, and until that has been read the snapshot is erased flash:
-  // reverting to it would write 0xFF.. into the cell -- and onto the car.
+  // Never revert to an unread live original; it would write 0xFF to the car.
   if (
     typeof tnLiveBaselineKnown === 'function' &&
     !tnLiveBaselineKnown(m.item)
@@ -276,7 +244,7 @@ function tnTableRevert(m, b) {
 }
 
 /**
- * Run a toolbar / shortcut operation.
+ * Run a toolbar or shortcut operation.
  * @param {TableModal} m
  * @param {string} op - undo | redo | revert | interp-h | interp-v | interp-2d | smooth
  * @returns {void}
@@ -325,9 +293,7 @@ function tnTableRunOp(m, op) {
     );
     return;
   }
-  // Interpolate and smooth both derive their values from cells that are
-  // already in the image, so they can only leave the storage range by a
-  // rounding hair: pin rather than refuse, and say how many moved.
+  // Derived values pin to the storage range.
   const { n, clamped } = tnTableApplyMany(
     m,
     out,
@@ -342,20 +308,16 @@ function tnTableRunOp(m, op) {
 }
 
 /**
- * Focus the proxy whenever the grid has the user's attention but no cell
- * is being typed in -- after a click, after a drag, after a bulk op.
- * `force` takes focus even from a cell: after a drag the cell the drag
- * started on still holds it, and without this every key you press for the
- * selection ([ ] +/- Cmd-C) was typed into that one cell instead.
+ * Focus the hidden key proxy unless a cell is being typed in.
  * @param {TableModal} m
- * @param {boolean} force
+ * @param {boolean} force - take focus from a cell too
  * @returns {void}
  */
 function tnTableFocusProxy(m, force) {
   const act = document.activeElement;
   const inCell = !!(act && act.classList && act.classList.contains('tn-cell'));
   if (!force && inCell) return;
-  if (force && inCell) act.blur(); // commits it -- a no-op unless something was typed
+  if (force && inCell) act.blur(); // commits any typed value
   try {
     m.proxy.focus({ preventScroll: true });
   } catch (e) {
@@ -364,11 +326,8 @@ function tnTableFocusProxy(m, force) {
 }
 
 /**
- * Paste a TSV block at the selection's top-left. Clipped to the table;
- * out-of-range values are refused by the encoder and counted, never
- * silently clamped. The pasted block becomes the new selection, which is
- * what every spreadsheet and tuning app does -- it shows you exactly what
- * landed and lets you immediately scale or undo it as a unit.
+ * Paste a TSV block at the selection's top-left; out-of-range values are
+ * refused, and the pasted block becomes the selection.
  * @param {TableModal} m
  * @param {string} text
  * @returns {void}
@@ -406,9 +365,6 @@ function tnTablePasteTsv(m, text) {
         clipped++;
         continue;
       }
-      // Test .ok, not the result object: the object is always truthy, so
-      // testing it counted refused cells as written and reported a clean
-      // paste that had silently dropped values.
       if (tnTableApplyCell(m, r, c, v).ok) {
         wrote++;
         if (r > maxR) maxR = r;
@@ -422,7 +378,6 @@ function tnTablePasteTsv(m, text) {
   }
 
   m.t = window.XDF.decodeTable(m.item, tuningState.bin, m.h);
-  // select what landed
   m.sel.clear();
   for (let r = b.r0; r <= maxR; r++) {
     for (let c = b.c0; c <= maxC; c++) m.sel.add(tnCellKey(r, c));
@@ -438,20 +393,8 @@ function tnTablePasteTsv(m, text) {
 }
 
 /**
- * CLIPBOARD. Route everything through a hidden, always-focused <textarea>
- * rather than navigator.clipboard. That API needs a secure context and a
- * permission the user has to grant, and it silently no-ops on plain
- * http://localhost; a real copy/paste EVENT carries its data with no
- * permission at all. So:
- *
- *   copy  -- put the TSV in the proxy, select it, let the browser's own
- *            copy handler take it. Runs inside the keydown, so the
- *            user-gesture requirement is satisfied.
- *   paste -- the proxy is focused, so the native paste event fires on it
- *            and hands us the text directly.
- *
- * The proxy also gives the grid somewhere to hold focus between clicks,
- * which is what makes the shortcuts work at all after a drag-select.
+ * Clipboard via a hidden focused textarea (navigator.clipboard fails on
+ * plain http); it also keeps shortcuts working after a drag-select.
  * @param {TableModal} m
  * @returns {void}
  */
@@ -471,7 +414,6 @@ function tnTableWireClipboard(m) {
     e.clipboardData.setData('text/plain', tsv.text);
     tnTableFlashInfo(m, `copied ${tsv.rows} × ${tsv.cols}`);
   };
-  // The proxy's own copy/paste events: this is the path that actually runs.
   proxy.addEventListener('copy', copySelection);
   proxy.addEventListener('cut', copySelection);
   proxy.addEventListener('paste', (e) => {
@@ -494,7 +436,6 @@ function tnTableArrowKey(m, e) {
   const dr = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
   const dc = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
   if (e.shiftKey && m.anchor) {
-    // extend the rectangle from the anchor
     const r = Math.min(
       t.rows - 1,
       Math.max(0, (b.r1 === m.anchor.r ? b.r0 : b.r1) + dr)
@@ -515,13 +456,10 @@ function tnTableArrowKey(m, e) {
 }
 
 /**
- * INCREMENT / DECREMENT. +/- nudge the selection by a step derived from
- * the table's own resolution, with a fine step on the bracket keys -- a
- * two-tier coarse/fine split. This is what makes keyboard-only tuning
- * practical: select a region, hold +, watch it move.
+ * Nudge the selection: +/- by a coarse step, [ ] by a fine step.
  * @param {TableModal} m
  * @param {string} key
- * @returns {boolean} True when the key was a step key and was handled.
+ * @returns {boolean} whether the key was handled
  */
 function tnTableStepKey(m, key) {
   let dir = 0,
@@ -538,8 +476,7 @@ function tnTableStepKey(m, key) {
   if (!dir) return false;
   const step = (fine ? m.fineStep : m.coarseStep) * dir;
   const values = tnSelectedValues(m).map(([r, c, cur]) => [r, c, cur + step]);
-  // Nudging is derived from the cells, and holding + against the top of the
-  // storage range should rest there rather than start refusing keystrokes.
+  // Pin at the storage ends rather than refuse.
   const { n, clamped } = tnTableApplyMany(
     m,
     values,
@@ -552,7 +489,7 @@ function tnTableStepKey(m, key) {
 }
 
 /**
- * The dialog's keyboard handler (bound on document while it is open).
+ * The dialog's keyboard handler.
  * @param {TableModal} m
  * @param {KeyboardEvent} e
  * @returns {void}
@@ -563,18 +500,13 @@ function tnTableOnKey(m, e) {
     return;
   }
   const act = document.activeElement;
-  // Any text field that is not the hidden key proxy is being typed in: a
-  // grid cell, an axis breakpoint, the value box. The shortcuts below
-  // must not eat its keystrokes -- '-' doubles as step-down, so a
-  // negative value could not be typed into the value box.
+  // While typing in a field, shortcuts must not take its keys.
   const inCell = !!(
     act &&
     act !== m.proxy &&
     (act.tagName === 'INPUT' || act.tagName === 'TEXTAREA')
   );
 
-  // Arrow keys move the selection when not editing text -- the way a grid
-  // is expected to behave, and what makes keyboard-only tuning possible.
   if (!inCell && m.sel.size && /^Arrow(Up|Down|Left|Right)$/.test(e.key)) {
     e.preventDefault();
     tnTableArrowKey(m, e);
@@ -584,8 +516,6 @@ function tnTableOnKey(m, e) {
 
   const mod = e.metaKey || e.ctrlKey;
 
-  // UNDO / REDO. Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z (or Cmd/Ctrl+Y), the
-  // shortcuts users try without being told.
   if (mod && /^z$/i.test(e.key) && !inCell) {
     e.preventDefault();
     tnTableRunOp(m, e.shiftKey ? 'redo' : 'undo');
@@ -605,7 +535,7 @@ function tnTableOnKey(m, e) {
     }
   }
 
-  // Interpolate / smooth on Shift+letter keys.
+  // Shift+H/V/I/S: interpolate and smooth.
   if (!inCell && e.shiftKey && !mod && m.sel.size) {
     const k = e.key.toUpperCase();
     if (k === 'H' || k === 'V' || k === 'I' || k === 'S') {
@@ -625,9 +555,7 @@ function tnTableOnKey(m, e) {
     }
   }
 
-  // The clipboard shortcuts themselves are handled by the proxy's copy /
-  // paste events; we only need to make sure the proxy has focus when the
-  // user reaches for them, and that a cell mid-edit keeps its own.
+  // Copy and paste run on the proxy; give it focus.
   if (mod && /^[cxv]$/i.test(e.key) && !inCell && m.sel.size)
     tnTableFocusProxy(m, false);
 }

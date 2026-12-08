@@ -1,20 +1,8 @@
 #!/usr/bin/env node
-// The wire contract: framing, checksums, port settings and session
-// semantics -- the layer between the VM and the cable.
-//
-// This exists because none of it is covered elsewhere. test_bestvm replays
-// captured answers, so it never frames a request; the write guard watches
-// what leaves the VM, not what reaches the wire. Everything below is
-// checked against data/sim-captures, which came off real cars: a DS2 answer
-// XOR-verifies, a KWP2000* answer sum8-verifies, and their length bytes say
-// where each frame ends. Get any of it wrong and every request is silently
-// discarded by the ECU -- which is exactly the bug this file was written
-// after.
+// Checks the wire layer's framing, checksums, port settings, timing and retries.
 const vm = require('vm');
 
-// The shim (core/webshim/, joined in load order) is browser code: it ends by
-// touching `window`. Take the pure helpers, which is everything above the
-// first transport class.
+// the pure helpers from the shim's transport base
 const helpers = require('./webshim_src').readWebshimSource('transport-base.js');
 const ctx = { exports: {}, console, Date, setTimeout, Error };
 vm.createContext(ctx);
@@ -43,7 +31,6 @@ const {
   assertReachable,
 } = ctx.exports;
 
-// the VM, for the xsetpar -> comm contract
 const { loadBestvm } = require('./load_bestvm.js');
 const vmCtx = { module: { exports: {} }, console };
 vm.createContext(vmCtx);
@@ -61,11 +48,9 @@ const DS2 = { concept: 6, baud: 9600, answerLen: [-1, 0] }; // zke5/lws5: xawlen
 const KWP = { concept: 0x10d, baud: 9600 };
 const FAST = { concept: 0x10f, baud: 115200 };
 
-// ---- checksums, against the shipped captures --------------------------
+// ---- checksums ----
 
-// DS2: XOR of everything before it. This request appears verbatim in
-// data/sim-captures/aic.sim, where the length byte (04) counts the
-// checksum -- so a correctly framed request is exactly `len` bytes long.
+// DS2: XOR checksum; the length byte counts it.
 {
   const framed = withChecksum([0xe8, 0x04, 0x00], DS2);
   check(
@@ -78,7 +63,7 @@ const FAST = { concept: 0x10f, baud: 115200 };
   );
 }
 
-// The DS2 answer from aic.sim, which must verify and self-describe.
+// a captured DS2 answer
 {
   const ans = [
     0xe8, 0x11, 0xa0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
@@ -106,18 +91,9 @@ const FAST = { concept: 0x10f, baud: 115200 };
   );
 }
 
-// KWP2000* / BMW-FAST: additive sum8 -- EXCEPT a 0xB8 frame, which is XOR.
-// Both rules are real bytes from EDIABAS's trace against an E46 MS45:
-//   82 12 F1 1A 80 1F        (short form, sum8)
-//   B8 12 F1 02 1A 80 C3     (long form,  XOR -- sum8 would be 0x57)
-// This block used a 0xB8 frame as its sum8 example, which the car disproves.
+// KWP2000* signs XOR, BMW-FAST sum8.
 {
-  // The car's own trace (2026-08-29 wire ring): ms450ds0 sends the 0x82 form
-  // right after `xsetpar` concept 0x10F at 115200 -- and it went out as
-  // 82 12 F1 1A 80 1F, sum8 -- then the 0xB8 form after `xsetpar` 0x10D at
-  // 9600, XOR-signed C3. Each telegram is framed by the concept in force,
-  // which is how EDIABAS does it (ParTransmitFunc per concept), not by its
-  // first byte.
+  // framing follows the concept, not the first byte
   const req = [0x82, 0x12, 0xf1, 0x1a, 0x80];
   const framed = withChecksum(req, FAST);
   const want = req.reduce((a, b) => (a + b) & 0xff, 0);
@@ -130,9 +106,7 @@ const FAST = { concept: 0x10f, baud: 115200 };
     'a 0xB8 request is signed XOR instead (the car answers only this)',
     long[long.length - 1] === 0xc3
   );
-  // KWP2000* answers carry the B8 F1 12 address header, so the length is
-  // byte 3 (not byte 0's low bits): byte3 + 4 header + 1 checksum. Verified
-  // against a real MS45 trace: byte3 0x41 -> 70, 0x1F -> 36, 0xFF -> 260.
+  // KWP2000* answer length: byte 3 + 4 header + 1 checksum
   check(
     'KWP2000* answer length is byte 3 + 4 + checksum',
     frameTotal([0xb8, 0xf1, 0x12, 0x41].concat(new Array(200)), KWP) === 70
@@ -143,7 +117,7 @@ const FAST = { concept: 0x10f, baud: 115200 };
   );
 }
 
-// BMW-FAST short form: 0x80|len, and the length lives in the low 6 bits.
+// BMW-FAST short form: length in byte 0's low 6 bits
 {
   const fast = [0x82, 0x12, 0xf1, 0x1a, 0x80];
   const framed = withChecksum(fast, FAST);
@@ -155,9 +129,7 @@ const FAST = { concept: 0x10f, baud: 115200 };
   );
 }
 
-// TelLengthBmwFast decides a SHORT frame from byte 0 alone (length in the
-// low 6 bits); only the long form (low bits 0) needs byte 3, and a long form
-// with byte 3 == 0 needs bytes 4-5.
+// long form (low bits 0) uses byte 3
 check(
   'a BMW-FAST short-form prefix already decides the total from byte 0',
   frameTotal([0x82, 0x12], FAST) === 6
@@ -167,10 +139,9 @@ check(
   frameTotal([0x80, 0xf1, 0x12], FAST) === null
 );
 
-// ---- port settings ----------------------------------------------------
+// ---- port settings ----
 
-// K-line concepts run 8E1 at the rate their CommParameter names, exactly as
-// EdInterfaceObd does (case 0x0006: parity = Even, baudRate = param[1]).
+// K-line concepts run 8E1
 check(
   'DS2 runs 9600 8E1',
   portConfig(DS2).baudRate === 9600 && portConfig(DS2).parity === 'even'
@@ -183,9 +154,7 @@ check(
   'BMW-FAST stays 115200 8N1',
   portConfig(FAST).baudRate === 115200 && portConfig(FAST).parity === 'none'
 );
-// The idle DTR level travels with the port settings, as in the reference's
-// concept switch (stateDtr = HasAdapterEcho for 0x10F/0x110 only): high on
-// BMW-FAST and D-CAN, low on every K-line concept and on ISO 9141.
+// idle DTR: high on BMW-FAST and D-CAN, low on K-line and ISO 9141
 check('BMW-FAST idles with DTR high', portConfig(FAST).dtr === true);
 check(
   'D-CAN idles with DTR high',
@@ -198,8 +167,7 @@ check(
   portConfig({ concept: 0x10c }).dtr === false
 );
 {
-  // ADS-only concepts (1, 2, 3) are refused with the reference's IFH-0006
-  // before the port is touched; the cable has no L line to reach them.
+  // ADS-only concepts (1, 2, 3) are refused before the port is touched
   const refused = (c) => {
     try {
       assertReachable({ concept: c, baud: 9600 });
@@ -220,8 +188,6 @@ check(
   check('D-CAN is reachable', refused(0x110) === null);
 }
 {
-  // no CommParameter = no wire: EDIABAS refuses (IFH-0056) and so do we,
-  // instead of assuming BMW-FAST and signing a DS2 request wrong
   let caught = null;
   try {
     withChecksum([0xe8, 0x04, 0x00], null);
@@ -234,8 +200,6 @@ check(
   );
 }
 {
-  // checksum and length come from the CONCEPT, never from the first byte:
-  // KWP2000* (0x10D) XORs a 0xB8 frame, BMW-FAST (0x10F) sums the same bytes
   const req = [0xb8, 0x12, 0xf1, 0x02, 0x1a, 0x80];
   const kwp = withChecksum(req, KWP),
     fast = withChecksum(req, FAST);
@@ -247,7 +211,6 @@ check(
     'BMW-FAST signs the same 0xB8 frame with sum8',
     fast[fast.length - 1] === req.reduce((a, b) => (a + b) & 0xff, 0)
   );
-  // BMW-FAST length: short form from byte 0, long form from byte 3
   check(
     'BMW-FAST short form: (b0 & 0x3F) + 3 + checksum',
     frameTotal([0x83, 0xf1, 0x12, 0x5a, 0x80, 0x00, 0x00], FAST) === 3 + 3 + 1
@@ -256,24 +219,18 @@ check(
     'BMW-FAST long form: byte 3 + 4 + checksum',
     frameTotal([0x80, 0xf1, 0x12, 0x10], FAST) === 0x10 + 4 + 1
   );
-  // DS2 length is the SGBD's xawlen rule, not "byte 1"
   const ds2fixed = { concept: 6, baud: 9600, answerLen: [7] };
   check(
     'DS2 fixed answer length from xawlen [n]',
     frameTotal([0xe8, 0x00], ds2fixed) === 7
   );
-  // No xawlen: EDIABAS does not refuse, it uses the concept's seed
-  // (EdInterfaceObd.CommParameter case 0x0006: [-1, 0], byte 1 = total).
   check(
     'DS2 with no xawlen uses the EDIABAS default (byte 1)',
     frameTotal([0xe8, 0x11], { concept: 6, baud: 9600 }) === 0x11
   );
 }
 
-// ISO 9141 IS implemented now (5-baud slow init, see test_iso9141.js). It used
-// to refuse with IFH-0018 here; that refusal is what made an E46 DME look
-// unreachable when it answers fine once woken. Framing it must now succeed and
-// share KWP's sum8.
+// ISO 9141 frames like KWP with sum8.
 {
   let caught = null;
   let framed = null;
@@ -294,9 +251,8 @@ check(
   );
 }
 
-// ---- response pending -------------------------------------------------
-// 7F <service> 78 means "still working". Failing the job here is what made
-// long routines look dead.
+// ---- response pending ----
+// 7F <service> 78: still working, keep waiting
 {
   const pend = [0x83, 0xf1, 0x12, 0x7f, 0x31, 0x78, 0x00];
   const done = [0x83, 0xf1, 0x12, 0x71, 0x31, 0x00, 0x00];
@@ -308,7 +264,7 @@ check(
     'a real answer is not mistaken for response-pending',
     isResponsePending(done, FAST) === false
   );
-  // 7F <service> 23 means "busy, re-send" -- a different action from 0x78.
+  // 7F <service> 23: busy, re-send
   const busy = [0x83, 0xf1, 0x12, 0x7f, 0x31, 0x23, 0x00];
   check(
     '7F..23 is recognised as busy-repeat',
@@ -321,11 +277,10 @@ check(
   );
 }
 
-// ---- the VM -> transport contract -------------------------------------
-// xsetpar is how an SGBD declares its wire. If the VM drops it, the
-// transport has nothing to go on and every K-line ECU is unreachable.
+// ---- VM -> transport ----
+// xsetpar's settings reach send()
 {
-  // ms450ds0's own INITIALISIERUNG blob: concept 6 (DS2), 9600 baud
+  // concept 6 (DS2), 9600 baud
   const blob = [
     0x06, 0x00, 0x80, 0x25, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf4, 0x01,
     0x19, 0x00, 0x14, 0x00, 0x00, 0x00,
@@ -364,8 +319,7 @@ check(
   check('xsetpar reaches send() as the baud rate', seen && seen.baud === 9600);
 }
 
-// A dword-packed blob (the 0x1xx family) must not be read as 16-bit words,
-// which would yield an absurd concept.
+// a dword-packed blob (0x1xx concepts)
 {
   const blob = [
     0x0d, 0x01, 0x00, 0x00, 0x80, 0x25, 0x00, 0x00, 0xf4, 0x01, 0x00, 0x00,
@@ -407,10 +361,7 @@ check(
   );
 }
 
-// `wait` paces the bus. It cannot sleep inside a synchronous VM, so it has
-// to arrive at the transport instead of vanishing. BEST/2 `wait` is in
-// SECONDS (EdOperations.OpWait sleeps arg * 1000 ms); `waitex` is the ms
-// form. So `wait 2` must reach the transport as 2000 ms.
+// wait (seconds) and waitex (ms) reach the transport as a delay
 {
   const code = {
     format: 1,
@@ -449,10 +400,7 @@ check(
   );
 }
 
-// DS2 WITHOUT xawlen. d_0057 (E46 steering-angle group) never sets an answer
-// length; EDIABAS falls back to the concept default (byte 1 = total length,
-// EdInterfaceObd.CommParameter case 0x0006). The real LWS5 ident answer,
-// captured on the car: 16 bytes, byte 1 = 0x10.
+// DS2 without xawlen: byte 1 is the total length
 console.log('\nDS2 answer length without xawlen');
 {
   const lws = [
@@ -480,11 +428,8 @@ console.log('\nDS2 answer length without xawlen');
   );
 }
 
-// ---- xreps: the SGBD's retransmit count -------------------------------
-// The reference sends a telegram CommRepeats + 1 times before it reports
-// silence (EdInterfaceObd.ObdTrans); the count comes from the init job's
-// xreps and rides on comm. Three testers' EWS reads died on one silent
-// telegram where the tool's second attempt is answered.
+// ---- xreps retransmit count ----
+// A telegram is sent xreps + 1 times before silence is reported.
 {
   const fakeBus = (answerOn, fail) => {
     const bus = {
@@ -549,9 +494,7 @@ console.log('\nDS2 answer length without xawlen');
       r === 'IFH-0003' && bus.sent === 1
     );
 
-    // a flash block (TransferData) gets the programming session's P2max to
-    // be answered: the DME took ~670 ms over one block and a 500 ms budget
-    // stopped a program flash halfway. Other requests keep the SGBD's own.
+    // a flash block gets the programming timeout; others the SGBD's own
     {
       const seen = [];
       const timedBus = {
@@ -582,17 +525,7 @@ console.log('\nDS2 answer length without xawlen');
       );
     }
 
-    // the quiet gap before a flash block is the programming session's 12 ms
-    // P3min with a margin (14 ms), not the SGBD's 25 ms ParRegenTime; every
-    // other request keeps the 25. Measured from the last answer, as before.
-    // The emulated loader drops a request sent before 12 ms, so the cap must
-    // never go under it.
-    //
-    // ON A CLOCK OF ITS OWN. The gap is what the code ASKS to wait, so the
-    // shim's Date and setTimeout are swapped for a clock that only a wait
-    // moves, and the gaps are exact. Measured on the real one this was a
-    // window (14..24 ms), and a machine busy with the rest of the suite
-    // slept past it: the check failed one parallel run in ten.
+    // Gap before a flash block is 14 ms; never send under 12 ms. Fake clock.
     {
       const real = { Date: ctx.Date, setTimeout: ctx.setTimeout };
       let now = 1e6;
@@ -631,7 +564,7 @@ console.log('\nDS2 answer length without xawlen');
           blockGaps.every((g) => g === 14) && otherGap === 25,
           `blocks ${blockGaps.join(',')} other ${otherGap}`
         );
-        // an SGBD that asks for LESS than the cap keeps its own gap
+        // a shorter SGBD gap is kept
         const quickGap = await gapOf(block, {
           concept: 0x10d,
           timeout: 500,
@@ -648,13 +581,8 @@ console.log('\nDS2 answer length without xawlen');
       }
     }
 
-    // busy-repeat (7F 31 23): the DME answers busy to the security-access
-    // key while its RSA runs, then the real answer. runExchange must RE-SEND
-    // the request on each busy and return the positive frame, not hand the
-    // 7F..23 back as the answer (which read as "the DME refused the key").
-    // DS2 framing, as the xreps test above: the loop is protocol-independent.
-    // a step is a frame (returned), 'silent' (throws IFH-0009, the ECU still
-    // busy), or 'garble' (throws IFH-0019)
+    // Busy-repeat: re-send on each 7F..23 and return the real answer.
+    // A step is a frame, 'silent' (IFH-0009) or 'garble' (IFH-0019).
     const scriptBus = (steps) => {
       const bus = {
         sent: 0,
@@ -673,7 +601,7 @@ console.log('\nDS2 answer length without xawlen');
       };
       return bus;
     };
-    // DS2 <addr> <len> <data...> <xor-sum>; the body is frame.slice(2)
+    // DS2 <addr> <len> <data...> <xor-sum>
     const ds2 = (data) => {
       const f = [0x44, data.length + 3, ...data];
       f.push(f.reduce((s, b) => s ^ b, 0));
@@ -689,24 +617,18 @@ console.log('\nDS2 answer length without xawlen');
       'busy-repeat: the request is re-sent until the real answer',
       frame[2] === 0x71 && sb.sent === 3
     );
-    // a busy that answers response-pending before the real answer
     sb = scriptBus([keyBusy, keyPend, keyOk]);
     frame = await runExchange(sb, KEY_REQ, { concept: 6, timeout: 10 });
     check(
       'busy-repeat then response-pending both resolve to the answer',
       frame[2] === 0x71
     );
-    // THE REAL CASE: after saying busy the DME goes SILENT while it finishes
-    // the RSA, then answers. Silence during the busy wait must be re-asked,
-    // not failed (that was the intermittent "security access denied").
     sb = scriptBus([keyBusy, 'silent', 'silent', keyOk]);
     frame = await runExchange(sb, KEY_REQ, { concept: 6, timeout: 10 });
     check(
       'busy then silence is re-asked until the answer, not failed',
       frame[2] === 0x71
     );
-    // but an ECU that never stops saying busy fails cleanly (bounded), and
-    // the 7F..23 is NOT returned to the job as though it were an answer
     sb = scriptBus(Array(40).fill(keyBusy));
     let err = null;
     try {
@@ -715,7 +637,6 @@ console.log('\nDS2 answer length without xawlen');
       err = e;
     }
     check('an ECU stuck busy fails, never returns the 7F..23', err !== null);
-    // a cable fault during the busy wait is a real error, not "still busy"
     sb = scriptBus([keyBusy, 'garble', 'garble', 'garble', 'garble']);
     err = null;
     try {
@@ -725,8 +646,6 @@ console.log('\nDS2 answer length without xawlen');
     }
     check('a garble during the busy wait still surfaces', err !== null);
 
-    // an empty telegram (10mds45 SET_PARAMETER following the DME to 125000
-    // baud) reconfigures the port and sends nothing
     {
       const configs = [];
       const eb = fakeBus(1, silence);

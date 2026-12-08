@@ -12,9 +12,7 @@
     }
   }
 
-  // The Pages build renames index.html -> app.html (see docs.html), so the
-  // app link is written for the local layout and rewritten once ../app.html
-  // is confirmed to exist.
+  // Point the app link at ../app.html when it exists (the hosted build's name).
   fetch('../app.html', { method: 'HEAD' })
     .then(function (r) {
       if (!r.ok) return;

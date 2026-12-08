@@ -1,16 +1,9 @@
 #!/usr/bin/env node
-// WebKFP end to end against an emulated module: BMW's programming script
-// (data/kfp) on the CDH host (core/kfp), its SGBD on the app's own job VM,
-// over the app's own transport, into gs20-emu or ms45-emu through the
-// gateway they serve (tools/kline.py --ws PORT).
+// Runs WebKFP programming end to end against an emulated module (gs20-emu or
+// ms45-emu via tools/kline.py --ws PORT). Needs an emulator; not in check.sh.
 //
 //   node tools/verify/kfp_emu.mjs gs20|ms45|<family> <SP-Daten data dir> <ZB> [--gateway ws://localhost:8770] [--fast] [--new]
-//   ... --aif-only    the programming record alone: SG_AIF_LESEN, then
-//                     SG_AIF_SCHREIBEN with the parameters a programming
-//                     hands it, then SG_AIF_LESEN again (no flash, seconds)
-//
-// Not part of check.sh: it needs an emulator running, and a flash takes
-// minutes at the module's own pace.
+//   ... --aif-only    read, write and re-read the programming record only (no flash)
 import { createRequire } from 'node:module';
 import { readFileSync, readdirSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
@@ -28,9 +21,7 @@ const ROOT = path.join(
 const R = path.join(ROOT, 'app', 'renderer');
 const kfp = require(path.join(R, 'core', 'kfp', 'run.js'));
 const daten = require(path.join(R, 'core', 'kfp', 'daten.js'));
-// run.js's ms45Key finds the MS45 signer as page globals, and the signer
-// finds flasher.js's MD5 and bigint helpers the same way; give it them here
-// (loaded as the page loads it: a script whose functions become globals)
+// The MS45 signer expects flasher.js helpers and ms45Checksums as globals.
 vm.runInThisContext(
   readFileSync(path.join(R, 'core', 'flash', 'flasher.js'), 'utf8')
 );
@@ -44,12 +35,12 @@ const opt = (name, dflt) => {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : dflt;
 };
-// the options that take a value, so it is not read as a positional
+// options that take a value
 const VALUED = ['--gateway', '--only'];
 const [modId, spDir, zb] = args.filter(
   (a, i) => !a.startsWith('--') && !(i > 0 && VALUED.includes(args[i - 1]))
 );
-// gs20 / ms45, or any family data/kfp/families.json lists (mds43, ...)
+// gs20 / ms45, or any family in data/kfp/families.json
 const families = JSON.parse(
   readFileSync(path.join(R, 'data', 'kfp', 'families.json'))
 );
@@ -174,11 +165,10 @@ try {
     exec,
     files,
     programIsNew: flag('--new'),
-    // expert mode's Prog. Data / Prog. Program: that file alone
+    // program only that file, as expert mode does
     only: opt('--only', undefined),
     fast: flag('--fast'),
-    // as the app's comfort mode (screens/webkfp/screen.js): one record, after the last file,
-    // which is what winkfpt.exe does (FUN_004169a0)
+    // one programming record, after the last file, as comfort mode does
     aifLastOnly: !flag('--expert'),
     aif: {
       vin: 'WBAEV53482KM12345',
@@ -186,10 +176,10 @@ try {
       km: '123456',
       sw: row.sw,
       changeIndex: row.swIndex,
-      // as the app does (screens/webkfp/screen.js): the ZB row's type-approval number
+      // the ZB row's type-approval number
       approval: row.typ,
     },
-    // as WebKFP does: on an EDIC, so fast baud reaches the wire
+    // EDIC interface, so fast baud reaches the wire
     runJob: async (sgbd, job, arg) =>
       (
         await g.webRunJob(sgbd, job, arg, {

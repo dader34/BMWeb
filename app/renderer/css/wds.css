@@ -1,4 +1,4 @@
-/* The wds screen's rules, moved out of styles.css; linked after it. */
+/* WDS wiring screen styles; load after styles.css. */
 
 /* WDS (classic) frame: tabs read as light chrome to match the grey toolbar */
 .wds-frame .wiring-tabs {
@@ -24,7 +24,7 @@
   background: #808080;
   flex: none;
 }
-/* the placeholder is part of the white pane here, not a floating card */
+/* flat placeholder in the white pane */
 .wds-frame .empty {
   border: none;
   background: none;
@@ -131,9 +131,7 @@
 .wds-frame .empty div {
   color: #333;
 }
-/* WDS's series-selection page (the wiring picker in the classic layout):
-   its toolbar and title bar, the "Series selection" bar, then a white page
-   of captioned picture tiles */
+/* WDS series-selection page (classic wiring picker) */
 .view:has(> .wds-series) {
   padding: 0;
 }
@@ -173,7 +171,7 @@
 .wds-series-body .etk-idcard {
   margin-bottom: 26px;
 }
-/* the VIN entry as one more WDS button, not a modern card */
+/* VIN entry styled as a WDS button */
 :root .wds-series-body .wiring-vin-entry {
   display: inline-flex;
   align-items: center;
@@ -306,9 +304,7 @@
   display: inline-block;
   margin-right: 3px;
 }
-/* WDS pane buttons: hand the window to the tree, the document, or both.
-   A schematic is very wide, so "document only" is the one that earns its
-   place; the choice persists across documents and sessions. */
+/* WDS pane buttons: tree, document, or both */
 .wds-panegroup {
   display: flex;
   gap: 6px;
@@ -324,8 +320,7 @@
   box-shadow: inset 1px 1px 0 #808080;
   background: #b0b8c8;
 }
-/* the WDS screen supplies its own footer, so the app's F-key bar steps
-   aside and the frame takes the height it leaves */
+/* WDS has its own footer, so hide the F-key bar */
 body.wds-nofkeys .fkeybar {
   display: none;
 }
@@ -354,19 +349,7 @@ body.wds-nofkeys .view {
   background: #000080;
   color: #fff;
 }
-/* ============================================================ mobile
-   A PHONE IS A REAL TARGET NOW. The single-file export runs on iOS and
-   Android next to the car, over the adapter's own WebSocket, with no
-   laptop -- so the layout has to survive 390px, not just tolerate it.
-
-   Three things break at that width, and only three: the topbar's four
-   columns, the fixed chrome insets that leave no room for content, and
-   the F-key bar's ten columns. The content grids already use
-   auto-fill/minmax and reflow on their own.
-
-   Touch, not mouse: hover states mean nothing, and anything tappable
-   wants ~44px of height (Apple's HIG figure, and about right for a
-   thumb in a cold garage). */
+/* ---- mobile ---- */
 @media (max-width: 760px) {
   body.wds-nofkeys .view {
     inset: calc(var(--safe-top) + var(--bar-h)) var(--safe-right)

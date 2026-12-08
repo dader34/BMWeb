@@ -1,71 +1,38 @@
 /**
- * @file The Repair/maintenance sub-tab: the repair manual, browsed and
- * searched the way ISTA browses it.
- *
- * Two views behind a level-3 tab strip of their own, exactly as the
- * original has them: PRODUCT STRUCTURE, the group tree beside a Type/Title
- * list, and TEXT SEARCH, a form with the four scopes ISTA offers. Either
- * opens a document, which replaces the panes with the instruction itself.
- *
- * THE PAGE ITSELF IS screens/repair/browser.js, and deliberately so: ISTA
- * draws Fault pattern, Function Structure and Component Structure with the
- * same tree-list-document page and only different data. This file is the
- * repair manual's SOURCE for that page -- a tree, a way to list what is
- * under a node, and a way to render a document -- so those other trees can
- * be added by writing a source rather than by copying a screen.
- *
- * NOTHING HERE TOUCHES THE CAR. The section works from the Garage car's
- * chassis alone -- it is a manual, not a diagnostic -- so arriving on it
- * never puts a byte on the bus. That is also why it is safe to deep-link
- * into: opening a link to a document cannot start anything.
+ * @file Repair/maintenance sub-tab: browse (Product Structure) or search
+ * (Text Search) the repair manual. Never talks to the car.
  */
 
 /* exported showRepair */
 
-/** The two views, in strip order. */
-/**
- * The two views, keyed by the LEVEL-3 TAB IDS the shell routes with.
- *
- * The shell's level-3 strip is the view picker, so these are its ids: one
- * vocabulary for one choice, and a deep link needs no translating.
- */
-/**
- * Whether the body-text index has loaded, so the "Search in document" box
- * can be live rather than greyed. Asked for on the first body search: the
- * blob is worth fetching only when the reader actually wants it.
- */
+/** Whether the body-text index has loaded. */
 let repairBodyReady = false;
-/** Whether the index was asked for and answered, so "none" means none. */
+/** Whether the body-text index was requested. */
 let repairBodyTried = false;
 
+/** The views, keyed by tab id. */
 const REPAIR_VIEWS = [
   { id: 'product-structure', label: 'Product Structure' },
   { id: 'text-search', label: 'Text Search' },
 ];
 
 /**
- * What the section is showing. Kept at module scope so leaving the sub-tab
- * and coming back lands where the reader left, which is what a workshop
- * expects of a manual it was halfway through.
+ * The section's state, kept across visits.
  * @type {object}
  */
 const repairState = {
   view: 'product-structure',
   query: '',
   scopes: { structures: true, title: true, document: false, number: false },
-  /** the Product Structure browser's own state */
+  /** Product Structure browser state */
   browse: { path: null, open: new Set(), hits: [], doc: null, loading: null },
-  /** the Text Search results, shown in the same Type/Title table */
+  /** Text Search results */
   found: [],
   foundDoc: null,
 };
 
 /**
- * Put the current view and open document in the URL.
- *
- * Positional slots mean a view can only be stamped once the car is known,
- * so a reader with no saved car still browses -- they just do not get a
- * link. istaRouteStamp owns the first three slots; this adds the last two.
+ * Put the view and open document in the URL; needs a saved car.
  * @returns {void}
  */
 function repairStamp() {
@@ -80,9 +47,6 @@ function repairStamp() {
     repairState.view === 'text-search'
       ? repairState.foundDoc
       : repairState.browse.doc;
-  // the six-slot grammar: the view is the LEVEL-3 tab, and the car sits
-  // after it. Writing the old five-slot shape put the view where the shell
-  // reads the car.
   const route = istaRouteBuild(
     'management',
     'repair',
@@ -96,11 +60,8 @@ function repairStamp() {
 
 /**
  * The repair manual as a browser source.
- *
- * Everything the generic page needs to know about repair instructions is
- * here and nowhere else.
- * @param {object} idx - the chassis index
- * @param {string} chassis - the development code
+ * @param {object} idx
+ * @param {string} chassis
  * @returns {object} a BrowserSource
  */
 function repairSource(idx, chassis) {
@@ -108,25 +69,25 @@ function repairSource(idx, chassis) {
     tree: repairBrowserTree(idx),
     /**
      * Every document under a node.
-     * @param {string[]} path - the node's ids
+     * @param {string[]} path
      * @returns {object[]}
      */
     list: (path) => repairDocsUnder(idx, path),
     /**
-     * The Type column: ISTA's short document-class code.
-     * @param {object} d - an index entry
+     * The Type column: the document class code.
+     * @param {object} d
      * @returns {string}
      */
     rowType: (d) => String(d.type || ''),
     /**
      * The Title column.
-     * @param {object} d - an index entry
+     * @param {object} d
      * @returns {string}
      */
     rowTitle: (d) => String(d.title || '(untitled)'),
     /**
-     * The viewer's title bar: number, title, and the unsure mark.
-     * @param {object} d - an index entry
+     * The viewer's title bar.
+     * @param {object} d
      * @returns {string}
      */
     docTitle: (d) => {
@@ -139,7 +100,7 @@ function repairSource(idx, chassis) {
     },
     /**
      * The document's body, fetched and drawn.
-     * @param {object} d - an index entry
+     * @param {object} d
      * @returns {Promise<string>}
      */
     docHtml: async (d) =>
@@ -148,15 +109,12 @@ function repairSource(idx, chassis) {
 }
 
 /**
- * The Text Search form: ISTA's four scopes, and what this build can honour.
+ * The Text Search form with its four scope boxes.
  * @returns {string} HTML
  */
 function repairSearchFormHtml() {
   const box = (id, label, note) => {
     const on = !!repairState.scopes[id];
-    // the body box was pinned disabled for good, and ticking it was what
-    // fetched the index: a box nobody can tick never asks. It is live once
-    // the index has loaded, and the view asks for the index on open.
     const off = id === 'document' && !repairBodyReady;
     return (
       `<label class="rp-check${off ? ' rp-check-off' : ''}">` +
@@ -174,7 +132,7 @@ function repairSearchFormHtml() {
     `value="${esc(repairState.query)}">` +
     box('structures', 'Search in structures') +
     box('title', 'Search in document title') +
-    // live once the body-text index has loaded; until then it says why
+    // Disabled, with a reason, until the body-text index loads.
     box(
       'document',
       'Search in document',
@@ -191,9 +149,9 @@ function repairSearchFormHtml() {
 
 /**
  * The Repair/maintenance sub-tab.
- * @param {HTMLElement} host - where to draw
- * @param {object|null} car - the picked GarageCar
- * @param {string} chassis - the chassis
+ * @param {HTMLElement} host
+ * @param {object|null} car - GarageCar
+ * @param {string} chassis
  * @returns {Promise<void>}
  */
 async function showRepair(host, car, chassis, view) {
@@ -202,7 +160,6 @@ async function showRepair(host, car, chassis, view) {
     `<div class="ista-repair"><div class="rp-loading">` +
     `<span class="wiring-spinner"></span>` +
     `<span>Loading the repair manual…</span></div></div>`;
-  // the chassis index, narrowed to this car by its own rules
   const idx = await repairNarrow(await repairIndex(code), car, code);
   if (!host.isConnected) return;
   if (!idx) {
@@ -214,15 +171,11 @@ async function showRepair(host, car, chassis, view) {
   }
   const src = repairSource(idx, code);
 
-  // a deep link naming a view and a document opens both, before anything
-  // is drawn, so the reader lands on the page the link meant
+  // A deep link may name a view and a document; an explicit view wins.
   const route =
     typeof istaRouteParse === 'function' && typeof location !== 'undefined'
       ? istaRouteParse(String(location.hash || '').replace(/^#/, ''))
       : null;
-  // THE SHELL OWNS THE VIEW. Its level-3 strip is what the reader pressed,
-  // so an explicit view wins over anything left in the URL; the route is
-  // still read for the document, which only this section knows how to find.
   if (view && REPAIR_VIEWS.some((v) => v.id === view)) repairState.view = view;
   if (route && route.sub === 'repair') {
     if (!view && route.view && REPAIR_VIEWS.some((v) => v.id === route.view))
@@ -230,8 +183,7 @@ async function showRepair(host, car, chassis, view) {
     if (route.item) {
       const doc = repairFindDoc(idx, route.item);
       if (doc) {
-        // land the tree on the document's own subgroup, so closing it shows
-        // the neighbours rather than an empty pane
+        // Open the tree on the document's subgroup.
         const path = [String(doc.g), String(doc.s)];
         repairState.browse.path = path;
         repairState.browse.open.add(path[0]);
@@ -246,9 +198,6 @@ async function showRepair(host, car, chassis, view) {
     }
   }
 
-  // no view picker of its own: the shell's level-3 strip is that picker, and
-  // drawing a second row of the same two names under it would be two
-  // controls for one choice
   host.innerHTML = `<div class="ista-repair"><div class="rp-body"></div></div>`;
   const body = host.querySelector('.rp-body');
 
@@ -259,7 +208,7 @@ async function showRepair(host, car, chassis, view) {
       browserPaint(body, src, repairState.browse, {
         emptyTitle: 'Product structure',
         onChange: repairStamp,
-        // inside the workshop shell the panes are the tool's own layout
+        // The workshop shell draws its own panes.
         panes:
           typeof istaBrowseShell === 'function' ? istaBrowseShell() : undefined,
       });
@@ -268,11 +217,10 @@ async function showRepair(host, car, chassis, view) {
     paintSearch();
   }
 
-  /** The Text Search view: the form, its results, and an opened document. */
+  /** The Text Search view: form, results, or an open document. */
   function paintSearch() {
     if (repairState.foundDoc) {
-      // the search results ARE the hit list the viewer steps through, so
-      // the same browser state shape is handed to the same painter
+      // The viewer steps through the search results.
       browserPaint(
         body,
         src,
@@ -334,9 +282,7 @@ async function showRepair(host, car, chassis, view) {
           `&nbsp;&nbsp;Filter: Default`;
       wireFound();
     };
-    // the body index is asked for when the search view opens, once per
-    // chassis, so the box goes live by itself; ticking it before the index
-    // lands simply searches the other scopes until the redraw
+    // Load the body index once, then redraw.
     if (!repairBodyReady && !repairBodyTried) {
       repairBodyTried = true;
       repairBodyIndex(chassis).then((ok) => {

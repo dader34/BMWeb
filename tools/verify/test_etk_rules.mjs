@@ -1,10 +1,5 @@
 #!/usr/bin/env node
-// The catalogue's own line filter in JS (screens/etk/rules.js) against the
-// Python port of the ETK program (tools/etk_rules.py): the fixture holds two
-// E46 diagrams as the bundle and the rules sidecar carry them, and the rows
-// the oracle shows for eight cars (tools/verify/make_etk_rules_fixture.py).
-//
-//   node tools/verify/test_etk_rules.mjs
+// Checks the catalogue line filter (rules.mjs) keeps the rows tools/etk_rules.py keeps.
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,7 +18,7 @@ const ok = (m) => {
   if (process.env.V) console.log('  ok', m);
 };
 
-// ---- the building blocks ---------------------------------------------------
+// ---- building blocks ----
 assert.strictEqual(R.etkUnd('T', '?'), '?');
 assert.strictEqual(R.etkUnd('F', '?'), 'F');
 assert.strictEqual(R.etkOder('T', '?'), 'T');
@@ -54,7 +49,7 @@ assert.strictEqual(R.etkRulesCodeMatches('S760A', 'L760A'), false);
 assert.strictEqual(R.etkRulesCodeMatches('P7ACA', '7AC'), true);
 ok('the order words in their spellings');
 
-// ---- the sidecar must line up with the bundle before it is trusted --------
+// ---- sidecar must align with the bundle ----
 {
   const d = FX.diagrams['51_3267'];
   const tree = {
@@ -82,7 +77,7 @@ ok('the order words in their spellings');
   ok('alignment proven before the record is attached');
 }
 
-// ---- the oracle's cases ----------------------------------------------------
+// ---- reference cases ----
 for (const c of FX.cases) {
   const fx = FX.diagrams[c.btnr];
   const d = {
@@ -108,7 +103,7 @@ for (const c of FX.cases) {
   ok(`${c.name} (${got.length} rows)`);
 }
 
-// ---- without a variant nothing is filtered ---------------------------------
+// ---- no variant, no filter ----
 {
   const fx = FX.diagrams['51_3267'];
   const d = {
@@ -122,7 +117,7 @@ for (const c of FX.cases) {
   ok('no variant, no filter');
 }
 
-// ---- the conditions the panel shows ----------------------------------------
+// ---- panel conditions ----
 {
   const fx = FX.diagrams['51_3267'];
   const d = {

@@ -1,13 +1,5 @@
 #!/usr/bin/env node
-// The fast-flasher client on a marginal line (FastFlashClient.call / read):
-// a reply cut short is a damaged reply like a bad sum, one request gets
-// FF_GARBLE_TRIES tries, every second line error steps the line down --
-// again and again, not once a session -- and a step-down at the floor does
-// nothing. On the car (2026-11-02) a read died on READ 0x4000 garbled twice
-// at 312500, then on READ 0x21000 cut short at 250000. A mock link stands in
-// for the cable: it answers READ from a pattern and damages replies on cue.
-//
-//   node tools/verify/test_fast_line_errors.js
+// Checks the fast-flasher client retries damaged replies and steps the line rate down on errors.
 if (typeof global.window === 'undefined') global.window = {};
 const assert = require('assert');
 const {
@@ -23,9 +15,7 @@ function dataAt(off, len) {
 }
 
 /**
- * A link whose replies are damaged by `plan`: one entry per READ exchange,
- * 'ok' / 'cut' (the reply started, then stopped) / 'sum' (bad checksum) /
- * 'crc' (whole frame, data CRC wrong).
+ * A link that damages READ replies per `plan`: 'ok', 'cut', 'sum', 'crc' or 'overrun'.
  */
 function mockLink(plan) {
   const link = { reads: 0, frames: [] };
@@ -62,7 +52,7 @@ function mockLink(plan) {
   return link;
 }
 
-/** A client on the mock with a step-down that walks the session rates. */
+/** A client on the mock whose step-down walks the session rates. */
 function client(plan, startRate = 312500) {
   const link = mockLink(plan);
   const c = new fastFlashWire.Client(link);
@@ -71,7 +61,7 @@ function client(plan, startRate = 312500) {
   c.stepDown = async () => {
     if (c.baud <= fastFlashWire.BAUD) return;
     const lower = fastFlashWire.FAST_LINES.find(([r]) => r < c.baud);
-    await c.setBaud(lower ? lower[1] : 11); // a SET_BAUD through call(), as the session does
+    await c.setBaud(lower ? lower[1] : 11);
     c.baud = lower ? lower[0] : fastFlashWire.BAUD;
     c.steps.push(c.baud);
   };
@@ -85,7 +75,7 @@ function ok(note) {
 }
 
 (async () => {
-  // a cut-short reply is retried, not the end of the job
+  // a cut-short reply is retried
   {
     const { c } = client(['cut']);
     const got = await c.read(0x21000, 4096);
@@ -94,7 +84,7 @@ function ok(note) {
     ok('a reply cut short is retried and counted as a line error');
   }
 
-  // garbled twice running: the third try goes, after a step-down
+  // garbled twice: step down, third try
   {
     const { c, link } = client(['sum', 'sum']);
     const got = await c.read(0x4000, 4096);
@@ -104,14 +94,14 @@ function ok(note) {
     ok('garbled twice running: stepped down, the third try reads it');
   }
 
-  // three in a row is still the end: the limit holds
+  // three in a row fails
   {
     const { c } = client(['sum', 'cut', 'sum']);
     await assert.rejects(c.read(0x4000, 4096), /checksum/);
     ok('three damaged replies in a row give up on the request');
   }
 
-  // the step-down repeats: a line that keeps garbling keeps going down
+  // the step-down repeats
   {
     const { c } = client([
       'crc',
@@ -134,7 +124,7 @@ function ok(note) {
     );
   }
 
-  // at the floor a step-down does nothing and the job goes on
+  // at the floor a step-down does nothing
   {
     const { c } = client(['cut', 'ok', 'cut', 'ok'], fastFlashWire.BAUD);
     await c.read(0, 4096);
@@ -144,10 +134,7 @@ function ok(note) {
     ok('at 115200 a step-down does nothing; the reads still go through');
   }
 
-  // a fault the serial port reports (Windows, 2026-11-23: "Buffer overrun"
-  // in the middle of a push stopped the flash): a damaged reply like the
-  // rest -- the line is let go quiet first, then the request goes again --
-  // and no more chunks go under the pulses for the rest of the session
+  // a serial buffer overrun: wait for quiet, resend, stop interleaving
   {
     const { c, link } = client(['overrun', 'ok']);
     const settled = [];
@@ -167,8 +154,7 @@ function ok(note) {
     );
   }
   {
-    // three in a row is a line that will not carry: the push stops (and is
-    // resumed by its caller), it does not spin
+    // three overruns in a row fail the request
     const { c, link } = client(['overrun', 'overrun', 'overrun', 'ok']);
     link.settle = async () => {};
     await assert.rejects(c.read(0, 4096), /Buffer overrun/);
@@ -176,7 +162,7 @@ function ok(note) {
     ok('three overruns running stop the request after its three tries');
   }
   {
-    // a garble the line made is not a serial fault: interleaving goes on
+    // a plain garble leaves interleaving on
     const { c, link } = client(['sum', 'ok']);
     link.settle = async () => {
       throw new Error('settle on a plain garble');

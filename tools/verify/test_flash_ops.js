@@ -1,24 +1,5 @@
 #!/usr/bin/env node
-// The flash module (app/renderer/core/flash/flash-ops.js) and the remote engine's
-// side of it: a whole flashing operation crosses to a shared car's owner as
-// one request, and the owner runs it on its own cable.
-//
-// WHAT THIS PROVES
-//   1. A payload survives the data channel: bytes go as base64 and come
-//      back identical for every operation; a payload that is not the
-//      operation's shape (wrong length, too large, unknown operation, a
-//      record that is not one) is refused before anything runs.
-//   2. The operations drive the cable in the documented order with the
-//      helper's prepared images, against stubbed primitives: the DME's
-//      session, erase, write, record, verify; the transmission's writer
-//      with the module's state carried on failure.
-//   3. The owner's registry: one operation at a time, with its own session
-//      log; a second one is refused while the first runs.
-//   4. The engine's transport for it: a message over the channel's size
-//      goes as ordered parts and joins again, out-of-bounds parts are
-//      dropped; the operation route crosses the wire and needs approval.
-//
-// Run: node tools/verify/test_flash_ops.js
+// Checks flash operations (flash-ops.js) encode, run in order, and cross the remote channel one at a time.
 const assert = require('assert');
 global.window = undefined;
 global.crypto = require('crypto').webcrypto;
@@ -44,7 +25,7 @@ const bytes = (n, seed) => {
   return b;
 };
 
-// ---- the module needs the DME's constants and primitives as globals ----
+// ---- DME constants and stubbed primitives ----
 global.MS45_CAL_LENGTH = 0x1d000;
 global.MS45_FULL_FLASH_LENGTH = 0x100000;
 global.MS45_MPC_LENGTH = 0x70000;
@@ -85,8 +66,7 @@ global.ms45Checksums = {
   signParameters: (c) => c,
   correctProgramChecksums: (f) => f,
   signProgram: (f) => f,
-  // the pre-flight check (tools/verify/test_ms45_flash.js proves the real
-  // one): here only that a refusal stops the operation before the wire
+  // pre-flight check stubs
   parameterProblem: () => global.badCal || null,
   programProblem: () => global.badProgram || null,
 };
@@ -173,7 +153,7 @@ const {
 } = require('../../app/renderer/core/flash/flash-ops.js');
 
 (async () => {
-  // ---- 1. payloads cross the channel whole, wrong ones are refused ----------
+  // ---- 1. payloads ----
   console.log('\npayloads');
   const cal = bytes(0x1d000, 1);
   const text = flashOps.encode({
@@ -187,8 +167,7 @@ const {
   const back = flashOps.decode('dme-tune', text);
   assert.deepStrictEqual(back.cal, cal);
   assert.strictEqual(back.diagProtocol, 'KWP-2000*');
-  // a programming record a helper on an older build still sends is not
-  // taken: the flash operations write none
+  // a programming record is dropped
   assert.ok(!('aifArgs' in back));
   const prog = flashOps.decode(
     'dme-program',
@@ -248,7 +227,7 @@ const {
     'a wrong length, a record that is not one, an oversize or non-string payload and an unknown operation are refused'
   );
 
-  // ---- 2. the operations drive the cable in order ------------------------------
+  // ---- 2. operations run in order ----
   console.log('\noperations');
   calls.length = 0;
   const stages = [];
@@ -313,7 +292,7 @@ const {
   );
 
   calls.length = 0;
-  global.failWriteAt = 0; // the MPC write fails
+  global.failWriteAt = 0; // MPC write fails
   r = await flashOps.run('dme-program', { ...prog, hasCal: false });
   assert.deepStrictEqual(r, { ok: false, status: 'Flash failed' });
   assert.ok(
@@ -330,9 +309,7 @@ const {
   global.refuseUnlock = false;
   r = await flashOps.run('dme-tune', { ...back, cal: bytes(10, 1) });
   assert.match(r.status, /not a 0x1D000-byte calibration/);
-  // an image whose header names nothing usable: refused before the unlock,
-  // so before the erase -- for the tune, the program, and the tune a program
-  // file carries
+  // a bad image header is refused before the unlock
   calls.length = 0;
   global.badCal = 'its header does not name one checksum segment';
   r = await flashOps.run('dme-tune', back);
@@ -369,7 +346,7 @@ const {
     status: 'Calibration written',
     eraseStarted: true,
   });
-  // the transmission's writer is handed no record either
+  // no programming record for the transmission either
   assert.deepStrictEqual(calls[0], ['tcu-cal', 0x10000, true, undefined]);
   r = await flashOps.run('tcu-program', tcu);
   assert.deepStrictEqual(r, {
@@ -400,7 +377,7 @@ const {
     "the transmission's writes: the writer's result and, on failure, the module's state, as a result the channel can carry"
   );
 
-  // ---- 2b. the reads come back as bytes ------------------------------------------
+  // ---- 2b. reads return bytes ----
   calls.length = 0;
   r = await flashOps.run('dme-read', { diagProtocol: 'KWP-2000*', full: true });
   assert.strictEqual(r.ok, true);
@@ -461,7 +438,7 @@ const {
     'the reads: DME tune / full / installed maps, transmission calibration / full, as bytes; results cross the channel as marked base64'
   );
 
-  // ---- 3. the owner's registry ----------------------------------------------------
+  // ---- 3. owner's registry ----
   console.log('\nowner');
   assert.deepStrictEqual(Object.keys(flashOperations), [
     'dme-tune',
@@ -514,12 +491,12 @@ const {
       logLines.includes('note Result: Flash successful') &&
       logLines[logLines.length - 1] === 'stop'
   );
-  // the owner's History is told how it went by the operation's own result
+  // History gets the operation's own result
   assert.deepStrictEqual(
     logLines.filter((l) => l.startsWith('outcome ')),
     ['outcome ok']
   );
-  // and which module each operation is done to is said once, in one table
+  // one module table for every operation
   assert.deepStrictEqual(
     flashOps.OPS.map((op) => [op, flashOps.module(op)]),
     flashOps.OPS.map((op) => [op, flashOperations[op].module])
@@ -558,7 +535,7 @@ const {
     'one operation at a time, each with its own session log on the owner; free again after'
   );
 
-  // ---- 4. the engine's transport ----------------------------------------------------
+  // ---- 4. remote transport ----
   console.log('\nengine');
   const {
     Remote,
@@ -615,7 +592,7 @@ const {
     "a message over the channel's size goes as ordered parts and joins again; bad parts are dropped; small ones go whole"
   );
 
-  // the helper's side of an operation: progress keeps it alive, the answer settles it
+  // helper side: progress, then the answer settles it
   const got = [];
   Remote.role = 'helper';
   Remote.waiters = [];
@@ -624,7 +601,7 @@ const {
     action: { id: 'flashing-flash-tune-1', label: 'Flashing: Flash Tune' },
     onProgress: (m) => got.push(m),
   });
-  await new Promise((r) => setTimeout(r, 0)); // the request goes out after the readiness wait
+  await new Promise((r) => setTimeout(r, 0));
   const req = JSON.parse(
     sent
       .map((s) => JSON.parse(s))
@@ -668,7 +645,7 @@ const {
     "the helper's operation request: POST with the action tag, progress delivered, the owner's answer settles it"
   );
 
-  // the owner's engine runs an operation for the helper and reports it as it goes
+  // owner side: runs the operation and reports progress
   global.window = { flashOperations };
   Remote.role = 'owner';
   Remote.accepted = true;
@@ -677,8 +654,7 @@ const {
   const shown = [];
   Remote.onOperation = (ev) => shown.push(ev);
   const replies = [];
-  // a reply over the channel's size crosses in parts (a read's 64 KB image
-  // does): joined here as the helper's end joins them
+  // join large replies sent in parts
   Remote.chan = {
     readyState: 'open',
     send: (m) => {

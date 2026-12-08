@@ -1,9 +1,4 @@
-// The committed builds of the ES module directories (core/generated/*.js
-// from scripts/build/modules.json) match a fresh build. A module edited
-// without `npm run build` would ship its old self: the page and the
-// offline export load the committed file, not the source.
-//
-// Run: node tools/verify/test_modules_built.js
+// Checks the committed ES module builds match a fresh `npm run build`.
 const { spawnSync } = require('child_process');
 const path = require('path');
 

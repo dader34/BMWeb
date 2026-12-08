@@ -1,10 +1,5 @@
 #!/usr/bin/env node
-// tabline takes ONE operand, the row index (OpTabline reads arg0, and no job
-// in the corpus gives it a second). The handler read the second operand, so
-// every tabline threw on an undefined operand: "op is not iterable" on the
-// DSC MK60's FS_LESEN_DETAIL, reported from a tester's E46. The replay
-// corpus never reaches a tabline, so this synthetic job pins it: pick row 1,
-// then an index past the end, which clamps to the last row with Zero set.
+// Checks tabline reads one row-index operand and clamps past the end with Zero set.
 const assert = require('assert');
 const vm = require('vm');
 const { loadBestvm } = require('./load_bestvm.js');
@@ -18,8 +13,7 @@ const ok = (msg) => {
   console.log(`  ok    ${msg}`);
 };
 
-// operand modes as the job-code files carry them: 7 immediate, 8 pool
-// string, 1 string register
+// operand modes: 7 immediate, 8 pool string, 1 string register
 const code = {
   format: 1,
   sgbd: 'tabline_test',
@@ -43,7 +37,7 @@ const code = {
       ],
     ],
     ['tabline', [[7, 9]]],
-    // Zero is set by the clamp and must be read before the next table op
+    // read Zero before the next table op
     ['jz', [[7, 7]]],
     [
       'ergs',

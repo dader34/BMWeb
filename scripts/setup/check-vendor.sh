@@ -1,12 +1,7 @@
 #!/bin/bash
-# Are BMW's original files in place? Say exactly what is missing and where it goes.
+# Check BMW's original files (build inputs, not in the repo) and say what is missing.
 #
 #   scripts/setup/check-vendor.sh
-#
-# These are BUILD INPUTS. Everything the app ships (dist-web/, data/) is
-# generated from them, so you only need them to build from source or to
-# regenerate data. They are not in the repo: 605 MB of BMW's own files that
-# cannot be redistributed here.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -21,8 +16,7 @@ need () {   # path  minimum-file-count  glob  what-it-is
   fi
 }
 
-# Optional: reported, but never a reason to fail. The app builds and runs
-# without it; only the wiring screen goes missing.
+# optional: reported, never a failure
 want () {   # path  minimum-file-count  glob  what-it-is
   n=$(find "$1" -maxdepth 2 -iname "$3" 2>/dev/null | wc -l | tr -d ' ')
   if [ "$n" -lt "$2" ]; then
@@ -61,11 +55,7 @@ EOF
 fi
 echo "all present"
 
-# The wiring diagrams are separate: a different BMW product (WDS), a
-# different download, and the only thing that needs them is the wiring
-# screen. Check for the BUILT archives rather than the ISO -- those are what
-# the app actually reads, and most people should download them rather than
-# build them.
+# Optional wiring archives.
 n_wiring=$(ls app/renderer/data/wiring/*.wiring 2>/dev/null | wc -l | tr -d ' ')
 if [ "$n_wiring" -lt 1 ]; then
   cat <<'EOF'
@@ -83,8 +73,7 @@ else
   echo "wiring: $n_wiring chassis installed"
 fi
 
-# The coding definitions are the same shape of thing: BMW's own, optional,
-# and only the Coding screen needs them.
+# Optional coding definitions.
 n_coding=$(ls -d vendor/EC-APPS/NCSEXPER/DATEN/*/ 2>/dev/null | wc -l | tr -d ' ')
 if [ "$n_coding" -lt 1 ]; then
   cat <<'EOF'

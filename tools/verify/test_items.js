@@ -1,12 +1,5 @@
 #!/usr/bin/env node
-// Live item bodies: INPA's keypress executed from the bytecode.
-//
-// ms450's adjust keys are the canonical LOSSY static decode: the menu items
-// flatten to job+arg "0" (m_llco) or to the STOP job (m_system_llerh), and
-// the real send -- clamp(setpoint+delta) -> START_SYSTEMCHECK_LLERH <n> --
-// happens inside a helper the item calls. Driving the item body must produce
-// INPA's exact wire traffic, and a second press must accumulate (one VM per
-// module, globals persist).
+// A menu item's body sends INPA's exact jobs; repeated presses accumulate.
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -16,8 +9,7 @@ const { IpoVm, FeedHost } = loadClassic('core/ipovm/');
 
 const ROOT = path.join(__dirname, '..', '..');
 
-// the E46 folder for an SGBD: named by the menu CODE (MS450) or by the
-// variant itself (ms450ds0); found by its ecu.json's sgbd, then by name
+// an SGBD's folder, by its ecu.json's sgbd, then by name
 function ecuFolder(chassis, sgbd) {
   const tree = path.join(ROOT, 'data', 'chassis', chassis);
   const want = sgbd.toLowerCase();
@@ -70,7 +62,7 @@ const drive = (step) => {
 };
 const item = (menu, nr) => drive(vm.stepStartItem(menu, nr));
 
-// ---- LLERH: +10 twice, then +100, then -10 ---------------------------------
+// ---- LLERH: +10 twice, then +100, then -10 ----
 {
   const first = exec.procs.m_system_llerh.findIndex((t) => t.op === 'ITEM');
   drive(vm.stepStartRange('m_system_llerh', 0, first)); // prologue
@@ -102,7 +94,7 @@ const item = (menu, nr) => drive(vm.stepStartItem(menu, nr));
   );
 }
 
-// ---- CO trim: the "+" that used to decode as CO_PERC=0 ---------------------
+// ---- CO trim: the "+" key ----
 {
   const sent1 = item('m_llco', 1);
   assert.strictEqual(sent1.length, 1);
@@ -122,7 +114,7 @@ const item = (menu, nr) => drive(vm.stepStartItem(menu, nr));
   ok(`CO trim: + -> ${v1}, ++ -> ${v2}, -- -> ${v3} (computed, accumulating)`);
 }
 
-// ---- Select ("Ausw"): the inputint prompt feeds the absolute target --------
+// ---- Select: the typed value is the absolute target ----
 {
   const vm2 = new IpoVm(exec, {
     budget: 800000,

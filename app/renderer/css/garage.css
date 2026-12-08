@@ -1,6 +1,6 @@
-/* The garage screen's rules, moved out of styles.css; linked after it. */
+/* Garage screen styles; linked after styles.css. */
 
-/* ---- Garage: saved vehicles and their scan history ------------------------ */
+/* ---- Garage: saved vehicles and their scans ---- */
 .garage-list {
   display: grid;
   gap: 8px;
@@ -14,11 +14,11 @@
   color: var(--ink-dim);
   font-size: 13px;
 }
-/* the Share button on a stored scan, flashing like the wiring app's */
+/* Share button on a stored scan */
 .garage-share {
   white-space: nowrap;
 }
-/* the row's controls: kind label, Open, Share, delete, all one height */
+/* row controls, all one height */
 .garage-scan-row .quick-status {
   display: inline-flex;
   align-items: stretch;
@@ -39,7 +39,7 @@
 .garage-run {
   display: flex;
   align-items: center;
-  /* the live scan's report is a full-width row under the buttons */
+  /* scan report wraps to a full-width row */
   flex-wrap: wrap;
   gap: 10px;
   padding: 12px 14px;
@@ -215,7 +215,7 @@
 .garage-diff-arrow {
   color: var(--ink-faint);
 }
-/* the badge carries the meaning, so it is the coloured part of the row */
+/* only the badge is coloured */
 .garage-diff-badge {
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -235,7 +235,7 @@
 .garage-diff-unchanged {
   opacity: 0.62;
 }
-/* the "which vehicle is this?" picker, inside the app's modal */
+/* "which vehicle is this?" picker */
 .garage-pick {
   display: grid;
   gap: 6px;
@@ -266,7 +266,7 @@
   font-size: 11px;
   color: var(--ink-faint);
 }
-/* the freeze frame under a fault row, and the range flags on its values */
+/* freeze frame under a fault row, with range flags */
 .garage-envrow {
   display: flex;
   flex-wrap: wrap;
@@ -288,7 +288,7 @@
   font-family: var(--mono);
   color: var(--ink-dim);
 }
-/* a flagged reading: the value carries the colour, the tag names the source */
+/* flagged reading */
 .garage-env-warn .garage-env-v {
   color: var(--red);
   font-weight: 700;
@@ -310,7 +310,7 @@
 .garage-env-note .garage-env-flag {
   color: var(--amber);
 }
-/* why it was flagged, spelled out under the values */
+/* why it was flagged */
 .garage-env-why {
   flex-basis: 100%;
   font-size: 10.5px;
@@ -319,8 +319,4 @@
 }
 .garage-env-why-warn {
   color: var(--red);
-}
-.garage-diff-recurred .quick-detail-code,
-.garage-diff-recurred .garage-diff-badge {
-  color: var(--amber);
 }

@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// Pages drawn from ISTA's own layout: the compiler's output shape (when the
-// decompiled layouts are on this machine), and the pure half of the
-// renderer on hand-built templates -- expressions, converters, the split of
-// a view into content / status / buttons, and what the bottom bar and the
-// status line come out as.
-//
-//   node tools/verify/test_ista_xaml.js
+// ISTA-layout pages: the XAML compiler output and the renderer's pure logic.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -48,8 +42,8 @@ const strings = {
   '#TwoLines': 'Repair/\\nmaintenance',
 };
 
-// ---- the setting ------------------------------------------------------------
-// the tool's layout is the page unless the setting turns it off
+// ---- the setting ----
+// on unless turned off
 assert.strictEqual(X.istaXamlOn('fault-memory'), true);
 store[X.ISTA_XAML_KEY] = { 'fault-memory': false };
 assert.strictEqual(X.istaXamlOn('fault-memory'), false);
@@ -59,7 +53,7 @@ assert.strictEqual(X.istaXamlOn('test-plan'), false);
 delete store[X.ISTA_XAML_KEY];
 ok('a page draws from the template unless the setting names it off');
 
-// ---- expressions ------------------------------------------------------------
+// ---- expressions ----
 {
   const ctx = { strings };
   const data = {
@@ -90,7 +84,7 @@ ok('a page draws from the template unless the setting names it off');
     ev({ bind: 'Settings.IsDefault', conv: 'FilterDefaultInfoConverter' }),
     'User-defined'
   );
-  // a binding to another element reads live WPF state nothing stands in for
+  // a binding to another element has no value here
   assert.strictEqual(ev({ bind: 'ActualWidth', rel: true }), undefined);
   ok('expressions: literals, keys, paths, multi, fallback, converters');
 
@@ -113,7 +107,7 @@ ok('a page draws from the template unless the setting names it off');
     vis({ bind: '.', conv: 'OperationalModeVisibilityConverter', param: p });
   assert.strictEqual(mode('TELESERVICE'), false);
   assert.strictEqual(mode('ISTA,ISTA_PLUS'), true);
-  // a converter nobody supplies leaves the control SHOWN and is recorded
+  // a missing converter leaves the control shown and is recorded
   const c2 = { strings };
   assert.strictEqual(
     X.istaXamlVisible({ bind: 'Flag', conv: 'SomeBrandConverter' }, data, c2),
@@ -123,7 +117,7 @@ ok('a page draws from the template unless the setting names it off');
   ok('visibility: inversion, operational mode, unknown reads as shown');
 }
 
-// ---- a view in ISTA's skeleton ----------------------------------------------
+// ---- a view in ISTA's skeleton ----
 const view = {
   version: 1,
   view: 'T',
@@ -290,10 +284,9 @@ const view = {
   ok("a page's own rows win over a resource's declared source");
 }
 
-// ---- rows that are not what their position suggests -------------------------
+// ---- rows that are not what their position suggests ----
 {
-  // a form above the table is content, not a status row; and a button row
-  // laid out as a Grid splits at its star column
+  // a form above the table is content; a Grid button row splits at its star column
   const v2 = {
     root: {
       t: 'UserControl',
@@ -348,7 +341,7 @@ const view = {
   ok('a form row is content; a Grid of buttons splits at its star column');
 }
 
-// ---- the SAE lookup ---------------------------------------------------------
+// ---- the SAE lookup ----
 {
   global.hexForPcode = (p) => (p === 'P0171' ? '2774' : '');
   global.pcodesForHex = (h) => (h === '2774' ? ['P0171', 'P0174'] : []);
@@ -372,7 +365,7 @@ const view = {
   ok("the SAE lookup: the car's own module first, both directions");
 }
 
-// ---- the diagnosis text search ----------------------------------------------
+// ---- the diagnosis text search ----
 {
   const data = {
     'function-structure': {
@@ -414,7 +407,7 @@ const view = {
   ok('the diagnosis search: title, path, number and body scopes');
 }
 
-// ---- the fault filter, as Logic.FilterDTCRelevance decides it ---------------
+// ---- the fault filter (Logic.FilterDTCRelevance) ----
 {
   const f = (o) => ({
     relevance: null,
@@ -484,7 +477,7 @@ const view = {
   ok('the filter cursor: the progressive step and its reset');
 }
 
-// ---- what the database says about a fault, and the plan's priorities --------
+// ---- fault metadata and plan priorities ----
 {
   const table = { 10179: [50, 1], 10200: [100, 0], 300: [25, 1] };
   const meta = (row, t) => X.istaFaultMeta(row, t === undefined ? table : t);
@@ -536,8 +529,7 @@ const view = {
   assert.strictEqual(prio.e, 5);
   assert.strictEqual(prio.d, 6);
   assert.strictEqual(prio.a, 7);
-  // the component's rows share one priority: the last row walked sets it,
-  // and that row is suspected, so it reads a tenth lower
+  // a component's rows share one priority; a suspected last row reads a tenth lower
   assert.strictEqual(prio.b, 3.1);
   assert.strictEqual(prio.g, 3.1);
   // ...but never the first row: it always takes the plain number
@@ -589,7 +581,7 @@ const view = {
   ok('plan priorities: weighting buckets, shared ranks, suspected, F kept');
 }
 
-// ---- the plan, from the tool's own links --------------------------------------
+// ---- the plan, from the tool's own links ----
 {
   const data = {
     faults: {
@@ -729,8 +721,7 @@ const view = {
     [fault('ms450ds0', 1, 50), fault('ms450ds0', 2, 50)],
     check
   );
-  // the info object ruled out for this car is gone; so is the fault whose
-  // own rule says no, which would otherwise have been a second link
+  // objects and faults ruled out for this car are gone
   assert.deepStrictEqual(
     kept.map((r) => r.id),
     ['ABL-A']
@@ -744,7 +735,7 @@ const view = {
   ok("the car's rules: an object, a document or a fault link can drop out");
 }
 
-// ---- fault patterns ----------------------------------------------------------
+// ---- fault patterns ----
 {
   const tree = [
     {
@@ -792,7 +783,7 @@ const view = {
   ok('fault patterns are kept per car');
 }
 
-// ---- the control unit tree, built as the tool builds it ----------------------
+// ---- the control unit tree ----
 {
   const tree = {
     series: 'T',
@@ -860,8 +851,7 @@ const view = {
   const built = X.ecuTreeBuild(tree, units);
   const seg = (l) => `${l.bus} ${l.x1},${l.y1} ${l.x2},${l.y2}`;
   const lines = built.lines.map(seg);
-  // the K-bus column: a vertical from the root's row down to its lowest
-  // unit, a run across to the root, and a stub to each unit either side
+  // the K-bus column: a vertical to the lowest unit, a run to the root, stubs
   assert.ok(lines.includes('KBUS 1,0.3 1,3.5'));
   assert.ok(lines.includes('KBUS 1,0.3 2.5,0.3'));
   assert.ok(lines.includes('KBUS 1,1.5 0.5,1.5'));
@@ -925,8 +915,7 @@ const view = {
     absOnly: false,
     ...over,
   });
-  // a car with no known options is run with none: the minimal units and
-  // the engine, nothing that hangs on an option
+  // no known options: the minimal units and the engine only
   const bare = X.ecuTreeExpected(e46, facts([]));
   assert.deepStrictEqual(
     [...bare].sort((x, y) => x - y),
@@ -1019,8 +1008,7 @@ const view = {
     ]
   );
 
-  // the units a K-bus car might carry: each listed group whose rule holds,
-  // found in the table by a substring of the unit's joined group names
+  // the units a K-bus car might carry: each listed group whose rule holds
   const table = {
     ecus: [
       { addr: 0, groups: ['d_0000', 'd_zke_gm'] },
@@ -1049,10 +1037,9 @@ const view = {
   ok('unit titles, one-of sets, and parking, and the possible units');
 }
 
-// ---- the structure browser ------------------------------------------------
+// ---- the structure browser ----
 {
-  // the two arrows resize: left gives the list the width, right the tree,
-  // and each undoes the other (ResizeLeft / ResizeRight)
+  // the resize arrows give the width to the list or the tree, each undoing the other
   assert.strictEqual(X.istaBrowseLeft('both'), 'list');
   assert.strictEqual(X.istaBrowseLeft('tree'), 'both');
   assert.strictEqual(X.istaBrowseLeft('list'), null);
@@ -1121,15 +1108,14 @@ const view = {
   ok('the structure browser: resize steps, nodes, and the inner skeleton');
 }
 
-// ---- the tool's own trees ---------------------------------------------------
+// ---- the tool's own trees ----
 {
   // the type filter: the page's list holds the type, or it passes all
   assert.strictEqual(X.istaInfoTypeOk('SBS,SWZ,MSM,SWS', 'SWZ'), true);
   assert.strictEqual(X.istaInfoTypeOk('SBS,SWZ,MSM,SWS', 'REP'), false);
   assert.strictEqual(X.istaInfoTypeOk(null, 'REP'), true);
   assert.strictEqual(X.istaInfoTypeOk('SBS', ''), true);
-  // the tool's defaults: special tools are not in the product page's list,
-  // and the two workshop pages share one list
+  // defaults: no special tools on the product page; workshop pages share a list
   assert.ok(!X.ISTA_INFO_TYPES.default.includes('SWZ'));
   assert.ok(X.ISTA_INFO_TYPES.default.includes('AZD'));
   assert.strictEqual(X.ISTA_INFO_TYPES.workshop, 'SBS,SWZ,MSM,SWS');
@@ -1154,8 +1140,7 @@ const view = {
     nodes.map((n) => [n.id, n.label, n.kids.map((k) => k.id)]),
     [['11', '11 Engine', ['1100']]]
   );
-  // a node lists its own documents and those of every shown child, each
-  // once, less the ones the car's rule excludes
+  // a node lists its and its shown children's documents once, less excluded ones
   const docs = {
     1: ['REP', 'one'],
     2: ['TED', 'two'],
@@ -1182,15 +1167,13 @@ const view = {
   );
   assert.deepStrictEqual(src.list(['28']), []);
 
-  // the Filters dialog: Select all and Select nothing switch the tool's
-  // user selection, which leaves special tools as they were
+  // Select all / Select nothing leave special tools as they were
   const on = new Set(['SWZ', 'REP']);
   X.istaInfoFilterSet(on, false);
   assert.deepStrictEqual([...on], ['SWZ']);
   X.istaInfoFilterSet(on, true);
   assert.strictEqual(on.size, 20);
-  // Default settings: everything but special tools; the fault pattern
-  // page's is SIT and ABL alone
+  // Default settings: all but special tools; fault patterns: SIT and ABL
   const def = X.istaInfoFilterDefault(false);
   assert.strictEqual(def.size, 19);
   assert.ok(!def.has('SWZ'));
@@ -1202,7 +1185,7 @@ const view = {
   const start = X.ISTA_INFO_TYPES.default;
   assert.ok(X.istaInfoFilterSame([...def].join(','), start));
   assert.ok(!X.istaInfoFilterSame(`${start},SWZ`, start));
-  // on a workshop page Default settings is NOT the page's starting filter
+  // on a workshop page Default settings is not the page's starting filter
   assert.ok(
     !X.istaInfoFilterSame([...def].join(','), X.ISTA_INFO_TYPES.workshop)
   );
@@ -1211,7 +1194,7 @@ const view = {
   ok("the tool's trees: type filter, validity, documents, the dialog");
 }
 
-// ---- text search --------------------------------------------------------------
+// ---- text search ----
 {
   // FormatSearchTerms: illegal characters out, split on spaces, upper case
   assert.deepStrictEqual(X.istaSearchTerms("  oil  'filter' (m54);  "), [
@@ -1302,16 +1285,13 @@ const view = {
   assert.deepStrictEqual(join2([['CONROD BOLT']]), [5]);
   assert.deepStrictEqual(join2([['CONRODS BOLT']]), [9]);
   assert.deepStrictEqual(join2([['BOLT CONROD']]), [5, 9]);
-  // a term of one character is a prefix like any other: here it finds the
-  // words beginning with "c", and then narrows as every term does
+  // a one-character term is a prefix like any other
   assert.deepStrictEqual(join([['C'], ['BOLT']]), [5, 9]);
   assert.deepStrictEqual(join([['Z'], ['BOLT']]), []);
-  // a term that is all punctuation has nothing to look up, and does not
-  // narrow; a search of nothing but such terms is no search
+  // an all-punctuation term does not narrow
   assert.deepStrictEqual(join([['--'], ['BOLT']]), [5, 9]);
   assert.strictEqual(join([['--']]), null);
-  // a term is lower-cased whole, then split as the tool's tokenizer
-  // splits: runs of letters and digits, and of anything above ASCII
+  // lower-cased, then split as the tool's tokenizer splits
   assert.deepStrictEqual(X.istaSearchWords('11 9 240/Öl-FILTER_a'), [
     '11',
     '9',
@@ -1347,9 +1327,9 @@ const view = {
   ok('text search: terms, synonyms, the checks, the cap, and the body index');
 }
 
-// ---- Administration ------------------------------------------------------------
+// ---- Administration ----
 {
-  // the tool's dialog with what this build cannot use taken out
+  // the tool's dialog, unusable parts removed
   const radio = (bind, param, caption) => ({
     t: 'RadioButton',
     checked: { bind, conv: 'EnumBooleanConverter', param },
@@ -1412,8 +1392,7 @@ const view = {
     tabs.map((k) => k.n),
     ['admClient', 'admDealer']
   );
-  // language stays, with its caption as the radio's own text and every
-  // language on offer; brand does not
+  // language stays with every option; brand goes
   const client = tabs[0].kids;
   assert.deepStrictEqual(
     client.map((k) => k.t),
@@ -1431,7 +1410,7 @@ const view = {
   ok('Administration: only what this build can use is kept');
 }
 
-// ---- Operations / Finished ----------------------------------------------------
+// ---- Operations / Finished ----
 {
   const today = new Date(2026, 10, 13, 15, 30);
   // the default: no VIN, the last three days up to today
@@ -1445,8 +1424,7 @@ const view = {
   // the same dates a day later are no longer the default
   assert.ok(!X.istaOpFilterIsDefault(def, new Date(2026, 10, 14)));
   assert.ok(!X.istaOpFilterIsDefault({ ...def, vin: 'NJ8' }, today));
-  // listed: started on or after the start date, ended before the day after
-  // the end date, and the VIN holds the filter's, in any case
+  // listed: within the dates, VIN matching case-insensitively
   const op = (y, m, d, h, vin) => {
     const at = new Date(y, m, d, h || 12);
     return { start: at, end: at, vin: vin || 'WBAEV31040KL87379' };
@@ -1460,7 +1438,7 @@ const view = {
   ok('finished operations: the default filter and what it lists');
 }
 
-// ---- lengths ----------------------------------------------------------------
+// ---- lengths ----
 assert.strictEqual(X.istaXamlLen('140'), '140px');
 assert.strictEqual(X.istaXamlLen('Auto'), 'auto');
 assert.strictEqual(X.istaXamlLen('*', true), 'minmax(0, 1fr)');
@@ -1470,7 +1448,7 @@ assert.strictEqual(X.istaXamlThickness('7,0,3,2'), '0px 3px 2px 7px');
 assert.strictEqual(X.istaXamlThickness('5'), '5px');
 ok('lengths and thicknesses convert to CSS');
 
-// ---- the compiler, where the decompiled layouts are on this machine ---------
+// ---- the compiler, when the decompiled layouts are present ----
 const BMWFILES =
   process.env.BMWFILES || path.join(os.homedir(), 'Development/code/BMWFILES');
 const SRC = path.join(BMWFILES, 'ista', 'extracted', 'decompiled');

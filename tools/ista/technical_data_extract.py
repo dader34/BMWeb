@@ -1,50 +1,18 @@
 #!/usr/bin/env python3
 """Extract ISTA's workshop reference documents into the app's data folder.
 
-Five document classes, one shape. Each is an entry in the index with a
-validity RULE, and a body in the content store:
+Five document classes: TechnischeDaten (technical data), Anziehdrehmoment
+(tightening torques), Betriebsstoffe (operating fluids), Spezialwerkzeug
+(special tools) and SISpezialwerkzeuge (service information on special
+tools). The index comes from DiagDocDb, the bodies from the
+xmlvalueprimitive content store, as in ista_extract.py.
 
-    TechnischeDaten     5,915  capacities, clearances, alignment, brakes
-    Anziehdrehmoment    3,634  tightening-torque tables
-    Betriebsstoffe        216  operating-fluid service-information chapters
-    Spezialwerkzeug     7,104  special tools
-    SISpezialwerkzeuge  2,793  service information about special tools
+Validity rules are decoded with tools/ista/validity_rules.py, the same
+decoder the repair extract uses; a rule that does not decode is shown,
+marked `unsure`.
 
-TWO DATABASES, index and content, the way ista_extract.py already reads them
-(and the way ISTA's own connector does):
-
-    DiagDocDb.decrypted.sqlite        the STRUCTURE
-      XEP_INFOOBJECTS.NODECLASS -> which of the five classes
-      XEP_INFOOBJECTS.CONTROLID -> XEP_REFCONTENTS.ID
-        -> .CONTENTCONTROLID    -> XEP_IOCONTENTS.CONTROLID
-        -> .CONTENT_ENGB        -> a content id      (100% coverage, verified)
-      XEP_RULES.ID = the doc id -> the validity blob
-      XEP_VEHICLES + XEP_CHARACTERISTICS -> a type key's characteristic set
-         │
-         ▼
-    xmlvalueprimitive_ENGB.sqlite     the CONTENT
-
-THE VALIDITY RULE is a small expression tree, not a bag of ids, and its
-grammar lives in tools/ista/validity_rules.py -- the one decoder both this
-extract and the repair-instruction extract evaluate against, so a torque
-table and a repair step are shown for the same car by the same rule. What
-does not decode is flagged `unsure` and shown anyway, marked.
-
-(The wiring applicability index, tools/wiring/build_applicability.py, and
-the reference-document importer decode the same blobs with this grammar
-too; the byte scanner they once shared could not see AND/OR/NOT and is
-gone.)
-
-Output, under data/ista/techdata/ (gitignored, uploaded to the dataset):
-
-    index.json          every doc: id, class, title, group numbers, rule tree,
-                        `unsure`, and the shard its body is in
-    roots.json          characteristic-root id -> name ("Engine", "Body", ...)
-    typekeys.json       type key -> {root id: [value ids]}, for the car filter
-    rulefacts.json      the tables the vehicle leaves consult (SA/LA/PA
-                        rows, countries, I-levels, features, ECU cliques
-                        with their variants and groups), see read_rule_facts
-    body/<class>-<group>.json   bodies, sharded by class and main group
+Output under data/ista/techdata/: index.json, roots.json, typekeys.json,
+rulefacts.json and body/<class>-<group>.json shards.
 
 Usage:
     tools/ista/technical_data_extract.py \
@@ -61,12 +29,10 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-# the table and block walkers are the same ones the fault extractor uses; the
-# document bodies here are the same CALS tables and PARAGRAPH/LIST prose
+# the table and block walkers the fault extractor uses
 from ista_extract import Content, _collect_blocks, _flat, _parse_table
 
-# the validity grammar and the characteristic maps are shared with the
-# repair-instruction extract so both filter a car the same way
+# the validity grammar and characteristic maps shared with the repair extract
 from validity_rules import (  # noqa: F401  re-exported for the tests
     RuleParseError,
     decode_rule,
@@ -87,9 +53,7 @@ CLASSES = {
     46460546: ("tools", "Special tools"),
 }
 
-# ISTA's own top-level tree for the workshop-equipment side. Documents that
-# carry a main group of their own (technical data, torques) are filed under
-# that instead; these are the nodes the equipment classes hang from.
+# ISTA's top-level tree for workshop equipment
 EQUIPMENT_TREE = [
     ("0", "General"),
     ("1", "Special tools"),
@@ -140,14 +104,7 @@ def parse_technical_data(root):
 
 
 def parse_tightening_torques(root):
-    """<TIGHTENINGTORQUES> -> group numbers plus the torque rows.
-
-    The torque table is not prose: every row is a part, a thread, a step and
-    a figure with a unit, and the app wants those as columns rather than as
-    one run-together sentence. So the rows are read from the source's own
-    RELATION / SCREW / OPERATINGSTEP / TORQUE elements where they exist, and
-    fall back to the generic CALS walk where they do not.
-    """
+    """<TIGHTENINGTORQUES> -> group numbers plus the torque rows."""
     out = {}
     title = root.find("TITLE")
     if title is not None:
@@ -190,8 +147,7 @@ def parse_tightening_torques(root):
             item["torque"] = _flat(measure) if measure is not None else _flat(torque)
             if unit is not None and _flat(unit):
                 item["unit"] = _flat(unit)
-        # per-row engine validity: the same table serves several engines and
-        # the row says which, so the app can tag it
+        # per-row engine validity: the app tags the row with it
         engines = [_flat(e) for e in row.iter("ENGINE")]
         engines = [e for e in engines if e]
         if engines:
@@ -272,14 +228,7 @@ def parse_body(xml):
 
 # ---- the extraction ---------------------------------------------------------
 def group_number(main_group):
-    """The main group as its bare number.
-
-    The source is not consistent: alongside "11" it carries "67-1", "11-30",
-    "13 32" and even "65 Airbagsteuergerät". They all mean the group the
-    number starts with, so the leading digits are the group and the rest is
-    noise from however that particular document was authored. Anything with
-    no leading digit files under 00.
-    """
+    """The main group's leading digits; 00 when there are none."""
     text = str(main_group or "").strip()
     digits = ""
     for ch in text:
@@ -291,15 +240,7 @@ def group_number(main_group):
 
 
 def shard_key(cls, main_group, doc_id=None):
-    """Which body shard a document belongs in.
-
-    One shard per class per main group, EXCEPT the special tools: all 9,785
-    of them declare group 1, so that rule alone would build a single 5 MB
-    file the app must fetch to show one spanner. They are split further by
-    the last digit of the document id -- an arbitrary but even split, which
-    is all that is wanted since nothing about a tool's number predicts which
-    tool someone wants next.
-    """
+    """A document's body shard: per class and main group, special tools by id."""
     grp = group_number(main_group)
     if cls == "tools" and doc_id is not None:
         return f"{cls}-{grp}-{abs(int(doc_id)) % TOOLS_SHARDS:02d}"
@@ -307,10 +248,7 @@ def shard_key(cls, main_group, doc_id=None):
 
 
 def extract(diag, content, limit=None, verbose=False):
-    """Walk every document of the five classes into an index and body shards.
-
-    Returns (index, shards, stats).
-    """
+    """Every document of the five classes; returns (index, shards, stats)."""
     cur = diag.cursor()
     ids = tuple(CLASSES)
     sql = (
@@ -358,14 +296,12 @@ def extract(diag, content, limit=None, verbose=False):
         for key in ("mainGroup", "mainGroupName", "subGroup", "subGroupName"):
             if body.get(key):
                 entry[key] = body[key]
-        # the special tools are the equipment tree's node 1; everything else
-        # files under the main group its own body declares
+        # special tools go under the equipment tree's node 1
         if cls == "tools":
             entry["mainGroup"] = "1"
             entry.setdefault("mainGroupName", "Special tools")
             main_group = "1"
-        # the tree keys on the group NUMBER, so file and show the normalised
-        # one -- otherwise "67-1" and "67" build two nodes for one group
+        # file under the normalised group number
         if entry.get("mainGroup"):
             entry["mainGroup"] = group_number(entry["mainGroup"]).lstrip("0") or "0"
         if tree is not None:

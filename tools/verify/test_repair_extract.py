@@ -1,22 +1,6 @@
 #!/usr/bin/env python3
-"""The repair extractor's pieces, on fixtures rather than the 15 GB store.
-
-Three things have to hold or the section ships something wrong:
-
-  the DOCUMENT MODEL   both schema generations read into the same shape, and
-                       a torque nested inside an instruction is read as
-                       torque data AND removed from the instruction's prose,
-                       so a figure is never printed twice in two formats
-  the GROUP TREE       "67-1" and "67" are one group, not two, and a group
-                       is named from ISTA's OWN objects, falling back to the
-                       document vote only where no object exists
-  the PICTURE MAPPING  every naming style resolves to its segment name, and
-                       ISTA's own icons resolve to nothing on purpose
-
-The validity grammar has its own checks here too, because it is now shared
-with the workshop extract and a change that widened one would silently
-widen the other.
-"""
+"""Checks the repair extractor reads both schema generations, groups, pictures
+and validity rules correctly."""
 import os
 import sqlite3
 import struct
@@ -31,7 +15,7 @@ import repair_extract as R
 import validity_rules as V
 
 
-# a document of the OLD generation: flat, no namespaces, PROCESSTITLE
+# a document of the old generation: flat, no namespaces, PROCESSTITLE
 OLD_DOC = """<?xml version="1.0" encoding="UTF-8"?>
 <REPAIRMANUALDOCUMENT CHARSET="UTF-8" LANGUAGE="en-GB" TYPE="PROCESS">
   <PROCESSTITLE>
@@ -61,8 +45,7 @@ OLD_DOC = """<?xml version="1.0" encoding="UTF-8"?>
 </REPAIRMANUALDOCUMENT>
 """
 
-# the NEW generation: namespaced, split into phases, torque inline on the
-# instruction that tightens the fastener
+# the new generation: namespaced, phased, torque inline
 NEW_DOC = """<?xml version="1.0" encoding="UTF-8"?>
 <rep:REPAIRMANUALDOCUMENT_MOD
     xmlns:tf="http://bmw.com/2013/TextFragment_1.0"
@@ -220,12 +203,7 @@ class TestNewGeneration(unittest.TestCase):
         self.assertEqual(screw["values"], [{"value": "10", "unit": "Nm"}])
 
     def test_torque_is_not_also_prose(self):
-        """THE bug this guards: the figure must appear once, not twice.
-
-        The torque table is a CHILD of the instruction that tightens the
-        screw, so a naive itertext() over the instruction would print
-        "Tighten down screw 1. Plug adapter to transmission M8 10 Nm".
-        """
+        """A torque nested in an instruction appears once, not also in the prose."""
         step = self.body["sections"][1]["steps"][0]
         self.assertEqual(step["text"], ["Tighten down screw 1."])
         for line in step["text"]:
@@ -308,11 +286,7 @@ class TestGroupNames(unittest.TestCase):
         self.assertNotEqual(main.get("16"), "Some diagnostic object")
 
     def test_objects_beat_the_document_vote(self):
-        """THE FIX: the object's name wins where both have one.
-
-        The documents mostly say "Radiator" for group 17; ISTA's tree says
-        "Cooling", and the tree is what a reader is comparing against.
-        """
+        """The object's name beats the documents' vote."""
         main, sub, stats = R.merge_group_names(self.con, None)
         self.assertEqual(main["17"], "Cooling")
         self.assertEqual(sub["2100"], "Clutch, check")
@@ -320,7 +294,7 @@ class TestGroupNames(unittest.TestCase):
         self.assertEqual(stats["objSub"], 2)
 
     def test_a_group_with_no_object_keeps_its_voted_name(self):
-        """The vote is a fallback, not a rival: a bare number is worse."""
+        """The vote is the fallback name."""
         voted_main = {"99": "Voted only"}
         real = R.group_names_from_index
         try:
@@ -340,7 +314,7 @@ class TestPictureNames(unittest.TestCase):
     """A GRAPHIC SRC to the name the segment table holds."""
 
     def test_old_style(self):
-        """"GRRA4110-42.png" is segment "RA4110-42" (verified against the db)."""
+        """"GRRA4110-42.png" is segment "RA4110-42"."""
         self.assertIn("RA4110-42", R.pic_name("GRRA4110-42.png"))
 
     def test_new_style(self):
@@ -358,11 +332,7 @@ class TestPictureNames(unittest.TestCase):
         self.assertIn("RA4110-42", R.pic_name("--GRRA4110-42.png"))
 
     def test_icons_resolve_to_nothing(self):
-        """ISTA's own note/warning icons are never shipped.
-
-        The icon test beats every other rule, including the leading-dash
-        one: "--GRCI0000-INFO.png" is still an icon.
-        """
+        """Note/warning icons map to nothing."""
         self.assertEqual(R.pic_name("GRA-SYM-GRCI0000-10-NOTICE.png"), [])
         self.assertEqual(R.pic_name("GRCI0000-HINWEIS.png"), [])
         self.assertEqual(R.pic_name("--GRCI0000-INFO.png"), [])
@@ -393,7 +363,7 @@ class TestHintKinds(unittest.TestCase):
 
 
 class TestValidityGrammar(unittest.TestCase):
-    """The rule grammar, now shared with the workshop extract."""
+    """The rule grammar shared with the workshop extract."""
 
     @staticmethod
     def eq(root, val):
@@ -490,8 +460,7 @@ class TestValidityGrammar(unittest.TestCase):
         mfd = {"op": "mfd", "cmp": "ge", "ticks": V.date_ticks(2003, 3)}
         self.assertTrue(V.rule_applies(mfd, set(), {"built": V.date_ticks(2004, 9)}))
         self.assertFalse(V.rule_applies(mfd, set(), {"built": V.date_ticks(2002, 1)}))
-        # and applies when the caller has no build date, even under NOT: an
-        # unknown must never become an exclusion
+        # an unknown date never excludes, even under NOT
         self.assertTrue(V.rule_applies(mfd, set()))
         self.assertTrue(V.rule_applies({"op": "not", "kids": [mfd]}, set()))
         self.assertIsNone(V.rule_eval({"op": "not", "kids": [mfd]}, set()))

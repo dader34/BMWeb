@@ -1,30 +1,19 @@
 /**
- * @file Tuning > table dialog, live mode: a correction worked out cell by
- * cell from the DME's own lambda control. While the cursor runs over a
- * fuel table, each sample's short-term trim (what the lambda controller is
- * adding or taking away to hold the target) is credited to the cells the
- * DME was interpolating between, by their share. The mean trim over a cell
- * is the change that cell wants: a table cell the controller keeps adding
- * 4 % to is 4 % lean there. Apply writes that change, scaled and capped,
- * through the dialog's ordinary edit path, so in live mode it reaches the
- * car at once and can be undone like any edit.
+ * @file Tuning table dialog, live mode: a per-cell fuel correction from the
+ * DME's short-term lambda trim, applied through the normal (undoable) edit path.
  *
- * Only samples in closed loop count (the trim is held at exactly zero when
- * the controller is off: cold, full load, overrun) and only once the engine
- * is warm. The two banks are averaged unless one is picked.
- *
- * Pure parts first (node-tested): tnCorrectNew, tnCorrectCredit,
- * tnCorrectPlan. The rest is the dialog's bar and the grid's badges.
+ * - Counts only closed-loop samples with the engine warm.
+ * - Each Apply is capped at TN_CORRECT_MAX_STEP per cell.
  */
 /* exported tnCorrectNew, tnCorrectCredit, tnCorrectPlan, tnCorrectWire, tnCorrectSample */
 
-/** The engine is warm enough for the trim to mean the table, °C. */
+/** Minimum coolant temperature, °C. */
 const TN_CORRECT_MIN_COOLANT = 70;
-/** A cell wants this many samples' worth of weight before it is changed. */
+/** Sample weight a cell needs before it is changed. */
 const TN_CORRECT_MIN_WEIGHT = 10;
-/** The most one Apply moves a cell, as a fraction. */
+/** Most one Apply moves a cell, as a fraction. */
 const TN_CORRECT_MAX_STEP = 0.15;
-/** The lambda control values the DME keeps as plain variables, per bank. */
+/** Lambda trim variables per bank. */
 const TN_CORRECT_TRIMS = [
   [0x4116, 'bank 1'],
   [0x4117, 'bank 2'],
@@ -52,12 +41,11 @@ function tnCorrectNew(rows, cols) {
 }
 
 /**
- * Credit one sample's trim to the cells around a position, each by its
- * share of the interpolation (the same shares the DME used).
+ * Credit one sample's trim to the surrounding cells by interpolation share.
  * @param {ReturnType<typeof tnCorrectNew>} acc
- * @param {number} row - May be fractional; 0 for a one-row table.
- * @param {number} col - May be fractional; 0 for a one-column table.
- * @param {number} trim - The controller's correction as a fraction (+0.04: 4 % more fuel).
+ * @param {number} row - fractional
+ * @param {number} col - fractional
+ * @param {number} trim - fraction, +0.04 = 4 % more fuel
  * @returns {void}
  */
 function tnCorrectCredit(acc, row, col, trim) {
@@ -83,11 +71,9 @@ function tnCorrectCredit(acc, row, col, trim) {
 /**
  * The cells ready to change and their new values.
  * @param {ReturnType<typeof tnCorrectNew>} acc
- * @param {Array<Array<number|null>>} cells - The table's values now.
- * @param {number} factor - How much of the mean trim to apply, 0..1.
+ * @param {Array<Array<number|null>>} cells
+ * @param {number} factor - share of the mean trim to apply, 0..1
  * @returns {{values: Array<[number, number, number]>, ready: number, capped: number}}
- *   `values` as the dialog's bulk apply takes them; `ready` cells with
- *   enough samples; `capped` those whose step hit the limit.
  */
 function tnCorrectPlan(acc, cells, factor) {
   const values = [];
@@ -111,7 +97,7 @@ function tnCorrectPlan(acc, cells, factor) {
 }
 
 /**
- * The variables the sampler reads, resolved from the value table once.
+ * The trim and coolant variables, from the value map.
  * @returns {{trims: Array<{address:number,size:number,signed:boolean,a:number,b:number}|null>,
  *   coolant: {address:number,size:number,signed:boolean,a:number,b:number}|null}|null}
  */
@@ -130,11 +116,11 @@ function tnCorrectInputs() {
 }
 
 /**
- * Called by the cursor with every position it drew: credit the sample.
+ * Credit one live cursor sample.
  * @param {TableModal} m
  * @param {{index: number}|null} col
  * @param {{index: number}|null} row
- * @param {Array<{address: number, bytes: Uint8Array}>} blocks - What the cursor read.
+ * @param {Array<{address: number, bytes: Uint8Array}>} blocks
  * @returns {void}
  */
 function tnCorrectSample(m, col, row, blocks) {
@@ -155,7 +141,7 @@ function tnCorrectSample(m, col, row, blocks) {
   const banks = acc.bank === 'both' ? [0, 1] : acc.bank === '1' ? [0] : [1];
   const trims = banks
     .map((k) => read(m.correctInputs.trims[k]))
-    .filter((t) => t != null && t !== 0); // held at zero: open loop
+    .filter((t) => t != null && t !== 0); // zero means open loop
   if (!trims.length) {
     acc.skipped++;
     tnCorrectPaint(m);
@@ -167,8 +153,7 @@ function tnCorrectSample(m, col, row, blocks) {
 }
 
 /**
- * Show the mean trim on each cell: an underline, red for more fuel wanted,
- * blue for less, stronger with the size, solid once the cell has enough.
+ * Underline each cell by its mean trim: red wants more fuel, blue less.
  * @param {TableModal} m
  * @returns {void}
  */
@@ -204,8 +189,7 @@ function tnCorrectPaint(m) {
 }
 
 /**
- * The dialog's correction bar: on/off, the bank, how much to apply, Apply
- * and Clear. Only on a live DME whose value table is known.
+ * Wire the dialog's correction bar.
  * @param {TableModal} m
  * @returns {void}
  */
@@ -213,11 +197,7 @@ function tnCorrectWire(m) {
   const bar = m.box.querySelector('.tn-correct-bar');
   const toggle = m.box.querySelector('.tn-correct-toggle');
   if (!bar || !toggle) return;
-  // the samples only come while live mode runs the cursor, but the bar is
-  // offered whenever the DME's trims are known: a dialog opened before the
-  // link came up should not have to be opened again
-  // testing only, like the protections: offered on a local build, never on
-  // the public site, until it has been proven on a running engine
+  // Local builds only; never offer this on the public site.
   const local = typeof fbProtectTesting === 'function' && fbProtectTesting();
   const fit = local && m.invertible && m.t.rows * m.t.cols > 1;
   m.correctInputs = tnCorrectInputs();
@@ -227,7 +207,6 @@ function tnCorrectWire(m) {
   }
   m.correct = tnCorrectNew(m.t.rows, m.t.cols);
   m.correctStatus = bar.querySelector('.tn-correct-status');
-  // the two choices are segmented groups: the pressed button is the value
   const seg = (group, onPick) => {
     group.onclick = (e) => {
       const b = e.target.closest('button');

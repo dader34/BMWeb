@@ -1,24 +1,5 @@
 #!/usr/bin/env node
-// ISTA's vehicle test: the read runs IN THE SHELL and is kept against the car.
-//
-// Every "Start vehicle test" button used to call istaGo(...,'tree') and read
-// nothing at all -- the technician pressed it and landed on the app's own
-// Control unit tree, which is a different screen, not a test. These checks
-// pin the behaviour that replaced it.
-//
-// What a failure here means:
-//   the page draws nothing      -- the test runs blind; a technician cannot
-//                                  tell a slow read from a dead one
-//   silent ECUs go missing      -- the report keeps them in their OWN list,
-//                                  so folding only `modules` hides every
-//                                  module that did not respond, which is
-//                                  exactly what a vehicle test is looking for
-//   the scan is not kept        -- the Control unit list, the fault memory
-//                                  and the test plan all read it back out of
-//                                  the Garage; an unkept test is a lost one
-//   a second test can start     -- two reads on one bus
-//
-//   node tools/verify/test_ista_vehicle_test.js
+// ISTA's vehicle test paints its own screen, saves the scan, and runs one at a time.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -27,8 +8,7 @@ const vm = require('vm');
 
 const ROOT = path.join(__dirname, '..', '..');
 
-// screens/ista/screen.js was split into parts loaded in this order; read
-// together they are the one file these checks slice by function name
+// screens/ista/screen.js parts, in load order
 const ISTA_SCREEN_PARTS = [
   'screens/ista/screen.js',
   'screens/ista/shell-chrome.js',
@@ -48,11 +28,7 @@ const ok = (what) => {
 };
 
 function main() {
-  // ---- the read paints the screen it was started from ----------------------
-  // THE TEST DOES NOT OPEN A PAGE. The tool colours the control units in
-  // where they are already listed, the way the tree app's own Fault scan
-  // paints its boxes. An earlier version navigated to a progress page of
-  // its own; that is the thing these checks exist to stop coming back.
+  // ---- the read paints the screen it was started from ----
   {
     const src = istaScreenSource();
     const fn = src.slice(
@@ -70,17 +46,12 @@ function main() {
     );
     ok('the test runs on the screen it was started from');
 
-    // a read in progress must reach the slot loader, or nothing colours in
-    // until the very end
+    // a read in progress reaches the slot loader
     assert.ok(
       /const now = istaTestLive\(\) \|\| istaTestDone;/.test(src),
       'the slots ignore a read in progress'
     );
-    // A RUNNING TEST REPLACES THE STORED SCAN ENTIRELY. Falling back to the
-    // last scan for the half that has not answered yet paints the previous
-    // run's colours as though they were this one's: the whole tree came up
-    // coloured before a single module had replied, and a module cleared
-    // since then would still have shown amber.
+    // a running test replaces the stored scan entirely
     assert.ok(
       /if \(istaTestLive\(\)\) \{[\s\S]{0,200}ident = istaTestLive\(\)\.ident \|\| null;/.test(
         src
@@ -89,9 +60,7 @@ function main() {
     );
     ok('a running test draws only what this test has heard');
 
-    // AND THE RESULT STAYS UP WHEN IT ENDS. Clearing the live state and
-    // redrawing hands the page back to the stored scan, so everything the
-    // test just found dropped off the tree the moment it finished.
+    // and the result stays up when it ends
     assert.ok(
       /istaTestDone = istaTestLiveState;/.test(src),
       'the finished result is thrown away instead of kept on screen'
@@ -109,16 +78,14 @@ function main() {
     assert.ok(identAt < faultAt, 'identification must run before the faults');
     ok('the test identifies the control units, then reads their faults');
 
-    // a script with no Ident key still has fault memories worth reading,
-    // but the reason must not vanish the way it did on the first real run
+    // a script with no Ident key still reads fault memories, and says why
     assert.ok(
       /catch \(e\) \{[\s\S]{0,400}istaTestError = String/.test(fn),
       'a failed identification pass is swallowed silently'
     );
     ok('a pass that cannot run says why instead of vanishing');
 
-    // each pass is kept: the Control unit list, the fault memory and the
-    // test plan all read it back out of the Garage
+    // each pass is saved to the Garage
     assert.ok(
       /garageAddScan\(car\.id, \{ report, lines \}, \{ chassis \}\)/.test(src),
       'a finished pass is not saved against the car'
@@ -142,7 +109,7 @@ function main() {
     ok('the control unit column is the module, not the variant again');
   }
 
-  // ---- the strip -----------------------------------------------------------
+  // ---- the strip ----
   {
     const src = fs.readFileSync(
       path.join(ROOT, 'app', 'renderer', 'screens', 'ista', 'model.js'),
@@ -156,7 +123,7 @@ function main() {
       'function istaDevHost(){return true}\n' + src.slice(a, b),
       ctx
     );
-    // a hidden page must still RESOLVE, or pressing the button routes nowhere
+    // a hidden page still resolves
     assert.strictEqual(
       ctx.istaSubShown({ id: 'vehicle-test', hidden: true }),
       true
@@ -169,11 +136,10 @@ function main() {
     ok('the test page routes but never joins the tab strip');
   }
 
-  // ---- the buttons --------------------------------------------------------
+  // ---- the buttons ----
   {
     const src = istaScreenSource();
-    // the bug this whole file exists for: a button that navigates instead of
-    // reading. Every vehicle-test button must call the test.
+    // every vehicle-test button runs the test
     const buttons = src.match(/'vehicle-test':[^,\n]*/g) || [];
     assert.ok(buttons.length >= 3, `only ${buttons.length} buttons found`);
     for (const b of buttons)

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Freeze the app's API surface into static .chassis and .ecu ZIP archives.
 
-Instead of writing thousands of separate JSON files, this tool packages:
-- All assets for a single ECU (jobs, results, arguments, tables, IR, VM bytecode, SGBD tables) into `api/ecu/<sgbd>.ecu` (ZIP format).
-- All ECUs for a chassis, along with its resolved configuration, into `api/chassis/<chassisId>.chassis` (ZIP format).
+Packs each ECU's assets (jobs, results, arguments, tables, IR, VM bytecode,
+SGBD tables) into a .ecu zip, and each chassis's ECUs and configuration into
+api/chassis/<chassisId>.chassis.
 """
 import os
 import sys
@@ -20,14 +20,10 @@ ROOT = os.path.join(HERE, "..", "..")
 CACHE = os.path.join(ROOT, "data", "chassis-config")
 ECU_SRC = os.path.join(ROOT, "data", "ecu-src")
 
-# The synthetic chassis id the orphan SGBDs are packed under. Not a real car:
-# it is the catch-all that makes loadEcu(<any shipped SGBD>) resolve for the
-# ~579 .prg no chassis config names. loadChassis uppercases the id, so this
-# lives at api/chassis/_SGBD.chassis and ecu-index.json points orphans at it.
+# Catch-all chassis for the SGBDs no chassis config names.
 SGBD_CATCHALL = "_SGBD"
 
-# every request that fell back to the committed cache while the app WAS
-# running -- a mix of fresh and stale configs in one export must be loud
+# requests that fell back to the committed cache while the app was running
 FALLBACKS = []
 
 sys.path.insert(0, os.path.join(HERE, "..", "sgbd"))
@@ -39,18 +35,7 @@ from service_functions import build as build_service_functions  # noqa: E402
 
 
 def coding_sgbds_by_chassis():
-    """chassis -> the coding SGBDs its SGFAM table names (CABD, lowercased).
-
-    THE IDENTITY IS READ FROM THE CODING SGBD. The vehicle-identity discovery
-    asks each configured module's coding twin (c_kmb46, c_ews3, c_lsza ...)
-    for its job table before the diagnostic one, because that is where the
-    order and the coding keys are declared. Those twins are orphans -- no
-    menu names them -- so they lived only in the catch-all, and opening any
-    chassis pulled the whole 112 MB archive to answer a 25 KB question.
-    Packing a chassis's own CABDs into its archive (283 KB for an E46) keeps
-    the catch-all for what it is: the fallback for a variant nobody listed.
-    The table is the renderer's committed copy, so CI reads the same one.
-    """
+    """chassis -> the coding SGBDs its SGFAM table names, lower-case."""
     path = os.path.join(ROOT, "app", "renderer", "data", "tables.js")
     if not os.path.isfile(path):
         return {}
@@ -74,10 +59,7 @@ def coding_sgbds_by_chassis():
                 names.add(str(cabd).lower())
         if names:
             out[str(cid).upper()] = names
-    # ...and the coding SGBDs the selection table routes those slots to by
-    # coding index (SGET's SGBD column): the E46 GM5 is opened as C_GM5 but
-    # its two-block files are coded on ZKE5 / ZKE5_S12, the DSC on C_ASDSC
-    # and C_DSC57. NCS Expert runs those, so the chassis archive carries them.
+    # ...plus the coding SGBDs the selection table (SGET) routes them to
     sget = os.path.join(ROOT, "app", "renderer", "data", "sget.js")
     if os.path.isfile(sget):
         with open(sget, encoding="utf-8") as f:
@@ -100,12 +82,7 @@ def coding_sgbds_by_chassis():
 
 
 def _ecu_src_sgbds():
-    """Every SGBD that has committed source in data/ecu-src (by its job-code
-    file). This is the corpus as it exists IN CI: the vendor .prg tree
-    (T.all_sgbds' source) is gitignored and absent from the Pages build, so
-    scanning it there yields nothing and every orphan silently drops. The
-    ecu-src gz files ARE committed, so they are the reliable corpus list on
-    both a full local checkout and CI."""
+    """Every SGBD with a job-code file in data/ecu-src."""
     out = set()
     for p in glob.glob(os.path.join(ECU_SRC, "*.job-code.json.gz")):
         out.add(os.path.basename(p)[:-len(".job-code.json.gz")].lower())
@@ -113,25 +90,13 @@ def _ecu_src_sgbds():
 
 
 def _orphan_sgbds():
-    """Every shipped SGBD that no chassis config names: the app must be able
-    to load ANY shipped SGBD by name, because the live IDENTIFIKATION can
-    resolve to a variant no menu ever listed. The corpus is the union of the
-    vendor .prg tree (T.all_sgbds, full only on a local checkout) and the
-    committed ecu-src sources (present in CI); owners() is what a car claims;
-    the difference are the orphans. Using the union means CI -- which has
-    ecu-src but not vendor/ -- still packs every orphan, so the deployed
-    ecu-index matches a local build instead of dropping ~600 SGBDs."""
+    """Every shipped SGBD that no chassis config names."""
     corpus = set(T.all_sgbds()) | _ecu_src_sgbds()
     return sorted(corpus - set(T.owners().keys()))
 
 
 def _ecu_src_read(sgbd, tree_name):
-    """Decompressed bytes of one derived kind for an ORPHAN, from data/ecu-src.
-
-    Orphans have no per-car folder, so their data lives only in the committed
-    per-SGBD source (data/ecu-src/<sgbd>.<kind>.json.gz, always gzipped).
-    Maps the tree filename build_ecu_contents asks for onto the ecu-src name.
-    """
+    """One file of an orphan SGBD from data/ecu-src, decompressed."""
     kind = {
         "meta.json": "meta",
         "tables.json": "tables",
@@ -149,8 +114,7 @@ def _ecu_src_read(sgbd, tree_name):
 
 
 def exec_ecu_name(folder):
-    """The script name a tree folder's ipoexec.json.gz declares, upper-cased,
-    or None when the folder ships no runnable script."""
+    """The upper-case script name in a folder's ipoexec.json.gz, or None."""
     q = os.path.join(folder, "ipoexec.json.gz")
     if not os.path.exists(q):
         return None
@@ -162,23 +126,7 @@ def exec_ecu_name(folder):
 
 
 def row_script_stems(chassis_configs, packed_sgbds):
-    """The menu rows whose own INPA script is NOT the one their SGBD's .ecu
-    carries: [(chassis, code, sgbd)].
-
-    THE ROW NAMES THE SCRIPT; THE SGBD NAMES THE MODULE. INPA's menu pairs an
-    .IPO with an SGBD, and the two need not share a name: the E46's ASC/DSC
-    row runs ASCDSC46.IPO against ascmk20. The .ecu archives are keyed by
-    SGBD and hold ONE script each, taken from whichever car folder was read
-    first -- so every E46 shipped the E31's ASCMK20.IPO under ascmk20, a
-    script whose entry addresses asc_l22 (a Land Rover module on a protocol
-    this app does not sign). A tester's E46 ASC screen died on that.
-
-    A row is listed when its code folder (data/chassis/<C>/<code>) carries a
-    script of another name than the folder the SGBD's .ecu was built from,
-    and no real SGBD shares the code's name (a code that IS an SGBD already
-    ships its own script under that stem). Its script is then packed under
-    the code stem, per chassis, and the app loads the row's script from
-    there (screens/module/ecu.js, _irFrom)."""
+    """Menu rows whose script differs from their SGBD's: [(chassis, code, sgbd)]."""
     out = []
     for cid in sorted(chassis_configs):
         cfg = chassis_configs[cid]
@@ -206,19 +154,11 @@ def row_script_stems(chassis_configs, packed_sgbds):
 
 
 def build_ecu_contents(sgbd, read):
-    """Assemble one ECU's .ecu file map from a `read(tree_name) -> bytes|None`
-    accessor, returning (contents, counts). Shared by the per-car tree path
-    (owned SGBDs) and the ecu-src path (orphans) so the two cannot drift: the
-    same jobs.json/meta/results/arguments/tables/table/ir/job-code/sgbd-tables
-    layout the shim expects comes out of one place. `read` hands back the
-    DECOMPRESSED bytes for a kind (job-code is stored gzipped in the tree,
-    everything in ecu-src is gzipped -- the accessor hides that)."""
+    """One ECU's .ecu file map from `read(name) -> bytes|None`; returns (contents, counts)."""
     ecu_contents = {}
     counts = {"jobs": 0, "results": 0, "tables": 0, "ir": 0}
 
-    # the variant's own config record (label, section, group, chassis): the
-    # sweep names an identified variant by it when the menu lists no such
-    # row. Tree-owned SGBDs have one; orphans do not, and read() says so.
+    # the variant's own config record (orphans have none)
     eb = read("ecu.json")
     if eb:
         ecu_contents["ecu.json"] = eb
@@ -276,9 +216,7 @@ def build_ecu_contents(sgbd, read):
         ecu_contents["ir.json"] = irb
         counts["ir"] = 1
 
-    # the runnable execution-derived dump, alongside the frozen IR. Stored
-    # decompressed inside the .ecu (the zip DEFLATEs it) exactly as job-code
-    # and ir are -- read() hands back the decompressed bytes for it.
+    # the runnable script dump, stored decompressed (the zip deflates it)
     xb = read("ipoexec.json.gz")
     if xb:
         ecu_contents["ipoexec.json"] = xb
@@ -298,8 +236,7 @@ def get(port, path):
                                          timeout=120) as r:
                 return json.load(r)
         except Exception as e:
-            # the app is up but this ONE request failed: serving the cached
-            # copy instead silently mixes fresh and stale configs
+            # do not mix fresh and cached configs
             print(f"  WARNING: {path} failed ({type(e).__name__}: {e}); "
                   f"using the committed cache")
             FALLBACKS.append(path)
@@ -314,7 +251,7 @@ def get(port, path):
 
 
 def refresh_cache(port, ids):
-    """Keep the committed cache in step whenever the app IS running."""
+    """Keep the committed cache in step whenever the app is running."""
     if not port:
         return
     os.makedirs(CACHE, exist_ok=True)
@@ -344,13 +281,7 @@ def make_zip(contents_dict, compress=True):
 
 
 def main():
-    """CLI entry: freeze the API surface into `<out>/api` and copy the
-    runtime data trees beside it.
-
-    Returns:
-        The process exit code: 1 when the export is incomplete or mixed
-        fresh and cached configs, unless the matching --allow flag is set.
-    """
+    """CLI entry: write `<out>/api` and the data trees; exits 1 on an incomplete export."""
     ns = parse_args(__doc__,
                     flags={"--allow-partial": "ship without group resolution when data/groups is incomplete",
                            "--allow-stale": "accept a tree mixing fresh and cached chassis configs"},
@@ -365,24 +296,18 @@ def main():
     ids = get(port, "/api/chassis")
     refresh_cache(port, ids)
 
-    # 1. Write the main chassis listing (plain JSON so it loads instantly)
+    # 1. the chassis listing
     with open(os.path.join(api, "chassis.json"), "w") as f:
         json.dump(ids, f, ensure_ascii=False, separators=(",", ":"))
     print(f"  chassis.json written")
 
-    # 1b. Every chassis config in one small file. The renderer asks for a
-    # config far more often than for an archive (car detection consults
-    # ALL of them; nav, the module screen and the tour each want one), and
-    # the only other place a config lives is config.json INSIDE the
-    # .chassis -- so without this file each of those reads fetched and
-    # unpacked a 20-37 MB archive, and detection all 26 of them.
+    # 1b. every chassis config in one small file
     configs = {cid: get(port, f"/api/chassis/{cid}") for cid in ids}
     with open(os.path.join(api, "chassis-configs.json"), "w") as f:
         json.dump(configs, f, ensure_ascii=False, separators=(",", ":"))
     print(f"  chassis-configs.json written ({len(configs)} configs)")
 
-    # Gather all referenced SGBDs. (The IR itself ships from the per-car
-    # tree's screens.json below, so nothing here resolves IR files.)
+    # SGBDs the chassis configs name
     sgbds = set()
     chassis_configs = {}
     for cid in ids:
@@ -394,29 +319,17 @@ def main():
                 if sgbd:
                     sgbds.add(sgbd)
 
-    # EVERY SGBD ecu_tree ASSIGNS TO A CAR, not just the menu's own names. A
-    # group variant a car's IDENTIFIKATION can name (ecu_tree.group_variants:
-    # gs20 via d_0032, and the rest) has a per-car folder in the tree but never
-    # appears in a chassis config's `sgbd` field -- so the menu-only set above
-    # never built its .ecu, step 3 found nothing in ecu_zips to pack, and the
-    # module the car reports resolved to a 404. The index comment downstream
-    # has always CLAIMED to ship these; this is what actually builds them.
+    # plus every SGBD ecu_tree assigns to a car
     for sgbd, places in T.owners().items():
         if places:
             sgbds.add(sgbd.lower())
 
-    # 2. Package each ECU into its own .ecu (zip) archive
+    # 2. package each ECU into a .ecu archive
     ecu_zips = {}
     njobs = nres = ntab = nir = 0
     os.makedirs(os.path.join(api, "ecu"), exist_ok=True)
 
     for sgbd in sorted(sgbds):
-        # EVERYTHING COMES FROM THE PER-CAR TREE. data/chassis/<C>/<ECU>/ is
-        # the source of truth now; the flat per-kind folders it was built from
-        # are gone. tree_read() finds the file in whichever car folder holds
-        # this SGBD -- the copies are written together, so any one will do --
-        # and returns its DECOMPRESSED bytes so build_ecu_contents does not
-        # have to know whether a kind is stored gzipped (job-code) or plain.
         def tree_read(name, _sgbd=sgbd):
             """`name` from whichever car folder holds this SGBD, decompressed."""
             for d in T.ecu_dirs(_sgbd):
@@ -435,24 +348,11 @@ def main():
         ntab += counts["tables"]
         nir += counts["ir"]
 
-        # Build the .ecu zip. Held in memory only: every one of these goes
-        # inside its chassis archive below, and writing them loose as well
-        # duplicated all 310 for 47 MB with nothing reading them -- the shim
-        # takes an ECU from the chassis bundle it already has cached.
+        # kept in memory for the chassis archives
         if ecu_contents:
             ecu_zips[sgbd] = make_zip(ecu_contents, compress=True)
 
-    # 2b. THE ORPHANS. Every .prg BMW ships but no chassis config names --
-    # ecu_tree.all_sgbds() minus ecu_tree.owners(). The app is a straight .IPO
-    # emulator: a group's IDENTIFIKATION runs live and the ECU names its own
-    # variant, so whatever the wire resolves to must have its data present, not
-    # just the variants a menu happens to list. On a real E46 the airbag group
-    # answered mrs4, the climate group ihka46_3 -- neither in any menu, both
-    # orphans -- and without this they loadEcu-404, so the module identified
-    # correctly and then could not read a single fault. Their data is derived
-    # OFFLINE into data/ecu-src by tools/export/orphan_ecus.py; read it the same
-    # way build_ecu_contents reads an owned SGBD, then pack them all into one
-    # synthetic "_SGBD" chassis below (step 3b) and index them (step 3c).
+    # 2b. orphans (SGBDs no chassis config names), from data/ecu-src
     orphan_zips = {}
     n_orphan = 0
     for sgbd in _orphan_sgbds():
@@ -460,8 +360,7 @@ def main():
             """`name` from this orphan's committed source in data/ecu-src."""
             return _ecu_src_read(_sgbd, name)
         ecu_contents, counts = build_ecu_contents(sgbd, src_read)
-        # job-code is the one kind the VM cannot run without; an orphan with no
-        # job-code is not loadable in any useful sense, so it does not ship
+        # skip orphans without job code
         if "job-code.json" not in ecu_contents:
             continue
         njobs += counts["jobs"]
@@ -470,18 +369,7 @@ def main():
         orphan_zips[sgbd] = make_zip(ecu_contents, compress=True)
         n_orphan += 1
 
-    # 2c. SCRIPT-ONLY STEMS. A .IPO that no SGBD shares a name with: B_SM46
-    # is the passenger seat memory script, and the modules it talks to are
-    # b_sm46_3 / b_sm46_4 (orphans, packed above). SM46's own key hands the
-    # view to it with scriptchange("B_SM46"), so the runtime must be able to
-    # load the script by that name -- but with no job-code of its own it was
-    # never an .ecu and irLiveExec 404ed. Pack the script (its runnable twin,
-    # screens, captions) under its stem, into the same catch-all, so a
-    # hand-off resolves through the one path everything else uses.
-    # The whole-vehicle scripts (INPA's per-chassis "functional jobs":
-    # E46.IPO reads every module's fault memory through the group SGBDs)
-    # live under data/chassis/vehicle and ship the same way, under the
-    # chassis stem (e46), so the runtime can open them as a module.
+    # 2c. scripts with no SGBD of their name, and whole-vehicle scripts
     n_script = 0
     for d in sorted(glob.glob(os.path.join(T.TREE, "other", "*"))
                     + glob.glob(os.path.join(T.TREE, "vehicle", "*"))):
@@ -495,7 +383,7 @@ def main():
         if not os.path.exists(os.path.join(d, "ipoexec.json.gz")):
             continue
         if os.path.exists(os.path.join(d, "job-code.json.gz")):
-            continue  # a real SGBD: step 2b's business
+            continue  # a real SGBD: handled in step 2b
 
         def dir_read(name, _d=d):
             """`name` from this script's own tree folder, decompressed."""
@@ -512,11 +400,7 @@ def main():
         n_script += 1
     ecu_zips.update(orphan_zips)
 
-    # 2d. THE ROW'S OWN SCRIPT, under the row's code, per chassis (see
-    # row_script_stems). Script only: the SGBD's bytecode and tables stay in
-    # the SGBD's .ecu, so a job still runs against ascmk20 while the screens
-    # come from ASCDSC46.IPO. Keyed per chassis: the same code can name a
-    # different script in another car.
+    # 2d. a row's own script under the row's code (see row_script_stems)
     code_zips = {}
     for cid, code, sgbd in row_script_stems(chassis_configs, set(ecu_zips)):
         d = os.path.join(T.TREE, cid, code)
@@ -545,13 +429,11 @@ def main():
           f"({n_orphan} orphans, {n_script} script-only stems; {njobs} jobs, "
           f"{nres} result schemas, {ntab} tables, {nir} IRs)")
 
-    # 3. Package each chassis configuration and its ECUs into a .chassis archive
+    # 3. package each chassis configuration and its ECUs into a .chassis archive
     os.makedirs(os.path.join(api, "chassis"), exist_ok=True)
-    # WHAT EACH CHASSIS ACTUALLY SHIPS, recorded as it is packed so the index
-    # below indexes reality rather than the menu (see ecu-index.json).
+    # what each chassis actually ships, for the index below
     chassis_ecus = {}
-    # every SGBD ecu_tree assigns to a car -- the menu's own names PLUS every
-    # variant that car's groups can identify (ecu_tree.group_variants)
+    # every SGBD ecu_tree assigns to a car, including group variants
     tree_owner = {}
     for sgbd, places in T.owners().items():
         for c, _code in places:
@@ -561,14 +443,7 @@ def main():
 
     for cid in ids:
         cfg = chassis_configs[cid]
-        # THE CAR'S OWN NAMES FOR WHAT ITS ADDRESSES CAN IDENTIFY. The menu
-        # lists three transmissions for an E46; the tree holds a record for
-        # every variant the D_0032 probe can answer with, labelled the way
-        # THIS car's config labels it ("GS20/GS8.xx for GM or ZF (gs20)").
-        # Names are per chassis -- the same gs20 is "AGS9.22 for M62 / M73"
-        # in an E38 -- so they ride in the chassis config, not the shared
-        # .ecu. The sweep names an identified variant by this list when the
-        # menu has no row for it.
+        # this car's labels for every variant it can identify
         menu = set()
         for sec in cfg.get("sections", []):
             for e in sec.get("ecus", []):
@@ -593,7 +468,7 @@ def main():
             "config.json": json.dumps(cfg, separators=(",", ":"))
         }
 
-        # Pack referenced SGBD .ecu files
+        # pack the referenced .ecu files
         want = set()
         for sec in cfg.get("sections", []):
             for e in sec.get("ecus", []):
@@ -613,17 +488,12 @@ def main():
                 packed.add(code)
         chassis_ecus[cid] = packed
 
-        # Build .chassis ZIP. We use STORED mode since the internal .ecu files are already zipped.
+        # STORED: the .ecu files inside are already compressed
         chassis_zip_bytes = make_zip(chassis_contents, compress=False)
         with open(os.path.join(api, "chassis", f"{cid}.chassis"), "wb") as f:
             f.write(chassis_zip_bytes)
 
-    # 3b. THE ORPHAN CATCH-ALL. Every orphan .ecu (packed in step 2b) goes
-    # into one synthetic "_SGBD" chassis, so loadEcu(<orphan>) resolves through
-    # exactly the same path an owned SGBD does: ecu-index.json names _SGBD, the
-    # shim downloads _SGBD.chassis once, and every orphan is then cached. It
-    # carries an empty config so cacheChassis' `config.json` requirement is met;
-    # nothing renders a menu from it -- it is reached only by name via loadEcu.
+    # 3b. the orphan catch-all chassis
     orphan_packed = set()
     if orphan_zips:
         catchall_contents = {"config.json": json.dumps(
@@ -645,30 +515,13 @@ def main():
     print(f"  packaged {len(ids)} .chassis archives"
           + (f" + {SGBD_CATCHALL}" if orphan_packed else ""))
 
-    # Which car owns each SGBD. ECUs live only inside their chassis archive,
-    # so opening one the shim has not cached means finding its owner; without
-    # this it would try chassis archives in turn, downloading up to 122 MB to
-    # find a 116 KB ECU. 5 KB answers it in one lookup.
-    # BUILT FROM WHAT THE ARCHIVES HOLD, NOT FROM THE MENU. This used to walk
-    # the chassis configs, so it could only ever list SGBDs a menu names --
-    # the same gate ecu_tree.owners() had. Every variant a group can IDENTIFY
-    # but the menu never listed (ihka46_3, gs20, mrs4 ...) was packaged into
-    # the .chassis archives and then left out of the index, so loadEcu could
-    # not find its owner and webRunJob answered "no job code shipped".
-    #
-    # On a real E46 that meant the climate unit identified correctly as
-    # ihka46_3 and then reported a CLEAN FAULT MEMORY for a module holding two
-    # present faults -- the worst thing this app can say. ecu_zips is what was
-    # actually written, so index that.
+    # which chassis archive holds each SGBD
     owner = {}
     for cid in ids:
         for sgbd in sorted(chassis_ecus.get(cid, ())):
             if sgbd not in owner:
                 owner[sgbd] = cid
-    # THE ORPHANS point at the synthetic catch-all. A real chassis always wins
-    # (an orphan is by definition unowned, so this only ever adds new keys) --
-    # keeping the guard means a future name collision surfaces as a real chassis
-    # owner rather than being silently redirected into _SGBD.
+    # orphans point at the catch-all; a real chassis owner always wins
     for sgbd in sorted(orphan_packed):
         owner.setdefault(sgbd, SGBD_CATCHALL)
     with open(os.path.join(api, "ecu-index.json"), "w") as f:
@@ -676,7 +529,7 @@ def main():
     print(f"  ecu-index.json: {len(owner)} sgbds "
           f"({len(orphan_packed)} via {SGBD_CATCHALL})")
 
-    # 4. Copy the global job-code index
+    # 4. the global job-code index
     src_idx = os.path.join(ROOT, "data", "job-code", "index.json")
     if os.path.exists(src_idx):
         dst_dir = os.path.join(out, "data", "job-code")
@@ -684,22 +537,11 @@ def main():
         shutil.copyfile(src_idx, os.path.join(dst_dir, "index.json"))
         print("  copied data/job-code/index.json")
 
-    # 5. Ship the group SGBDs whole: data/groups/<g>.json.gz (VM bytecode +
-    #    group-local tables), variants.json (the t_grtb assignment table),
-    #    index.json (the fetch-gate manifest). This is how the renderer
-    #    resolves a diagnostic address to a concrete variant -- run the
-    #    group's IDENTIFIKATION in bestvm, look the answer up in variants --
-    #    so a build without them can only open an ECU it was already told
-    #    about. The renderer fetches these paths directly (they are already
-    #    gzipped), so they copy as-is rather than going through the .ecu
-    #    archives. Regenerate with: sgbd_export.py --groups.
+    # 5. the group SGBDs, copied as-is (sgbd_export.py --groups)
     problems = []
     groups_src = os.path.join(ROOT, "data", "groups")
     gfiles = sorted(glob.glob(os.path.join(groups_src, "*.json.gz")))
-    # variants-by-group.json is the safety map irBlockUnverified reads to decide
-    # a module's diagnostic address is shared -- without it the block silently
-    # no-ops and an ambiguous variant (IHKA's D_005B names 22) opens with no
-    # cable. It MUST ship with the other group files.
+    # variants-by-group.json is required
     want_extras = ("variants.json", "index.json", "variants-by-group.json")
     extras = [os.path.join(groups_src, n) for n in want_extras
               if os.path.exists(os.path.join(groups_src, n))]
@@ -709,10 +551,7 @@ def main():
         for p in gfiles + extras:
             shutil.copyfile(p, os.path.join(gdst, os.path.basename(p)))
         print(f"  copied {len(gfiles)} group SGBDs + {len(extras)} group tables")
-        # THE SHARED TABLE FILES. An SGBD reaches into t_pcod (P-code texts),
-        # t_scod, t_ausb with `tabsetex <table>, <file>`; without them a
-        # detailed fault read on an MS45 ended in ERROR_TABLE and every rich
-        # field was thrown away. One gz, {file: {TABLE: rows}}, loaded once.
+        # the shared table files SGBDs open with `tabsetex`: {file: {TABLE: rows}}
         shared = {}
         for tp in sorted(glob.glob(os.path.join(ECU_SRC, "t_*.tables.json.gz"))):
             name = os.path.basename(tp).split(".")[0]
@@ -724,23 +563,14 @@ def main():
                 json.dump(shared, fh, ensure_ascii=False, separators=(",", ":"))
             print(f"  shared tables: {', '.join(sorted(shared))}")
     else:
-        # data/groups is generated (sgbd_export.py --groups) and currently
-        # GITIGNORED (data/* with no carve-out), so a checkout that never
-        # ran the exporter -- the Pages build -- has nothing to copy. That
-        # ships a build whose group resolution dead-ends on fetch, which is
-        # the broken-dist-web pattern again: fail, do not warn-and-exit-0.
+        # fail without data/groups
         problems.append(
             f"data/groups incomplete ({len(gfiles)} .json.gz, "
             f"{len(extras)}/2 of variants.json+index.json): run "
             "sgbd_export.py --groups, and commit the outputs once "
             ".gitignore carves data/groups out of data/*")
 
-    # 6. Ship the coding dispatchers whole: data/coding-dispatch/<cabd>.json
-    #    (the derived A_<cabd> program + its dataOrg) plus index.json. The
-    #    coding write path fetches these by CABD name to run BMW's own
-    #    dispatcher instead of hand-sequencing (core/coding/dispatch.js). Optional:
-    #    a build without them falls back to the strategy path, so a missing
-    #    dir is a warning, not a failure. Regenerate: coding_dispatch_export.py.
+    # 6. the coding dispatchers (optional; coding_dispatch_export.py)
     cd_src = os.path.join(ROOT, "data", "coding-dispatch")
     cd_files = sorted(glob.glob(os.path.join(cd_src, "*.json")))
     if cd_files:
@@ -753,25 +583,14 @@ def main():
         print("  no coding dispatchers (data/coding-dispatch empty); "
               "coding writes use the strategy fallback")
 
-    # 7. The corpus-wide job search index: every INPA key and screen in every
-    #    shipped script, by what it does. Built here rather than in the
-    #    browser because answering "which screen reads the steering angle?"
-    #    at runtime would mean downloading every .chassis archive. Runs after
-    #    the chassis packaging so it indexes the same tree that was just
-    #    shipped. Fatal if it produces nothing: a home screen with a search
-    #    bar that finds nothing is worse than one with no search bar.
+    # 7. the job search index; fatal if empty
     n_search, _search_bytes = build_index(out)
     if not n_search:
         problems.append(
             "search-index.json.gz is empty: data/chassis holds no readable "
             "screens.json (run tools/export/build_ecu_tree.py first)")
 
-    # 8. The service-function mapping: our curated task catalogue resolved
-    #    against the same tree, so the Service functions app knows where each
-    #    task lives on each car without scanning archives in the browser.
-    #    Same reasoning as the search index, and the same failure mode --
-    #    a task list that resolves nothing is worse than no app card, so an
-    #    empty result is a problem rather than a silent pass.
+    # 8. the service-function mapping; fatal if empty
     n_service, _pairs = build_service_functions(out)
     if not n_service:
         problems.append(
@@ -797,12 +616,7 @@ def main():
         print(f"  WARNING: {len(FALLBACKS)} request(s) fell back to the "
               f"committed cache: {', '.join(FALLBACKS[:8])}"
               + (" ..." if len(FALLBACKS) > 8 else ""))
-        # the app WAS running and some requests still came from the cache:
-        # the api tree now mixes fresh and stale configs, which is the
-        # dist-web regression this warning was written about. A WARNING
-        # that exits 0 is how it shipped -- fail instead. (A run with no
-        # BMWEB_PORT at all reads the cache uniformly and records no
-        # fallbacks, so the offline CI path is untouched.)
+        # some requests came from the cache: fail unless --allow-stale
         if not ns.allow_stale:
             print("  exiting 1; pass --allow-stale to accept the mixed tree")
             return 1

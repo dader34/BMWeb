@@ -1,29 +1,16 @@
 /**
- * @file Tuning screen: the DME's learned values (its adaptations) in a
- * floating window. While live mode is armed, the Adaptations tick in the
- * live toolbar opens it: the mixture adaptations per bank (what long-term
- * fuel trim the DME has settled on, additive at idle and multiplicative
- * under load), the idle actuator and throttle adaptations, and the camshaft
- * reference and edge adaptations. Read once, or again every few seconds.
+ * @file Tuning screen: a window that reads and clears the DME's learned
+ * adaptations while live mode is armed.
  *
- * They come from the DME's own status jobs (STATUS_ADAPTION_GEMISCH,
- * STATUS_ADAPTION_DK_LLSTELLER, STATUS_NOCKENWELLE_ADAPTION) through the
- * same route the fault window uses: a read is a few telegrams, so a live
- * scan takes its turn every few seconds and never ahead of an edit.
- *
- * Clearing goes through the DME's selective clear (ADAP_SELEKTIV_LOESCHEN:
- * KWP routine 31 30 with three selector bytes, a bit per group, 1 clears).
- * The groups are the ones BMW's own MS45 script offers, with its bytes; the
- * DME only takes the routine with the engine stopped (ignition on).
+ * - Never reads ahead of a pending edit.
+ * - Clearing needs the engine stopped with ignition on.
  */
 /* exported tnAdaptBuild, tnAdaptOpened, tnAdaptRows, TN_ADAPT_GROUPS, tnAdaptSelector */
 
-/** The DME's SGBD. */
 const TN_ADAPT_SGBD = 'ms450ds0';
-/** Rest between two reads of a live scan. */
 const TN_ADAPT_SCAN_MS = 5000;
 /**
- * The jobs and what to show of their answers: [job, [[result, label, unit, decimals]...]].
+ * [job, [[result, label, unit, decimals]...]].
  * @type {Array<[string, Array<[string, string, string, number]>]>}
  */
 const TN_ADAPT_JOBS = [
@@ -65,9 +52,8 @@ const TN_ADAPT_JOBS = [
 ];
 
 /**
- * What the selective clear can clear: name, the three selector bytes. "All"
- * is BMW's own choice of everything but the battery-change registration
- * (byte 2 bit 0x10, which STEUERN_BATTERIETAUSCH_REGISTRIEREN sets).
+ * Clearable groups: name and three selector bytes. "All" leaves the
+ * battery-change registration alone.
  * @type {Array<[string, number, number, number]>}
  */
 const TN_ADAPT_GROUPS = [
@@ -86,9 +72,9 @@ const TN_ADAPT_GROUPS = [
 const TN_ADAPT_ALL = [0xff, 0xef, 0xff];
 
 /**
- * The job argument for a set of groups: the three bytes, OR-ed.
- * @param {number[]} picked - Indexes into TN_ADAPT_GROUPS; empty means all.
- * @returns {string} "b1;b2;b3" as the job takes it.
+ * The clear job's argument for a set of groups.
+ * @param {number[]} picked - indexes into TN_ADAPT_GROUPS; empty means all
+ * @returns {string} "b1;b2;b3"
  */
 function tnAdaptSelector(picked) {
   const bytes = picked.length ? [0, 0, 0] : TN_ADAPT_ALL.slice();
@@ -97,13 +83,12 @@ function tnAdaptSelector(picked) {
   return bytes.join(';');
 }
 
-/** The window's state. */
 const tnAdapt = {
   win: null,
   els: null,
-  rows: [], // what is listed: [{label, value, unit, dp, job}]
+  rows: [], // [{label, value, unit, dp, job}]
   readAt: null,
-  prev: null, // label -> value at the read before, for the change markers
+  prev: null, // label -> value at the previous read
   reading: false,
   scan: false,
   timer: null,
@@ -112,7 +97,7 @@ const tnAdapt = {
 
 /**
  * The rows to list out of the jobs' answers.
- * @param {Object<string, Object<string, *>>} answers - job -> the first data set.
+ * @param {Object<string, Object<string, *>>} answers - job -> first data set
  * @returns {Array<{label: string, value: number|null, unit: string, dp: number, job: string}>}
  */
 function tnAdaptRows(answers) {
@@ -130,7 +115,7 @@ function tnAdaptRows(answers) {
 }
 
 /**
- * Build the window (hidden). Called with the gauges' windows.
+ * Build the window, hidden.
  * @param {(which:string, title:string, bodyHtml:string, first:object) => HTMLElement} makeWindow
  * @returns {HTMLElement}
  */
@@ -174,7 +159,7 @@ function tnAdaptBuild(makeWindow) {
     menu: q('.tn-adapt-menu'),
     clearOpen: q('.tn-adapt-clear-open'),
   };
-  // the Clear menu: one press an intention, closed by a press anywhere else
+  // Clear menu, closed by a press anywhere else.
   const showMenu = (on) => {
     tnAdapt.els.menu.hidden = !on;
     tnAdapt.els.clearOpen.setAttribute('aria-expanded', on ? 'true' : 'false');
@@ -191,7 +176,7 @@ function tnAdaptBuild(makeWindow) {
   document.addEventListener('mousedown', (e) => {
     if (!tnAdapt.els.menu.hidden && !win.contains(e.target)) showMenu(false);
   });
-  // the list's section headers clear their own group in one press
+  // Section headers clear their own group.
   tnAdapt.els.list.onclick = (e) => {
     const b = e.target.closest('.tn-adapt-section-clear');
     if (b) tnAdaptClear(b.dataset.groups.split(',').map(Number));
@@ -217,7 +202,7 @@ function tnAdaptOpened(on) {
   else tnAdaptSchedule();
 }
 
-/** Whether the line is free for a read: armed, connected, no edit waiting. */
+/** Whether a read may go out: armed, connected, no edit waiting. */
 function tnAdaptMayRead() {
   return (
     tnLive.armed && !!tnLive.lt && tnLive.link !== 'lost' && !tnLiveLineBusy()
@@ -239,7 +224,7 @@ function tnAdaptSchedule() {
 
 /**
  * Read the adaptations and list them.
- * @param {boolean} [quiet] - A live scan's read: no "reading" flicker.
+ * @param {boolean} [quiet] - no "reading" flicker
  * @returns {Promise<void>}
  */
 async function tnAdaptRead(quiet = false) {
@@ -262,7 +247,6 @@ async function tnAdaptRead(quiet = false) {
         failed.push(job);
       }
     }
-    // what moved since the last read: the DME learning, or a clear landing
     tnAdapt.prev = new Map(tnAdapt.rows.map((r) => [r.label, r.value]));
     tnAdapt.rows = tnAdaptRows(answers);
     tnAdapt.readAt = new Date();
@@ -279,8 +263,8 @@ async function tnAdaptRead(quiet = false) {
 }
 
 /**
- * Clear some groups (all when none is named), asked first, then read again.
- * @param {number[]} picked - Indexes into TN_ADAPT_GROUPS.
+ * Ask, clear the groups (all when empty), then read again.
+ * @param {number[]} picked - indexes into TN_ADAPT_GROUPS
  * @returns {Promise<void>}
  */
 async function tnAdaptClear(picked) {
@@ -316,7 +300,7 @@ async function tnAdaptClear(picked) {
 }
 
 /**
- * What is listed, as CSV text.
+ * The list as CSV text.
  * @returns {string}
  */
 function tnAdaptCsv() {

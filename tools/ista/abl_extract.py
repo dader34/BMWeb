@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Recover an ISTA test module (ABL_*.dll, a compiled flow) into a JSON step graph.
 
-One DLL (or its ilspy decompilation) in, one JSON out, deterministic. The output shape is
-documented in tools/ista/ABL_FORMAT.md and is frozen: fields are only ever added.
+One DLL (or its ilspy decompilation) in, one JSON out, deterministic. The
+output shape is in tools/ista/ABL_FORMAT.md; fields are only ever added.
 
 Pipeline
   1. decompile the DLL with ilspycmd (cached as cs/<name>.cs)
   2. parse every method of the module class into a statement tree
   3. flatten the tree into a tiny jump-based instruction list
-  4. walk it symbolically: the obfuscation is control-flow flattening
-     (`while(true) switch(num)`), so tracking the integer state variables
-     as known constants and following the chain of assignments recovers the
-     real statement order; only genuine data-dependent conditions fork
+  4. walk it symbolically: the code is control-flow flattened
+     (`while(true) switch(num)`), so tracking the integer state variables as
+     constants recovers the real statement order; only data-dependent
+     conditions fork
   5. lift the walked events into typed nodes (message / selection / ecu_job /
      measurement / submodule / assign / branch / switch / goto_step / end)
   6. resolve text ids against the module's text collection in the database
@@ -68,12 +68,7 @@ COLLECTIVE = {0: "Ok", 1: "Verified", 2: "NotOk", 3: "Unknown", 4: "Repaired", 5
 # ----------------------------------------------------------------------------
 
 def cs_complete(path):
-    """True when a decompilation on disk is whole (ends on a closing brace at column 0).
-
-    A decompilation cut short still parses and still yields a plausible step graph, so a partial
-    file must never be trusted. Give ilspycmd exactly one assembly per invocation: several
-    assemblies in one invocation truncate all but the last at a 4 KB boundary.
-    """
+    """True when a decompiled file is whole (ends on a column-0 closing brace)."""
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             src = fh.read()
@@ -272,7 +267,7 @@ def parse_block(lines, i, depth_indent):
 
 
 def fix_elseif(nodes):
-    """Remove marker nodes; 'else' after 'else if' was attached to the outer if by parse_block, move it."""
+    """Remove marker nodes and move each 'else' after an 'else if' onto the inner if."""
     out = []
     k = 0
     while k < len(nodes):
@@ -280,9 +275,7 @@ def fix_elseif(nodes):
         if nd.kind == "_elseif_marker":
             inner = nd.a
             outer = out[-1]
-            # outer.c == [inner]; if a later else was attached to outer.c... parse_block sets prev.c = body
-            # for a bare else: that clobbers [inner]. Handle: if outer.c is not [inner], the else body
-            # replaced it -> re-nest.
+            # re-nest a bare else's body that replaced outer.c
             if outer.c is not None and (len(outer.c) != 1 or outer.c[0] is not inner):
                 inner.c = outer.c
                 outer.c = [inner]
@@ -413,10 +406,8 @@ class Flat:
                     default = default or gl
                 elif case_value(lab) not in cases:
                     cases[case_value(lab)] = gl
-        # Opaque predicate `switch (1 == 1)`: the IL is `ceq; switch (A, B, A)` and value 1 takes B. ilspy prints
-        # the duplicated A target as a group carrying both `case false:` and `case true:` (junk), and B either as a
-        # solo `case true:` group or, when B is the fall-through, as `default:`. A `goto case true` inside the junk
-        # must reach B as well.
+        # `switch (1 == 1)` always takes the real arm B, even from a
+        # `goto case true` in the junk group.
         if solo_true is not None:
             cases["true"] = solo_true
         real = solo_true or default or end
@@ -425,7 +416,7 @@ class Flat:
         for gl, (labels, body) in zip(glabels, groups):
             self.label(gl)
             self.flatten(body)
-            # C# requires break/goto/return at the end of each case; a group without one falls to next (only for empty groups)
+            # each case ends in break/goto/return; only an empty group falls through
         self.ctx.pop()
         self.label(end)
 
@@ -504,8 +495,7 @@ INT_LIT = re.compile(r"^-?\d+$")
 STATEVAR = re.compile(r"^(?:int )?([A-Za-z]\w*) = (-?\d+);$")
 COPYVAR = re.compile(r"^(?:int )?([A-Za-z]\w*) = ([A-Za-z]\w*);$")
 TEMPVAR = re.compile(r"^(num\d*|iSTAResultAsType\d*|obj\d*|flag\d*|text\d*|array\d*|sELEKT\d*|collectiveResult\d*|_)$")
-# only compiler-generated locals (and the SELEKT selection register) are tracked as known constants;
-# module fields stay symbolic so real loops over data do not multiply the state space
+# only compiler-generated locals and SELEKT are tracked as constants
 TRACKED = re.compile(r"^(num\d*|sELEKT\d*|flag\d*|collectiveResult\d*|CollectiveResult|SELEKT|Result)$")
 DECL_ASSIGN = re.compile(r"^(?:[\w<>\.\[\]]+ )?(\w+) = (.+);$")
 
@@ -530,11 +520,7 @@ def norm(expr):
 
 
 class Walker:
-    """Abstract interpreter over the flat instruction list.
-
-    State = (pc, frozen env of known integer variables). Every distinct state becomes a node.
-    Events (statements that matter) are attached to the node reached after executing them.
-    """
+    """Symbolic walk of the flat instructions; each (pc, known ints) state is a node."""
 
     def __init__(self, ins, method):
         self.ins = ins
@@ -547,9 +533,7 @@ class Walker:
         self.trace = set()    # every pc executed (for the completeness validator)
         self.dispatched = {}  # switch pc -> set of values it dispatched on ('*' = forked on all cases)
         self.origin = {}      # tracked var -> non-constant expression it was last loaded from (method-global, generated code)
-        # variables worth tracking as known constants: switch subjects, int locals compared with
-        # constants in conditions, and (transitively) whatever is copied into them. Everything else
-        # (data counters, flags ilspy also names num*) stays symbolic.
+        # tracked as constants: switch subjects, compared ints, and their copies
         tracked = {"SELEKT", "CollectiveResult", "Result", "num"}   # `num` is always the step's exit register
         for op, arg in ins:
             if op == "switch":
@@ -563,8 +547,7 @@ class Walker:
                     if m and m.group(1) in tracked:
                         tracked.add(m.group(2))
         self.tracked = tracked
-        # registers that carry data (incremented, or loaded from a computed value): a switch on them is a
-        # real data switch and is forked; a switch on a pure flattening register with no value is an error
+        # data registers: a switch on them forks
         self.data_regs = set()
         self.dict_switch = {}   # out-register of dict.TryGetValue(key, out reg) -> (key expr, dict name)
         self.dict_maps = {}     # dict name -> {index: key string}
@@ -783,8 +766,7 @@ class Walker:
             s = arg
             m = re.match(r"^int (\w+)(?: = default\(int\))?;$", s)
             if m and m.group(1) in self.tracked:
-                # ilspy hoists declarations onto jump targets; an uninitialised IL local reads as 0,
-                # but a value assigned before a `goto` onto this label must survive
+                # a hoisted declaration keeps a value set before a `goto` here
                 env.setdefault(m.group(1), 0)
                 pc += 1
                 continue
@@ -1019,7 +1001,7 @@ def lift(walker, start):
     textvars = {}
     dscvars = {}
     dialogs = {}      # dialog var -> dialog info
-    # first pass: gather sets/dsc/dialogs by scanning events in creation order (creation order == walk order)
+    # first pass: gather sets, descriptors and dialogs in walk order
     for e in ev:
         k = e["kind"]
         if k == "set":
@@ -1067,25 +1049,7 @@ def lift(walker, start):
             if assign_count.get(e["lhs"], 0) == 1:
                 temps[e["lhs"]] = subst(e["rhs"])
                 continue
-            # multiply-assigned temp (loop counter etc.): keep it as a named variable,
-            # except pure buffer set-up (new T[n] {...}).
-            #
-            # A copy `dst = src` between generated temps is NOT droppable here. Elision is only
-            # sound when subst() can put the value back for every later reader, and that is the
-            # `assign_count == 1` case above: a single-assigned destination is inlined into
-            # `temps` and never appears as a name again. A destination assigned more than once
-            # keeps its name in every downstream expression, so there is nothing to substitute
-            # and dropping the copy simply deletes the write -- the destination stays pinned at
-            # whatever literal it last held.
-            #
-            # These copies are real dataflow because the compiler reuses its own scratch
-            # registers as ordinary data temporaries. The control-flow-flattening dispatch
-            # register `num` is one of them: after a job read the flattener parks the record
-            # count in `num` and the flow copies it out with `num3 = num`, exactly as it copies
-            # `num4 = (int)iSTAResultAsType` (the $Count of the returned rows). Losing either
-            # leaves a `branch` whose two arms are the same node -- the test survived, the
-            # assignment on the taken arm did not -- and every later test of that register
-            # decides the wrong way.
+            # keep copies between reused temps; they are real dataflow
             rhs0 = e["rhs"].strip()
             if rhs0.startswith("new ") or rhs0 == '""':
                 continue
@@ -1102,7 +1066,7 @@ def lift(walker, start):
                 kind = "message"
             n = {"type": kind, "dialog_ref": d["ref"], "method": e["method"], "element": d.get("element"), "params": params, "out": e["out"], "reads": []}
             if e.get("inout") in containers:
-                # some dialogs (the fault-list service among them) take their inputs in the inout container
+                # some dialogs (the fault-list service) take inputs in the inout container
                 n["inout_params"] = OrderedDict((kk, value_of(v, textvars, dscvars)) for kk, v in containers[e["inout"]].items())
             if kind == "message" and e["method"] == "HideDialog":
                 n["type"] = "hide_message"
@@ -1517,15 +1481,10 @@ def main(argv):
 # ----------------------------------------------------------------------------
 
 def validate(cs_path, cls, steps, walkers):
-    """Classify every step that is not reachable from Start.
+    """Classify every step not reachable from Start.
 
-    Returns a list of {step, reason, detail}. `reason` is one of
-      never-called            no method contains a call to the step (template leftover)
-      exit-never-produced     the step is called only under `case k:` of an exit switch whose register
-                              never takes the value k in that method (the flow wires the exit but no
-                              ReturnStatement uses it)
-      pruned                  the call site exists in reachable code and the exit value is produced, yet
-                              the walker did not reach it: a genuine recovery gap
+    Returns a list of {step, reason, detail}; reason is never-called,
+    exit-never-produced, or pruned (a real recovery gap).
     """
     with open(cs_path, encoding="utf-8", errors="replace") as fh:
         src = fh.read()
@@ -1572,8 +1531,7 @@ def validate(cs_path, cls, steps, walkers):
                     reasons.append((m, "call-site-unreached"))
                     continue
                 i, reg, k = feeding
-                # the register may be a copy of the exit register `num`; a value is "produced" by a literal
-                # assignment, a ternary arm, or any data-driven load
+                # the register may copy the exit register `num`
                 srcs = {reg}
                 for _ in range(3):
                     for op, arg in ins:
@@ -1598,8 +1556,7 @@ def validate(cs_path, cls, steps, walkers):
                 if not producers and not data_driven:
                     reasons.append((m, "exit-never-produced", "%s never == %s in %s" % (reg, k, m)))
                 elif k not in seen_values and "*" not in seen_values:
-                    # the flow contains an assignment of the value but no walked path carries it to the
-                    # exit switch (over-written, or only reachable through an unreachable case)
+                    # assigned, but no walked path reaches the exit switch
                     reasons.append((m, "exit-not-executed", "%s = %s never reaches the exit switch of %s (values seen: %s)" % (reg, k, m, ",".join(sorted(seen_values)) or "none")))
                 elif m in seen:
                     reasons.append((m, "pruned", "%s == %s in %s" % (reg, k, m)))

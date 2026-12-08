@@ -1,20 +1,9 @@
 #!/usr/bin/env node
-// github #260: a concept switch (ensureConfig -> _reopenStreams) must survive
-// a port.close() that throws "The port is already closed".
-//
-// On some macOS Chrome / FTDI builds the reader.cancel() in _releaseStreams
-// also closes the SerialPort, so the close() in _reopenStreams threw. Uncaught,
-// it aborted the first multi-concept group probe (d_0012: DS2 then KWP2000*),
-// which needs the switch from the 115200 BMW-FAST default to 9600 8E1 -- so
-// nothing was ever transmitted (empty wire, 1 ms "no module answered"). The fix
-// ignores an already-closed close() and lets open() reopen the port.
-//
-//   node tools/verify/test_reopen_closed_port.js
+// Checks a concept switch reopens a port whose close() throws "already closed".
 const vm = require('vm');
 const { readWebshimSource } = require('./webshim_src');
 
-// The whole shim, in load order. It ends by touching window/navigator, so
-// stub those; we only drive WebSerialBus._reopenStreams, which touches neither.
+// The whole shim, with window/navigator stubbed.
 const src = readWebshimSource();
 const ctx = {
   console,
@@ -55,9 +44,7 @@ const check = (what, ok) => {
   } else console.log(`  ok    ${what}`);
 };
 
-// A SerialPort whose close() ALWAYS throws "already closed" -- the macOS case
-// where the reader cancel already closed it. open() records the config it was
-// (re)opened with; readable/writable hand out minimal locks.
+// A SerialPort whose close() always throws "already closed"; open() records its config.
 function fakeClosedOnClose() {
   const port = {
     opened: [],

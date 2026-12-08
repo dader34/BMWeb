@@ -1,8 +1,6 @@
 /**
- * @file The parts catalogue screens above the diagram level: the chassis
- * picker (with the VIN Decoder entry), a chassis's main-group grid with its
- * variant filter, the printable main-group index, and the deep-link entry
- * that opens a main group or diagram straight from a #apps/parts URL.
+ * @file Parts catalogue screens above the diagrams: chassis picker, main-group
+ * grid with vehicle filter, printable index, and deep links.
  */
 
 import { etkChassisList, etkImageUrl, loadEtk } from './data.mjs';
@@ -32,11 +30,10 @@ import {
 } from './shell.mjs';
 
 /**
- * The variant filter, remembered across the whole chassis (module-level):
- * which catalogue variant parts are filtered to, or null for all.
+ * The vehicle filter for the current chassis.
  * @typedef {object} EtkFilterState
- * @property {number|null} variant - index into EtkTree.variants, or null = all
- * @property {string|null} variantLabel - the exact variant caption, so a printout names the vehicle it was filtered to
+ * @property {number|null} variant - index into EtkTree.variants, null = all
+ * @property {string|null} variantLabel - variant caption, for printouts
  */
 
 /** @type {EtkFilterState} */
@@ -44,19 +41,13 @@ export const ETK_STATE = {
   variant: null,
   variantLabel: null,
   showAll: false,
-  // what a VIN said about the car, for the lines' validity (lines.js): the
-  // build month decides the from/up-to windows, the side and gearbox their
-  // lines; a variant picked by hand has a side and gearbox, never a month
+  // Car facts for line validity; a hand-picked variant has no build month.
   prod: null,
   steer: null,
   auto: null,
-  // the VIN the filter came from, for the URL (routeSetFiltered); null for
-  // a variant picked by hand
+  // Source VIN, null for a hand-picked variant.
   vin: null,
-  // what the catalogue's own line filter judges by beyond the above
-  // (rules.js): the type key, the plant (the VIN index does not carry it),
-  // the order's option codes from the garage, and the reader's answers to
-  // the conditions the catalogue asks about (element id -> '0'/'1'/'2')
+  // Line-condition inputs: type key, plant, option codes, user answers.
   typ: null,
   werk: null,
   sa: [],
@@ -64,9 +55,9 @@ export const ETK_STATE = {
 };
 
 /**
- * Set the car facts the lines' validity is judged by.
- * @param {object|null} variant - the chosen EtkVariant, or null
- * @param {{prod?: string|number, steer?: string}|null} [hit] - the decoded VIN, when there is one
+ * Set the car facts used to judge line validity.
+ * @param {object|null} variant - EtkVariant
+ * @param {{prod?: string|number, steer?: string}|null} [hit] - decoded VIN
  * @returns {void}
  */
 function etkSetCarFacts(variant, hit) {
@@ -79,7 +70,7 @@ function etkSetCarFacts(variant, hit) {
   ETK_STATE.vin = hit && hit.vin ? String(hit.vin).toUpperCase() : null;
   ETK_STATE.typ = variant && variant.key ? String(variant.key) : null;
   ETK_STATE.werk = null;
-  // the order's codes, when the garage has read them for this VIN
+  // Option codes the Garage has for this VIN.
   const saved =
     ETK_STATE.vin && typeof garageFindByVin === 'function'
       ? garageFindByVin(ETK_STATE.vin)
@@ -88,21 +79,18 @@ function etkSetCarFacts(variant, hit) {
   ETK_STATE.answers = {};
 }
 
-/** How many chassis get a number key on the picker. */
 const ETK_FKEY_SLOTS = 9;
 
-/** Stagger step (ms) of the chassis cards. */
+/** Animation stagger, ms. */
 const ETK_STAGGER_CARDS = 22;
 
-/** Stagger step (ms) of the main-group grid. */
 const ETK_STAGGER_GRID = 16;
 
-/** Rows the variant dropdown renders before asking for a narrower search. */
 const ETK_VARIANT_ROW_CAP = 200;
 
 /**
- * The Esc / Back action every catalogue screen carries.
- * @param {() => void} fn - where Back goes
+ * The Esc / Back action.
+ * @param {() => void} fn
  * @returns {{ key: string, keyLabel: string, label: string, kind: string, fn: () => void }}
  */
 export function etkBackAction(fn) {
@@ -110,14 +98,12 @@ export function etkBackAction(fn) {
 }
 
 /**
- * The VIN decoder entry: a card (like the Apps hub cards) that opens the
- * decoder page -- enter a VIN there and jump to that exact vehicle's parts.
+ * Card that opens the VIN decoder.
  * @returns {HTMLButtonElement}
  */
 function etkVinEntryCard() {
   const vinCard = document.createElement('button');
   vinCard.className = 'lookup-entry etk-vin-entry';
-  // no icon: the row reads as a plain entry, as the wiring picker's does
   vinCard.innerHTML = `
     <span class="lookup-entry-text">
       <span class="lookup-entry-title">VIN Decoder</span>
@@ -129,7 +115,7 @@ function etkVinEntryCard() {
 }
 
 /**
- * The empty state when no chassis has a parts archive in this build.
+ * Empty state when this build has no parts data.
  * @returns {HTMLDivElement}
  */
 function etkNoDataNote() {
@@ -145,8 +131,8 @@ function etkNoDataNote() {
 }
 
 /**
- * One chassis card on the picker grid.
- * @param {string} id - chassis code
+ * One chassis card.
+ * @param {string} id
  * @returns {HTMLButtonElement}
  */
 function etkChassisCard(id) {
@@ -162,9 +148,7 @@ function etkChassisCard(id) {
 }
 
 /**
- * The parts catalogue's landing: the VIN decoder (by VIN, or by series, body
- * and model), in either layout. Everything that opens the catalogue -- the
- * home tile, #apps/parts, the catalogue's own Back keys -- comes here.
+ * Parts catalogue landing: the VIN decoder.
  * @returns {void}
  */
 export function showEtk() {
@@ -179,9 +163,7 @@ export function showEtk() {
 }
 
 /**
- * The vehicle grid the catalogue used to open on: every chassis with parts
- * data as a card. Not linked any more (showEtk opens the VIN decoder), kept
- * for a picker by chassis.
+ * Grid of every chassis with parts data.
  * @returns {Promise<void>}
  */
 export async function showEtkGrid() {
@@ -191,7 +173,6 @@ export async function showEtkGrid() {
     { label: 'Apps', fn: showApps },
     { label: 'Parts Catalogue' },
   ]);
-  // the reader may leave while this screen loads (screenOwner)
   const _mine = screenOwner();
   document.body.classList.add('apps-section');
   dom.sbLeft.textContent = 'parts';
@@ -235,10 +216,8 @@ export async function showEtkGrid() {
 }
 
 /**
- * A download progress block for a chassis archive: the bundle streams from
- * the hosted dataset (~20 MB) -- a real wait, so show a bar instead of a
- * blank pane while it loads.
- * @param {string} id - chassis code
+ * Download progress bar for a chassis archive.
+ * @param {string} id
  * @returns {{ el: HTMLDivElement, onProgress: EtkProgressFn }}
  */
 function etkProgressBlock(id) {
@@ -258,18 +237,16 @@ function etkProgressBlock(id) {
       el.querySelector('.etk-progress-label').textContent =
         `Loading ${dispChassis(id)} parts catalogue… ${pct}%`;
     } else {
-      bar.classList.add('etk-progress-indeterminate'); // no length -> animate
+      bar.classList.add('etk-progress-indeterminate');
     }
   };
   return { el, onProgress };
 }
 
 /**
- * The chassis landing: ETK's "Search by Main Group" -- an icon grid of the
- * main groups, plus a variant selector so parts can be filtered to one exact
- * vehicle. Entering a chassis resets the variant filter.
- * @param {string} chassisId - chassis code, any case
- * @param {{variant: number, label: string}|{hit: EtkVinHit}|null} [preselect] - a variant to open filtered to (its index and label), or the resolved vehicle to match one from once the archive is in
+ * Chassis landing: main-group grid and vehicle filter.
+ * @param {string} chassisId - any case
+ * @param {{variant: number, label: string}|{hit: EtkVinHit}|null} [preselect] - variant, or a vehicle to match one from
  * @returns {Promise<void>}
  */
 export async function showEtkChassis(chassisId, preselect) {
@@ -281,7 +258,6 @@ export async function showEtkChassis(chassisId, preselect) {
     { label: 'Parts', fn: showEtk },
     { label: dispChassis(id) },
   ]);
-  // the reader may leave while this screen loads (screenOwner)
   const _mine = screenOwner();
   dom.sbLeft.textContent = 'loading parts…';
   dom.view.innerHTML = head(
@@ -304,17 +280,12 @@ export async function showEtkChassis(chassisId, preselect) {
     return;
   }
   loading.el.remove();
-  // entering a chassis clears the filter, unless the caller (a decoded VIN,
-  // a garage car) brought the vehicle it is: that is matched to a variant
-  // here, after the archive is in, so the progress block above covers the
-  // download instead of the previous screen sitting still
+  // Clear the filter unless a vehicle was passed in; match it to a variant.
   let pre = preselect || null;
   if (pre && pre.hit) {
     const vs = data.tree.variants || [];
     const m =
       typeof etkMatchVariant === 'function' ? etkMatchVariant(vs, pre.hit) : -1;
-    // the caption names the CAR's build month when the VIN gave one, not
-    // the month its type key was introduced
     pre =
       m >= 0
         ? {
@@ -333,7 +304,7 @@ export async function showEtkChassis(chassisId, preselect) {
     preselect && preselect.hit ? preselect.hit : null
   );
 
-  // --- variant selector (custom searchable dropdown) ---
+  // --- variant selector ---
   const vbar = document.createElement('div');
   vbar.className = 'etk-variant-bar';
   const label = document.createElement('span');
@@ -344,7 +315,7 @@ export async function showEtkChassis(chassisId, preselect) {
   if (!_mine()) return;
   dom.view.appendChild(vbar);
 
-  // --- main-group icon grid ---
+  // --- main-group grid ---
   const grid = document.createElement('div');
   grid.className = 'etk-grid stagger';
   if (!_mine()) return;
@@ -366,11 +337,9 @@ export async function showEtkChassis(chassisId, preselect) {
   dom.sbLeft.textContent = `${(data.tree.maingroups || []).length} main groups`;
   if (!_mine()) return;
   dom.sbRight.textContent = `${(data.tree.variants || []).length} variants`;
-  // the filtered vehicle rides in the URL, so a reload keeps it
+  // Keep the filtered vehicle in the URL.
   if (typeof routeSetFiltered === 'function')
     routeSetFiltered('parts', id, ETK_STATE.vin);
-  // Print here isn't the icon grid (a navigation menu) -- it's a clean catalogue
-  // index: the vehicle and its list of main groups.
   if (!_mine()) return;
   setActions([
     etkBackAction(showEtk),
@@ -384,9 +353,9 @@ export async function showEtkChassis(chassisId, preselect) {
 }
 
 /**
- * The main-group index for a vehicle as a clean printout (not the icon grid).
- * @param {EtkBundle} data - the loaded archive
- * @param {string} chassisId - chassis code
+ * Print the main-group index.
+ * @param {EtkBundle} data
+ * @param {string} chassisId
  * @returns {void}
  */
 function printEtkIndex(data, chassisId) {
@@ -405,22 +374,12 @@ function printEtkIndex(data, chassisId) {
 }
 
 /**
- * A custom searchable dropdown for the ~300 variants -- the native <select>
- * is unstyleable and unsearchable. Options: "All variants" plus one per
- * variant, sorted by model+date, filterable by a search box. Selection writes
- * ETK_STATE (there is no callback consumer) and lights the button amber.
- * @param {EtkVariant[]} variants - the chassis's variants
- * @returns {HTMLElement} the dropdown root
+ * Searchable variant dropdown; a pick sets ETK_STATE.
+ * @param {EtkVariant[]} variants
+ * @returns {HTMLElement}
  */
 function buildVariantDropdown(variants) {
-  // The variant rows, sorted by model then date. Each item keeps its ORIGINAL
-  // index (i) -- that index is the value ETK_STATE.variant holds.
-  // THE ROW FOR THE CAR READS AS THE CAR. The variant the VIN matched is
-  // captioned with the car's build month (etkCarLabel, held in
-  // ETK_STATE.variantLabel); every other row is the variant's own caption,
-  // whose date is the type key's introduction. The dropdown draws its rows
-  // from this text, so the pre-selected row must carry the car's caption or
-  // the picker still reads "10/2001" over a 2004 car.
+  // Sorted by model then date, keeping each original index.
   const order = variants
     .map((v, i) => ({
       i,
@@ -437,10 +396,6 @@ function buildVariantDropdown(variants) {
     );
   const allLabel = `All variants (${variants.length})`;
 
-  // The shared dropdown (ui/dropdown.js) in the fault lookup's `.lkd` skin,
-  // so this picker reads like the chassis and module filters there; the
-  // behaviour is this control's own: no drop-up, no Esc, click-to-close,
-  // immediate focus, a row cap and a synthetic "All" row.
   const dd = makeDropdown({
     items: order,
     value: ETK_STATE.variant != null ? ETK_STATE.variant : null,
@@ -459,12 +414,10 @@ function buildVariantDropdown(variants) {
     flip: false,
     escClose: false,
     closeOn: 'click',
-    focusDelay: null, // focus immediately, as before
+    focusDelay: null,
     activeClass: 'etk-vdd-filtered',
     onChange: (idx, item) => {
       ETK_STATE.variant = idx;
-      // the exact variant string, so a printed diagram names the vehicle it was
-      // filtered to; null = all variants
       ETK_STATE.variantLabel = idx != null && item ? item.text : null;
       etkSetCarFacts(idx != null ? variants[idx] : null, null);
     },
@@ -474,14 +427,10 @@ function buildVariantDropdown(variants) {
 }
 
 /**
- * Deep-link entry: open a chassis's main group (and optionally a specific
- * diagram) directly from a URL like #apps/parts/E46/11 or
- * #apps/parts/E46/11/11_0100. Renders the chassis screen first so a slow
- * load still shows something and Back has somewhere to go, then swaps to the
- * group once data is in hand. Falls back to the chassis grid.
- * @param {string} chassisId - chassis code, any case
- * @param {string} [hg] - main-group number
- * @param {string} [btnr] - diagram number within that main group
+ * Deep link to a main group and optionally a diagram, e.g. #apps/parts/E46/11.
+ * @param {string} chassisId - any case
+ * @param {string} [hg] - main group
+ * @param {string} [btnr] - diagram
  * @returns {Promise<void>}
  */
 export async function showEtkDeep(chassisId, hg, btnr, preselect = null) {
@@ -497,6 +446,6 @@ export async function showEtkDeep(chassisId, hg, btnr, preselect = null) {
     );
     if (mg) showEtkGroup(data, id, mg, btnr || null);
   } catch {
-    /* the chassis grid is already up */
+    /* chassis screen already shown */
   }
 }

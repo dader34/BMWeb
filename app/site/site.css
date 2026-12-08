@@ -1,13 +1,4 @@
-/* BMWeb site chrome: the shared surface for install.html, files.html and
-   docs.html. The app itself (index.html) keeps its own stylesheet; this is
-   only for the pages around it.
-
-   Tokens are the app's, unchanged, so the site and the tool read as one
-   product. The look is flat and minimal: raised panels on a dark ground,
-   no hairline boxes, amber used only where something is the primary action.
-
-   The service worker treats .css as a shell request (network-first), so
-   editing this file ships on the next deploy without a cache bump. */
+/* Site chrome for install.html, files.html and docs.html, using the app's tokens. */
 
 :root {
   --bg: #0d1217;
@@ -63,7 +54,7 @@ a {
   max-width: 72rem;
 }
 
-/* ------------------------------------------------------------- masthead -- */
+/* ---- masthead ---- */
 .masthead {
   padding: 22px 0;
 }
@@ -130,7 +121,7 @@ a {
   background: var(--surface);
 }
 
-/* --------------------------------------------------------------- typography -- */
+/* ---- typography ---- */
 .page-head {
   padding: clamp(40px, 6vw, 68px) 0 clamp(28px, 4vw, 40px);
   max-width: 46rem;
@@ -150,14 +141,14 @@ a {
   line-height: 1.62;
 }
 
-/* ---------------------------------------------------------------- panels -- */
+/* ---- panels ---- */
 .panel {
   background: var(--surface);
   border-radius: var(--r);
   padding: 24px 26px;
 }
 
-/* ---------------------------------------------------------------- button -- */
+/* ---- button ---- */
 .btn {
   display: flex;
   align-items: center;
@@ -195,7 +186,7 @@ a {
   margin-top: 10px;
 }
 
-/* ----------------------------------------------------------------- table -- */
+/* ---- table ---- */
 .matrix {
   background: var(--surface);
   border-radius: var(--r);
@@ -245,7 +236,7 @@ a {
   font-size: 13.5px;
 }
 
-/* ----------------------------------------------------------------- code -- */
+/* ---- code ---- */
 .cmd {
   display: flex;
   gap: 8px;
@@ -280,7 +271,7 @@ a {
   background: rgba(255, 255, 255, 0.14);
 }
 
-/* --------------------------------------------------------------- footer -- */
+/* ---- footer ---- */
 .site-footer {
   padding: 32px 0 48px;
 }

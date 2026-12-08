@@ -1,18 +1,5 @@
 #!/usr/bin/env node
-// The tuning screen's fault window (app/renderer/screens/tuning/live-faults.js).
-//
-// WHAT THIS PROVES
-//   1. A read runs the DME's FS_LESEN, lists only real fault entries, and
-//      keeps the summary/telegram sets out.
-//   2. The CSV carries every listed fault, quoted where a name needs it,
-//      with whether it is present or stored and when it was read.
-//   3. Clear asks first; cancelled, nothing is sent; confirmed, FS_LOESCHEN
-//      is run and the memory is read again.
-//   4. A live scan reads again on its timer, but not while an edit is
-//      waiting, the DME is out of reach, or the window is closed.
-//   5. A failed read says so and leaves the last list alone.
-//
-// Run: node tools/verify/test_livetune_faults.js
+// The tuning fault window lists real faults, asks before Clear, and pauses when it should.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -90,7 +77,7 @@ function world() {
     }),
   };
   vm.createContext(ctx);
-  // the cursor file carries the "is an edit on the wire" test the scan asks
+  // the cursor file holds the scan's edit-pending check
   vm.runInContext(
     fs.readFileSync(
       path.join(__dirname, '../../app/renderer/screens/tuning/live-cursor.js'),

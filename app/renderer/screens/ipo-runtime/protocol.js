@@ -1,26 +1,20 @@
 /**
- * @file The whole-vehicle protocol as data. A script's "read every module"
- * key puts FS_LESEN on the wire per group and writes a text file; the
- * runtime also kept every answer. This joins those answers with the app's
- * fault dictionaries (names, P-codes, the lookup), draws them the way the
- * module error scan draws its result, and prints them like its report.
- * INPA's own text stays one toggle away, and is what F9 prints below the
- * table.
+ * @file Shows a whole-vehicle script's fault or ident protocol as a scan
+ * report built from the job answers, with INPA's own text one toggle away.
  */
 
 /* exported ipoReportBeatsText, ipoProtocolRender */
 
-/** the fault-memory reads a whole-vehicle script sends per module */
+/** Fault-memory read per module. */
 const IPO_FAULT_READ_RE = /^(FS|IS)_LESEN$/;
-/** the per-fault detail read the same script sends afterwards */
+/** Per-fault detail read. */
 const IPO_FAULT_DETAIL_RE = /^(FS|IS)_LESEN_DETAIL$/;
-/** the identification read the same script sends per module (F2 Ident) */
+/** Identification read per module. */
 const IPO_IDENT_READ_RE = /^IDENT$/;
-/** the module info read that precedes it (REVISION, ECU) */
+/** Module info read before IDENT. */
 const IPO_INFO_READ_RE = /^INFO$/;
 /**
- * The identification fields the script prints, in its order, with the
- * caption each row gets. A pair of keys is one row (week / year).
+ * Identification fields in print order, with captions; several keys share a row.
  * @type {Array<[string[], string]>}
  */
 const IPO_IDENT_ROWS = [
@@ -39,36 +33,16 @@ const IPO_IDENT_ROWS = [
   [['FG_NR'], 'Chassis number'],
   [['COD_AE_INDEX'], 'Coding data change index'],
 ];
-/** the protocol's overview line: "MRS4 2    Airbag ..." / "D_009C *    Cabrio ..." */
+/** Overview line: name, count or "*", label. */
 const IPO_PROTOCOL_OVERVIEW_RE = /^(\S+)\s+(\d+|\*)\s+(\S.*)$/;
 
 /**
- * Should the report TABLE replace the script's own printed listing?
- *
- * The table earns the screen when it has something the text does not: the
- * app's fault dictionaries joined onto real codes, or a sweep across the
- * bus where the per-module roll-up is the point. What it must never do is
- * replace a clean single-module listing with an empty summary -- that is
- * what GS20's Error memory key did, turning the technician's "no faults
- * stored" printout into a one-row table of the module already on screen.
- *
- * So: any stored fault, or more than one module in play, keeps the table.
- * One module, nothing found, and the script's own text stays.
- * @param {object|null} rep - the report just built by ipoProtocolReport
- * @returns {boolean} true when the table is the right view
+ * Whether the report table replaces the script's text: for idents or more than one module.
+ * @param {object|null} rep - from ipoProtocolReport
+ * @returns {boolean}
  */
 function ipoReportBeatsText(rep) {
   if (!rep || !rep.modules || !rep.modules.length) return false;
-  // HOW MANY MODULES WERE READ IS THE WHOLE TEST. The table is the
-  // whole-car scan's view: a roll-up across the bus, its "N modules with
-  // faults · N read" line, and Save to garage. One module's own Error
-  // memory key is not that, however many faults it finds -- a GS20 read
-  // reporting one fault was dressed up as a vehicle scan that had "caught"
-  // it, offering to save a one-module report. INPA prints its own listing
-  // there, and that is what the technician is reading.
-  //
-  // An identification sweep is a table by nature (it has no codes to
-  // count), and it only ever runs across the car.
   if (rep.kind === 'ident') return true;
   const reached = rep.modules.length + (rep.silent ? rep.silent.length : 0);
   return reached > 1;
@@ -76,35 +50,35 @@ function ipoReportBeatsText(rep) {
 
 /**
  * @typedef {object} IpoWireRead
- * @property {string} target - the SGBD the script named (a group, or a variant)
- * @property {string} [variant] - the SGBD that answered (VARIANTE)
+ * @property {string} target - the SGBD the script named
+ * @property {string} [variant] - the SGBD that answered
  * @property {string} job
  * @property {string|null} [arg]
  * @property {object[]} [sets] - the job's data sets
- * @property {string} [error] - the failure, when nothing answered
+ * @property {string} [error]
  */
 
 /**
  * @typedef {object} IpoProtocolModule
  * @property {string} sgbd - the variant that answered, lower-case
  * @property {string} via - the group it was reached through
- * @property {string} label - the module's name (the script's, or the app's)
+ * @property {string} label
  * @property {object[]} codes - FS_LESEN entries, detail merged in
- * @property {object} [ident] - the IDENT answer (and INFO's REVISION) for an ident read
+ * @property {object} [ident] - IDENT answer plus INFO's REVISION
  */
 
 /**
  * @typedef {object} IpoProtocolReport
- * @property {'faults'|'ident'} kind - what the read was: fault memories, or identifications
- * @property {IpoProtocolModule[]} modules - every module that answered, script order
+ * @property {'faults'|'ident'} kind
+ * @property {IpoProtocolModule[]} modules - modules that answered, script order
  * @property {{target: string, label: string, error: string}[]} silent - addresses that did not
- * @property {boolean} showText - the viewer is on INPA's text, not the table
+ * @property {boolean} showText - showing INPA's text, not the table
  */
 
 /**
- * Fold what the read put on the wire into one record per module.
+ * Fold the body's job answers into one record per module.
  * @param {IpoWireRead[]} reads - the body's wire log
- * @param {string[]} [lines] - the protocol's text (its overview names the modules)
+ * @param {string[]} [lines] - the protocol's text, for module names
  * @returns {IpoProtocolReport}
  */
 function ipoProtocolReport(reads, lines) {
@@ -113,7 +87,6 @@ function ipoProtocolReport(reads, lines) {
   const silent = new Map();
   let kind = 'faults';
   const first = (sets) => (sets || []).find((s) => Object.keys(s).length) || {};
-  /** INFO answers by module: the script asks INFO before IDENT */
   const revisions = new Map();
   for (const r of reads || []) {
     const job = String(r.job || '').toUpperCase();
@@ -127,7 +100,6 @@ function ipoProtocolReport(reads, lines) {
     }
     const sgbd = String(r.variant || r.target).toLowerCase();
     if (IPO_IDENT_READ_RE.test(job)) {
-      // F2 Ident: one IDENT per group, its answer is the module's record
       kind = 'ident';
       silent.delete(r.target);
       if (!modules.has(sgbd)) {
@@ -143,7 +115,6 @@ function ipoProtocolReport(reads, lines) {
         });
       }
     } else if (IPO_INFO_READ_RE.test(job)) {
-      // INFO runs first: its REVISION is the version the script prints
       const rev = first(r.sets).REVISION;
       if (rev != null) revisions.set(sgbd, rev);
       const m = modules.get(sgbd);
@@ -173,14 +144,12 @@ function ipoProtocolReport(reads, lines) {
       const code = m.codes.find((c) => Number(c.F_ORT_NR) === nr);
       const det = code ? ipoProtocolMatchDetail(r.sets, nr) : null;
       if (det) {
-        // the detail's own hex/text never replace the memory's (wire.js
-        // keeps them the same way)
+        // Keep the fault memory's own hex and text.
         const { F_HEX_CODE: _hex, F_ORT_TEXT: _ort, ...rich } = det;
         Object.assign(code, rich);
       }
     }
   }
-  // a group the script asked again by its variant name is one module
   return {
     kind,
     modules: [...modules.values()],
@@ -194,9 +163,7 @@ function ipoProtocolReport(reads, lines) {
 }
 
 /**
- * The detail set for one fault: the set that names the number, else -- when
- * no set names any number -- the one carrying a P-code or hex (the same
- * rule the module error scan applies, sweep/wire.js matchDetail).
+ * The detail set for one fault: the one naming its number, else one with a code.
  * @param {object[]} sets - the detail job's data sets
  * @param {number} nr - the fault number asked about
  * @returns {object|null}
@@ -210,7 +177,7 @@ function ipoProtocolMatchDetail(sets, nr) {
 }
 
 /**
- * The fault number a detail read was asked about ("0x1F", "31").
+ * Parse a detail read's fault number, hex or decimal.
  * @param {string|null|undefined} arg
  * @returns {number}
  */
@@ -220,8 +187,7 @@ function ipoProtocolFaultNr(arg) {
 }
 
 /**
- * Module names from the protocol's overview table, keyed by the SGBD or
- * group name in lower case.
+ * Module names from the protocol's overview, keyed by lowercase SGBD or group.
  * @param {string[]} [lines]
  * @returns {Map<string, string>}
  */
@@ -236,11 +202,9 @@ function ipoProtocolNames(lines) {
 }
 
 /**
- * Draw the report into the module view: the scan's rows (one per module,
- * fault detail rows under those with faults, "no response" for the silent
- * ones) with a toggle to INPA's own text.
+ * Draw the report as scan rows, with a toggle to INPA's text.
  * @param {HTMLElement} el - the screen area
- * @param {object} p - the running program (its view carries the report)
+ * @param {object} p - the running program
  * @returns {Promise<void>}
  */
 async function ipoProtocolRender(el, p) {
@@ -256,7 +220,6 @@ async function ipoProtocolRender(el, p) {
       : `${withFaults.length} module${withFaults.length === 1 ? '' : 's'} with faults · ` +
         `${total} fault${total === 1 ? '' : 's'} · ` +
         `${rep.modules.length} read · ${rep.silent.length} no response`;
-  // the bar (counts + the toggle) stays whichever side is showing
   el.innerHTML =
     `<div class="quick-sweep ipo-protocol-report">` +
     `<div class="quick-bar"><div class="quick-head">${esc(head)}</div>` +
@@ -278,11 +241,10 @@ async function ipoProtocolRender(el, p) {
   };
   side();
   if (typeof loadFaultDb === 'function') await loadFaultDb();
-  if (p.view !== view) return; // the script moved on while the DB loaded
+  if (p.view !== view) return;
   for (const m of rep.modules) {
     const row = addSweepRow(rowsEl, ipoText(m.label || m.sgbd));
     if (rep.kind === 'ident') {
-      // identification: the module answered; its record under it
       row.classList.add('clean');
       row.querySelector('.quick-status').textContent = m.sgbd;
       ipoProtocolIdentRows(row, m);
@@ -293,8 +255,6 @@ async function ipoProtocolRender(el, p) {
       row.classList.add('clean');
       row.querySelector('.quick-status').textContent = 'OK';
     } else {
-      // the scan's row: the count and a Clear that runs FS_LOESCHEN on the
-      // module and re-reads it (sweep/rows.js clearModule)
       row.classList.add('has-faults');
       const f = { row, codes: m.codes, ecu: { sgbd: m.sgbd, label: m.label } };
       setRowFaultStatus(f);
@@ -312,8 +272,7 @@ async function ipoProtocolRender(el, p) {
 }
 
 /**
- * The identification record under a module's row: the fields the script
- * prints, in its order, only those the module answered.
+ * Add the module's answered identification fields under its row.
  * @param {HTMLElement} row - the module's row
  * @param {IpoProtocolModule} m
  * @returns {void}
@@ -342,11 +301,10 @@ function ipoProtocolIdentRows(row, m) {
 }
 
 /**
- * The app's own name for the variant (the chassis config's), once it is
- * known: the script's German label is what the row shows until then.
+ * Relabel the row with the app's name for the variant once it loads.
  * @param {IpoProtocolModule} m
  * @param {HTMLElement} row
- * @param {object|null} f - the row's clear record, whose label follows
+ * @param {object|null} f - the row's clear record
  * @returns {void}
  */
 function ipoProtocolBetterLabel(m, row, f) {
@@ -385,10 +343,9 @@ function ipoProtocolLinkLookup(detailEl, m) {
 }
 
 /**
- * The printed sheet's sections for a protocol: the scan report's tables per
- * module with faults, the silent addresses, then INPA's own text.
+ * Print sections for a protocol: fault tables, silent modules, then INPA's text.
  * @param {object} view - the program's view ({lines, report})
- * @returns {object[]} print sections (core/print.js)
+ * @returns {object[]} print sections
  */
 function ipoProtocolPrintSections(view) {
   const rep = view.report;
@@ -397,8 +354,6 @@ function ipoProtocolPrintSections(view) {
     html: `<pre class="pr-screen">${esc((view.lines || []).join('\n'))}</pre>`,
   };
   if (rep.kind === 'ident') return ipoProtocolIdentPrint(rep, text);
-  // the scan report's table helpers (sweep/report.js) draw the tables; a
-  // page without them still prints INPA's text
   if (
     typeof faultColumns !== 'function' ||
     typeof printFaultTable !== 'function'
@@ -443,12 +398,10 @@ function ipoProtocolPrintSections(view) {
 }
 
 /**
- * The printed sheet for an identification read: one table of the modules
- * that answered (part, hardware and software numbers, build week), the
- * silent addresses, then INPA's text.
+ * Print sections for an identification read.
  * @param {IpoProtocolReport} rep
  * @param {object} text - the section with INPA's text
- * @returns {object[]} print sections (core/print.js)
+ * @returns {object[]} print sections
  */
 function ipoProtocolIdentPrint(rep, text) {
   if (typeof printTable !== 'function') return [text];

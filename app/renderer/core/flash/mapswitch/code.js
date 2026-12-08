@@ -1,13 +1,12 @@
 /**
- * @file Map switch builder: the build versions, and the PowerPC code it adds (lookup hooks, the gesture and tach routine, the stored-data routines).
+ * @file Map switch build versions and the PowerPC code each adds.
  */
 
 /* exported msVersion, msLampHook, msMulti, msCurrentVersion, msIsCurrent, MS_KNOWN_VERSIONS, msEntriesFor, msBuildCode */
 
-// ---- versions ---------------------------------------------------------------------------------
+// ---- versions ----
 /**
- * A version of the code: what triggers the switch, how the map is shown and
- * how many maps it cycles through.
+ * A build version: trigger, map display and map count.
  * @typedef {Object} MsVersion
  * @property {'dsc'|'shifter'|'pedals'} trigger
  * @property {'none'|'immediate'|'delayed'|'immediateLong'} startup
@@ -116,15 +115,10 @@ MS_KNOWN_VERSIONS.push(
   msVersion('pedals', 'delayed')
 );
 
-// ---- the code -----------------------------------------------------------------------------------
+// ---- code ----
 /**
- * The hook at a lookup routine's entry. r3 is the table pointer; r0 and the
- * register the stock first instruction loads are free. Generation 4 looks the
- * block up: table entry = flash offset >> 10 of the stored block, 0xFFFF for
- * "map 1's". Generation 5 also takes a pointer the program formed from r2,
- * which with a map other than map 1 selected is an offset into that map's
- * window: the block is looked up the same way, and one the map does not
- * store is read from map 1 (the window holds only the r2 blocks).
+ * Hook at a table lookup routine's entry: redirects the table pointer (r3) to
+ * the selected map's copy, or leaves it on map 1 when the map stores none.
  */
 function msLookupStub(at, entry, stockInsn, version) {
   const a = new MsAsm(at);
@@ -137,8 +131,7 @@ function msLookupStub(at, entry, stockInsn, version) {
     a.bc(MS_BNE, 'run');
     a.emit(Addis(3, 3, MS_MAP2_DELTA_HIGH));
   } else if (version.gen >= MS_SITE_GEN) {
-    // pointers are always into map 1's calibration (r2 never moves); the
-    // chunk table of the selected map says where the 256-byte chunk lives
+    // pointers are into map 1; the map's chunk table says where the chunk lives
     const t = (stockInsn >>> 21) & 31;
     const tables = MAPSWITCH_EXT + MS_HEADER;
     a.emit(Lbz(t, msOff(MS_RAM_FLAG), 13));
@@ -182,8 +175,7 @@ function msLookupStub(at, entry, stockInsn, version) {
     const t = (stockInsn >>> 21) & 31;
     const tables = MAPSWITCH_EXT + MS_HEADER;
     const lookup = () => {
-      // r0 = the block number. t <- the table entry for it in the selected
-      // map's table (r0 is not addi's base, as that reads as zero)
+      // t = the selected map's table entry for block r0
       a.emit(Lbz(t, msOff(MS_RAM_FLAG), 13));
       a.emit(Rlwinm(t, t, 8 - MS_FLAG_INDEX_SHIFT, 17, 23)); // index << 8: the map's table
       a.emit(Rlwinm(0, 0, 1, 24, 30)); // block << 1, the entry in it
@@ -195,9 +187,7 @@ function msLookupStub(at, entry, stockInsn, version) {
     a.emit(Lbz(t, msOff(MS_RAM_FLAG), 13));
     a.emit(AndiDot(t, t, MS_FLAG_INDEX_MASK));
     a.bc(MS_BEQ, 'run');
-    // a pointer into the selected map's window: r3 - (r2 - 0x7FF0) is its
-    // offset in the calibration, and below 116 once shifted to a block
-    // number only if it is one
+    // a pointer into the selected map's r2 window?
     a.emit(Subf(t, 2, 3));
     a.emit(Addi(t, t, MS_R2_LOW));
     a.emit(Srwi(0, t, 10));
@@ -231,10 +221,7 @@ function msLookupStub(at, entry, stockInsn, version) {
   return a;
 }
 
-/**
- * Set r2 for the selected map, read from the flag in `flagReg`. Generation 4
- * takes it from the header, clobbering `tmpReg`.
- */
+/** Set r2 for the map selected in `flagReg`; may clobber `tmpReg`. */
 function msEmitBaseRegister(a, flagReg, scope, label, version, tmpReg = 12) {
   if (scope !== 'fullTune') return;
   if (version && msMulti(version)) {
@@ -257,7 +244,7 @@ function msEmitBaseRegisterMap1(a, scope) {
   a.emit(Ori(2, 2, MS_R2_LOW));
 }
 
-/** r11 = the flag with the next map selected (r12 clobbered); earlier generations toggle bit 0. */
+/** Select the next map in the flag in r11; clobbers r12. */
 function msEmitNextMap(a, version, label) {
   if (!msMulti(version)) {
     a.emit(Xori(11, 11, 1));
@@ -353,10 +340,8 @@ function msEmitDscGesture(a, flag, count, indicate, version) {
 }
 
 /**
- * The lever moved out of D into the S/M gate and back, or out of the gate
- * and back in, within the window: two changes of side. Anything that is not
- * a forward gear with a known program symbol (P, R, N, the frame timed out)
- * forgets where the lever was, so going through the positions counts nothing.
+ * Switch when the lever goes D to S/M gate and back (or the reverse) within
+ * the window; P, R, N or no data resets it.
  */
 function msEmitShifterGesture(a, flag, count, indicate, version) {
   const { scope, whileRunning } = version;
@@ -618,8 +603,7 @@ function msNvRestore(at, version) {
   const a = new MsAsm(at);
   a.emit(Lbz(12, 0, 3));
   if (msMulti(version)) {
-    // the index from bits 5-7, into bits 4-6 of the flag; a stored index
-    // beyond this build's maps (an earlier build, or more maps before) is map 1
+    // a stored index beyond this build's maps becomes map 1
     a.emit(
       Rlwinm(11, 12, 32 - (MS_NV_INDEX_SHIFT - MS_FLAG_INDEX_SHIFT), 25, 27)
     );
@@ -668,11 +652,6 @@ function msNvSave(at, version) {
   return a;
 }
 
-/**
- * Assemble everything that goes into the MPC free area, and where each piece landed.
- * @param {MsVersion} version - The version.
- * @returns {{code: Uint8Array, lookupStubs: number[], tachStub: number, runStub: number, nvStubs: number[]}}
- */
 /** The lookup routines a version hooks, with their stock first instructions. */
 function msEntriesFor(version) {
   const entries = MS_LOOKUP_ENTRIES.slice();
@@ -684,6 +663,11 @@ function msEntriesFor(version) {
   return { entries, stock };
 }
 
+/**
+ * Assemble the code for the MPC free area, and where each piece landed.
+ * @param {MsVersion} version
+ * @returns {{code: Uint8Array, lookupStubs: number[], tachStub: number, runStub: number, nvStubs: number[]}}
+ */
 function msBuildCode(version) {
   const all = [];
   const here = () => MAPSWITCH_FREE_START + 4 * all.length;

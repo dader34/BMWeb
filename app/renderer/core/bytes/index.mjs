@@ -1,18 +1,11 @@
-// Byte helpers shared by the flashing code: big-endian words, hex, and the
-// two CRC-32s the DME and the tools use. Until now each file that needed
-// one carried its own copy under its own prefix (_blBe32, _ltBe32,
-// _ffBe32, ...), the cost of 300 scripts sharing one global scope.
+// Byte helpers for the flashing code: big-endian words, hex, two CRC-32s.
 //
-// This is the first ES module directory. It is not loaded as a module by
-// the page: scripts/build/bundle-modules.mjs builds it with esbuild into
-// core/generated/bytes.js, a classic script that defines the global `bytes`,
-// which index.html loads like any other file. Classic code reaches it as
-// `bytes.be32(...)`; node tests `require()` this file directly. Each
-// directory migrates the same way; once the last classic script is gone,
-// the generated step becomes the bundle itself.
+// scripts/build/bundle-modules.mjs bundles this into
+// core/generated/bytes.js, a classic script defining the global `bytes`,
+// for the page; node tests import this file directly.
 
 /**
- * The big-endian 32-bit word at `at`.
+ * Big-endian 32-bit word at `at`.
  * @param {ArrayLike<number>} b
  * @param {number} at
  * @returns {number} Unsigned.
@@ -37,8 +30,8 @@ export function putBe32(b, at, v) {
 }
 
 /**
- * The bytes a hex string spells.
- * @param {string} hex - An even number of hex digits.
+ * Hex string to bytes.
+ * @param {string} hex - Even number of digits.
  * @returns {Uint8Array}
  */
 export function hexToBytes(hex) {
@@ -49,7 +42,7 @@ export function hexToBytes(hex) {
 }
 
 /**
- * The hex string of a byte span, lower case.
+ * Bytes to lower-case hex.
  * @param {ArrayLike<number>} b
  * @returns {string}
  */
@@ -59,9 +52,7 @@ export function bytesToHex(b) {
   return s;
 }
 
-// CRC-32/MPEG-2: polynomial 0x04C11DB7, not reflected, no final xor. The
-// DME checks its program and calibration with it, and the flasher its
-// transfers.
+// CRC-32/MPEG-2 table (used by the DME and the flasher).
 const MPEG2_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -74,9 +65,9 @@ const MPEG2_TABLE = (() => {
 })();
 
 /**
- * CRC-32/MPEG-2 of a byte span, continuing from `initial`.
+ * CRC-32/MPEG-2, continuing from `initial`.
  * @param {ArrayLike<number>} bytes
- * @param {number} [initial] - The running value (0xFFFFFFFF to start).
+ * @param {number} [initial] - Running value.
  * @returns {number} Unsigned.
  */
 export function crc32Mpeg2(bytes, initial = 0xffffffff) {
@@ -87,8 +78,7 @@ export function crc32Mpeg2(bytes, initial = 0xffffffff) {
 }
 
 /**
- * CRC-32 as zlib and Python's binascii compute it (reflected, final xor),
- * over one span or several in sequence.
+ * zlib CRC-32 over one span or several in sequence.
  * @param {ArrayLike<number>|ArrayLike<number>[]} spans
  * @returns {number} Unsigned.
  */

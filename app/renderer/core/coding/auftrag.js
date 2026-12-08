@@ -1,55 +1,19 @@
 /**
- * @file BMW's AUFTRAGSAUSDRUCK byte-coded predicate -- the test that decides
- * whether an SGET row applies to THIS car. Published as the `CodingAuftrag`
- * global.
+ * @file Evaluates BMW's AUFTRAGSAUSDRUCK, the byte-coded equipment
+ * expression that says whether a coding (SGET) row applies to this car.
+ * Published as the `CodingAuftrag` global.
  *
- * An SGET row carries a boolean expression over the car's equipment codes. The
- * enumerator evaluates it against the ASW (Auswahl-Steuerwort) bit-vector
- * derived from the car's FA/ZCS, and keeps only rows that pass. Without it we
- * show every module and every variant the chassis could ever have, instead of
- * the ones this car actually has.
- *
- * BYTE FORMAT (verified against vendor/EC-APPS/NCSEXPER/DATEN/E39/E46SGET.000
- * at 0x1df, whose 22-byte expression reads "(S99,S92+S3,S287)+!S420"):
- *
- *   0x53 'S' + u16 LE   an equipment keyword's id; true iff the car has it
- *   0x2b '+'            AND
- *   0x2c ','            OR
- *   0x21 '!'            NOT (prefix)
- *   0x28 '(' 0x29 ')'   grouping
- *   0x5c '\'            continuation: the expression resumes in the next chunk
- *
- * GRAMMAR. Precedence, tightest first: NOT, then AND ('+'), then OR (','). So
- * "(S99,S92+S3,S287)+!S420" is (99 OR (92 AND 3) OR 287) AND NOT 420 -- note
- * '+' binds TIGHTER than ',', which is the reverse of the C-like reading and
- * the easiest thing to get backwards here.
- *
- * WHAT AN ID IS. The u16 after 'S' is an entry of the chassis's own keyword
- * table (SWTASW): on the E46, S37 is AUTOMATIK and S121 is KMBI_CI_07. It is
- * not an option catalogue number. This module only evaluates; the caller
- * brings the car's equipment in that numbering (CodingSelect.aswIds).
- *
- *   expr    ::= and ( ',' and )*        -- OR, loosest
- *   and     ::= unary ( '+' unary )*    -- AND
- *   unary   ::= '!' unary | atom
- *   atom    ::= S<id> | '(' expr ')'
- *
- * NOT applies to a bare S token as well as to a group: the same record ends
- * "+!S420", so a '!'-before-atom form is real and not an edge case.
- *
- * UNKNOWN CODES ARE FALSE, NOT AN ERROR. A car's ASW simply lacks bits it does
- * not have; that is the normal case, not a parse failure. A MALFORMED
- * expression is different -- that means we misread the container, and the
- * caller must be able to tell those apart, so parse errors throw.
+ * - Operators: S<u16> code, '+' AND, ',' OR, '!' NOT, parens; '+' binds
+ *   tighter than ','.
+ * - Codes are the chassis keyword-table ids (CodingSelect.aswIds), not
+ *   option numbers. Unknown codes are false; malformed input throws.
  */
 
 /**
- * One lexed token: an equipment-code reference or an operator.
  * @typedef {{t: 'ref', id: number} | {t: '+' | ',' | '!' | '(' | ')'}} AuftragToken
  */
 
 /**
- * One parsed expression node.
  * @typedef {{op: 'ref', id: number}
  *   | {op: 'not', a: AuftragNode}
  *   | {op: 'and', a: AuftragNode, b: AuftragNode}
@@ -57,46 +21,37 @@
  */
 
 /**
- * A compiled predicate: the tree plus every code it tests.
+ * A compiled expression.
  * @typedef {Object} AuftragProgram
- * @property {AuftragNode} tree - the parsed expression.
- * @property {number[]} refs - every equipment code referenced, in order of
- *   first appearance (what a UI needs to explain WHY a row was filtered).
+ * @property {AuftragNode} tree
+ * @property {number[]} refs - Codes referenced, in first-seen order.
  */
 
 /**
- * Whatever a caller holds as "the car's equipment codes": a Set or array of
- * numbers / numeric strings, or a predicate over the numeric code.
+ * The car's equipment codes: a Set, an array, or a predicate.
  * @typedef {Set<number|string> | Array<number|string> | ((id: number) => boolean)} EquipmentCodes
  */
 
 (function (root) {
   'use strict';
 
-  /** 'S': an equipment-code reference follows as u16 LE. */
+  /** 'S': a u16 LE code follows. */
   const T_REF = 0x53;
-  /** '+': AND. */
   const T_AND = 0x2b;
-  /** ',': OR. */
   const T_OR = 0x2c;
-  /** '!': NOT (prefix). */
   const T_NOT = 0x21;
-  /** '(': group open. */
   const T_LP = 0x28;
-  /** ')': group close. */
   const T_RP = 0x29;
-  /** '\': continuation into the next chunk. */
+  /** '\': continues in the next chunk. */
   const T_CONT = 0x5c;
 
-  // ---- lexer ---------------------------------------------------------------
+  // ---- lexer ----
 
   /**
-   * Bytes to a token list. A continuation marker is dropped: chunk joining is
-   * the caller's job (it holds the rows), and by the time we lex, the bytes
-   * are already one buffer.
-   * @param {ArrayLike<number>} bytes - the expression bytes.
-   * @returns {AuftragToken[]} the tokens.
-   * @throws {Error} on a truncated S token or an unexpected byte.
+   * Bytes to tokens; continuation markers are dropped.
+   * @param {ArrayLike<number>} bytes
+   * @returns {AuftragToken[]}
+   * @throws {Error}
    */
   function lex(bytes) {
     const b = Array.from(bytes, (x) => x & 0xff);
@@ -108,7 +63,7 @@
         if (i + 2 >= b.length) {
           throw new Error('AUFTRAGSAUSDRUCK: truncated S token at ' + i);
         }
-        out.push({ t: 'ref', id: b[i + 1] | (b[i + 2] << 8) }); // u16 LE
+        out.push({ t: 'ref', id: b[i + 1] | (b[i + 2] << 8) });
         i += 2;
         continue;
       }
@@ -132,8 +87,8 @@
         out.push({ t: ')' });
         continue;
       }
-      if (c === T_CONT) continue; // chunk seam, not an operand
-      if (c === 0x00) continue; // trailing NUL padding
+      if (c === T_CONT) continue;
+      if (c === 0x00) continue; // NUL padding
       throw new Error(
         'AUFTRAGSAUSDRUCK: unexpected byte 0x' + c.toString(16) + ' at ' + i
       );
@@ -141,22 +96,21 @@
     return out;
   }
 
-  // ---- parser (recursive descent, precedence as documented above) ----------
+  // ---- parser ----
 
   /**
-   * Parse a token list into an expression tree.
-   * @param {AuftragToken[]} tokens - from {@link lex}.
-   * @returns {AuftragNode} the tree.
-   * @throws {Error} on a malformed expression (unexpected token, unbalanced
-   *   parens, trailing tokens).
+   * Parse tokens into an expression tree.
+   * @param {AuftragToken[]} tokens
+   * @returns {AuftragNode}
+   * @throws {Error}
    */
   function parse(tokens) {
     let pos = 0;
     const peek = () => tokens[pos];
     /**
      * Consume the next token, which must be of type `t`.
-     * @param {string} t - expected token type.
-     * @returns {AuftragToken} the token.
+     * @param {string} t
+     * @returns {AuftragToken}
      */
     const eat = (t) => {
       if (!tokens[pos] || tokens[pos].t !== t) {
@@ -165,7 +119,7 @@
       return tokens[pos++];
     };
 
-    /** @returns {AuftragNode} an S reference or a parenthesised expr. */
+    /** @returns {AuftragNode} */
     function atom() {
       const tk = peek();
       if (!tk)
@@ -183,7 +137,7 @@
       throw new Error(`AUFTRAGSAUSDRUCK: unexpected token ${tk.t} at ${pos}`);
     }
 
-    /** @returns {AuftragNode} a NOT-prefixed unary or an atom. */
+    /** @returns {AuftragNode} */
     function unary() {
       if (peek() && peek().t === '!') {
         pos++;
@@ -192,7 +146,7 @@
       return atom();
     }
 
-    /** @returns {AuftragNode} a '+'-joined AND chain. */
+    /** @returns {AuftragNode} AND chain */
     function and() {
       let l = unary();
       while (peek() && peek().t === '+') {
@@ -202,7 +156,7 @@
       return l;
     }
 
-    /** @returns {AuftragNode} a ','-joined OR chain (the loosest level). */
+    /** @returns {AuftragNode} OR chain */
     function expr() {
       let l = and();
       while (peek() && peek().t === ',') {
@@ -219,14 +173,14 @@
     return tree;
   }
 
-  // ---- evaluation ----------------------------------------------------------
+  // ---- evaluation ----
 
   /**
    * Evaluate a tree against a car.
-   * @param {AuftragNode} node - the tree.
-   * @param {(id: number) => boolean} has - does the car carry this code?
-   * @returns {boolean} the predicate's value.
-   * @throws {Error} on a node of unknown kind.
+   * @param {AuftragNode} node
+   * @param {(id: number) => boolean} has
+   * @returns {boolean}
+   * @throws {Error}
    */
   function evalTree(node, has) {
     switch (node.op) {
@@ -245,14 +199,10 @@
     }
   }
 
-  // Build the has() predicate from whatever the caller holds. Codes are
-  // compared as NUMBERS (the S token's u16), and string entries like "902" or
-  // "0902" are coerced -- callers get SA codes from several places and should
-  // not have to normalise first.
   /**
-   * Build the `has(id)` predicate from whatever the caller holds.
-   * @param {EquipmentCodes|null|undefined} codes - a Set, an array, or a function.
-   * @returns {(id: number) => boolean} the predicate.
+   * Build a numeric `has(id)` predicate.
+   * @param {EquipmentCodes|null|undefined} codes
+   * @returns {(id: number) => boolean}
    */
   function hasFrom(codes) {
     if (typeof codes === 'function') return codes;
@@ -264,13 +214,13 @@
     return (id) => set.has(id);
   }
 
-  // ---- public API ----------------------------------------------------------
+  // ---- public API ----
 
   /**
-   * Compile an expression: the tree plus every code it tests.
-   * @param {ArrayLike<number>} bytes - the expression bytes.
-   * @returns {AuftragProgram} tree and refs.
-   * @throws {Error} on a malformed expression.
+   * Compile an expression to its tree and referenced codes.
+   * @param {ArrayLike<number>} bytes
+   * @returns {AuftragProgram}
+   * @throws {Error}
    */
   function compile(bytes) {
     const tree = parse(lex(bytes));
@@ -289,13 +239,11 @@
   }
 
   /**
-   * The headline call: does this car satisfy this row's predicate? An
-   * EMPTY/absent expression means "no restriction" -> true, matching the
-   * enumerator: a row with no predicate applies to every car.
-   * @param {ArrayLike<number>|null|undefined} bytes - the expression bytes.
-   * @param {EquipmentCodes|null|undefined} codes - the car's equipment codes.
-   * @returns {boolean} true when the row applies.
-   * @throws {Error} on a malformed expression.
+   * Whether a row applies to this car; an empty expression always applies.
+   * @param {ArrayLike<number>|null|undefined} bytes
+   * @param {EquipmentCodes|null|undefined} codes
+   * @returns {boolean}
+   * @throws {Error}
    */
   function matchesAuftrag(bytes, codes) {
     if (!bytes || !bytes.length) return true;
@@ -304,11 +252,9 @@
   }
 
   /**
-   * Render a tree back to the readable form ("(S99,S92+S3,S287)+!S420") for
-   * tooling, diffs and error messages. Parenthesised only where precedence
-   * needs it.
-   * @param {AuftragNode} node - the tree.
-   * @returns {string} the text form.
+   * Render a tree as text, e.g. "(S99,S92+S3)+!S420".
+   * @param {AuftragNode} node
+   * @returns {string}
    */
   function toText(node) {
     switch (node.op) {
@@ -320,9 +266,9 @@
       }
       case 'and': {
         /**
-         * Wrap an OR operand so '+' keeps binding tighter than ','.
-         * @param {AuftragNode} n - operand.
-         * @returns {string} text.
+         * Parenthesise an OR operand.
+         * @param {AuftragNode} n
+         * @returns {string}
          */
         const w = (n) => (n.op === 'or' ? `(${toText(n)})` : toText(n));
         return `${w(node.a)}+${w(node.b)}`;

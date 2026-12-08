@@ -1,12 +1,4 @@
-// The gateway end to end, over a real socket on a high port: the frame
-// codec, the handshake, the protocol, and then the app's own bus driving a
-// fake cable that lives behind the gateway rather than in this process.
-// What is pinned is that a remote cable and a local one are the same thing
-// to everything above the port: the same DS2 wire facts (the reopen at
-// 9600 8E1, DTR raised for the write and dropped after it, RTS never
-// raised, the echo stripped, the checksum verified), the same silence as
-// IFH-0009, and the same write gate on the client, which the gateway never
-// sees.
+// Over a real socket, a remote cable behaves exactly like a local one to the bus.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CliError } from '../src/args.ts';
@@ -32,14 +24,11 @@ import {
   waitFor,
 } from './helpers.ts';
 
-/** One event the fake cable saw, as the serial tests record them. */
+/** One event the fake cable saw. */
 type Event = { kind: 'open' | 'set' | 'write' | 'close'; detail: string };
 
 /**
- * A fake cable: echoes every write (a wired K line always does), then
- * answers what `reply` says; records opens, closes, writes and every
- * modem-line change. The same cable the local tests use, only reached
- * through a socket here.
+ * A fake cable that echoes each write, then answers with `reply`, logging events.
  * @param reply - what the car answers a request
  * @returns the opener and the event log
  */
@@ -86,7 +75,7 @@ function fakeCable(reply: (req: number[]) => number[] | null): {
 
 /**
  * Bytes as upper-case hex pairs.
- * @param b - the bytes
+ * @param b
  * @returns the text
  */
 function hex(b: number[]): string {
@@ -94,7 +83,7 @@ function hex(b: number[]): string {
 }
 
 /**
- * The XOR checksum a DS2 frame ends with.
+ * DS2 XOR checksum.
  * @param b - the frame's body
  * @returns the checksum byte
  */
@@ -103,8 +92,7 @@ function xor(b: number[]): number {
 }
 
 /**
- * Start a gateway on a port the OS picks, above the range a dev server
- * uses, and hand back its ws:// URL.
+ * Start a gateway on a port the OS picks and return its ws:// URL.
  * @param opener - the cable behind it
  * @param log - where its lines go
  * @returns the running gateway and its URL
@@ -139,7 +127,7 @@ test('the frame codec: lengths, masking, and what each end refuses', () => {
   const got = decodeFrame(short, false);
   assert.ok(got && !(got instanceof Error));
   assert.equal((got as { payload: Buffer }).payload.toString(), 'hi');
-  // a masked frame, as a client writes it: the payload is not the plain text
+  // a masked frame, as a client writes it
   const masked = encodeFrame(0x2, Buffer.from([1, 2, 3]), true);
   assert.equal(masked[1]! & 0x80, 0x80, 'the mask bit is set');
   const back = decodeFrame(masked, true);
@@ -165,7 +153,7 @@ test('the frame codec: lengths, masking, and what each end refuses', () => {
   // a server refuses an unmasked client frame, and the other way round
   assert.ok(decodeFrame(short, true) instanceof Error);
   assert.ok(decodeFrame(masked, false) instanceof Error);
-  // the accept value is RFC 6455's own worked example (section 1.3)
+  // the accept value is RFC 6455's worked example (section 1.3)
   assert.equal(
     acceptKey('dGhlIHNhbXBsZSBub25jZQ=='),
     's3pPLMBiTxaQ9kYGzzhZRbK+xOo=',
@@ -257,8 +245,7 @@ test('the protocol: open, signals, a write with its answer, close', async () => 
     },
   });
 
-  // a write is a binary frame with no reply; the cable's echo comes back
-  // as binary frames, streamed as they arrive rather than gathered
+  // a write gets no reply; the echo streams back as binary frames
   conn.sendBinary(new Uint8Array([0x12, 0x04, 0x00, 0x16]));
   await until(() => bins.length >= 2, 'the echo, in two frames');
   assert.deepEqual(Array.from(bins[0] as Uint8Array), [0x12, 0x04]);
@@ -441,7 +428,7 @@ test('job through the gateway: the write gate is on the client, not the pipe', a
       apiFn: car.api,
     });
     assert.match(lines[0] as string, /^ms450ds0 MS450DS0 STATUS_LESEN: 1 set/);
-    // a write is refused HERE, so nothing ever reaches the pipe
+    // a write is refused here, so nothing reaches the pipe
     car.sent.length = 0;
     const refused = await jobCommand('ms450ds0', 'FS_LOESCHEN', {
       apiFn: car.api,
@@ -453,7 +440,7 @@ test('job through the gateway: the write gate is on the client, not the pipe', a
       0,
       'the declined write never left the client'
     );
-    // and goes out on a y, exactly as it does on a local cable
+    // and goes out on a y, as on a local cable
     await jobCommand('ms450ds0', 'FS_LOESCHEN', {
       apiFn: car.api,
       confirm: async () => true,
@@ -480,9 +467,7 @@ test('a gateway that is not there is one clear line, not a hang', async () => {
 test('scan through the gateway: the same report as over a local cable', async () => {
   const cable = fakeCable(() => null);
   const g = await serve(cable.opener);
-  // the car answers at the engine client, as the direct scan test's does;
-  // what the gateway proves here is that the bus the scan runs behind is
-  // a REMOTE port, dialled and opened over the socket
+  // the car answers at the engine client; the bus is the remote port
   const car = fakeCar(
     (job, _arg, target) => {
       if (job === 'FS_LESEN' && target === 'ms450ds0')
@@ -559,7 +544,7 @@ test('tui through the gateway: keys, a declined write, an accepted one, release 
       sets: [{ JOB_STATUS: 'OKAY', ARG: arg || '' }],
     };
   });
-  // F3 declined, then F3 accepted: the gate is on this end, not the pipe
+  // F3 declined, then accepted; the gate is on the client
   const term = fakeTerminal(['n', 'y']);
   const run = tuiCommand('E46', 'probe', {
     gateway: g.url,
@@ -571,7 +556,6 @@ test('tui through the gateway: keys, a declined write, an accepted one, release 
   });
   try {
     await waitFor(() => /F2 Fault memory/.test(term.out), 'the root menu');
-    // the cable the TUI took is the remote one
     assert.ok(
       cable.events.some((e) => e.kind === 'open'),
       'the gateway opened the cable for the TUI'
@@ -580,7 +564,7 @@ test('tui through the gateway: keys, a declined write, an accepted one, release 
     term.press('1');
     await waitFor(() => car.sent.some((s) => s.job === 'IDENT'), 'IDENT sent');
     assert.equal(term.prompts.length, 0, 'a read asks nothing');
-    // a write: declined here, so it never reaches the pipe
+    // a write, declined
     term.press('3');
     await waitFor(() => term.prompts.length === 1, 'the confirm prompt');
     await new Promise((r) => setTimeout(r, 30));
@@ -604,7 +588,6 @@ test('tui through the gateway: keys, a declined write, an accepted one, release 
   } finally {
     await g.stop();
   }
-  // the remote cable was closed when the TUI left
   assert.ok(
     cable.events.some((e) => e.kind === 'close'),
     'the remote cable was closed on quit'
@@ -629,9 +612,7 @@ test('a concept change reopens the remote port, balanced, and bytes still flow',
     parity: 'even',
   };
   await p.open(fast);
-  // exactly what the bus's _reopenStreams does, twice: close, open, fresh
-  // reader and writer. A K-line module after a D-CAN one does this on a
-  // real car, and a leaked device handle here would fail the next open.
+  // reopen as the bus's _reopenStreams does, twice
   for (const cfg of [ds2, fast]) {
     await p.close();
     await p.open(cfg);
@@ -663,18 +644,14 @@ test('the host dies under the client: a parked read says done, a call in flight 
   await p.dial();
   await p.open({ baudRate: 9600, dataBits: 8, stopBits: 1, parity: 'even' });
   const reader = p.readable.getReader();
-  // a read parked on an answer that will never come, and a control call
-  // in flight, when the gateway goes away
+  // a parked read and a call in flight when the gateway goes away
   const parked = reader.read();
   const call = p.getSignals().then(
     () => 'resolved',
     (e: Error) => `rejected: ${e.message}`
   );
   await g.stop();
-  // THE ONE THAT MATTERS. The bus awaits reads with no catch of its own,
-  // so a parked read must RESOLVE done, never reject: a rejection here
-  // would surface as an unhandled crash in the middle of a scan rather
-  // than as "the cable went away".
+  // the bus awaits reads without a catch: resolve done, never reject
   const r = await Promise.race([
     parked,
     new Promise((res) => setTimeout(() => res('HUNG'), 2000)),
@@ -696,14 +673,14 @@ test('a client that vanishes without a close frame frees the cable for the next 
     parity: 'even',
   });
   assert.equal(cable.events.filter((e) => e.kind === 'open').length, 1);
-  // a pulled network cable: the socket dies with no close frame
+  // the socket dies with no close frame
   first.hangUp();
   const end = Date.now() + 2000;
   while (!cable.events.some((e) => e.kind === 'close')) {
     if (Date.now() > end) throw new Error('the cable was left open');
     await new Promise((r) => setTimeout(r, 5));
   }
-  // and the slot is free: a stale client would refuse this one
+  // the slot is free
   const second = new GatewayPort(g.url);
   await second.dial();
   await second.open({
@@ -718,21 +695,17 @@ test('a client that vanishes without a close frame frees the cable for the next 
 });
 
 test('a remote port queues read waiters exactly as a local one does', async () => {
-  // THE HAZARD THIS PINS. The bus races a read against a timeout and walks
-  // away from it, then arms another; a single waiter slot would orphan the
-  // first and hand its bytes to whichever handle happened to be held. The
-  // local port fixes that by QUEUEING waiters, and a remote port has to
-  // behave the same or the same lost-echo failures come back over a socket.
+  // an abandoned read never takes the next read's bytes
   const cable = fakeCable(() => null);
   const g = await serve(cable.opener);
   const p = new GatewayPort(g.url);
   await p.dial();
   await p.open({ baudRate: 9600, dataBits: 8, stopBits: 1, parity: 'even' });
   const reader = p.readable.getReader();
-  const abandoned = reader.read(); // armed, then walked away from
-  const second = reader.read(); // the read that actually waits
+  const abandoned = reader.read();
+  const second = reader.read();
   const writer = p.writable.getWriter();
-  // the fake cable echoes a write back in two chunks, so two reads are fed
+  // the echo comes back in two chunks
   await writer.write(new Uint8Array([0x11, 0x22, 0x33, 0x44]));
   const a = await abandoned;
   const b = await second;
@@ -747,9 +720,7 @@ test('a remote port queues read waiters exactly as a local one does', async () =
 });
 
 test('open twice with no close: the old cable is retired, the new one feeds the client', async () => {
-  // A second open must drop the first port entirely. If the retired port's
-  // pump survived, its bytes would arrive as if they answered the new
-  // port's telegram, which on a car reads as an answer to the wrong request.
+  // a second open retires the first port and its pump
   const cable = fakeCable(() => null);
   const g = await serve(cable.opener);
   const p = new GatewayPort(g.url);
@@ -771,7 +742,6 @@ test('open twice with no close: the old cable is retired, the new one feeds the 
     1,
     'and the first was closed, not leaked'
   );
-  // the live cable still reaches the client
   const reader = p.readable.getReader();
   const writer = p.writable.getWriter();
   await writer.write(new Uint8Array([0xbe, 0xef]));
@@ -782,18 +752,11 @@ test('open twice with no close: the old cable is retired, the new one feeds the 
 });
 
 test('the modem lines survive a reopen, exactly as they do on a local port', async () => {
-  // THE BUG THIS FIXES. The bus holds ONE port for the session and reopens
-  // it for every concept change (9600 8E1 for a DS2 module, back to
-  // 115200 8N1 after), naming only DTR and RTS when it does, and a port
-  // keeps the lines a partial setSignals does not name. A gateway that
-  // built a fresh port per open reset those lines, so the first
-  // setSignals after a reopen silently dropped DTR -- the K-line transmit
-  // enable -- and the cable stopped talking mid-telegram. The remote
-  // sequence must be byte-for-byte the local one.
+  // DTR (the K-line transmit enable) must survive a reopen.
   /**
    * Drive one port through a reopen and record every line change.
-   * @param port - the port under test
-   * @param sets - where the fake cable records its line changes
+   * @param port
+   * @param sets - the fake cable's line-change log
    * @returns the recorded sequence
    */
   const run = async (
@@ -819,14 +782,14 @@ test('the modem lines survive a reopen, exactly as they do on a local port', asy
       stopBits: 1,
       parity: 'even',
     });
-    await port.setSignals({ break: true }); // and STILL be true here
+    await port.setSignals({ break: true }); // and still be true here
     return sets.slice();
   };
 
   const localSets: string[] = [];
   /**
-   * A binding that only records what the lines were set to.
-   * @param sets - the sink
+   * A binding that only records line changes.
+   * @param sets
    * @returns the opener
    */
   const recorder = (sets: string[]) => async (): Promise<PortBinding> => ({
@@ -858,11 +821,7 @@ test('the modem lines survive a reopen, exactly as they do on a local port', asy
 });
 
 test('a write the cable refuses reaches the client, not just the host log', async () => {
-  // THE BUG THIS FIXES. A write carries no id to answer, so a failure on
-  // the host had nowhere to go and was only logged. The client then
-  // believed a request that never left the cable had gone out, held DTR,
-  // read nothing, and reported IFH-0003/IFH-0009 against a module that
-  // was answering perfectly well. The failure now travels unsolicited.
+  // a host write failure is reported back, so the client's next call throws
   const g = await startGateway({
     ports: [{ path: '/dev/fake', detail: '' }],
     opener: async () => ({
@@ -882,7 +841,7 @@ test('a write the cable refuses reaches the client, not just the host log', asyn
   await p.open({ baudRate: 9600, dataBits: 8, stopBits: 1, parity: 'even' });
   const w = p.writable.getWriter();
   await w.write(new Uint8Array([1, 2, 3])); // fails on the host
-  await new Promise((r) => setTimeout(r, 150)); // the report crosses
+  await new Promise((r) => setTimeout(r, 150));
   await assert.rejects(
     w.write(new Uint8Array([4, 5, 6])),
     (e: unknown) => /EIO: the cable was pulled/.test((e as Error).message),

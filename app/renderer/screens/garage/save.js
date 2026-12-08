@@ -1,41 +1,26 @@
 /**
- * @file Keeping a live whole-car read. The module view calls garageOfferSave
- * once per report it draws; this puts a Save button on the report's own bar
- * and, when the car identified itself by a VIN already in the garage, files
- * the scan against that car without asking.
+ * @file Saves a live whole-car read to the Garage: automatically when the
+ * car's VIN is known, else through a Save button on the report.
  */
 
 /* exported garageOfferSave, garageVinFromView */
 
-/** The protocol header line E46's script writes for the VIN it read from EWS. */
+/** The protocol header line carrying the VIN. */
 const GARAGE_VIN_LINE_RE =
   /^\s*(?:Fg-Nummer|Fahrgestellnummer|VIN)\s*:\s*(.+)$/i;
 
-/**
- * What a chassis number looks like where a read reports one: the 17
- * characters of a VIN or the 7 of its production number, letters and digits
- * only (the shape core/router.js carries in an address). A value is a VIN by
- * being shaped like one -- not by failing to contain the word "error", which
- * is how this used to decide: "nicht lesbar" and "keine Antwort" passed, and
- * the scan was offered for a car of that name.
- */
+/** A full VIN or its 7-character short form. */
 const GARAGE_VIN_SHAPE_RE = /^[A-Z0-9]{7,17}$/;
 
 /**
- * The VIN a finished read identified the car by.
- *
- * Two sources, in the order they can be trusted: an identification read puts
- * the chassis number in the modules' own IDENT answers, and every whole-car
- * read prints it in the protocol header the script wrote. Both are the
- * number the car reported, not one the user typed.
- * @param {object} view - the program view ({report, lines})
- * @returns {string} the VIN, '' when the read did not name one
+ * The VIN a finished read reported, from module idents or the protocol header.
+ * @param {object} view - {report, lines}
+ * @returns {string} '' when none.
  */
 function garageVinFromView(view) {
   const v = view || {};
   for (const m of (v.report && v.report.modules) || []) {
     const id = m.ident || {};
-    // kombi and EWS spell the same number differently
     const raw = id.FG_NR || id.AIF_FG_NR || id.VIN;
     const s = String(raw == null ? '' : raw)
       .trim()
@@ -45,9 +30,7 @@ function garageVinFromView(view) {
   for (const line of v.lines || []) {
     const m = GARAGE_VIN_LINE_RE.exec(String(line));
     if (!m) continue;
-    // the number is the line's first word: the script appends where it came
-    // from ("... aus EWS ausgelesen"), or prints its own failure there
-    // instead ("EWS-Error: ..."), which is not shaped like a VIN
+    // The VIN is the line's first word.
     const s = m[1].trim().split(/\s+/)[0].toUpperCase();
     if (GARAGE_VIN_SHAPE_RE.test(s)) return s;
   }
@@ -55,15 +38,10 @@ function garageVinFromView(view) {
 }
 
 /**
- * Offer to keep the report the module view just drew.
- *
- * Called once per report. When the car named a VIN the garage already holds,
- * the scan is filed against that car straight away -- the user asked for the
- * read, and a history that only fills up when someone remembers to press a
- * button is not a history. Any other case puts a button on the bar.
- * @param {HTMLElement} el - the element the report was drawn into
- * @param {object} view - the program view ({report, lines})
- * @param {object} [ecu] - the module the read ran from, for its chassis
+ * Saves the drawn report to a known car, or adds a Save button.
+ * @param {HTMLElement} el - Where the report was drawn.
+ * @param {object} view - {report, lines}
+ * @param {object} [ecu] - For its chassis.
  * @returns {void}
  */
 function garageOfferSave(el, view, ecu) {
@@ -81,9 +59,9 @@ function garageOfferSave(el, view, ecu) {
   bar.appendChild(btn);
 
   /**
-   * Report the scan as kept, and offer the way to its history.
-   * @param {GarageCar} car - the car it was filed against
-   * @param {GarageScan} scan - the stored scan
+   * Turns the button into a link to the saved scan.
+   * @param {GarageCar} car
+   * @param {GarageScan} scan
    * @returns {void}
    */
   const kept = (car, scan) => {
@@ -92,13 +70,11 @@ function garageOfferSave(el, view, ecu) {
     btn.onclick = () => showGarageScan(car.id, scan.id);
   };
 
-  // the read was launched from a car's own page: it belongs there, unless
-  // the car on the cable identified itself as a different one
+  // A read started from a car's page goes to that car, unless the VIN differs.
   const target = garageScanTarget(vin);
   if (target) {
     const scan = garageAddScan(target.id, view, { chassis });
     if (scan) {
-      // a car saved by chassis alone learns its VIN from the first read
       if (vin && !target.vin) garageUpdateCar(target.id, { vin });
       garageScanTargetClear();
       kept(garageCar(target.id) || target, scan);
@@ -107,7 +83,6 @@ function garageOfferSave(el, view, ecu) {
   }
 
   if (known) {
-    // the car identified itself and we know it: keep the read without asking
     const scan = garageAddScan(known.id, view, { chassis });
     if (scan) {
       kept(known, scan);
@@ -125,10 +100,9 @@ function garageOfferSave(el, view, ecu) {
 }
 
 /**
- * Ask which car this read belongs to, offering to add a new one. When the
- * read named a VIN, the new car is pre-filled with it.
- * @param {{vin: string, chassis: string}} ctx - what the read identified
- * @returns {Promise<GarageCar|null>} the chosen car, or null when dismissed
+ * Asks which car the read belongs to, or adds a new one.
+ * @param {{vin: string, chassis: string}} ctx
+ * @returns {Promise<GarageCar|null>}
  */
 async function garagePickCar(ctx) {
   const cars = garageCars();
@@ -161,9 +135,9 @@ async function garagePickCar(ctx) {
 }
 
 /**
- * Pick one car from a list, in the app's modal (core/dialogs.js).
- * @param {{value: string, label: string, note: string}[]} options - the choices
- * @returns {Promise<string|null>} the chosen value, or null when dismissed
+ * Picks one car from a list.
+ * @param {{value: string, label: string, note: string}[]} options
+ * @returns {Promise<string|null>}
  */
 function garageCarDialog(options) {
   return new Promise((resolve) => {
@@ -199,10 +173,9 @@ function garageCarDialog(options) {
 }
 
 /**
- * Add the car a read identified, decoding its VIN when one was reported so
- * the new entry carries the model rather than only a chassis code.
- * @param {{vin: string, chassis: string}} ctx - what the read identified
- * @returns {Promise<GarageCar>} the new car
+ * Adds the car a read identified, decoding its VIN for the model.
+ * @param {{vin: string, chassis: string}} ctx
+ * @returns {Promise<GarageCar>}
  */
 async function garageNewCarFrom(ctx) {
   /** @type {object} */
@@ -215,7 +188,7 @@ async function garageNewCarFrom(ctx) {
         entry = garageCarFromHit(hit);
       }
     } catch (e) {
-      // no VIN index in this build: the chassis the read came from is enough
+      // No VIN index: keep the chassis only.
     }
   }
   if (!entry.chassis) entry.chassis = ctx.chassis;

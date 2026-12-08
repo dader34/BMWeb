@@ -1,54 +1,13 @@
 #!/usr/bin/env node
 /**
- * @file Package a built dist-web into downloadable offline web builds.
+ * @file Package a built dist-web into offline .zip builds: the default,
+ * -no-wiring, -complete (with parts catalogue) and an -spdaten add-on.
+ *
+ * - Refuses without the fault lookup data in dist-web/data.
+ * - Repacks data with pack_offline.py unless --no-pack.
+ *
+ *   node scripts/build/offline-build.mjs --dist dist-web --out release-builds [--variant complete]
  */
-// Package a built dist-web into downloadable OFFLINE web builds, in variants.
-//
-// dist-web is already the whole static site (index.html + every file it loads),
-// so a variant is just dist-web with some data trees left out. Three datasets
-// are normally streamed from Hugging Face at runtime and MUST be present in
-// dist-web/data before packaging, or the build is not offline at all:
-//
-//   data/faultdb.js faultindex.js faultmeta.js faultinfo.js   fault lookup (84 MB)
-//   data/ista/faulttests.json                                 ISTA test plans (14 MB)
-//   data/etk/                                                 parts catalogue (5.8 GB)
-//
-// The first two are required for every variant (this script refuses without
-// them). The parts catalogue is only in the "complete" variant, which is too
-// big for a GitHub release asset (2 GB cap) and is published to Hugging Face
-// instead; the other variants hide the Parts entry.
-//
-//   node scripts/build/offline-build.mjs --dist dist-web --out release-builds
-//   node scripts/build/offline-build.mjs --dist dist-web --out release-builds --variant complete
-//
-// Produces one .zip per variant:
-//   bmweb-<ver>-offline.zip             diagnostics + coding + fault lookup + wiring
-//   bmweb-<ver>-offline-no-wiring.zip   the same minus the WDS wiring diagrams (~150 MB)
-//   bmweb-<ver>-offline-complete.zip    everything, parts catalogue included (~6.5 GB)
-//
-// WebKFP's SP-Daten (BMW's program and data files) ride separately. Packed
-// (tools/export/kfp_spdaten_pack.py, scripts/build/fetch_spdaten.py) every
-// module family but the head-unit images is about 0.8 GB: three times the
-// rest of the build, and only someone who flashes needs it. So when
-// dist-web/data/sp-daten is there, the release-asset variants leave it out
-// and it becomes its own zip:
-//   bmweb-<ver>-offline-spdaten.zip     unzip INTO an offline build's folder
-// The complete variant, which is not a GitHub asset, carries it inside.
-//
-// THE DATA IS PACKED. dist-web carries each car's data in that car's own
-// archives (its ECUs, its ISTA bundle, its wiring, its parts catalogue), so
-// an ECU fitted to nine cars is in the download nine times, each copy
-// deflated alone, and a parts diagram once per model that uses the part.
-// Those archives were 969 MB of a 1,058 MB zip, and 6 GB more in the
-// complete build. scripts/build/pack_offline.py stores each file once, like
-// beside like, in zstd packs (a fifth of that; the catalogue's pictures,
-// which do not compress, once each as plain files), and every variant here
-// takes those in place of the archives and the plain data files. The app
-// reads either layout; --no-pack builds the old way. The hosted site is not
-// packed: a hosted reader fetches one car, and a pack is a slice of every car.
-//
-// Each build is self-contained static HTML: unzip and open index.html (or serve
-// the folder over any static HTTP server).
 
 import { execFileSync } from 'node:child_process';
 import {
@@ -65,10 +24,10 @@ import {
 import { join, basename } from 'node:path';
 
 /**
- * The value following `--<name>` on the command line, or a default.
- * @param {string} name - the option name without the leading dashes
- * @param {string} def - the value when the option is absent
- * @returns {string} the option value
+ * The value of `--<name>`, or a default.
+ * @param {string} name
+ * @param {string} def
+ * @returns {string}
  */
 function arg(name, def) {
   const i = process.argv.indexOf(`--${name}`);
@@ -86,8 +45,8 @@ if (!existsSync(join(DIST, 'index.html'))) {
 }
 
 /**
- * The version the web build stamped into version.js (window.BMWEB_VERSION=...).
- * @returns {string} the version, or '0.0.0' when none was stamped
+ * The version stamped into version.js.
+ * @returns {string} the version, or '0.0.0'
  */
 function readVersion() {
   try {
@@ -101,9 +60,7 @@ function readVersion() {
 }
 const VER = readVersion();
 
-// The variants: name -> which data trees to DROP. Everything not dropped ships.
-//   wiring: data/wiring/*.wiring  (the WDS diagrams, ~150 MB as released)
-//   parts : data/etk/             (the ETK catalogue, ~5.8 GB; "complete" only)
+// variant name -> which data trees to drop
 const ALL_VARIANTS = [
   { name: '', dropWiring: false, dropParts: true },
   { name: '-no-wiring', dropWiring: true, dropParts: true },
@@ -117,9 +74,7 @@ const VARIANTS =
       ? ALL_VARIANTS
       : ALL_VARIANTS.filter((v) => v.dropParts);
 
-// Offline means offline: the fault lookup data is fetched from Hugging Face by
-// the hosted site, so a dist-web straight out of web_export.py does not have
-// it. Refuse rather than ship a zip whose README promises fault lookup.
+// refuse without the fault lookup data
 const REQUIRED = [
   'data/faultdb.js',
   'data/faultindex.js',
@@ -151,26 +106,17 @@ if (VARIANTS.some((v) => !v.dropParts)) {
   }
 }
 
-// When parts are OFF: a tiny flag file the app reads to hide the parts-catalogue
-// (ETK) entry rather than offer a feature this build cannot serve. Loaded before
-// app.js, same mechanism as version.js.
+// flag file that hides the parts catalogue
 const PARTS_OFF_JS = 'window.BMWEB_NO_PARTS=true;\n';
 const OFFLINE_JS = 'window.BMWEB_OFFLINE=true;\n';
-// What zip stores rather than deflates: the archives whose members are
-// deflated already and the images. Deflating these again gains 2-4 % at
-// ~45 MB/s. NOT the .etk, .chassis and .docs archives: those store their
-// members, so zip -1 still takes 6-13 % off them (0.5 GB of the complete
-// build), worth the two minutes.
+// already compressed: zip stores these as-is
 const STORED_SUFFIXES =
   '.ista:.wiring:.gz:.zip:.jpg:.jpeg:.png:.gif:.webp:.woff2:.spk:.zst';
-// What a GitHub release asset may hold. A build over it cannot be attached,
-// and finding that out at the upload step wastes the whole run.
 const GITHUB_ASSET_MAX = 2 * 1024 * 1024 * 1024;
 
 /**
- * What the SP-Daten in dist-web cover, from their index.
+ * What the SP-Daten in dist-web cover.
  * @returns {{families: number, chassis: string[], leftOut: string[]}|null}
- *   null when dist-web has none
  */
 function readSpdaten() {
   const p = join(DIST, 'data', 'sp-daten', 'index.json');
@@ -187,10 +133,9 @@ function readSpdaten() {
 }
 const SPDATEN = readSpdaten();
 /**
- * The readme lines about WebKFP's files, for a build that does or does not
- * carry them.
- * @param {boolean} inside - whether this build has data/sp-daten
- * @returns {string} the lines
+ * The readme lines about the SP-Daten.
+ * @param {boolean} inside - this build has data/sp-daten
+ * @returns {string}
  */
 function spdatenLines(inside) {
   if (!SPDATEN)
@@ -213,11 +158,9 @@ function spdatenLines(inside) {
 }
 
 /**
- * Write a file in the stage, replacing rather than overwriting it. The stage
- * is hard links to dist-web: writing through an existing name would change
- * dist-web's file too, so the name is removed first.
- * @param {string} path - the file to write
- * @param {string} text - its new contents
+ * Replace a staged file; never write through its hard link into dist-web.
+ * @param {string} path
+ * @param {string} text
  */
 function writeFresh(path, text) {
   rmSync(path, { force: true });
@@ -225,9 +168,9 @@ function writeFresh(path, text) {
 }
 
 /**
- * A byte count as a short human-readable size ("1.5 MB").
- * @param {number} bytes - the size in bytes
- * @returns {string} the formatted size
+ * A byte count as "1.5 MB".
+ * @param {number} bytes
+ * @returns {string}
  */
 function humanSize(bytes) {
   const u = ['B', 'KB', 'MB', 'GB'];
@@ -240,9 +183,9 @@ function humanSize(bytes) {
   return `${n.toFixed(n < 10 && i > 0 ? 1 : 0)} ${u[i]}`;
 }
 /**
- * The total size of every file under a directory, recursively.
- * @param {string} dir - the directory to measure
- * @returns {number} the size in bytes
+ * Total size of a directory, recursively.
+ * @param {string} dir
+ * @returns {number} bytes
  */
 function dirSize(dir) {
   let total = 0;
@@ -262,9 +205,7 @@ function dirSize(dir) {
 mkdirSync(OUT, { recursive: true });
 const results = [];
 
-// Pack once, for every variant: an overlay of the packed files and the list
-// of dist-web's files they stand in for. Then read every packed file back
-// through the app's own decoder before any zip may carry it.
+// Pack once, then verify every pack with the app's own decoder.
 const PACKED = process.argv.includes('--no-pack') ? null : join(OUT, 'packed');
 /** @type {string[]} */
 let REPLACED = [];
@@ -279,7 +220,7 @@ if (PACKED) {
   });
   REPLACED = JSON.parse(readFileSync(join(PACKED, 'replaced.json'), 'utf8'));
 }
-/** Every file of the overlay, by its path in the site. @type {string[]} */
+/** Packed overlay files, by site path. @type {string[]} */
 const PACKED_FILES = [];
 if (PACKED) {
   const walk = (dir, rel) => {
@@ -292,11 +233,10 @@ if (PACKED) {
 }
 
 /**
- * The first folder on the way to a path inside a stage that is a symlink,
- * so that the path is really somewhere else.
- * @param {string} stage - the staged build
- * @param {string} rel - a path inside it
- * @returns {string|null} the linked folder, or null when the path is the stage's own
+ * The first symlinked folder on a path inside the stage.
+ * @param {string} stage
+ * @param {string} rel
+ * @returns {string|null} the linked folder, or null
  */
 function linkOnTheWay(stage, rel) {
   let at = stage;
@@ -305,7 +245,7 @@ function linkOnTheWay(stage, rel) {
     try {
       if (lstatSync(at).isSymbolicLink()) return at;
     } catch {
-      return null; // not there yet: it will be made, inside the stage
+      return null; // not made yet
     }
   }
   return null;
@@ -316,12 +256,7 @@ for (const v of VARIANTS) {
   const stage = join(OUT, stageName);
   console.log(`\n==> building ${stageName}`);
   rmSync(stage, { recursive: true, force: true });
-  // Stage the whole site, then prune per variant. The stage is HARD LINKS to
-  // dist-web, not a copy: the complete variant is ~8 GB, and copying it took
-  // longer than zipping it. Pruning unlinks only the stage's names, and the
-  // files edited below are replaced (unlinked, then written) rather than
-  // written in place, so dist-web is never touched. cp -l is GNU and BSD;
-  // a cp without it falls back to a plain copy.
+  // stage as hard links to dist-web; replace files, never write in place
   try {
     execFileSync('cp', ['-al', DIST, stage], { stdio: 'pipe' });
   } catch {
@@ -329,12 +264,7 @@ for (const v of VARIANTS) {
   }
 
   if (PACKED) {
-    // NOTHING HERE MAY REACH OUT OF THE STAGE. The stage is links to
-    // dist-web, and a development dist-web has folders that are SYMLINKS to
-    // the real data: removing "a replaced file" through one would delete
-    // the real file, and laying packs over one would write into the real
-    // folder. A built dist-web has no such links. If this one does on any
-    // path about to be touched, stop before touching anything.
+    // never act through a symlinked folder: it would change the real data
     const linked = [
       ...new Set(
         [...REPLACED, ...PACKED_FILES]
@@ -352,7 +282,7 @@ for (const v of VARIANTS) {
       rmSync(stage, { recursive: true, force: true });
       process.exit(1);
     }
-    // the packed files in, the files they stand in for out
+    // swap in the packed files
     for (const rel of REPLACED) rmSync(join(stage, rel), { force: true });
     for (const top of readdirSync(PACKED, { withFileTypes: true })) {
       if (!top.isDirectory()) continue;
@@ -374,13 +304,11 @@ for (const v of VARIANTS) {
       rmSync(w, { recursive: true, force: true });
       console.log('    dropped data/wiring (WDS diagrams)');
     }
-    // also the inline bundle, if a previous export left one
+    // and any inline bundle
     const wj = join(stage, 'data', 'wiring.js');
     if (existsSync(wj)) rmSync(wj, { force: true });
   }
-  // every offline variant carries the flag the app reads to drop features
-  // that only make sense online (the remote session). Same mechanism as
-  // version.js / no-parts.js: a tiny script before app.js.
+  // the offline flag, loaded first in <head>
   writeFresh(join(stage, 'offline.js'), OFFLINE_JS);
   if (!readFileSync(join(stage, 'index.html'), 'utf8').includes('offline.js')) {
     const html = readFileSync(join(stage, 'index.html'), 'utf8').replace(
@@ -390,14 +318,13 @@ for (const v of VARIANTS) {
     writeFresh(join(stage, 'index.html'), html);
   }
 
-  // the release-asset variants leave the SP-Daten to their own zip (below)
+  // release-asset variants leave SP-Daten to their own zip
   const spdInside = !!SPDATEN && !v.dropParts;
   if (SPDATEN && !spdInside)
     rmSync(join(stage, 'data', 'sp-daten'), { recursive: true, force: true });
 
   if (v.dropParts) {
-    // The catalogue is 5.8 GB and lives only in the complete build; hide the
-    // Parts entry here rather than offer a screen that would try the network.
+    // hide the Parts entry
     writeFresh(join(stage, 'no-parts.js'), PARTS_OFF_JS);
     if (
       !readFileSync(join(stage, 'index.html'), 'utf8').includes('no-parts.js')
@@ -416,7 +343,6 @@ for (const v of VARIANTS) {
     console.log('    parts catalogue hidden (see the complete build)');
   }
 
-  // a short readme so the download explains itself
   writeFresh(
     join(stage, 'OFFLINE-README.txt'),
     `BMWeb ${VER} -- offline web build (offline${v.name})\n` +
@@ -454,15 +380,13 @@ for (const v of VARIANTS) {
   const zipPath = join(OUT, `${stageName}.zip`);
   rmSync(zipPath, { force: true });
   console.log(`    staged ${humanSize(size)}, zipping…`);
-  // zip from inside OUT so the archive holds "<stageName>/..." not the full
-  // path. -n stores the file types that would not shrink (see
-  // STORED_SUFFIXES) instead of running deflate over them for nothing.
+  // zip from OUT so paths start at "<stageName>/"
   execFileSync(
     'zip',
     ['-r', '-q', '-1', '-n', STORED_SUFFIXES, basename(zipPath), stageName],
     { cwd: OUT, stdio: 'inherit' }
   );
-  rmSync(stage, { recursive: true, force: true }); // keep only the .zip
+  rmSync(stage, { recursive: true, force: true });
   const zsize = statSync(zipPath).size;
   console.log(`    -> ${basename(zipPath)} (${humanSize(zsize)})`);
   if (v.dropParts && zsize > GITHUB_ASSET_MAX) {
@@ -475,8 +399,7 @@ for (const v of VARIANTS) {
   results.push({ name: v.name, zip: basename(zipPath), size: zsize });
 }
 
-// The SP-Daten add-on: data/sp-daten alone, rooted so that unzipping it
-// inside an offline build's folder puts it where the app looks.
+// the SP-Daten add-on, rooted to unzip into an offline build
 if (SPDATEN && VARIANTS.some((v) => v.dropParts)) {
   const stageName = `bmweb-${VER}-offline-spdaten`;
   const stage = join(OUT, stageName);
@@ -549,7 +472,7 @@ console.log(`\n==> ${results.length} offline builds in ${OUT}:`);
 for (const r of results) {
   console.log(`    ${r.zip.padEnd(40)} ${humanSize(r.size)}`);
 }
-// emit a machine-readable manifest for the release step
+// manifest for the release step
 writeFileSync(
   join(OUT, 'manifest.json'),
   JSON.stringify({ version: VER, builds: results }, null, 2)

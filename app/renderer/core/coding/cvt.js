@@ -1,55 +1,37 @@
 /**
- * @file The value each coding function takes for one car: BMW's CVT
- * (data/cvt.js, tools/decompile/ncs_cvt.py) evaluated against the car's
- * equipment. Published as the `CodingCvt` global.
+ * @file Works out the value each coding function takes for one car from
+ * BMW's CVT table and the car's equipment. Published as the `CodingCvt`
+ * global.
  *
- * NCS Expert codes a module "from the vehicle order" with this table, and
- * Process car codes every module that way. As the factory tool does it
- * (CVT_PROC.C GetCvtFile, read out of NCSEXPER.exe): EXACTLY ONE rule of
- * each GRUPPE group must hold for the car -- none, or more than one, and it
- * refuses to code (errors 0x116B / 0x119A); the holding rule's entries are
- * applied in order, a later one overwriting an earlier, and a later group
- * overwriting an earlier one's value for the same function. An entry naming
- * a function without a value leaves it "no value" (0xFFFF), which stops a
- * coding that needs the function. INDIVID groups name the functions the
- * driver personalises (Key Memory); those are reported, never given a value.
- *
- * The predicates speak the chassis's keyword ids (CodingSelect.aswIds); the
- * chassis's own keyword (E46 is id 1, the rule of feste_Daten_E46) holds for
- * every car of it and is added here. Functions and values are named as the
- * coding files name them, so a module's read (moduleFunctions) is matched by
- * name. A name of the form `#<id>` is a keyword BMW's tables lack: it is
- * reported, and nothing is decided for it.
+ * - Exactly one rule per GRUPPE group must hold, else coding is refused.
+ * - Later entries and groups overwrite earlier ones.
+ * - INDIVID (driver-personalised) functions are reported, never given a
+ *   value.
  */
 (function (root) {
   /**
    * @typedef {Object} CvtTarget
-   * @property {string|null} psw - the value; null for an entry that names
-   *   the function without one.
-   * @property {string} group - the CVT group that decided it.
-   * @property {string} expr - the rule that held.
+   * @property {string|null} psw - null when named without a value.
+   * @property {string} group
+   * @property {string} expr - The rule that held.
    */
 
   /**
    * @typedef {Object} CvtTargets
-   * @property {Map<string, CvtTarget>} values - FSW (upper case) -> value.
-   * @property {Set<string>} personal - FSWs (upper case) the driver
-   *   personalises under a rule that holds.
-   * @property {string[]} undecided - GRUPPE groups none of whose rules held.
-   * @property {string[]} unnamed - `group: FSW = PSW` entries naming a
-   *   keyword BMW's tables lack.
-   * @property {string[]} ambiguous - GRUPPE groups more than one of whose
-   *   rules held.
-   * @property {string[]} errors - why the factory tool would refuse to code
-   *   from this order (a group with no holding rule, or several).
+   * @property {Map<string, CvtTarget>} values - Upper-case FSW to value.
+   * @property {Set<string>} personal - Driver-personalised FSWs.
+   * @property {string[]} undecided - Groups with no holding rule.
+   * @property {string[]} unnamed - Entries naming unknown keywords.
+   * @property {string[]} ambiguous - Groups with several holding rules.
+   * @property {string[]} errors - Why coding would be refused.
    */
 
   /**
    * Evaluate the chassis's CVT for a car.
-   * @param {string} chassisId - chassis id (E46).
-   * @param {number[]} equipment - the car's keyword ids (CodingSelect.aswIds).
-   * @param {object} [cvt] - BMW_CVT; the loaded global when omitted.
-   * @param {object} [tables] - BMW_TABLES; the loaded global when omitted.
+   * @param {string} chassisId
+   * @param {number[]} equipment - Keyword ids (CodingSelect.aswIds).
+   * @param {object} [cvt] - Default BMW_CVT.
+   * @param {object} [tables] - Default BMW_TABLES.
    * @returns {CvtTargets|null} null when the chassis has no CVT.
    */
   function targets(chassisId, equipment, cvt, tables) {
@@ -117,23 +99,14 @@
   }
 
   /**
-   * FSW_PSW.MAN that codes a module's functions to the car's values: every
-   * function the CVT decides, flush left, its value after a tab. Personal
-   * functions are left out (the driver's choice stays), and so are the ones
-   * the module's description marks as not coding data. A function the order
-   * does not decide is coded as the factory tool codes it (the netto build,
-   * CBD_PROC.C): with its only value when it has one, and not at all when it
-   * has several -- the factory refuses (error 8), and so does `refused`. A
-   * function the order names without a value is refused too (error 0x11).
+   * Build the FSW_PSW.MAN text that codes a module to the car's values.
+   * Personal functions are skipped; an undecided function takes its only
+   * value, or is refused if it has several.
    * @param {Array<{name: string, values?: Array<[string, string]>}> &
-   *   {codingLocked?: Set<string>}} fns - the module's functions
-   *   (moduleFunctions).
-   * @param {CvtTargets} t - from targets().
+   *   {codingLocked?: Set<string>}} fns - The module's functions.
+   * @param {CvtTargets} t
    * @returns {{text: string, count: number, personal: string[],
-   *   unknown: string[], single: string[], refused: string[]}} the MAN, how
-   *   many functions it sets, the personal functions left alone, the
-   *   functions the CVT decides nothing for, those of them coded with their
-   *   only value, and why the factory would refuse.
+   *   unknown: string[], single: string[], refused: string[]}}
    */
   function man(fns, t) {
     const lines = [];

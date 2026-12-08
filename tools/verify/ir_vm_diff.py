@@ -1,22 +1,16 @@
 #!/usr/bin/env python3
 """Where does EXECUTING an .IPO disagree with INFERRING its IR?
 
-ipo_ir.py reconstructs a script's menus by reading its token stream and
-applying inference rules. ipo_vm.py runs the script and records what it
-emits. Both claim to describe the same program, so every disagreement is a
-bug in one of them -- and which one is a question the bytecode settles.
-
-This is the evidence for migrating from the first to the second. It is not a
-pass/fail test: early on the VM will be missing builtins and the inference
-will be right more often. What matters is the SHAPE of the disagreement --
-which fields drift, on how many ECUs, and in whose favour.
+Compares what the VM (ipo_vm.py) emits when it runs a script with the IR in
+data/inpa-ir. Every disagreement is a bug in one of them; the bytecode
+settles which. Not a pass/fail test: it shows which fields drift, on how many
+ECUs.
 
     python3 tools/verify/ir_vm_diff.py sm46          # one ECU, verbose
     python3 tools/verify/ir_vm_diff.py --corpus      # every ECU, summary
     python3 tools/verify/ir_vm_diff.py --corpus --field job
 
-Menus only, for now. Screens execute but their line model needs the same
-treatment before a comparison would mean anything.
+Menus only for now.
 """
 
 import json
@@ -34,7 +28,7 @@ from _cli import parse_args                                   # noqa: E402
 
 IR_DIR = os.path.join(R, "data", "inpa-ir")
 
-# what a menu item claims, and which of those the VM currently models
+# menu item fields compared
 FIELDS = ("label", "job", "jobArg", "menu", "screen", "action", "appTool")
 
 
@@ -42,14 +36,7 @@ _VM_CACHE = {}
 
 
 def _fresh(ecu, budget=20000):
-    """A VM for `ecu` with clean state but a SHARED decode.
-
-    Loading an .IPO disassembles every proc, which for MEVD17KW is 0.16s --
-    and it has 105 menus. Building a VM per menu re-did that 105 times and
-    made one ECU take 20s; 84% of the corpus run was re-disassembling files
-    it had already read. The decode is immutable, so it is cached and only
-    the mutable state (globals, emissions, step count) is reset.
-    """
+    """A VM for `ecu` with fresh state over a cached, shared decode."""
     proto = _VM_CACHE.get(ecu)
     if proto is None:
         proto = V.VM(ecu, budget=budget)
@@ -59,9 +46,6 @@ def _fresh(ecu, budget=20000):
     vm.globals = {}
     vm.out = V.Emissions()
     vm.entered = set()
-    # binds is per-RUN state like the rest: sharing it across screens let
-    # one screen's JOB_STATUS binding leak into every later screen of the
-    # same ECU, which is why ACC_E65 reported 797 copies of it per page.
     vm.binds = {}
     vm.steps = 0
     vm.budget = budget
@@ -75,21 +59,11 @@ def vm_menu(ecu, name, variant=None, calls=None, budget=20000,
         vm = _fresh(ecu, budget)
     except Exception:                                           # noqa: BLE001
         return None
-    # ASSUME EVERYTHING IS FITTED. A menu's items are frequently guarded by
-    # module-presence flags (ACC2's GroupCheck probes its siblings and sets
-    # global219/220/221), and those are a property of the CAR, not the file.
-    # Starting them empty makes every guarded item vanish -- which is what
-    # the whole `screen differ=6,909` column turned out to be. Binding them
-    # true enumerates the maximal menu, which is what an offline IR should
-    # describe; a live run overwrites them with what the car actually says.
+    # assume every module is fitted, to list the full menu
     if presence:
-        # Globals run well past 255 -- mevd172 gates a menu item on g355 --
-        # so the preset covers the range the file actually stores into
-        # rather than a round number.
         for g in range(vm._maxglobal + 1):
             vm.globals.setdefault(g, True)
     if variant is not None:
-        # the global the dispatch tests; bound so a per-variant arm is taken
         slot = _variant_slot(vm)
         if slot is not None:
             vm.globals[slot] = variant
@@ -106,14 +80,14 @@ def vm_menu(ecu, name, variant=None, calls=None, budget=20000,
         nr = it.get("nr")
         if nr is None:
             continue
-        # a later emission for the same key refines the earlier one
+        # later emissions refine earlier ones
         items.setdefault(nr, {}).update({k: v for k, v in it.items()
                                          if v is not None})
     return items
 
 
 def _variant_slot(vm):
-    """The global INPAapiJob's results are compared against (see ipo_ir)."""
+    """The global holding the variant result, or None."""
     for name in ("inpainit", "__inpa_startup__"):
         toks = vm.procs.get(name) or []
         dest = None
@@ -193,11 +167,7 @@ def compare_screens(ecu):
             t["vm-subset"] += 1
         else:
             t["keys-differ"] += 1
-        # COVERAGE, MEASURED ON THE SET. Exact-order agreement scores the VM
-        # against a reference that repeats 14.6% of its own keys -- the static
-        # miner walked loop bodies it never executed, so s63tu's
-        # s_msa2_hist_no_stop lists each row's caption/value pair twice. A key
-        # the VM found is the thing worth counting, once.
+        # coverage counts each key once
         iw, gw = set(want["keys"]), set(got["keys"])
         if iw or gw:
             t["covered"] += len(iw & gw)
@@ -268,11 +238,10 @@ def compare(ecu, verbose=False, want_calls=False):
 
 
 def main():
-    """CLI entry: one ECU verbosely, ``--corpus`` every ECU as a summary
-    (``--field`` narrows the table), or ``--screens`` the screen comparison.
+    """CLI entry: compare one ECU, the corpus, or the screens.
 
     Returns:
-        The process exit code (1 when the named ECU has no IR).
+        Exit code: 1 when the named ECU has no IR.
     """
     ns = parse_args(__doc__,
                     positional=("ecu", "*", "an ECU (.IPO stem)"),
@@ -324,11 +293,7 @@ def main():
         ran = 0
         slow = []
         t0 = time.time()
-        # STREAM, DO NOT BATCH. 1,124 ECUs at ~0.2s each is fine, but the
-        # modern DME scripts run 10-20s apiece (many state procs, each
-        # burning the step budget before it parks), and a run that prints
-        # only at the end is indistinguishable from a hung one.
-        # scratch output, not a build artifact: keep it out of the repo
+        # per-ECU detail goes to a temp file, outside the repo
         dest = os.environ.get("IR_VM_DIFF_OUT") or os.path.join(
             os.environ.get("TMPDIR", "/tmp"), "ir_vm_diff.jsonl")
         out = open(dest, "w", encoding="utf-8")

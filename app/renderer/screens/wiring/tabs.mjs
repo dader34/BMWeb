@@ -1,17 +1,12 @@
 /**
- * @file Open-document tabs. A workspace of open documents shown as a tab strip
- * above the panes: a tree click opens a NEW tab (or focuses one already open),
- * each tab remembers its entry so switching re-renders that document, and the
- * strip persists per chassis so the workspace survives leaving and returning
- * to the wiring screen.
+ * @file Open-document tabs above the wiring panes, saved per chassis.
  */
 
 import { esc } from './shell.mjs';
 import { WIRING_KIND_LABEL } from './archive.mjs';
 
 /**
- * What a tab remembers about its document: a WDS leaf (doc = SP id), an ISTA
- * document (doc = "d:<id>", isDoc) or a glossary leaf (no doc at all).
+ * A tab's document: a wiring leaf, an ISTA document or a glossary leaf.
  * @typedef {Object} WiringTabEntry
  * @property {string} name - title shown on the tab
  * @property {string} kind - leaf kind or ISTA INFOTYPE ('' when unknown)
@@ -22,17 +17,13 @@ import { WIRING_KIND_LABEL } from './archive.mjs';
  */
 
 /**
- * The persisted shape of one chassis's workspace.
+ * One chassis's saved tabs.
  * @typedef {Object} WiringTabsState
  * @property {WiringTabEntry[]} open - the open tabs, left to right
  * @property {string | null} active - key (wiringTabKey) of the active tab
  */
 
-/**
- * localStorage key: { CHASSIS: { open:[{doc,name,kind}], active:doc } }.
- * localStorage is best-effort -- a private window or a wiped store just
- * starts with no tabs.
- */
+/** localStorage key for the saved tabs, keyed by chassis. */
 export const WIRING_TABS_KEY = 'wiring.tabs';
 
 /**
@@ -52,9 +43,9 @@ export function wiringTabsLoad(chassisId) {
 }
 
 /**
- * Save one chassis's workspace, each tab reduced to what re-opening needs.
+ * Save one chassis's workspace.
  * @param {string} chassisId - chassis code, any case
- * @param {WiringTabsState} state - the open tabs and the active key
+ * @param {WiringTabsState} state
  * @returns {void}
  */
 export function wiringTabsSave(chassisId, state) {
@@ -66,31 +57,26 @@ export function wiringTabsSave(chassisId, state) {
     };
     localStorage.setItem(WIRING_TABS_KEY, JSON.stringify(all));
   } catch {
-    /* quota / private mode: tabs are a convenience, not critical */
+    /* quota or private mode */
   }
 }
 
 /**
- * A document tab keys on its doc id; a glossary leaf has none, so key it by a
- * stable synthetic id ("glossary:<name>").
- * @param {WiringTabEntry | null | undefined} entry - a tab entry
+ * A tab's key: its doc id, or "glossary:<name>" for a glossary leaf.
+ * @param {WiringTabEntry | null | undefined} entry
  * @returns {string | null | undefined}
  */
 export function wiringTabKey(entry) {
   return entry && (entry.doc || 'glossary:' + (entry.name || ''));
 }
 
-/**
- * The tab strip: owns the open list and the active key, draws the strip, and
- * hands document rendering back to the screen through its hooks.
- */
+/** The tab strip; the screen draws documents through its hooks. */
 export class WiringTabStrip {
   /**
-   * @param {HTMLElement} el - the strip container (#wiring-tabs)
-   * @param {string} chassisId - chassis the workspace persists under
+   * @param {HTMLElement} el - the strip container
+   * @param {string} chassisId - chassis the tabs are saved under
    * @param {{render: (entry: WiringTabEntry) => void, empty: () => void}} hooks
-   *   - render draws a tab's document into the view pane; empty draws the
-   *   placeholder when the last tab closes
+   *   - draw a document; draw the placeholder
    */
   constructor(el, chassisId, hooks) {
     this.el = el;
@@ -103,7 +89,7 @@ export class WiringTabStrip {
   }
 
   /**
-   * Persist the workspace.
+   * Save the tabs.
    * @returns {void}
    */
   persist() {
@@ -112,7 +98,7 @@ export class WiringTabStrip {
 
   /**
    * Is a tab for this entry open?
-   * @param {WiringTabEntry} entry - a tab entry
+   * @param {WiringTabEntry} entry
    * @returns {boolean}
    */
   has(entry) {
@@ -121,7 +107,7 @@ export class WiringTabStrip {
 
   /**
    * Is this entry the active tab?
-   * @param {WiringTabEntry} entry - a tab entry
+   * @param {WiringTabEntry} entry
    * @returns {boolean}
    */
   isActive(entry) {
@@ -129,7 +115,7 @@ export class WiringTabStrip {
   }
 
   /**
-   * The entry of the active tab, if any.
+   * The active tab's entry.
    * @returns {WiringTabEntry | null}
    */
   activeEntry() {
@@ -150,7 +136,6 @@ export class WiringTabStrip {
     tabsEl.hidden = false;
     tabsEl.innerHTML = '';
     this.open.forEach((entry) => tabsEl.appendChild(this.tabElement(entry)));
-    // keep the active tab in view when the strip overflows
     const act = tabsEl.querySelector('.wiring-tab.active');
     if (act && act.scrollIntoView) {
       act.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -158,8 +143,8 @@ export class WiringTabStrip {
   }
 
   /**
-   * One tab: kind dot, name, close button; middle-click closes like a browser.
-   * @param {WiringTabEntry} entry - the tab's entry
+   * One tab element; middle-click closes it.
+   * @param {WiringTabEntry} entry
    * @returns {HTMLDivElement}
    */
   tabElement(entry) {
@@ -192,8 +177,8 @@ export class WiringTabStrip {
   }
 
   /**
-   * Open-or-focus: focus the tab if the doc is already open, else add it.
-   * @param {WiringTabEntry} entry - the document to open
+   * Focus the doc's tab, or open a new one.
+   * @param {WiringTabEntry} entry
    * @returns {void}
    */
   openTab(entry) {
@@ -212,9 +197,8 @@ export class WiringTabStrip {
   }
 
   /**
-   * Make an open tab the active one and draw its document. Focusing the tab
-   * that is already active only redraws the strip.
-   * @param {WiringTabEntry} entry - an open tab's entry
+   * Make an open tab active and draw its document.
+   * @param {WiringTabEntry} entry
    * @returns {void}
    */
   focusTab(entry) {
@@ -229,9 +213,8 @@ export class WiringTabStrip {
   }
 
   /**
-   * Close a tab. Closing the active one focuses the neighbour to the left,
-   * else the next one, else nothing (the placeholder).
-   * @param {WiringTabEntry} entry - an open tab's entry
+   * Close a tab; closing the active one focuses its left neighbour.
+   * @param {WiringTabEntry} entry
    * @returns {void}
    */
   closeTab(entry) {
@@ -255,10 +238,8 @@ export class WiringTabStrip {
   }
 
   /**
-   * Swap the active tab's entry for another and draw it: prev/next moves the
-   * active tab through tree order rather than opening a new tab per step --
-   * stepping is browsing, not collecting.
-   * @param {WiringTabEntry} entry - the document to show in the active tab
+   * Show another document in the active tab (prev/next).
+   * @param {WiringTabEntry} entry
    * @returns {void}
    */
   replaceActive(entry) {
@@ -271,7 +252,7 @@ export class WiringTabStrip {
   }
 
   /**
-   * Draw the active tab's document, or the placeholder when there is none.
+   * Draw the active tab's document, or the placeholder.
    * @returns {void}
    */
   renderActive() {
@@ -281,12 +262,9 @@ export class WiringTabStrip {
   }
 
   /**
-   * Restore a persisted workspace. Each saved tab is re-tied to a live entry
-   * by `resolve` (null skips it, e.g. a rebuilt archive that dropped a doc);
-   * the saved active key is kept when that tab survived, else the first tab
-   * becomes active.
-   * @param {WiringTabsState} saved - what wiringTabsLoad returned
-   * @param {(t: WiringTabEntry) => WiringTabEntry | null} resolve - saved tab -> live entry
+   * Restore saved tabs; `resolve` returning null drops a tab.
+   * @param {WiringTabsState} saved
+   * @param {(t: WiringTabEntry) => WiringTabEntry | null} resolve - saved tab to live entry
    * @returns {void}
    */
   restore(saved, resolve) {

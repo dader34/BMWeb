@@ -1,19 +1,8 @@
 #!/usr/bin/env node
 /**
- * @file Collapse a built index.html's renderer script tags into one bundle tag.
+ * @file Replace a built index.html's local script tags with one bundle.js
+ * tag where the last one was. version.js and remote scripts stay.
  */
-// Collapse a built index.html's renderer <script src> tags into a single
-// <script src="bundle.js">, at the position of the LAST such tag -- the app's
-// scripts sit at the END of <body> (after the DOM), and app.js in particular
-// must run after the body exists, so the bundle has to load there too, not up
-// in <head>.
-//
-// version.js is left exactly where it is: it is injected into <head> to set
-// window.BMWEB_VERSION before anything reads it, and it is NOT part of the
-// concatenated bundle (bundle-renderer.mjs reads the source index.html, which
-// has no version.js). So this only collapses the renderer's own tags and never
-// touches version.js. Remote (https://) scripts are also left in place.
-//
 //   node scripts/build/bundle-index.mjs <index.html>
 import { readFileSync, writeFileSync } from 'node:fs';
 
@@ -24,7 +13,7 @@ if (!file) {
 }
 let html = readFileSync(file, 'utf8');
 
-// local <script src> tags EXCEPT version.js (kept as its own head tag)
+// local script tags except version.js
 const tag =
   /[ \t]*<script src="(?!https?:)(?!version\.js")[^"]+"><\/script>\n?/g;
 const matches = [...html.matchAll(tag)];
@@ -32,7 +21,7 @@ if (!matches.length) {
   console.error('bundle-index: no renderer <script src> tags found');
   process.exit(1);
 }
-// anchor at the LAST match so the bundle lands where app.js did (end of body)
+// the bundle goes where the last tag (app.js) was
 const last = matches[matches.length - 1];
 const anchor = last.index + last[0].length;
 const head = html.slice(0, anchor).replace(tag, '');

@@ -1,56 +1,16 @@
-// The test-module step player.
+// Runs an ISTA test module: walks its step graph, with the UI and the car
+// passed in as functions (ui, job, module, native).
 //
-// A recovered test module is a graph, not a script: one entry step, a node
-// list per step, and edges. This runs it. Nothing here touches the DOM or
-// the bus -- the user and the car both arrive as injected functions -- so
-// the whole engine is testable in node, which is the only way the branch
-// semantics below can be held still while the screen around them changes.
-//
-//   const eng = new AblEngine(graph, {
-//     ui: { message, selection, question, value, input, progress },
-//     job: async (spec) => ({ sets }),      // the car
-//     module: async (ref) => graph2,        // callModuleRef
-//     native: { faultList, context },       // the services with no GUI
-//   });
-//   const verdict = await eng.run();        // 'Ok' | 'NotOk' | ...
-//
-// WHY A GRAPH WALKER AND NOT AN INTERPRETER. The recovery undid the
-// compiler's control-flow flattening by walking it symbolically, so what
-// ships is already the resolved shape: every branch's arms are node ids,
-// every loop is a back edge. Re-deriving any of that here would be a second
-// opinion about code we cannot see, and a second place to be wrong. So this
-// walks what the JSON says and refuses what it does not cover.
-//
-// THE RULE THAT MAKES THE CONTROL FLOW COME OUT RIGHT: an unset register
-// reads as zero. The compiler's exit dispatch is a chain of `num != 0` /
-// `num3 != 1` tests on registers the recovery deliberately did not track,
-// and in a step that ran to its end those registers hold 0 -- which is why
-// the false arm is the one carrying `goto_step`. Treating unset as 0
-// reproduces the real exit without the engine knowing anything about exit
-// registers. It is NOT the same test as `x != null`, which asks whether a
-// read happened at all; see ablCompare for why conflating the two stops
-// every module at its first job.
-//
-// WHAT IT REFUSES. An unknown node kind halts the run with a message naming
-// the kind and the step it sat in. A module that used a dialog no handler
-// covers is a module this build cannot run honestly, and saying so is worth
-// more than skipping the step and showing a procedure that quietly did less
-// than the tool would have.
+// - An unset register reads as zero (see ablCompare).
+// - An unknown node kind halts the run.
 
-/** The module's verdict register, in the tool's own order. */
-/**
- * How long one job may take before the flow treats it as no communication.
- *
- * Generous on purpose: a group probe legitimately walks several diagnostic
- * addresses, each waiting out its own bus timeout, so this is a backstop
- * against a promise that never settles rather than a performance limit.
- */
+/** Longest one job may take before it counts as no communication. */
 const ABL_JOB_TIMEOUT_MS = 60000;
 
 /**
- * Reject a promise that takes too long, naming what it was waiting on.
- * @param {Promise<*>} p - the work
- * @param {number} ms - how long to allow
+ * Reject a promise that takes too long.
+ * @param {Promise<*>} p
+ * @param {number} ms
  * @param {string} what - for the message
  * @returns {Promise<*>}
  */
@@ -70,14 +30,13 @@ function ablWithTimeout(p, ms, what) {
   ]);
 }
 
+/** Verdict values, in ISTA's order (Ok = 0). */
 const ABL_RESULTS = ['Ok', 'Verified', 'NotOk', 'Unknown', 'Repaired', 'None'];
 
-/**
- * One halt: the engine stopped because it met something it does not model.
- */
+/** The engine met something it does not model. */
 class AblHalt extends Error {
   /**
-   * @param {string} message - what stopped, in words a technician can act on
+   * @param {string} message
    * @param {object} [where] - {step, node, kind}
    */
   constructor(message, where) {
@@ -89,15 +48,9 @@ class AblHalt extends Error {
 }
 
 /**
- * Render one recovered text object to a plain string.
- *
- * A text is `{en, text, name}`, a concat is `{text_concat:[...]}` whose
- * parts are texts or bare separator strings, and `{Plad_v}` placeholders
- * name module variables. Anything else (a null parameter, a bare string the
- * recovery left inline) renders as itself, because a missing text should
- * read as nothing rather than as "undefined".
- * @param {*} t - the text object, a string, or null
- * @param {Object<string, *>} [vars] - the module variables, for placeholders
+ * Render a text object to a string, filling `{name}` placeholders from vars.
+ * @param {*} t - text object, string, or null
+ * @param {Object<string, *>} [vars] - module variables
  * @returns {string}
  */
 function ablText(t, vars) {
@@ -106,8 +59,7 @@ function ablText(t, vars) {
   if (Array.isArray(t)) return t.map((x) => ablText(x, vars)).join('');
   if (Array.isArray(t.text_concat)) return ablConcat(t.text_concat, vars);
   let s = typeof t.en === 'string' ? t.en : '';
-  // the recovery names the placeholders it found; substituting only those
-  // keeps a literal brace in a text (a unit, a range) from being eaten
+  // Only the named placeholders, so literal braces stay.
   const names = t.params && typeof t.params === 'object' ? t.params : null;
   if (names) {
     for (const k of Object.keys(names)) {
@@ -119,28 +71,18 @@ function ablText(t, vars) {
 }
 
 /**
- * Join the parts of a composite text the way the tool lays them out.
- *
- * THE CONCAT IS LINES, NOT ONE RUN. The base API's Concat takes a newline
- * flag beside each part, and what the recovery carries of that flag is the
- * part it produced: an empty text whose name ends in _NEWLINE. A bare
- * string in the list is a separator the flow put there itself (the space
- * between "Test probe 1 (+):" and the pin name), so it joins what is around
- * it; every other part starts a line. Joining the whole list with nothing
- * runs a measurement instruction together into one unreadable sentence,
- * which is what the frames show it is not.
- * @param {Array<*>} parts - the concat list
- * @param {Object<string, *>} [vars] - the module variables
+ * Join a composite text: each part starts a line; a bare string joins its
+ * neighbours.
+ * @param {Array<*>} parts
+ * @param {Object<string, *>} [vars]
  * @returns {string}
  */
 function ablConcat(parts, vars) {
-  /** @type {string[]} the lines built so far */
+  /** @type {string[]} */
   const lines = [];
   let glue = false;
   for (const part of parts) {
     if (typeof part === 'string') {
-      // a separator belongs to the line it sits in, and holds the next
-      // part on that same line
       if (lines.length) lines[lines.length - 1] += part;
       else lines.push(part);
       glue = true;
@@ -149,7 +91,7 @@ function ablConcat(parts, vars) {
     const s = ablText(part, vars);
     const name = String((part && part.name) || '');
     if (!s) {
-      // the recovery's newline marker: an empty part that only breaks
+      // empty *NEWLINE part: a line break
       if (/NEWLINE/i.test(name)) lines.push('');
       glue = false;
       continue;
@@ -162,11 +104,8 @@ function ablConcat(parts, vars) {
 }
 
 /**
- * A variable as it reads inside a text.
- *
- * The tool prints a measured double without its float noise: the frames
- * show "1034mbar" and "-32mbar", never "1034.0" or "-32.000000001".
- * @param {*} v - the value
+ * A variable as text, without float noise.
+ * @param {*} v
  * @returns {string}
  */
 function ablValueText(v) {
@@ -181,9 +120,9 @@ function ablValueText(v) {
 }
 
 /**
- * The buttons of a selection node, in order, as {label, text}.
- * @param {object} node - a selection node
- * @param {Object<string, *>} vars - the module variables
+ * The buttons of a selection node, in order.
+ * @param {object} node
+ * @param {Object<string, *>} vars
  * @returns {Array<{label: string, text: string}>}
  */
 function ablChoices(node, vars) {
@@ -195,7 +134,7 @@ function ablChoices(node, vars) {
     const label = ablText(p[`ButtonLabel${i}`], vars) || String(i);
     out.push({ label, text });
   }
-  // a button count the recovery did not carry: take whatever texts exist
+  // no button count: take whatever texts exist
   if (!out.length) {
     for (let i = 1; i <= 6; i++) {
       if (p[`ButtonText${i}`] == null) continue;
@@ -209,22 +148,16 @@ function ablChoices(node, vars) {
 }
 
 /**
- * A number out of whatever the car or the user handed over.
- *
- * THE VERDICT IS AN ENUM WITH Ok = 0. The flow writes it by name and reads
- * it by number: `CollectiveResult != 0` is how a measurement step asks
- * whether the technician answered No. Reading "NotOk" as "not a number, so
- * zero" makes that test false and sends the run down the passing arm of
- * every sensor test in the corpus.
- * @param {*} v - the value
- * @returns {number|null} null when it is not a number at all
+ * A number from any value; verdict names map to their enum index.
+ * @param {*} v
+ * @returns {number|null} null when not a number
  */
 function ablNum(v) {
   if (v == null || v === '') return null;
   if (typeof v === 'number') return isFinite(v) ? v : null;
   if (typeof v === 'string' && ABL_RESULTS.includes(v))
     return ABL_RESULTS.indexOf(v);
-  // EDIABAS hands back strings, sometimes with the unit attached
+  // EDIABAS strings may carry a unit
   const m = String(v)
     .replace(',', '.')
     .match(/-?\d+(?:\.\d+)?/);
@@ -232,20 +165,16 @@ function ablNum(v) {
 }
 
 /**
- * Read one ISTA result path out of a job's EDIABAS answer.
- *
- * The mapping is the report's, and it is exact: `/Result/Status/X` is the
- * system set EDIABAS synthesises ahead of the data, `/Result/Rows/Row[i]/X`
- * is data set i, and `/Result/Rows/$Count` is how many data sets came back.
- * @param {object|null} answer - {sets} as the job runner returns it
- * @param {string} path - the ISTA result path
- * @returns {*} the value, or null when the path names nothing
+ * Read one ISTA result path (`/Result/Status/X`, `/Result/Rows/Row[i]/X`,
+ * `/Result/Rows/$Count`) from a job's answer.
+ * @param {object|null} answer - {sets}
+ * @param {string} path
+ * @returns {*} null when the path names nothing
  */
 function ablJobResult(answer, path) {
   if (!answer || !path) return null;
   const sets = Array.isArray(answer.sets) ? answer.sets : [];
-  // the browser VM carries the system record beside the sets rather than
-  // ahead of them; both shapes answer /Result/Status the same way here
+  // The system record is either `answer.system` or the first set.
   const isSystem = (s) =>
     !!s && typeof s === 'object' && ('SAETZE' in s || 'JOBNAME' in s);
   const system =
@@ -271,15 +200,9 @@ function ablJobResult(answer, path) {
 }
 
 /**
- * The job a node asks the car for, flattened to what a runner needs.
- *
- * `group_path` is ISTA's own addressing: ["Group", "D_MOTOR", ...] means
- * resolve the group to the variant that answers on this car, then run the
- * job on it. An override on the ECUGroupOrVariant argument replaces that
- * with an SGBD a variable already holds -- which is how a module reuses the
- * variant its first IDENT resolved instead of resolving it again.
- * @param {object} node - an ecu_job node
- * @param {Object<string, *>} vars - the module variables
+ * Flatten an ecu_job node into a job spec for the runner.
+ * @param {object} node
+ * @param {Object<string, *>} vars
  * @returns {{job: string, args: object, argText: string, group: string,
  *            sgbd: string, results: string[]}}
  */
@@ -293,8 +216,7 @@ function ablJobSpec(node, vars) {
   let sgbd = '';
   for (const [path, val] of Object.entries(node.overrides || {})) {
     if (!/\/Argument\/ECUGroupOrVariant$/.test(path)) continue;
-    // a literal override names the group; an {expr} one names a variable
-    // that a previous step filled with the resolved variant
+    // An {expr} override names a variable holding the resolved variant.
     const resolved =
       val && typeof val === 'object' && 'expr' in val
         ? ablValueText(vars[String(val.expr)])
@@ -303,8 +225,6 @@ function ablJobSpec(node, vars) {
     if (group && resolved.toUpperCase() === group.toUpperCase()) continue;
     sgbd = resolved;
   }
-  // every argument but the addressing one, in declaration order, is what
-  // EDIABAS takes as the job's argument text
   const argText = Object.entries(args)
     .filter(([k]) => k !== 'ECUGroupOrVariant')
     .map(([, v]) => String(v == null ? '' : v))
@@ -320,16 +240,8 @@ function ablJobSpec(node, vars) {
 }
 
 /**
- * Evaluate one recovered expression against the module's variables.
- *
- * The recovery leaves expressions as the decompiler's own source text, so
- * this is a small reader of that dialect rather than a general one: string
- * and number literals, variable and array reads, `job_result(path, type)`,
- * the `__convertTo*` casts, the comparison and arithmetic operators, and
- * `!`. Anything it cannot read returns undefined, and a CONDITION that
- * reads undefined is false -- which is the same rule as an unset register,
- * and lands on the arm that carries the flow.
- * @param {string} expr - the expression text
+ * Evaluate a decompiled expression; anything unmodelled gives undefined.
+ * @param {string} expr
  * @param {object} ctx - {vars, answer}
  * @returns {*}
  */
@@ -349,17 +261,13 @@ function ablEval(expr, ctx) {
 }
 
 /**
- * Split an expression into tokens, or null when it holds something this
- * reader does not model (a lambda, a generic, an indexer chain).
- * @param {string} s - the expression text
+ * Split an expression into tokens, or null if it holds something unmodelled.
+ * @param {string} s
  * @returns {string[]|null}
  */
 function ablTokens(s) {
   const out = [];
-  // A CAST IS A TYPE ANNOTATION, NOT A VALUE. The compiler writes every
-  // increment as `__convertToInt32((float)(num2 + 1))`, and reading
-  // `(float)` as a parenthesised name makes the whole expression unknown --
-  // which stops a counter incrementing and hangs the loop it drives.
+  // Drop casts so they don't make the expression unknown.
   s = String(s).replace(
     /\((?:float|double|int|long|short|byte|bool|string|object|decimal)\)\s*/g,
     ''
@@ -431,9 +339,9 @@ function ablTokens(s) {
   return out;
 }
 
-/** @param {object} p - the token cursor @returns {string|undefined} */
+/** @param {object} p - token cursor @returns {string|undefined} */
 const ablPeek = (p) => p.toks[p.i];
-/** @param {object} p - the cursor @param {string} t - expected @returns {void} */
+/** @param {object} p @param {string} t - expected @returns {void} */
 function ablTake(p, t) {
   if (p.toks[p.i] !== t) throw new Error(`expected ${t}`);
   p.i++;
@@ -481,8 +389,7 @@ function ablParseAdd(p, ctx) {
     if (op !== '+' && op !== '-') return v;
     p.i++;
     const r = ablParseMul(p, ctx);
-    // `+` is concatenation as soon as either side is a string, exactly as
-    // it is in the language the module was compiled from
+    // `+` concatenates when either side is a string.
     if (op === '+' && (typeof v === 'string' || typeof r === 'string'))
       v = ablValueText(v) + ablValueText(r);
     else v = (ablNum(v) || 0) + (op === '-' ? -1 : 1) * (ablNum(r) || 0);
@@ -532,8 +439,7 @@ function ablParsePrimary(p, ctx) {
   if (t === 'true') return true;
   if (t === 'false') return false;
   if (t === 'null') return null;
-  // a call: job_result(...) and the casts are the only ones that mean
-  // anything here; any other call reads as unknown, which is honest
+  // Calls: only job_result and the casts are known.
   if (ablPeek(p) === '(') {
     const args = [];
     p.i++;
@@ -541,7 +447,7 @@ function ablParsePrimary(p, ctx) {
       args.push(ablParseOr(p, ctx));
       while (ablPeek(p) === ',') {
         p.i++;
-        // the cast argument of job_result is a type name, not a value
+        // skip a type-name argument
         if (/^(int|double|string|bool|typeof)$/.test(ablPeek(p) || '')) p.i++;
         else args.push(ablParseOr(p, ctx));
       }
@@ -554,12 +460,10 @@ function ablParsePrimary(p, ctx) {
     }
     if (t === '__convertToDouble') return ablNum(args[0]);
     if (t === '__convertToString') return ablValueText(args[0]);
-    // __Part("49624331") / __State("49631243") wrap an id and nothing else:
-    // the id is what a vehicle_state step resolves through the shipped table
     if (t === '__Part' || t === '__State') return ablValueText(args[0]);
     return undefined;
   }
-  // an index read: Fehlerorte_v[0], gVerdacht_Versorgung_v[num2]
+  // array index reads
   let v = ablLookup(t, ctx);
   while (ablPeek(p) === '[') {
     p.i++;
@@ -572,19 +476,15 @@ function ablParsePrimary(p, ctx) {
 }
 
 /**
- * Read a name: a module variable, the verdict register, or the output of
- * the dialog the step just showed.
- * @param {string} name - the identifier, possibly dotted
+ * Read a name: a module variable, the verdict, or the last dialog's output.
+ * @param {string} name - possibly dotted
  * @param {object} ctx - {vars, out, answer}
  * @returns {*}
  */
 function ablLookup(name, ctx) {
   if (name === 'CollectiveResult' || name === 'ResultSet.CollectiveResult')
     return ctx.vars.CollectiveResult;
-  // `out.Result`, `out.Quit`, `val3.Status_Fehlerspeicher_v`: the container
-  // the last dialog or sub-module filled. The recovery names the container
-  // after the decompiler's temporary, which differs per step, so the name
-  // before the dot is ignored and the field decides.
+  // Dotted names: only the field after the dot counts.
   const dot = name.indexOf('.');
   if (dot > 0) {
     const field = name.slice(dot + 1);
@@ -596,10 +496,8 @@ function ablLookup(name, ctx) {
 }
 
 /**
- * Is a value true, in the sense the compiled flow means it?
- *
- * Unset reads as false. That is the rule the exit dispatch leans on.
- * @param {*} v - the value
+ * Whether a value is true; unset reads as false.
+ * @param {*} v
  * @returns {boolean}
  */
 function ablTruthy(v) {
@@ -609,23 +507,14 @@ function ablTruthy(v) {
 }
 
 /**
- * Compare two values the way the flow does.
- *
- * TWO KINDS OF NULL, AND THEY ARE NOT THE SAME TEST. The compiled flow
- * asks `x != null` about a BOXED result -- a job answer, a dialog output,
- * an object reference -- and it means "did this happen at all"; a job that
- * answered zero rows answered, so `0 != null` is true. It asks `num != 0`
- * about an UNBOXED register, and a register nobody set holds 0, so an unset
- * name compares as zero. Running the first test through the second is what
- * makes a module end at its first job instead of running: the identification
- * answered, the count was 0, and `0 != null` came out false.
- * @param {string} op - the operator
- * @param {*} a - left
- * @param {*} b - right
+ * Compare two values. Against null it tests existence; otherwise unset
+ * reads as zero.
+ * @param {string} op
+ * @param {*} a
+ * @param {*} b
  * @returns {boolean}
  */
 function ablCompare(op, a, b) {
-  // the existence test: only a literal null on one side makes it one
   if ((op === '==' || op === '!=') && (a === null || b === null)) {
     const other = a === null ? b : a;
     const missing = other === null || other === undefined;
@@ -649,9 +538,7 @@ function ablCompare(op, a, b) {
           : x >= y;
   }
   if (op === '==' || op === '!=') {
-    // A STRING WITH NO NUMBER IN IT EQUALS NO NUMBER. ablNum reads "OKAY"
-    // as null, and null-or-0 once made "OKAY" == 0 true, so a status word
-    // compared against a register took the equal arm whatever the ECU said.
+    // A word never equals a number.
     const wordy = (x) => typeof x === 'string' && ablNum(x) == null;
     const eq =
       typeof a === 'boolean' || typeof b === 'boolean'
@@ -672,63 +559,61 @@ function ablCompare(op, a, b) {
         : x >= y;
 }
 
-/**
- * The step player.
- */
+/** The step player. */
 class AblEngine {
   /**
-   * @param {object} graph - a recovered module graph
+   * @param {object} graph - module graph
    * @param {object} [host] - ui, job, module, native, onStep, limits
    */
   constructor(graph, host) {
-    /** @type {object} the module graph */
+    /** @type {object} */
     this.graph = graph || {};
-    /** @type {object} the injected outside world */
+    /** @type {object} */
     this.host = host || {};
-    /** @type {Object<string, *>} the module's variables */
+    /** @type {Object<string, *>} module variables */
     this.vars = { CollectiveResult: 'Ok' };
-    /** @type {Object<string, *>} the last dialog's or sub-module's outputs */
+    /** @type {Object<string, *>} last dialog's or sub-module's outputs */
     this.out = {};
-    /** @type {object|null} the last job's answer */
+    /** @type {object|null} last job's answer */
     this.answer = null;
-    /** @type {object[]} what the user was shown, in order */
+    /** @type {object[]} what the user was shown */
     this.trace = [];
-    /** @type {string} the step being run */
+    /** @type {string} */
     this.step = '';
-    /** @type {object[]} the documents the module asked for */
+    /** @type {object[]} */
     this.documents = [];
-    /** @type {string[]} the diagnosis objects it marked suspicious */
+    /** @type {string[]} diagnosis objects marked suspicious */
     this.suspicions = [];
-    /** @type {Array<{step: string, code: string}>} the feedback dialogs' chosen codes */
+    /** @type {Array<{step: string, code: string}>} */
     this.feedbacks = [];
-    /** @type {boolean} set once the module has ended */
+    /** @type {boolean} */
     this.done = false;
-    /** @type {object[]} the assignments rebind recovered, for the record */
+    /** @type {object[]} assignments recovered by rebind */
     this.rebound = [];
-    /** @type {number} a runaway guard: the graph is a graph, loops are real */
+    /** @type {number} runaway guard */
     this.budget = Number(this.host.budget) || 200000;
   }
 
-  /** @returns {string} the module's identifier, as the title bar shows it */
+  /** @returns {string} */
   get identifier() {
     return String(this.graph.identifier || this.graph.module || '');
   }
 
-  /** @returns {string} the module's title */
+  /** @returns {string} */
   get title() {
     const io = this.graph.infoobject || {};
     return String(io.title || '');
   }
 
-  /** @returns {string} the version, as the title bar shows it */
+  /** @returns {string} "V.n" */
   get version() {
     const io = this.graph.infoobject || {};
     return io.version == null ? '' : `V.${io.version}`;
   }
 
   /**
-   * Seed the variables a caller hands in (a sub-module's inout container).
-   * @param {Object<string, *>} vars - name to value
+   * Seed variables from a caller.
+   * @param {Object<string, *>} vars
    * @returns {void}
    */
   seed(vars) {
@@ -737,8 +622,8 @@ class AblEngine {
 
   /**
    * Run the module to its end.
-   * @returns {Promise<string>} the CollectiveResult it ended on
-   * @throws {AblHalt} when it meets a node kind this build does not model
+   * @returns {Promise<string>} the final CollectiveResult
+   * @throws {AblHalt} on a node kind not modelled
    */
   async run() {
     const entry = String(this.graph.entry || 'Start');
@@ -754,15 +639,12 @@ class AblEngine {
       step = await this.runStep(step);
     }
     this.done = true;
-    // the compiler's Reset hook always says the same sentence; the tool
-    // shows it as the module's last screen
     await this.reset();
     return String(this.vars.CollectiveResult || 'Unknown');
   }
 
   /**
-   * Show the end-of-module line the compiler's Reset hook carries, when the
-   * recovery kept one.
+   * Show the Reset step's closing message, if any.
    * @returns {Promise<void>}
    */
   async reset() {
@@ -774,8 +656,8 @@ class AblEngine {
   }
 
   /**
-   * Run one step; return the next step's name, or '' when the module ended.
-   * @param {string} name - the step
+   * Run one step; return the next step's name, or '' at the end.
+   * @param {string} name
    * @returns {Promise<string>}
    */
   async runStep(name) {
@@ -805,10 +687,7 @@ class AblEngine {
           { step: name, node: id }
         );
       const r = await this.runNode(node, name, by);
-      // AN `end` AFTER A `goto_step` IS THE STEP RETURNING, NOT THE MODULE
-      // ENDING. The compiler emits `Next_s(); return;`, so the recovery's
-      // `end` is that `return` -- and reading it as the end of the module
-      // stops every module at its first step.
+      // `end` after `goto_step` returns from the step, not the module.
       if (r && r.end) return next;
       if (r && r.goto) {
         next = r.goto;
@@ -827,16 +706,15 @@ class AblEngine {
 
   /**
    * Run one node.
-   * @param {object} node - the node
-   * @param {string} stepName - the step it sits in
-   * @param {Map<number, object>} [by] - the step's nodes by id
+   * @param {object} node
+   * @param {string} stepName
+   * @param {Map<number, object>} [by] - step's nodes by id
    * @returns {Promise<object|undefined>} {end}|{goto}|{jump}|undefined
    */
   async runNode(node, stepName, by) {
     const ctx = { vars: this.vars, out: this.out, answer: this.answer };
     switch (node.type) {
-      // the protocol brackets and the compiler's own scaffolding: real in
-      // the tool's log, nothing to the flow
+      // no effect on the flow
       case 'startstep':
       case 'finishstep':
       case 'misc':
@@ -867,15 +745,7 @@ class AblEngine {
             step: stepName,
             node: node.id,
           });
-        // A BRANCH WHOSE TWO ARMS ARE THE SAME NODE IS A LOST ASSIGNMENT.
-        // The recovery decided this test by tracking its destination
-        // register as a constant, which kept the condition and dropped the
-        // `reg = (int)X` that the real code ran on the taken arm. The shape
-        // is the same everywhere it occurs in the corpus: the condition
-        // asks whether a read produced anything, and the node both arms
-        // reach tests the register that read was about to fill. So the
-        // value is recovered from the condition rather than guessed, and
-        // only for a register nothing in this step has written.
+        // Both arms the same: the decompiler dropped an assignment; recover it.
         if (cases.true === cases.false) this.rebind(node, by, ctx, stepName);
         return { jump: to };
       }
@@ -895,8 +765,7 @@ class AblEngine {
       }
 
       case 'sleep':
-        // a flow's sleep is the car's settling time, not the screen's; the
-        // host decides whether a run actually waits
+        // the host decides whether to wait
         if (typeof this.host.sleep === 'function')
           await this.host.sleep(ablNum(ablEval(node.ms, ctx)) || 0);
         return undefined;
@@ -968,26 +837,17 @@ class AblEngine {
   }
 
   /**
-   * Recover the assignment a collapsed branch swallowed.
-   *
-   * See the branch case for why this is a reading of the graph rather than
-   * a guess. It fires only when all four marks line up: the arms are the
-   * same node, the condition is a value test on one readable expression,
-   * the shared target compares a bare register, and the only writes to
-   * that register in this step are the constant 0 the tracker pinned --
-   * which is what every one of them is, in every module of the corpus that
-   * has this shape. A register the module itself fills is left alone, and
-   * so is an unreadable condition: an unset register then reads as zero,
-   * which is the conservative answer and the one the graph already gives.
+   * Recover the register assignment a collapsed branch lost, when the step
+   * writes that register only as 0.
    * @param {object} node - the collapsed branch
-   * @param {Map<number, object>} by - the step's nodes by id
-   * @param {object} ctx - the evaluation context
-   * @param {string} stepName - the step, for the write log
+   * @param {Map<number, object>} by - step's nodes by id
+   * @param {object} ctx
+   * @param {string} stepName
    * @returns {void}
    */
   rebind(node, by, ctx, stepName) {
     if (!by) return;
-    // the condition must be `<expr> != null` or `<expr> == null`
+    // condition must be `<expr> != null` or `<expr> == null`
     const m = String(node.cond || '').match(/^\(?(.+?)\)?\s*[!=]=\s*null$/);
     if (!m) return;
     const value = ablEval(m[1], ctx);
@@ -1000,8 +860,7 @@ class AblEngine {
     );
     if (!t) return;
     const reg = t[1];
-    // a write the module itself does wins; a write of the literal 0 is the
-    // tracker's pin and is exactly what this recovers from
+    // a real (non-zero) write by the module wins
     const own = [...by.values()].some(
       (n) =>
         n.type === 'assign' &&
@@ -1015,9 +874,9 @@ class AblEngine {
   }
 
   /**
-   * Write a variable, honouring an indexed target.
-   * @param {string} lhs - the target, possibly `name[3]`
-   * @param {*} v - the value
+   * Write a variable, possibly indexed (`name[3]`).
+   * @param {string} lhs
+   * @param {*} v
    * @returns {void}
    */
   assign(lhs, v) {
@@ -1029,17 +888,16 @@ class AblEngine {
       return;
     }
     if (/^[A-Za-z_$][\w$.]*$/.test(lhs)) {
-      // `val3.Sgbd_v` reads a container the sub-module filled, but the
-      // module's own name is what the flow goes on to use
+      // dotted target: store under the field name
       const dot = lhs.indexOf('.');
       this.vars[dot > 0 ? lhs.slice(dot + 1) : lhs] = v;
     }
   }
 
   /**
-   * Show a message and wait for it as far as its parameters say.
-   * @param {object} node - a message node
-   * @param {string} stepName - the step
+   * Show a message, waiting as its parameters say.
+   * @param {object} node
+   * @param {string} stepName
    * @returns {Promise<void>}
    */
   async showMessage(node, stepName) {
@@ -1055,8 +913,7 @@ class AblEngine {
       value,
       wait,
       timeout,
-      // a message that neither waits nor times out is the live-refresh
-      // frame: it is redrawn every pass and the loop's own Continue ends it
+      // neither waits nor times out: a live frame redrawn each loop pass
       live: !wait && timeout === 0,
     };
     this.trace.push(shown);
@@ -1064,26 +921,14 @@ class AblEngine {
       this.host.ui && typeof this.host.ui.message === 'function'
         ? await this.host.ui.message(shown)
         : null;
-    // the message dialog's only output is Quit: the Continue button. A live
-    // frame that the user did not quit leaves it false and the loop runs on.
     this.out = { Quit: !!(r && r.quit) || (wait && r !== false) };
   }
 
   /**
-   * An oscilloscope step: where to put the probes and what the trace must
-   * look like, then the technician judges it.
-   *
-   * Dialog 51884811 parametrises the IMIB's scope (Voltage, 500V, DC,
-   * Auto) and prints the probe placement and the expected signal. Across
-   * every E46 module that has one (259 nodes in 69 modules) NOTHING reads
-   * the waveform back -- no assign or branch touches CH1Values, TimeStamp
-   * or ERROR -- and 238 of them are followed directly by "Was the setpoint
-   * reached?". So the step is observe-and-judge, and without a scope the
-   * faithful stand-in is the instruction with Continue, the IMIB settings
-   * shown the way the tool heads its scope pane. A host with a scope answers
-   * through native.oscilloscope and its values are taken as the outputs.
-   * @param {object} node - an oscilloscope node
-   * @param {string} stepName - the step
+   * An oscilloscope step: use native.oscilloscope if the host has one, else
+   * show the probe instructions and settings.
+   * @param {object} node
+   * @param {string} stepName
    * @returns {Promise<void>}
    */
   async showOscilloscope(node, stepName) {
@@ -1132,8 +977,7 @@ class AblEngine {
       timeout: 0,
       live: false,
     });
-    // the dialog's outputs, shaped as the tool's: no device fault, and no
-    // samples because none were taken -- nothing in the corpus reads them
+    // ISTA's output shape, with no samples
     this.out = {
       ERROR: false,
       TimeStamp: Date.now(),
@@ -1145,17 +989,9 @@ class AblEngine {
   }
 
   /**
-   * A text entry: the tool's EnterServiceDlg (51888523).
-   *
-   * "Enter the DOT number" and the like. The prompt is txtParam (or
-   * AnzeigeText), Datentyp says what the flow expects and MaxTextLength
-   * bounds it. Result IS THE TEXT AS TYPED: every module in the corpus
-   * stores it (`TmpVar = out.Result`) and converts it itself
-   * (`__convertToInt32(TmpVar)`, `__convertToDouble`, character walks), so
-   * converting here would be doing the flow's job for it -- and wrongly for
-   * a DOT number that starts with a zero.
-   * @param {object} node - an input node
-   * @param {string} stepName - the step
+   * A text entry; Result is the text as typed.
+   * @param {object} node
+   * @param {string} stepName
    * @returns {Promise<void>}
    */
   async showInput(node, stepName) {
@@ -1183,17 +1019,10 @@ class AblEngine {
   }
 
   /**
-   * The feedback dialog: RueckmeldeDialog (51937067403).
-   *
-   * Up to six options, each a button text paired with a diagnosis code
-   * (`_1er_Button` / `_1er_Diagnosekode` .. `_6er_...`, or the `_Buttons` /
-   * `_Diagnosekodes` lists), under a heading. The chosen option's code is
-   * what the tool journals as the module's feedback; Result is its 1-based
-   * index. A button with no text of its own shows its code, which is what
-   * the one E46 module that has this ("Fault pattern was not covered by
-   * test module." / DIAGCODE-901) ships.
-   * @param {object} node - a feedback node
-   * @param {string} stepName - the step
+   * The feedback dialog: up to six buttons, each with a diagnosis code.
+   * Result is the 1-based index.
+   * @param {object} node
+   * @param {string} stepName
    * @returns {Promise<void>}
    */
   async showFeedback(node, stepName) {
@@ -1250,20 +1079,10 @@ class AblEngine {
   }
 
   /**
-   * Bring a part of the car to a state, then go on.
-   *
-   * VehicleStateServiceDlg (dialog 51872651): "Ignition -> Switch on
-   * terminal R.", "Motor -> Turn engine on." 343 of the 891 E46 modules
-   * call it, most often to have the ignition switched on or off around a
-   * read. It has no output the flow reads; it returns when the state is
-   * reached. VerificationMethod "TEST" means the tool checks the car itself,
-   * "" means it asks the technician. A host that can read the state answers
-   * through native.vehicleState (returning {confirmed: true}); otherwise the
-   * instruction is put to the technician, in the tool's own words, and
-   * Continue is the confirmation -- which is what the tool does when it
-   * cannot verify either.
-   * @param {object} node - a vehicle_state node
-   * @param {string} stepName - the step
+   * Ask for a vehicle state (e.g. ignition on): native.vehicleState if the
+   * host has one, else the user confirms.
+   * @param {object} node
+   * @param {string} stepName
    * @returns {Promise<void>}
    */
   async runVehicleState(node, stepName) {
@@ -1278,9 +1097,7 @@ class AblEngine {
     const partId = read('/WurzelIn/Vehicle/VehicleParts[0]/VehiclePart');
     const stateId = read('/WurzelIn/Vehicle/VehicleParts[0]/VehicleState');
     const verify = read('/WurzelIn/Vehicle/VehicleParts[0]/VerificationMethod');
-    // the ids resolve through the shipped XEP_VEHICLEPART / XEP_VEHICLESTATE
-    // table (data/ista/abl/vehicle-states.json); without it the ids are
-    // shown as they are rather than invented around
+    // ids to text, if the host has the table
     const table = this.host.vehicleText || {};
     const part = (table.parts && table.parts[partId]) || partId || '';
     const state = (table.states && table.states[stateId]) || stateId || '';
@@ -1310,8 +1127,6 @@ class AblEngine {
         { step: stepName, node: node.id, kind: 'dialog 51872651' }
       );
     shown.verified = 'asked';
-    // the state text is already the instruction ("Switch on terminal R.");
-    // the part names what it is about, the way the tool heads the dialog
     await this.host.ui.message({
       kind: 'message',
       step: stepName,
@@ -1326,8 +1141,8 @@ class AblEngine {
 
   /**
    * Show a numbered selection and take the 1-based answer.
-   * @param {object} node - a selection node
-   * @param {string} stepName - the step
+   * @param {object} node
+   * @param {string} stepName
    * @returns {Promise<void>}
    */
   async showSelection(node, stepName) {
@@ -1356,9 +1171,9 @@ class AblEngine {
   }
 
   /**
-   * Show a yes/no question. Yes is 1, No is 2, as the dialog returns them.
-   * @param {object} node - a question node
-   * @param {string} stepName - the step
+   * Show a yes/no question (Yes = 1, No = 2).
+   * @param {object} node
+   * @param {string} stepName
    * @returns {Promise<void>}
    */
   async showQuestion(node, stepName) {
@@ -1380,16 +1195,9 @@ class AblEngine {
   }
 
   /**
-   * Run a measurement step without a meter: the instruction, a number box,
-   * and the setpoint question.
-   *
-   * ANSWERING NO SETS THE VERDICT. That is the dialog's own behaviour, and
-   * the modules branch on it -- Pruefung_Sensor_08_s reads CollectiveResult
-   * immediately after this node and shows the causes-of-fault screen when
-   * it is not Ok. Getting this backwards would send a technician down the
-   * wrong half of every sensor test.
-   * @param {object} node - a measurement node
-   * @param {string} stepName - the step
+   * Run a measurement step by hand; answering No sets the verdict to NotOk.
+   * @param {object} node
+   * @param {string} stepName
    * @returns {Promise<void>}
    */
   async showMeasurement(node, stepName) {
@@ -1426,8 +1234,8 @@ class AblEngine {
 
   /**
    * Run one job on the car.
-   * @param {object} node - an ecu_job node
-   * @param {string} stepName - the step
+   * @param {object} node
+   * @param {string} stepName
    * @returns {Promise<void>}
    */
   async runJob(node, stepName) {
@@ -1446,21 +1254,11 @@ class AblEngine {
         `this build has no way to run ${spec.job || 'a job'} on the car`,
         { step: stepName, node: node.id }
       );
-    // a job that does not answer is a real path through the flow (no
-    // communication), so a thrown runner is an answer of nothing rather
-    // than the end of the module
-    //
-    // AND A JOB THAT NEVER SETTLES MUST NOT STOP THE MODULE FOREVER. There
-    // was no timeout here at all: a runner whose promise never resolves --
-    // a group probe walking addresses that do not answer, a read the cable
-    // never returns -- left the step waiting silently, with no error, no
-    // halt and nothing in the console. A module that reads nothing is a
-    // path the flow already handles; a module that hangs is not.
+    // A failed or timed-out job counts as no answer.
     let answer;
     try {
       answer = await ablWithTimeout(
         this.host.job(spec),
-        // the host may shorten it (tests do); the default is the backstop
         Number(this.host.jobTimeoutMs) || ABL_JOB_TIMEOUT_MS,
         `${spec.job || 'a job'} on ${spec.sgbd || spec.group || 'the car'}`
       );
@@ -1469,13 +1267,7 @@ class AblEngine {
       shown.timedOut = /timed out/.test(String((e && e.message) || ''));
       if (shown.timedOut) console.warn(`[abl] ${e.message}`);
     }
-    // A HOST MAY ANSWER WITH A REASON INSTEAD OF SETS. {error} is a job that
-    // did not run or did not answer, with the router's own words; {refused}
-    // is an activation the technician declined at the confirm. Both are the
-    // flow's no-communication path -- but they are recorded, and a failure
-    // the host marks notify (an activation) is put in front of the
-    // technician, because a self-test that silently does not happen is
-    // worse than one that says why.
+    // {error} or {refused} counts as no answer; `notify` errors are shown.
     if (
       answer &&
       typeof answer === 'object' &&
@@ -1509,23 +1301,20 @@ class AblEngine {
     answer = this.answer;
     shown.answered = !!(answer && Array.isArray(answer.sets));
     this.out = {};
-    // the ECU dialog's own outputs, in the names the flow reads them by
     const variante = ablJobResult(answer, '/Result/Status/VARIANTE');
     if (variante != null) this.out.VARIANTE = variante;
   }
 
   /**
-   * Run a sub-module, or the native service that stands in for it.
-   * @param {object} node - a submodule node
-   * @param {string} stepName - the step
+   * Run a sub-module, or a native service standing in for it.
+   * @param {object} node
+   * @param {string} stepName
    * @returns {Promise<void>}
    */
   async runSubmodule(node, stepName) {
     const ref = String(node.ref || '');
     const ident = String((node.module || {}).identifier || '');
-    // the inout container travels by NAME: the caller's expressions fill
-    // it, the callee reads its own names out of it, and whatever the callee
-    // leaves there comes back under those same names
+    // in/out variables are passed by name
     const seed = {};
     for (const [name, expr] of Object.entries(node.inout_params || {})) {
       const v =
@@ -1545,9 +1334,7 @@ class AblEngine {
       identifier: ident,
       title: String((node.module || {}).title || ''),
     });
-    // a native stand-in first: the fault-memory library is a service this
-    // app already performs, and running its 442-node graph would ask the
-    // car for a fault list the app has already read
+    // try a native stand-in first
     const native = this.host.native || {};
     if (typeof native.submodule === 'function') {
       const r = await native.submodule({ ref, identifier: ident, seed });
@@ -1578,7 +1365,6 @@ class AblEngine {
     this.budget = child.budget;
     for (const t of child.trace) this.trace.push(t);
     for (const d of child.documents) this.documents.push(d);
-    // everything the callee left under a name the caller asked for
     const back = {};
     for (const k of Object.keys(node.inout_params || {}))
       if (k in child.vars) back[k] = child.vars[k];
@@ -1587,9 +1373,9 @@ class AblEngine {
   }
 
   /**
-   * Run one of the services that have no screen of their own.
-   * @param {object} node - a dialog node
-   * @param {string} stepName - the step
+   * Run a service that has no screen of its own.
+   * @param {object} node
+   * @param {string} stepName
    * @returns {Promise<void>}
    */
   async runNative(node, stepName) {
@@ -1611,8 +1397,7 @@ class AblEngine {
 }
 
 /**
- * The services a flow calls that answer from the session rather than from a
- * screen, by the control id the recovery carries.
+ * Screenless services by dialog id.
  * @type {Object<string, string>}
  */
 const ABL_NATIVE = {
@@ -1629,10 +1414,8 @@ const ABL_NATIVE = {
 };
 
 /**
- * A switch's arm key for a value.
- *
- * The verdict register switches by enum name, everything else by number.
- * @param {*} v - the value
+ * A switch arm key: verdict names as-is, else a number.
+ * @param {*} v
  * @returns {string|null}
  */
 function ablSwitchKey(v) {
@@ -1644,17 +1427,9 @@ function ablSwitchKey(v) {
 }
 
 /**
- * Every label a switch subject can match, most specific first.
- *
- * THE EXTRACT KEEPS THE COMPILER'S OWN LABELS. A switch on a string (the
- * selected fault location, `f_SELEKT_ORT_NR_HEX`) is labelled with the C#
- * literal, quotes and all: `"30D8F"`. A switch on a number or on the result
- * register is labelled bare: `5`, `NotOk`. So a string subject is tried in
- * its quoted form first, then bare, and only then as a number -- the old
- * numeric-first key read "30D8F" as 30 and "4550" as the bare 4550, matched
- * no quoted label, and sent every fault-location dispatch down `default`.
- * @param {*} v - the subject's value
- * @returns {string[]} candidate labels
+ * Labels a switch value can match: quoted, bare, then as a number.
+ * @param {*} v
+ * @returns {string[]}
  */
 function ablSwitchKeys(v) {
   if (v == null) return [];
@@ -1672,15 +1447,8 @@ function ablSwitchKeys(v) {
 }
 
 /**
- * The document a `document` node asks for, read out of the call the
- * recovery kept as text.
- *
- * `__IndirectDocument("Ladedruckregelung_DDE", "Schaltplan", "...")` names a
- * wiring diagram for a component; the same call with a null name and
- * "Funktionsbeschreibung" names the function description of whatever the
- * module is about. The trailing number is the pane: 0 is the first tab, 1
- * the second.
- * @param {object} node - a document node
+ * Parse the document a `document` node asks for.
+ * @param {object} node
  * @returns {{action: string, name: string, info: string, formats: string[],
  *            slot: number}}
  */

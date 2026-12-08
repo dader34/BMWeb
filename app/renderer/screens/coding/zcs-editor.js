@@ -1,23 +1,18 @@
 /**
- * @file ZCS Editor: edit and write the three ZCS keys (GM, SA, VN).
+ * @file ZCS editor: edits the three central coding keys (GM, SA, VN) of a
+ * cluster module and writes them back.
  *
- * Reached from the coding hub when a ZCS-capable module (KMB, IKE) is
- * selected. Reads the current 20-byte ZCS region, parses it, lets the user
- * edit each key, validates check digits, and writes the new region back --
- * through the same gates as any coding write: confirm, backup first, then
- * webWriteCoding's prove-by-re-read.
+ * - Back up and confirm before every write.
  */
 
-/** Bytes in the ZCS region. */
 const ZCS_EDITOR_REGION_LEN = 20;
 
 /**
- * Read a module's coding image and return it as bytes plus the raw hex the
- * read returned (the hex is what the backup stores).
- * @param {string} sgbd - the module.
- * @param {string} noJobMessage - the error when the module has no read job.
- * @returns {Promise<{netto: number[], nettoHex: unknown}>} the image.
- * @throws {Error} when there is no read job or the read returned no netto.
+ * Read a module's coding image as bytes plus the raw hex (kept for backup).
+ * @param {string} sgbd
+ * @param {string} noJobMessage - error when there is no read job.
+ * @returns {Promise<{netto: number[], nettoHex: unknown}>}
+ * @throws {Error} when there is no read job or no coding data.
  */
 async function zcsReadNetto(sgbd, noJobMessage) {
   const entry = typeof codingFor === 'function' ? await codingFor(sgbd) : null;
@@ -35,11 +30,10 @@ async function zcsReadNetto(sgbd, noJobMessage) {
 }
 
 /**
- * Where the ZCS region sits in a module's netto, per its DATEN description:
- * the word of the first field named GM_SCHLUESSEL / ZCS on the car's chassis.
- * @param {string} sgbd - the module.
- * @param {string} chassisId - chassis id.
- * @returns {Promise<number>} the byte offset (0 when DATEN does not say).
+ * Byte offset of the ZCS region, from the module's coding field list.
+ * @param {string} sgbd
+ * @param {string} chassisId
+ * @returns {Promise<number>} 0 when not found.
  */
 async function zcsRegionOffset(sgbd, chassisId) {
   const daten = typeof datenFor === 'function' ? await datenFor(sgbd) : null;
@@ -49,7 +43,6 @@ async function zcsRegionOffset(sgbd, chassisId) {
     const chassis =
       daten.chassis[chId] || daten.chassis[Object.keys(daten.chassis)[0]];
     if (chassis) {
-      // Look for a field named ZCS or GM_SCHLUESSEL to find the offset
       const keys = Object.keys(chassis);
       for (const vk of keys) {
         for (const f of chassis[vk]) {
@@ -67,14 +60,14 @@ async function zcsRegionOffset(sgbd, chassisId) {
 
 /**
  * One key's editor row.
- * @param {string} id - input id (zcs-gm / zcs-sa / zcs-vn).
- * @param {string} title - the row label.
- * @param {string} value - the body being edited.
- * @param {number} maxlength - body length in hex chars.
- * @param {string} currentValue - the key as currently on the ECU.
- * @param {string|null} err - the validation error, if any.
- * @param {string} withCheck - the key with its check char, when valid.
- * @param {string} [extra] - extra HTML under the row.
+ * @param {string} id
+ * @param {string} title
+ * @param {string} value - body being edited.
+ * @param {number} maxlength - in hex chars.
+ * @param {string} currentValue - key as on the ECU.
+ * @param {string|null} err
+ * @param {string} withCheck - key with check char, when valid.
+ * @param {string} [extra] - HTML under the row.
  * @returns {string} HTML.
  */
 function zcsKeyRow(
@@ -105,10 +98,10 @@ function zcsKeyRow(
 
 /**
  * The ZCS editor screen.
- * @param {string} chassisId - chassis id.
- * @param {string} sgbd - the module holding the ZCS keys.
- * @param {() => void} back - the Back action.
- * @returns {Promise<void>} resolves once drawn.
+ * @param {string} chassisId
+ * @param {string} sgbd
+ * @param {() => void} back
+ * @returns {Promise<void>}
  */
 async function showZcsEditor(chassisId, sgbd, back) {
   lastScreen = () => showZcsEditor(chassisId, sgbd, back);
@@ -131,7 +124,6 @@ async function showZcsEditor(chassisId, sgbd, back) {
   panel.className = 'zcs-editor-panel';
   view.appendChild(panel);
 
-  // Read current ZCS
   panel.innerHTML =
     '<div class="coding-scan"><div class="coding-scan-title">Reading ZCS…</div></div>';
 
@@ -155,7 +147,6 @@ async function showZcsEditor(chassisId, sgbd, back) {
     return;
   }
 
-  // Render editor
   const state = {
     gm: currentZcs.gm.body,
     sa: currentZcs.sa.body,
@@ -259,10 +250,8 @@ async function showZcsEditor(chassisId, sgbd, back) {
       '<div class="coding-scan"><div class="coding-scan-title">Writing ZCS…</div></div>';
 
     try {
-      // Read current netto
       const { netto, nettoHex } = await zcsReadNetto(sgbd, 'No read job');
 
-      // Build new ZCS region and splice it
       const zcsRegion = CodingZcs.buildZcsRegion(state.gm, state.sa, state.vn);
       for (let i = 0; i < ZCS_EDITOR_REGION_LEN; i++) {
         netto[currentZcs.offset + i] = zcsRegion[i];
@@ -270,14 +259,11 @@ async function showZcsEditor(chassisId, sgbd, back) {
 
       const modHex = codingNettoHex(netto);
 
-      // Write via webWriteCoding
       if (typeof webWriteCoding !== 'function') {
         throw new Error('webWriteCoding not available');
       }
 
-      // BACKUP BEFORE TRANSMIT. nettoHex holds the ECU's current ZCS keys;
-      // after the write they are gone. Persist first -- a ZCS mistake takes
-      // the car's identity with it.
+      // Back up before writing.
       const backup =
         typeof saveCodingBackup === 'function'
           ? saveCodingBackup(sgbd, nettoHex, {
@@ -302,7 +288,6 @@ async function showZcsEditor(chassisId, sgbd, back) {
         cancelLabel: null,
       });
 
-      // Reload
       showZcsEditor(chassisId, sgbd, back);
     } catch (err) {
       panel.innerHTML = errorBlock(`Failed to write ZCS: ${err.message}`);

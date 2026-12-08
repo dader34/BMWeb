@@ -1,16 +1,6 @@
 #!/usr/bin/env node
-// The DME-relay client (core/flash/relay.js) and its blob: the web-only
-// transmission service. The patch side is proven against what the Python
-// builder actually assembled -- tools/relay_blob_js.py wrote the exact
-// spliced bytes and hook word into fixtures/relay-patch.json, so this test
-// catches a JS patcher that lands the payload anywhere else, in any other
-// order, or over a region a tune already used. The read side runs the real
-// one-click read-by-address against a mock sender that checks the telegram
-// byte for byte. The verdict side feeds the block a booted relay DME will
-// write (the emu run's shape, real-chip step count) and every broken
-// variant. No hardware.
-//
-//   node tools/verify/test_relay.js
+// Checks the DME-relay client: patch bytes, read telegrams, and the verdict on
+// clean and broken state blocks. No hardware.
 if (typeof global.window === 'undefined') global.window = {};
 const {
   relayBlob,
@@ -46,8 +36,7 @@ const main = async () => {
   };
 
   // ---- the blob ----------------------------------------------------------------
-  // both stamps share the invariants; the counters differ by mode (probe:
-  // stock answers and acks all n; service: n-1 answered, n-2 acked)
+  // counters differ by mode (probe: n/n; service: n-1/n-2)
   check(
     'blob: the mode names itself and the counts match it',
     relayBlob.mode === 'probe'
@@ -87,8 +76,7 @@ const main = async () => {
   );
 
   // ---- the patch ----------------------------------------------------------------
-  // an erased pair that carries the stock word at the hook site -- what a
-  // fresh full read of the proven program looks like to the patcher
+  // an erased pair with the stock word at the hook site
   const blankPair = () => {
     const mpc = new Uint8Array(0x70000).fill(0xff);
     const w = fixture.stockHookWord;
@@ -149,9 +137,7 @@ const main = async () => {
     source.flash[fixture.stubAt] === 0xff
   );
 
-  // a DME already carrying a relay payload (a previous run, maybe an older
-  // build's): the hook word being ours says so, and the new payload is
-  // written over the old in place -- the car's second run
+  // an existing relay payload is overwritten in place
   const run1 = relayPatchPair(blankPair().flash, blankPair().mpc);
   const run2 = relayPatchPair(run1.flash, run1.mpc);
   check(
@@ -162,17 +148,10 @@ const main = async () => {
   );
 
   // ---- the state block ------------------------------------------------------------
-  // the shape the booted stub writes when the run went clean: last step,
-  // phase done, the blob's expected answers and acks (service: the
-  // SP-redirect step answers nothing and the readback's 0x9F tag is not
-  // an ack, hence steps-1/steps-2; probe: stock answers everything with
-  // 0x81, hence steps/steps). The last answer is the blob's expectLast --
-  // the monitor's own reply in the service build, stock reading the
-  // intact pad back in the probe
+  // the block a clean run writes
   const u16 = (v) => [(v >> 8) & 0xff, v & 0xff];
   const probeMode = relayBlob.mode === 'probe';
-  // a digest value for the round-trip only -- the verdict does not judge
-  // it (the emu run's own value is printed there; the car's will differ)
+  // a digest value for the round trip only; the verdict does not judge it
   const EMU_DIGEST = 0x159f;
   const passBlock = new Uint8Array([
     ...u16(relayBlob.steps), // step: the last one
@@ -223,9 +202,7 @@ const main = async () => {
     !broken((b) => b.set([0x01, 0x81], 16)).ok
   );
   if (probeMode) {
-    // the probe's own notes: cc 00 with a differing tail (span held, save
-    // it), a changed word (span did NOT hold), zeros (staging stalled),
-    // an unexpected stock class
+    // the probe's notes for each failure shape
     const tailDiff = broken((b) =>
       b.set([0x20, 0x81, 0xcc, 0x00, 0x00, 0x00, 0x00, 0x00], 16)
     );
@@ -256,9 +233,7 @@ const main = async () => {
       "verdict: the old build's echo answer fails and is named",
       !stockEcho.ok && stockEcho.note.includes('previous build')
     );
-    // the post-mortem branch: the stock program answered the readback and
-    // carried the staged word back INTACT -- the code was fine, the
-    // monitor died before or at its first instruction
+    // staged word intact: the monitor died at once
     const intact = broken((b) =>
       b.set(
         [
@@ -278,8 +253,7 @@ const main = async () => {
       'verdict: intact word fails and names the first-instruction death',
       !intact.ok && intact.note.includes('first instruction')
     );
-    // the marker ladder: the monitor RAN and died in a named block (4 =
-    // the poll loop)
+    // a marker names the block the monitor died in
     const marker = broken((b) =>
       b.set([0x20, 0x81, 0x04, 0x00, 0xff, 0xff, 0xff, 0xff], 16)
     );
@@ -289,9 +263,7 @@ const main = async () => {
         marker.note.includes('RAN and died') &&
         marker.note.includes('poll loop')
     );
-    // v12's deaf outcome: the LAST marker = ran, went deaf, self-rescued
-    // (a deliberate clean reset, not a death -- but it still fails the
-    // liveness check, and the note must name it for what it is)
+    // the last marker: a deaf monitor still fails liveness
     const deaf = broken((b) =>
       b.set(
         [0x20, 0x81, relayBlob.markers.length, 0, 0xff, 0xff, 0xff, 0xff],
@@ -310,8 +282,7 @@ const main = async () => {
       'verdict: stock readback of zeros fails and names the reset boot',
       !gone.ok && gone.note.includes('boot rewrote the span')
     );
-    // a post-rescue boot counter in word 0 (v12: the deaf monitor SRSTs,
-    // the boot rewrites the span, the readback carries the boot value)
+    // a post-reset boot counter in word 0
     const bootVal = broken((b) =>
       b.set([0x20, 0x81, 0x01, 0x00, 0xff, 0xff, 0xff, 0xff], 16)
     );
@@ -333,8 +304,7 @@ const main = async () => {
   );
 
   // ---- the read -----------------------------------------------------------------
-  // the real one-click read-by-address under the relay read: one telegram,
-  // the stock 23 dialect, answered 63 + the 24 verdict bytes
+  // one 23 telegram, answered 63 + the 24 verdict bytes
   const mockSender = (block) => async (data) => {
     check(
       'read: asks the stock read-by-address at the verdict block',
@@ -352,11 +322,8 @@ const main = async () => {
   check('read: the verdict over the wire passes', relayVerdict(readState).ok);
 
   // ---- the poll -------------------------------------------------------------------
-  // the page's read window: the DME may still be booting, so failed reads are
-  // retried until the block settles -- and the poll must carry NO bus claim of
-  // its own (the sender's telegrams queue through the bus lock, which refuses
-  // a claim's own holder: the car's first two runs refused all 18 reads
-  // client-side without a byte on the wire)
+  // failed reads retry until the block settles; the poll must hold no bus
+  // claim of its own
   const seq = [];
   let n = 0;
   const bootingThenDone = async () => {
@@ -399,9 +366,7 @@ const main = async () => {
   );
 
   // ---- the page wiring (no DOM: the invariants the rendered page needs) ---------
-  // The corpus is exactly what the browser loads: every script index.html
-  // names, read and joined. A helper the screen calls that no loaded file
-  // declares is a typo the editor cannot catch -- this catches it.
+  // every helper the screen calls must be declared by a script index.html loads
   const fs = require('fs');
   const path = require('path');
   const root = path.join(__dirname, '..', '..');

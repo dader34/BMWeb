@@ -1,24 +1,16 @@
 /**
- * @file Data logging: saved selections.
- *
- * Fifth piece of screens/logging/ (see store.js for the folder map).
- *
- * A useful log is a dozen keys picked out of several thousand, and the same
- * dozen is wanted again on the next drive. The selection is therefore
- * nameable and persisted in the ordinary Settings store, keyed by chassis so
- * a preset built for one car does not offer itself on another whose modules
- * do not carry those jobs.
+ * @file Data logging's saved selections, kept in Settings per chassis.
  */
 
 /* exported LOG_PRESET_KEY, logPresetsGet, logPresetSave, logPresetDelete,
    LOG_LAST_KEY, logLastGet, logLastSet */
 
-/** The Settings key the presets live under. @type {string} */
+/** Settings key for presets. @type {string} */
 const LOG_PRESET_KEY = 'loggingPresets';
 
 /**
  * Every saved preset, by chassis.
- * @returns {Object<string, Object<string, Array<object>>>} chassis -> name -> rows.
+ * @returns {Object<string, Object<string, Array<object>>>} chassis -> name -> rows
  */
 function logPresetsAll() {
   const v = Settings.get(LOG_PRESET_KEY, {});
@@ -27,8 +19,8 @@ function logPresetsAll() {
 
 /**
  * The presets saved for one chassis.
- * @param {string} chassis - The chassis id.
- * @returns {Object<string, Array<object>>} name -> selection rows.
+ * @param {string} chassis
+ * @returns {Object<string, Array<object>>} name -> selection rows
  */
 function logPresetsGet(chassis) {
   const all = logPresetsAll();
@@ -38,9 +30,9 @@ function logPresetsGet(chassis) {
 
 /**
  * Save a selection under a name, replacing one of the same name.
- * @param {string} chassis - The chassis id.
- * @param {string} name - The preset name.
- * @param {Array<object>} rows - The selection (LogSelection#toJSON).
+ * @param {string} chassis
+ * @param {string} name
+ * @param {Array<object>} rows - LogSelection#toJSON
  * @returns {void}
  */
 function logPresetSave(chassis, name, rows) {
@@ -53,8 +45,8 @@ function logPresetSave(chassis, name, rows) {
 
 /**
  * Delete a preset.
- * @param {string} chassis - The chassis id.
- * @param {string} name - The preset name.
+ * @param {string} chassis
+ * @param {string} name
  * @returns {void}
  */
 function logPresetDelete(chassis, name) {
@@ -67,17 +59,15 @@ function logPresetDelete(chassis, name) {
   Settings.set(LOG_PRESET_KEY, all);
 }
 
-// ---- the selection as it was left ------------------------------------------
+// ---- last selection ----
 
-/** The Settings key the last-used selection per chassis lives under. */
+/** Settings key for the last selection per chassis. */
 const LOG_LAST_KEY = 'loggingLast';
 
 /**
- * What the logging page for a chassis looked like when it was last left, so
- * a reload (or coming back later) puts the same readings and window back
- * without asking for a preset name.
- * @param {string} chassis - The chassis id.
- * @returns {{rows: Array<object>, windowMs: number}|null} Null when nothing was kept.
+ * The selection and chart window last left on a chassis's logging page.
+ * @param {string} chassis
+ * @returns {{rows: Array<object>, windowMs: number}|null}
  */
 function logLastGet(chassis) {
   const all = Settings.get(LOG_LAST_KEY, {});
@@ -89,8 +79,8 @@ function logLastGet(chassis) {
 
 /**
  * Keep the page's state for the chassis; an empty selection forgets it.
- * @param {string} chassis - The chassis id.
- * @param {{rows: Array<object>, windowMs: number}} state - The selection rows (LogSelection#toJSON) and the chart window.
+ * @param {string} chassis
+ * @param {{rows: Array<object>, windowMs: number}} state
  * @returns {void}
  */
 function logLastSet(chassis, state) {
@@ -103,7 +93,7 @@ function logLastSet(chassis, state) {
   Settings.set(LOG_LAST_KEY, all);
 }
 
-// node loads these pieces as modules; the browser gives them one shared scope
+// for node tests
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     LOG_PRESET_KEY,

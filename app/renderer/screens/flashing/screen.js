@@ -1,24 +1,8 @@
-// Flashing/Tuning: the BMWeb Flasher (the macOS app) as a screen of the web
-// app, laid out the same way -- a rail of pages down the left, the control
-// unit and Identify across the top, the log in the middle with the actions
-// beside it, Custom Options pinned under them, and the status line with the
-// progress bar along the bottom. The tuning editor (screens/tuning/) is one of
-// the rail's pages.
-//
-// This file is the frame: the layout, the shared state, the log and status
-// helpers, the dialogs the flows ask with, the module choice and Identify, and
-// the History and Settings pages. The DME flows live in dme.js, the
-// transmission's in tcu.js, Custom Options (EWS delete, map switch, no auto
-// upshift) in options.js, the fault memory page in faults-page.js. The engines underneath are core/ms45/ms45.js (the DME
-// over the SGBD's jobs), core/flash/gs20.js + core/flash/gs20-program.js (the
-// transmission over raw DS2), core/flash/mapswitch.js and core/flash/flash-history.js.
+// Flashing/Tuning: the flasher app's frame, shared state, log and status
+// helpers, dialogs, and the History and Settings pages.
 /* exported showFlashing, fbMountHidden, fbQuietly, FB_AIF_SLOTS, fbApplyLayout, fbState, fbEls, fbSetStatus, fbSetStage, fbSetStatusInPlace, fbLog, fbProgress, fbFlashingBar, fbBusy, fbConfirm, fbMessage, fbChoose, fbConfirmAck, fbPickFile, fbIsIos, fbReadBytes, fbReadText, fbSaveBytes, fbEnsureCable, fbDescribeError, fbRefreshCustomOptionsGate, fbShowOptions, fbOnSharedCar, fbRemoteAction, fbFlashRun, fbFastFlasherWanted, fbSetEcuBox, fbRefreshAll, fbDevUi, fbTesterSerial, fbSessionStart, fbSessionStop */
 
-/**
- * The app's looks, chosen on its own Settings page (not the top bar's
- * Classic/Modern switch, which this screen hides): the modern panel, the
- * classic Windows tool, and two other Windows skins (styles.css, .fb-skin-*).
- */
+/** The app's skins, chosen on its own Settings page. */
 const FB_SKINS = {
   modern: 'Modern',
   classic: 'Classic',
@@ -27,7 +11,7 @@ const FB_SKINS = {
 };
 
 /**
- * The chosen look (modern unless one was picked).
+ * The chosen skin.
  * @returns {string}
  */
 function fbSkin() {
@@ -36,9 +20,7 @@ function fbSkin() {
 }
 
 /**
- * Follow the chosen look without a redraw (the Settings page): the window's
- * classes, title bar and body tags on or off. A redraw would forget the
- * identified module and the loaded files, and must never happen mid-flash.
+ * Applies the chosen skin in place. Never redraw: that would lose the state mid-flash.
  * @returns {void}
  */
 function fbApplyLayout() {
@@ -47,12 +29,10 @@ function fbApplyLayout() {
   const skin = fbSkin();
   const classic = skin === 'classic';
   const other = skin === 'tabs' || skin === 'rail' ? skin : '';
-  // the top bar's Classic/Modern switch does not steer this screen: hidden
-  // while it shows (cleared by setCrumbs on the next screen)
+  // Hides the top bar's Classic/Modern switch on this screen.
   document.body.classList.add('fb-screen-on');
   wrap.classList.toggle('fb-classic', classic);
-  // dialogs and the log viewer open on the body, outside .fb: these tags
-  // give them the same look (cleared by setCrumbs on the next screen)
+  // Body tags so dialogs outside .fb share the skin.
   document.body.classList.toggle('fb-classic-on', classic);
   for (const s of ['tabs', 'rail']) {
     wrap.classList.toggle(`fb-skin-${s}`, s === other);
@@ -74,7 +54,7 @@ function fbApplyLayout() {
   }
 }
 
-/** The pages' names, for the classic window's title bar. */
+/** Page names for the title bar. */
 const FB_PAGE_TITLES = {
   flashing: 'Flashing',
   tuning: 'Tuning',
@@ -88,42 +68,35 @@ const FB_PAGE_TITLES = {
 };
 
 /**
- * Whether Flash Tune and Flash Program go through the resident fast flasher
- * when the DME has a ready one (Settings, on unless switched off).
+ * Whether the "Use the fast flasher" setting is on (off by default).
  * @returns {boolean}
  */
 function fbFastFlasherWanted() {
   return Settings.get('flashUseFastFlasher', false) === true;
 }
 
-/** The tester serial every programming-log entry carries. */
+/** The tester serial in every programming-log entry. */
 const fbTesterSerial = 'BMWEB';
-/** How many log lines the screen keeps; the session logs on disk hold the detail. */
+/** Log lines kept on screen. */
 const FB_LOG_LINES = 300;
-/** Entries a module's programming log holds. */
+/** Entries in a module's programming log (AIF). */
 const FB_AIF_SLOTS = 14;
 
-/** Everything the screen knows, reset when it is opened. */
+/** The screen's state, kept across visits. */
 const fbState = {
-  /** 'dme' | 'tcu' | null until chosen. */
+  /** 'dme' | 'tcu' | null. */
   module: null,
   /** True while anything talks to the car. */
   running: false,
-  /** How long the last (or running) operation has taken, ms. */
+  /** Duration of the last or running operation, ms. */
   elapsed: 0,
   page: 'flashing',
-  /** The action bar's entries for the flashing pages, and for the tuning page once mounted. */
   actions: [],
   tuningActions: null,
   optionsOpen: false,
   log: [],
   lastInPlace: false,
-  /**
-   * The progress bar as last painted: its width and whether it carries the
-   * write colour. The screen's elements are rebuilt when it is opened
-   * again, so both are put back from here (a flash that was red came back
-   * in the read colour after a visit to another app).
-   */
+  /** The progress bar as last painted, restored on rebuild. */
   barPct: 0,
   barFlashing: false,
   dme: null,
@@ -132,27 +105,25 @@ const fbState = {
 
 /** The screen's elements, by id without the fb- prefix. @type {Object<string, HTMLElement>} */
 let fbEls = {};
-/** The control unit choice, a ui/dropdown.js handle. */
+/** The control unit dropdown. */
 let fbModuleDd = null;
-/** @type {?function(Event): void} The window's bmweb-cable listener, registered once. */
+/** @type {?function(Event): void} The bmweb-cable listener, registered once. */
 let fbCableListener = null;
-/** Whether the History page follows flashHistory's changes yet (registered once). */
+/** Whether the History listener is registered. */
 let fbHistoryListening = false;
 
 /**
- * Developer conveniences: files can be loaded and Custom Options opened
- * without a car, as the macOS app's development build allows.
+ * Whether the dev setting allows loading files and Custom Options without a car.
  * @returns {boolean}
  */
 function fbDevUi() {
   return !!Settings.get('flashDevUi', false);
 }
 
-// ---- the screen ------------------------------------------------------------------------------
+// ---- screen ----
 /**
- * Render the Flashing/Tuning screen.
- * @param {string} [page] - The page to open on: 'tuning' for the editor,
- *   'logging' for the data logger, else the flashing page.
+ * Renders the Flashing/Tuning screen.
+ * @param {string} [page] - The page to open on.
  * @returns {Promise<void>}
  */
 async function showFlashing(page) {
@@ -176,23 +147,22 @@ async function showFlashing(page) {
   setActions(fbState.actions);
   const returning = fbStateBegin();
   fbMount(view, returning);
-  // opened on one of its other pages (its address named it), or back on
-  // the one it was left on
+  // The requested page, else the one last left.
   const open =
     page && page !== 'flashing' ? page : returning ? fbState.page : null;
   if (open && open !== 'flashing' && fbEls[`page-${open}`]) fbShowPage(open);
+  if (typeof feedbackMaybeAsk === 'function')
+    feedbackMaybeAsk(
+      fbState.page || 'flashing',
+      () => lastScreen === showFlashing && !!document.querySelector('#view .fb')
+    );
 }
 
 /**
- * The app's state, started fresh on its first use and kept after that: the
- * module, what was identified, the files loaded, the options ticked, the
- * log and the page stay as they were left.
- * @returns {boolean} Whether there was state already (a return visit).
+ * Sets up fresh state on first use; later visits keep it.
+ * @returns {boolean} Whether this is a return visit.
  */
 function fbStateBegin() {
-  // the app keeps its state across visits: the module, what was
-  // identified, the files loaded, the options ticked, the log and the page
-  // stay as they were left; only the first visit starts fresh
   const returning = !!fbState.dme;
   if (!returning) {
     fbState.module = null;
@@ -210,26 +180,14 @@ function fbStateBegin() {
 }
 
 /**
- * Build the app's window into an element and wire it: every element by id
- * into fbEls, every button to its action.
- *
- * The app's actions read and paint through fbEls, so they need the window
- * built; they do not need it shown. showFlashing builds it into the page;
- * fbMountHidden builds it into an element that is never attached, for a
- * caller that drives the app from a screen of its own.
- * @param {HTMLElement} host - What the window is built into (emptied first).
- * @param {boolean} returning - Whether fbState carries an earlier visit to
- *   put back.
+ * Builds the app's window into an element and wires it.
+ * @param {HTMLElement} host - Emptied first.
+ * @param {boolean} returning - Restore the earlier visit's view.
  */
 function fbMount(host, returning) {
-  fbState.tuningActions = null; // the editor is mounted when its page is first shown
-  // no page heading: the breadcrumb names the screen and the Flasher's layout
-  // wants the whole window (the log and the pages size themselves to it)
+  fbState.tuningActions = null;
   host.innerHTML = '';
   const wrap = document.createElement('div');
-  // the INPA-style layout draws the app as a classic Windows tool, like
-  // Web32 and WebKFP: its own grey, a title bar, raised buttons; a skin
-  // draws it another way (fbApplyLayout, once it is in, and styles.css)
   wrap.className = 'fb';
   wrap.innerHTML = `
     <div class="fb-rail">
@@ -363,8 +321,6 @@ function fbMount(host, returning) {
   fbEls['rail-fast'].onclick = () => fbShowPage('fast');
   fbEls['rail-settings'].onclick = () => fbShowPage('settings');
 
-  // the app's own dropdown, in the skin the chassis and module pickers wear;
-  // two rows need no search box
   fbModuleDd = makeDropdown({
     items: [
       { val: 'dme', label: 'DME (engine)' },
@@ -414,8 +370,7 @@ function fbMount(host, returning) {
   fbEls['history-remove'].onclick = () => fbHistoryRemove();
   fbEls['history-log'].onclick = () => fbHistoryOpenLog();
   fbEls['history-files'].onclick = () => fbHistorySaveFiles();
-  // once: the window is built again on every visit, and a listener added
-  // each time refreshed the table once per visit so far
+  // Register once; the window is rebuilt on every visit.
   if (!fbHistoryListening) {
     fbHistoryListening = true;
     flashHistory.onChange(() => {
@@ -430,13 +385,11 @@ function fbMount(host, returning) {
   fbFaultsWire();
   if (returning) {
     fbRestoreView();
-    // the bar is a new element: its width and write colour as they were
     fbProgress(fbState.barPct);
     fbFlashingBar(fbState.barFlashing);
   }
   fbRefreshAll();
   fbHistoryRefresh();
-  // the status line as it was left (not logged again)
   fbPaintCable();
   if (returning && fbState.status) fbEls.status.textContent = fbState.status;
   else
@@ -447,8 +400,7 @@ function fbMount(host, returning) {
           ? 'Cable connected'
           : 'No cable connected'
     );
-  // the cable reconnects on its own after a page load, usually a moment after
-  // this screen opens; follow it rather than freeze the first answer
+  // Follow the cable as it reconnects.
   if (!fbCableListener) {
     fbCableListener = (e) => {
       if (lastScreen === showFlashing) fbPaintCable();
@@ -470,9 +422,7 @@ function fbMount(host, returning) {
 }
 
 /**
- * Make sure the app's window exists, without showing it: built once into an
- * unattached element when the Flashing screen has not been opened yet this
- * visit (a window from an earlier visit, on or off the page, serves as is).
+ * Builds the app's window off-page if it does not exist yet.
  * @returns {void}
  */
 function fbMountHidden() {
@@ -480,12 +430,7 @@ function fbMountHidden() {
   fbMount(document.createElement('div'), fbStateBegin());
 }
 
-/**
- * Put the kept state back on a freshly built screen: the module choice,
- * the ECU box, the Full Binary tick, the log and Custom Options if they
- * were open. The buttons and option ticks follow from fbRefreshAll and the
- * gates, which read the same state.
- */
+/** Restores the kept state onto a freshly built screen. */
 function fbRestoreView() {
   const m = fbState.module;
   if (m) {
@@ -514,18 +459,14 @@ function fbRestoreView() {
 }
 
 /**
- * Show one page (flashing, tuning, history, settings) and light its rail
- * glyph. The tuning editor is built the first time its page is shown; it
- * has its own toolbar and status, so the control-unit bar and the status
- * line make way for it.
- * @param {string} page - The page.
+ * Shows one page and highlights its rail button.
+ * @param {string} page
  */
 function fbShowPage(page) {
   fbState.page = page;
-  // the classic window's title bar names the page, the way a Windows tool did
   if (fbEls.titlebar)
     fbEls.titlebar.textContent = `BMWeb Flasher - ${FB_PAGE_TITLES[page] || page}`;
-  // the address follows the page, so a reload stays on the tuning editor
+  // Keep the address in step so a reload stays on the page.
   if (typeof routeSetFlashingPage === 'function') routeSetFlashingPage(page);
   for (const p of [
     'flashing',
@@ -543,35 +484,27 @@ function fbShowPage(page) {
   }
   const tuning = page === 'tuning';
   const logging = page === 'logging';
-  // the editor's floating windows (gauges, graphs, faults) go with its page
+  // Hide the editor's floating windows off its page.
   document.body.classList.toggle('tn-away', !tuning);
-  // the control-unit bar belongs to the flashing page and the fault page
-  // (its reads follow the module chosen there); the editor and the logger
-  // bring their own bars, so the status line makes way for both
   fbEls.topbar.hidden = page !== 'flashing' && page !== 'faults';
-  // a skinned window opens out to the whole view for them (styles.css)
   const wrap = document.querySelector('#view .fb');
   if (wrap) wrap.classList.toggle('fb-page-wide', tuning || logging);
   fbEls.statusbar.hidden = tuning || logging;
   if (tuning && !fbState.tuningActions && typeof tnMount === 'function')
     fbState.tuningActions = tnMount(fbEls['page-tuning'], fbState.actions[0]);
-  // a visit to the editor is where the user is asked, once, for a word on
-  // how the app is doing (core/feedback.js decides whether this is the one)
   if (tuning && typeof feedbackMaybeAsk === 'function')
     feedbackMaybeAsk(
       'tuning',
       () => fbState.page === 'tuning' && !!document.querySelector('#view .fb')
     );
-  // leaving the logger stops its run and hands the bus back
+  // Leaving the logger stops it and frees the bus.
   if (!logging && typeof logUnmount === 'function') logUnmount();
   setActions((tuning && fbState.tuningActions) || fbState.actions);
-  // the logger is built afresh each time its page is shown (it sets its own
-  // action bar, so this comes after the app's)
+  // After setActions: the logger sets its own action bar.
   if (logging && typeof logMount === 'function')
     logMount(fbEls['page-logging'], fbState.actions[0]);
   if (page === 'flashing') fbShowOptions(false);
   if (page === 'history') fbHistoryRefresh();
-  // the fault page's live scan runs only while it shows
   if (page === 'faults') fbFaultsShow();
   else fbFaultsLeave();
   if (page === 'aif') fbAifEdShow();
@@ -580,7 +513,7 @@ function fbShowPage(page) {
 }
 
 /**
- * Switch between the flashing controls and the Custom Options view.
+ * Switches between the flashing controls and Custom Options.
  * @param {boolean} show - True for Custom Options.
  */
 function fbShowOptions(show) {
@@ -589,7 +522,7 @@ function fbShowOptions(show) {
   fbEls.options.hidden = !show;
 }
 
-// ---- status, log, progress --------------------------------------------------------------------------
+// ---- status, log, progress ----
 function fbStamp() {
   const d = new Date();
   const p = (n) => String(n).padStart(2, '0');
@@ -606,9 +539,8 @@ function fbPaintLog() {
 }
 
 /**
- * The status line, also appended to the log, and kept by a running session
- * as its closing words (how the session went is flashLog.outcome's to say).
- * @param {string} text - The status.
+ * Sets the status line and adds it to the log and session.
+ * @param {string} text
  */
 function fbSetStatus(text) {
   if (!text) return;
@@ -621,11 +553,8 @@ function fbSetStatus(text) {
 }
 
 /**
- * An engine stage ("opening session", "battery reading unavailable: ...",
- * "erasing 0x090000"): shown as the status and noted in the session, but
- * not kept as the session's closing words -- a stage is a step on the way,
- * and History shows the line the flow ended on.
- * @param {string} text - The stage.
+ * Shows a stage as the status and notes it in the session.
+ * @param {string} text
  */
 function fbSetStage(text) {
   if (!text) return;
@@ -637,9 +566,8 @@ function fbSetStage(text) {
 }
 
 /**
- * A progress line (a percentage, an erase count) that replaces the previous
- * progress line in the log rather than adding to it.
- * @param {string} text - The status.
+ * A progress status that replaces the previous progress line in the log.
+ * @param {string} text
  */
 function fbSetStatusInPlace(text) {
   if (!text) return;
@@ -655,8 +583,8 @@ function fbSetStatusInPlace(text) {
 }
 
 /**
- * A log-only line (identify's coding data, notes), not the status.
- * @param {string} text - The line.
+ * A log-only line.
+ * @param {string} text
  */
 function fbLog(text) {
   if (!text) return;
@@ -666,8 +594,8 @@ function fbLog(text) {
 }
 
 /**
- * The progress bar, 0..100.
- * @param {number} pct - Percent.
+ * Sets the progress bar.
+ * @param {number} pct - 0..100.
  */
 function fbProgress(pct) {
   fbState.barPct = Math.max(0, Math.min(100, pct));
@@ -675,8 +603,8 @@ function fbProgress(pct) {
 }
 
 /**
- * Colour the bar for a write, so a flash in progress is never mistaken for a read.
- * @param {boolean} flashing - True while writing.
+ * Colours the bar for a write and locks navigation.
+ * @param {boolean} flashing
  */
 function fbFlashingBar(flashing) {
   fbState.barFlashing = !!flashing;
@@ -685,8 +613,7 @@ function fbFlashingBar(flashing) {
 }
 
 if (typeof window !== 'undefined')
-  // a reload or a closed tab would cut the module off mid-run (a flash can
-  // leave it unbootable): the browser asks first
+  // Ask before a reload or close cuts off a running operation.
   window.addEventListener('beforeunload', (e) => {
     if (!fbState.running) return;
     e.preventDefault();
@@ -694,9 +621,8 @@ if (typeof window !== 'undefined')
   });
 
 /**
- * Mark the screen busy: Identify and the module choice lock while the car is
- * being talked to.
- * @param {boolean} busy - True while running.
+ * Marks the screen busy and locks its controls.
+ * @param {boolean} busy
  */
 function fbBusy(busy) {
   if (busy && !fbState.running) fbTimerStart();
@@ -707,15 +633,11 @@ function fbBusy(busy) {
   fbEls.module.querySelector('.lkd-btn').disabled = !!busy;
   if (busy) fbModuleDd.close();
   fbEls.actions.classList.toggle('fb-locked', !!busy);
-  // the class only stops the pointer: inert stops the keyboard too (Tab to
-  // Load File or Full Binary and Space, mid-flash, changed the loaded files
-  // under the operation)
+  // Inert also blocks the keyboard, so the loaded files cannot change mid-flash.
   fbEls.actions.inert = !!busy;
 }
 
-// ---- the skin's status pair: how long the operation has run, and the cable --------------------------
-// Shown by the tabs skin in place of the status line (styles.css); the
-// status messages are in the log either way.
+// ---- elapsed time and cable status ----
 let fbTimer = null;
 
 /** mm:ss. */
@@ -725,7 +647,7 @@ function fbClock(ms) {
   return `${p(Math.floor(t / 60))}:${p(t % 60)}`;
 }
 
-/** The clock from zero, ticking each second while an operation runs. */
+/** Starts the elapsed-time clock. */
 function fbTimerStart() {
   const t0 = Date.now();
   const tick = () => {
@@ -738,13 +660,13 @@ function fbTimerStart() {
   fbTimer = setInterval(tick, 1000);
 }
 
-/** Stop the clock; it keeps showing how long the last operation took. */
+/** Stops the clock, keeping the last time shown. */
 function fbTimerStop() {
   clearInterval(fbTimer);
   fbTimer = null;
 }
 
-/** The cable line: green when one is connected (or the shared car's). */
+/** Paints the cable status. */
 function fbPaintCable() {
   const el = fbEls['status-cable'];
   if (!el) return;
@@ -754,23 +676,23 @@ function fbPaintCable() {
 }
 
 /**
- * The ECU box across the top.
- * @param {string} text - What to show.
+ * Sets the ECU box text.
+ * @param {string} text
  */
 function fbSetEcuBox(text) {
   fbState.ecuBox = text;
   if (fbEls.ecu) fbEls.ecu.textContent = text;
 }
 
-// ---- dialogs ----------------------------------------------------------------------------------------
+// ---- dialogs ----
 function fbHtml(text) {
   return esc(String(text || '')).replace(/\n/g, '<br>');
 }
 
 /**
- * Yes / No, defaulting to No: every one of these guards against writing the wrong thing.
- * @param {string} message - The question.
- * @param {string} title - The dialog title.
+ * Yes / No, defaulting to No.
+ * @param {string} message
+ * @param {string} title
  * @returns {Promise<boolean>}
  */
 function fbConfirm(message, title) {
@@ -782,14 +704,11 @@ function fbConfirm(message, title) {
   });
 }
 
-/** True while messages go to the log instead of the screen (fbQuietly). */
+/** True while messages go to the log instead of the screen. */
 let fbQuiet = false;
 
 /**
- * Run something with the app's messages noted in its log rather than shown:
- * for a caller that asks again by itself (the recovery screen looking for a
- * DME), where a dialog for every unanswered try would have to be dismissed
- * each time. Questions are not messages and are still asked.
+ * Runs fn with messages logged instead of shown; questions are still asked.
  * @template T
  * @param {() => Promise<T>} fn
  * @returns {Promise<T>}
@@ -805,9 +724,9 @@ async function fbQuietly(fn) {
 }
 
 /**
- * One OK button.
- * @param {string} message - The message.
- * @param {string} [title] - The dialog title.
+ * A message with an OK button.
+ * @param {string} message
+ * @param {string} [title]
  * @returns {Promise<void>}
  */
 async function fbMessage(message, title = 'Flashing/Tuning & Logging') {
@@ -819,10 +738,10 @@ async function fbMessage(message, title = 'Flashing/Tuning & Logging') {
 }
 
 /**
- * Several named choices. Resolves the index pressed, or -1 when dismissed.
- * @param {string} message - The question.
- * @param {string} title - The dialog title.
- * @param {string[]} choices - The buttons.
+ * Several named choices; resolves the index pressed, or -1.
+ * @param {string} message
+ * @param {string} title
+ * @param {string[]} choices
  * @returns {Promise<number>}
  */
 function fbChoose(message, title, choices) {
@@ -846,10 +765,10 @@ function fbChoose(message, title, choices) {
 }
 
 /**
- * A confirmation that will not proceed until the warning is ticked.
- * @param {string} message - The warning.
+ * A confirmation that needs a ticked acknowledgement.
+ * @param {string} message
  * @param {string} acknowledgement - The checkbox text.
- * @param {string} title - The dialog title.
+ * @param {string} title
  * @returns {Promise<boolean>}
  */
 function fbConfirmAck(message, acknowledgement, title) {
@@ -878,9 +797,8 @@ function fbConfirmAck(message, acknowledgement, title) {
 }
 
 /**
- * The error's message chain as plain text, the inner one not repeated when
- * the outer already quotes it.
- * @param {any} e - The error.
+ * An error's cause chain as text, without repeats.
+ * @param {any} e
  * @returns {string}
  */
 function fbDescribeError(e) {
@@ -895,9 +813,9 @@ function fbDescribeError(e) {
   return parts.join('\n\n') || 'unknown error';
 }
 
-// ---- files -----------------------------------------------------------------------------------------
+// ---- files ----
 /**
- * Open the browser's file picker.
+ * Opens the browser's file picker.
  * @param {string} accept - The accept attribute.
  * @returns {Promise<File|null>}
  */
@@ -905,9 +823,7 @@ function fbPickFile(accept) {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    // iOS turns the accept list into document types, and a .bin/.0DA/.ori
-    // it has no type for is shown greyed out in the Files picker, so there
-    // the picker is left open to every file; the loaders check what they get.
+    // iOS greys out unknown types, so accept everything there.
     input.accept = fbIsIos() ? '' : accept || '';
     input.hidden = true;
     document.body.appendChild(input);
@@ -920,11 +836,9 @@ function fbPickFile(accept) {
     };
     input.onchange = () => finish(input.files && input.files[0]);
     if ('oncancel' in input) {
-      // a cancelled picker says so (Safari 16.4, Chrome 113)
       input.oncancel = () => finish(null);
     } else {
-      // older browsers fire nothing: catch the focus coming back and give
-      // the change event a moment to arrive first
+      // No cancel event: wait a moment after focus returns.
       window.addEventListener(
         'focus',
         () => {
@@ -937,7 +851,7 @@ function fbPickFile(accept) {
   });
 }
 
-/** Whether this is an iPhone or iPad (iPadOS says it is a Mac, but a Mac has no touch screen). */
+/** Whether this is an iPhone or iPad (iPadOS reports a Mac with touch). */
 function fbIsIos() {
   return (
     /iP(hone|ad|od)/.test(navigator.userAgent) ||
@@ -946,7 +860,7 @@ function fbIsIos() {
 }
 
 /**
- * @param {File} file - A picked file.
+ * @param {File} file
  * @returns {Promise<Uint8Array>}
  */
 async function fbReadBytes(file) {
@@ -954,8 +868,8 @@ async function fbReadBytes(file) {
 }
 
 /**
- * The file as Latin-1 text (BMW's exchange files carry umlauts in their headers).
- * @param {File} file - A picked file.
+ * A file as Latin-1 text.
+ * @param {File} file
  * @returns {Promise<string>}
  */
 async function fbReadText(file) {
@@ -963,9 +877,9 @@ async function fbReadText(file) {
 }
 
 /**
- * Hand bytes to the browser as a download.
- * @param {string} name - The file name.
- * @param {Uint8Array|string} data - The bytes, or text.
+ * Downloads bytes or text as a file.
+ * @param {string} name
+ * @param {Uint8Array|string} data
  */
 function fbSaveBytes(name, data) {
   const blob = new Blob([data], {
@@ -982,14 +896,11 @@ function fbSaveBytes(name, data) {
 }
 
 /**
- * Make sure the cable is connected, asking the browser for the port when it
- * is not (this must run from a click).
+ * Connects the cable, asking for the port if needed. Call from a click.
  * @returns {Promise<boolean>}
  */
 async function fbEnsureCable() {
   if (fbOnSharedCar()) {
-    // the owner's cable, over the share; the jobs until a session starts
-    // (identify) serve one action the owner approves once
     webSetRemoteAction(fbRemoteAction('identify'));
     return true;
   }
@@ -1006,11 +917,11 @@ async function fbEnsureCable() {
   return !!webBus.connected;
 }
 
-// ---- sessions ---------------------------------------------------------------------------------------
+// ---- sessions ----
 /**
- * Begin a logged session: every job and every wire trace goes to it until fbSessionStop.
+ * Starts a logged session that records every job until fbSessionStop.
  * @param {string} operation - e.g. flash-tune.
- * @param {{vin?: string, module?: string}} [car] - The car.
+ * @param {{vin?: string, module?: string}} [car]
  * @returns {Promise<void>}
  */
 async function fbSessionStart(operation, car) {
@@ -1021,14 +932,14 @@ async function fbSessionStart(operation, car) {
   );
 }
 
-/** End the session and refresh History. @returns {Promise<void>} */
+/** Ends the session. @returns {Promise<void>} */
 async function fbSessionStop() {
   ms45SetJobTrace(null);
   webSetRemoteAction(null);
   await flashLog.stop();
 }
 
-/** The flashing-screen operation each flash-ops operation is logged and approved as. */
+/** The session operation for each flash-ops operation. */
 const FB_FLASH_OPERATION = {
   'dme-tune': 'flash-tune',
   'dme-program': 'flash-program',
@@ -1040,15 +951,13 @@ const FB_FLASH_OPERATION = {
   'tcu-full-read': 'tcu-full-read',
 };
 
-/** What a write that was not confirmed leaves as its status. */
+/** The status of an unconfirmed write. */
 const FB_FLASH_CANCELLED = 'Cancelled: nothing was written';
 
 /**
- * The last question before any write: which module is about to be
- * written, and what must hold while it is. Every write passes through
- * fbFlashRun, so every write asks this once.
- * @param {string} op - The operation (one flashOps.writes() is true for).
- * @returns {Promise<boolean>} True when the write was confirmed.
+ * The confirmation every write asks before it starts.
+ * @param {string} op - A write operation.
+ * @returns {Promise<boolean>}
  */
 function fbConfirmFlash(op, note, lead) {
   const label = flashOps.label(op);
@@ -1056,11 +965,7 @@ function fbConfirmFlash(op, note, lead) {
   return confirmDialog({
     title: esc(`${label}?`),
     body: fbHtml(
-      // the flow's own first line when it has one (Flash Program: what
-      // the button flashes), else the general warning
       `${lead || `This will erase and rewrite part of the ${module}.`}\n\n` +
-        // what this flash writes besides the obvious (Flash Program: the
-        // tune inside the program file)
         (note ? `${note}\n\n` : '') +
         'Keep the ignition on, a charger on the battery and the cable plugged in until it has finished. ' +
         `An interrupted write can leave the ${module} unable to run until it is written again.`
@@ -1072,33 +977,13 @@ function fbConfirmFlash(op, note, lead) {
 }
 
 /**
- * Run a flashing operation (a write or a read, core/flash/flash-ops.js): on this
- * machine's cable, or -- on a shared car -- by its owner, who gets the
- * prepared images once, is asked (for a write), runs the whole operation on
- * their cable and reports as it goes; what was read comes back once. Either
- * way the screen shows the stages and the session log gets the lines. A
- * write is confirmed in a modal first; declined, it resolves with
- * `{ok: false, cancelled: true}` and nothing has been sent.
- * @param {string} op - The operation.
- * @param {object} payload - As the operation takes it.
- * @param {{stage?: (t: string) => void, progress?: (pct: number, what: string) => void}} [ui] - The screen's handlers.
- * @returns {Promise<object>} The operation's result ({ok, status, ...bytes}).
- */
-/**
- * Run a flash operation, locally or handed to a shared car's owner. Write
- * operations ask the one write-confirm question first -- unless the flow
- * already asked its own, fuller one and passes `ui.confirm === false` (the
- * patch install: its dialog covers the program write and the calibration
- * restore together, so asking again is noise).
+ * Runs a flashing operation here or on a shared car's owner's cable, asking
+ * first for a write unless `ui.confirm === false`.
  * @param {string} op
  * @param {object} payload
  * @param {{stage?: Function, progress?: Function, confirm?: boolean, confirmNote?: string, confirmLead?: string}} [ui]
  */
 async function fbFlashRun(op, payload, ui = {}) {
-  // The session's outcome is this operation's own result, said here once
-  // for every flow that runs one (flashLog.outcome): what the status lines
-  // go on to say -- a fault clear that could not run, an identify that
-  // failed after a write that went through -- does not change it.
   let r;
   try {
     r = await fbFlashRunOp(op, payload, ui);
@@ -1113,8 +998,7 @@ async function fbFlashRun(op, payload, ui = {}) {
 }
 
 /**
- * {@link fbFlashRun} without the outcome: the question, then the operation
- * here or on the owner's cable.
+ * {@link fbFlashRun} without recording the outcome.
  * @param {string} op
  * @param {object} payload
  * @param {object} ui
@@ -1177,12 +1061,12 @@ async function fbFlashRunOp(op, payload, ui) {
   }
 }
 
-/** Whether this browser drives a shared car (core/remote.js helper), which has the cable. */
+/** Whether this browser drives a shared car remotely. */
 function fbOnSharedCar() {
   return typeof Remote !== 'undefined' && !!Remote && Remote.role === 'helper';
 }
 
-/** What the flasher's operations are called when a shared car's owner is asked to approve one. */
+/** Operation names shown to a shared car's owner for approval. */
 const FB_REMOTE_LABELS = {
   identify: 'Flashing: identify the module',
   'read-dme': 'Flashing: read the DME',
@@ -1199,8 +1083,7 @@ const FB_REMOTE_LABELS = {
 };
 
 /**
- * The user action a flashing operation's jobs serve, for the owner of a
- * shared car: approved once, every job of the operation then passes.
+ * The action a shared car's owner approves once for all of an operation's jobs.
  * @param {string} operation - e.g. flash-tune.
  * @returns {{id: string, label: string, jobs: string[]}}
  */
@@ -1212,7 +1095,7 @@ function fbRemoteAction(operation) {
   };
 }
 
-// ---- the module choice and Identify ------------------------------------------------------------------
+// ---- module choice and Identify ----
 function fbModuleChanged() {
   const m = fbModuleDd.value() || null;
   fbState.module = m;
@@ -1263,7 +1146,7 @@ async function fbIdentify() {
   }
 }
 
-/** Every gate re-evaluated: the panels, the names under the buttons, Custom Options. */
+/** Re-evaluates every panel, button and rail page from the state. */
 function fbRefreshAll() {
   if (!fbEls.actions) return;
   fbEls['dme-panel'].hidden = fbState.module !== 'dme';
@@ -1273,19 +1156,16 @@ function fbRefreshAll() {
   fbFaultsPaint();
   fbRefreshCustomOptionsGate();
   fbEls['verify-program'].disabled = !(fbState.dme && fbState.dme.identified);
-  // the log editor only for a DME identified with the bootloader
   fbEls['rail-aif'].hidden = !fbAifEdAvailable();
   if (fbState.page === 'aif') {
     if (fbEls['rail-aif'].hidden) fbShowPage('flashing');
     else fbAifEdPaint();
   }
-  // the matcher under the same loader's EEPROM services (v15 bodies)
   fbEls['rail-isn'].hidden = !fbIsnAvailable();
   if (fbState.page === 'isn') {
     if (fbEls['rail-isn'].hidden) fbShowPage('flashing');
     else fbIsnPaint();
   }
-  // the bootloader, the flasher and their setting, for a DME
   fbEls['rail-fast'].hidden = !fbFastAvailable();
   if (fbState.page === 'fast') {
     if (fbEls['rail-fast'].hidden) fbShowPage('flashing');
@@ -1294,14 +1174,10 @@ function fbRefreshAll() {
 }
 
 /**
- * Whether the Custom Options button is offered: a development toggle shows
- * it always; otherwise only an identified MS45.1 on the program the options
- * were built for, or an identified GS20.
+ * Whether Custom Options is offered: a supported MS45.1 in Full Binary mode, a GS20, or the dev UI.
  * @returns {boolean}
  */
 function fbCustomOptionsAllowed() {
-  // the DME's options all go into a full program flash, so they are offered
-  // once Full Binary is ticked (the files themselves may come later)
   if (fbDevUi())
     return fbState.module === 'dme' ? fbState.dme.fullBin : !!fbState.module;
   if (fbState.module === 'tcu') return fbState.tcu.sgbd === 'gs20';
@@ -1335,14 +1211,14 @@ function fbOpenOptions() {
   fbShowOptions(true);
 }
 
-// ---- History ----------------------------------------------------------------------------------------
+// ---- History ----
 let fbHistoryRows = [];
 let fbHistorySelected = null;
-/** The data-log viewer that is open under the table, if one is. */
+/** The open log viewer, if any. */
 let fbHistoryReplay = null;
 
 /**
- * Put the open data log away.
+ * Closes the open log viewer.
  * @returns {void}
  */
 function fbHistoryCloseReplay() {
@@ -1355,10 +1231,7 @@ function fbHistoryCloseReplay() {
 }
 
 /**
- * Open a saved logging run in a dialog over the page: its readings over
- * each other, a cursor to read them by, and playback
- * (screens/logging/replay.js). Closed by its own button, Escape, or a press
- * on the page behind it.
+ * Opens a saved data log in its replay viewer.
  * @param {{id: number, started: number}} row
  * @returns {Promise<void>}
  */
@@ -1366,10 +1239,10 @@ async function fbHistoryOpenReplay(row) {
   fbHistoryCloseReplay();
   if (typeof logReplayOpen !== 'function') return;
   const full = await flashHistory.get(row.id);
-  // another row may have been picked while this one was fetched
+  // Another row may have been picked meanwhile.
   if (!full || !full.dataLog || fbHistorySelected !== row) return;
   const log = full.dataLog;
-  // a run saved under its registers' own names gets the plain ones it has
+  // Use plain reading names.
   if (typeof logComfortLabel === 'function')
     for (const s of log.series)
       s.label = logComfortLabel(s.sgbd, s.job, s.key) || s.label;
@@ -1377,8 +1250,7 @@ async function fbHistoryOpenReplay(row) {
   overlay.className = 'modal-overlay show log-replay-overlay';
   overlay.innerHTML = '<div class="log-replay-modal"></div>';
   document.body.appendChild(overlay);
-  // pressed AND let go on the page behind: a drag that began on the plot
-  // and ended outside it is not a wish to close
+  // Close only when the press both starts and ends on the backdrop.
   let downOutside = false;
   overlay.onmousedown = (e) => {
     downOutside = e.target === overlay;
@@ -1422,27 +1294,22 @@ async function fbHistoryRefresh() {
       `<td class="fb-details">${esc(r.details || '')}</td>` +
       '<td class="fb-row-x"><button type="button" title="Remove this session" aria-label="Remove">×</button></td>';
     tr.querySelector('.fb-row-x button').onclick = (e) => {
-      e.stopPropagation(); // removing a row is not selecting it
+      e.stopPropagation();
       fbHistoryRemove(r);
     };
     tr.onclick = () => {
       tbody.querySelectorAll('tr').forEach((x) => x.classList.remove('active'));
       tr.classList.add('active');
       fbHistorySelected = r;
-      // a data log's status is its reading list, which the details column
-      // and the viewer already give: the line says how long it ran instead
       fbEls['history-status'].textContent = r.hasData
         ? r.seconds > 0
           ? `Logged for ${r.seconds} s. Open Log plays it back.`
           : 'Open Log plays it back.'
         : (r.status || '') + (r.seconds > 0 ? `  (${r.seconds} s)` : '');
-      // Open Log opens a flash session's log file, or a data log's viewer
       fbEls['history-log'].disabled = !r.hasLog && !r.hasData;
-      // Save Files saves a flash session's kept images, or a data log as CSV
       fbEls['history-files'].disabled = !r.fileCount && !r.hasData;
       fbEls['history-remove'].disabled = false;
     };
-    // a click only selects: a session opens on a double click (or Open Log)
     tr.ondblclick = () => {
       if (r.hasData) fbHistoryOpenReplay(r);
       else if (r.hasLog) fbHistoryOpenLog();
@@ -1461,8 +1328,7 @@ async function fbHistoryRefresh() {
 }
 
 /**
- * Open Log: a data log in its viewer, a flash session's log as a picture of
- * the session (screens/flashing/log-view.js) with the file a button away.
+ * Opens the selected data log or flash session log in its viewer.
  * @returns {Promise<void>}
  */
 async function fbHistoryOpenLog() {
@@ -1509,7 +1375,6 @@ async function fbHistorySaveFiles() {
   const full = await flashHistory.get(fbHistorySelected.id);
   if (full && full.dataLog && typeof logReplayCsv === 'function') {
     const log = full.dataLog;
-    // under the readings' plain names, as the viewer shows them
     if (typeof logComfortLabel === 'function')
       for (const s of log.series)
         s.label = logComfortLabel(s.sgbd, s.job, s.key) || s.label;
@@ -1526,7 +1391,7 @@ async function fbHistorySaveFiles() {
 }
 
 /**
- * Forget one session: the row's own button, or Remove for the selected row.
+ * Removes one session after asking.
  * @param {{id: number, operation: string, started: number}} [row]
  * @returns {Promise<void>}
  */

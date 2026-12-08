@@ -1,9 +1,6 @@
 #!/usr/bin/env node
-// CodingCvt (core/coding/cvt.js): BMW's CVT evaluated for a car -- each
-// coding function's value from its equipment, the personal functions left
-// out -- against the shipped E46 data (data/cvt.js, tools/decompile/ncs_cvt.py).
-//
-// Run: node tools/verify/test_coding_cvt.js
+// CodingCvt (core/coding/cvt.js) picks each coding function's value from the
+// car's equipment, leaving personal functions out.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -32,7 +29,7 @@ const ok = (m) => {
 const car = (keywords) =>
   Cvt.targets('E46', window.CodingSelect.aswIds('E46', [], keywords));
 
-// the chassis keyword holds for every E46: feste_Daten_E46's fixed values
+// every E46 gets feste_Daten_E46's fixed values
 {
   const t = car([]);
   assert.strictEqual(t.values.get('GURTSTRAFFER_FAHRER_1').psw, 'aktiv');
@@ -44,9 +41,7 @@ const car = (keywords) =>
   ok(`a bare E46 gets the fixed data (${t.values.size} functions decided)`);
 }
 
-// a group's first rule that holds decides: HandyTyp by the phone fitted
-// ("S2,!S3" is NOKIA or not SIEMENS_GSM, so a car without either gets the
-// Nokia's value too)
+// a group's first matching rule decides ("S2,!S3": NOKIA or not SIEMENS_GSM)
 {
   assert.strictEqual(car(['NOKIA']).values.get('HANDY_TYP').psw, 'nokia_3110');
   assert.strictEqual(car([]).values.get('HANDY_TYP').psw, 'nokia_3110');

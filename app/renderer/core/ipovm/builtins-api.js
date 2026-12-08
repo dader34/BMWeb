@@ -1,24 +1,18 @@
 /**
- * @file Builtins that talk to the diagnostic API and the user: INPAapiJob and
- * the INPAapiResult* reads, string arrays, binary results, the input
- * dialogs, the component picker, files, timers and state-machine entry.
+ * @file Builtins for diagnostic jobs and results, string arrays, input
+ * dialogs, files, timers and state machines.
  */
 
 /* exported bStrArraySize, bViewopen, bCallStatemachine, bReturnStatemachine, bUnavailable */
 
-/** getinputstate's "confirmed" answer: the guard tests `== 0`. */
+/** getinputstate's "confirmed" answer. */
 const IPO_INPUT_CONFIRMED = 0;
 
-/** What an offline input stores: never sent live (see ipoDriveBuiltin). */
+/** What an offline input stores; never sent live. */
 const IPO_INPUT_PLACEHOLDER = '0';
 
 /**
- * INPAapiJob(sgbd, job, arg): record the job, attribute it to the item, mark
- * the per-line arg boundary, and run it through the host. Python's _b_job
- * tests isinstance(x, str), TRUE for _Bound: sgbd/job/arg are frequently
- * concatenations (a bound value), so accept those and read their text --
- * otherwise the job arg (LWS5's coding block index, LAR;0x;0) and an
- * empty-string sgbd are lost.
+ * INPAapiJob(sgbd, job, arg): record the job and run it on the host.
  * @type {IpoBuiltin}
  */
 function bJob(vm, stack, item) {
@@ -35,7 +29,7 @@ function bJob(vm, stack, item) {
     item.job = job;
     if (rec.arg) item.jobArg = rec.arg;
   }
-  // Per-line arg boundary (per-wheel loop draws one line per job arg).
+  // Start a new line when the job argument changes.
   if (rec.arg) {
     let last = vm.out.lines.length
       ? vm.out.lines[vm.out.lines.length - 1]
@@ -47,7 +41,7 @@ function bJob(vm, stack, item) {
     }
     if (last && !('jobArg' in last)) last.jobArg = rec.arg;
   }
-  vm.globals.set('__last_job__', vm.host.job(sgbd, job, arg, null));
+  vm.host.job(sgbd, job, arg, null);
 }
 
 /**
@@ -59,22 +53,17 @@ function bFsmode(vm, stack, item) {
 }
 
 /**
- * INPAapiCheckJobStatus: the host's verdict on the last job.
+ * INPAapiCheckJobStatus: no-op.
  * @type {IpoBuiltin}
  */
-function bCheckStatus(vm) {
-  vm.globals.set('__status__', vm.host.status());
-}
+function bCheckStatus() {}
 
 /**
- * INPAapiResult*(->dest, KEY, set[, format]): read a result key into the last
- * out-ref, bound to the key; a two-ref form (INP1api...) gets rc = 1 in the
- * first. The set number is the one numeric argument (a literal or a bound
- * variable); the format is a string.
- * @param {IpoVm} vm - the running VM
- * @param {IpoValue[]} stack - the call's arguments
- * @param {IpoItem|null} item - the item being executed
- * @param {boolean} [integer] - read as a number (INPAapiResultInt)
+ * INPAapiResult*(->dest, KEY, set): read a result into the last out-ref.
+ * @param {IpoVm} vm
+ * @param {IpoValue[]} stack
+ * @param {IpoItem|null} item
+ * @param {boolean} [integer] - read as a number
  * @returns {void}
  */
 function bResult(vm, stack, item, integer) {
@@ -91,13 +80,9 @@ function bResult(vm, stack, item, integer) {
       val = mkBound(mkSlot(sc, n), val == null ? '' : asStr(val), key);
       vm.setBind(sc, n, key);
     }
-    vm.globals.set(`ref:${n}`, val);
     map.set(n, val);
   }
-  if (key) {
-    vm.globals.set('__lastkey__', key);
-    vm.out.reads.push(key);
-  }
+  if (key) vm.out.reads.push(key);
 }
 
 /**
@@ -125,10 +110,7 @@ function bErrorText(vm, stack) {
 }
 
 /**
- * INPAapiResultSets(->n) / INP1apiResultSets(->rc, ->n): how many sets the
- * job produced -- the wire's own count when a feed carries it (a fault list
- * is one set per fault plus the JOB_STATUS set: INPA subtracts one and
- * loops); 1 for the offline hosts.
+ * INPAapiResultSets(->n): how many result sets the job produced.
  * @type {IpoBuiltin}
  */
 function bResultSets(vm, stack) {
@@ -156,9 +138,7 @@ function bStrArrayCreate(vm, stack) {
  * @type {IpoBuiltin}
  */
 function bStrArrayWrite(vm, stack) {
-  // StrArrayWrite(array, index, text): the text is usually computed (a
-  // module's name + its fault count), not a literal
-  const args = stack.filter((x) => !isRef(x));
+  const args = valueArgs(stack);
   if (args.length < 3) return;
   const id = Math.trunc(num(args[0]));
   const idx = Math.trunc(num(args[1]));
@@ -167,13 +147,12 @@ function bStrArrayWrite(vm, stack) {
 }
 
 /**
- * StrArrayRead(handle, index, ->text): the entry, bound to the index's key
- * and carrying the whole array as a lookup map so a painter can caption the
- * value.
+ * StrArrayRead(handle, index, ->text): the entry, with the whole array as a
+ * lookup map.
  * @type {IpoBuiltin}
  */
 function bStrArrayRead(vm, stack) {
-  const vals = stack.filter((x) => !isRef(x));
+  const vals = valueArgs(stack);
   const arr = vals.length
     ? vm.strArrays.get(Math.trunc(num(vals[0]))) || new Map()
     : new Map();
@@ -186,29 +165,23 @@ function bStrArrayRead(vm, stack) {
 }
 
 /**
- * INPAapiResultBinary(KEY): a coding image; the next store (or
- * GetBinaryDataString) binds to the key.
+ * builtin_90(array, &n): how many entries a string array holds.
  * @type {IpoBuiltin}
  */
-/**
- * builtin_90(array, &n): how many entries a string array holds. The
- * whole-vehicle scripts fill an array with the modules that answered with
- * faults and walk it `for (i = 0; i < n; i++)` to write the short overview
- * of the protocol, so n must be the real count, not a slot.
- * @param {Best2Vm} vm
- * @param {*[]} stack
- */
 function bStrArraySize(vm, stack) {
-  const vals = stack.filter((x) => !isRef(x));
+  const vals = valueArgs(stack);
   const arr = vals.length
     ? vm.strArrays.get(Math.trunc(num(vals[0]))) || new Map()
     : new Map();
   storeOut(vm, stack, arr.size);
 }
 
+/**
+ * INPAapiResultBinary(&rc, key, set): mark a binary result for
+ * GetBinaryDataString.
+ * @type {IpoBuiltin}
+ */
 function bResultBinary(vm, stack) {
-  // INPAapiResultBinary(&rc, key, set): the key is a literal or a variable
-  // holding one (protokoll_hexcode passes its parameter), the set a number
   let key = null;
   let set = null;
   for (const a of stack) {
@@ -219,13 +192,11 @@ function bResultBinary(vm, stack) {
       set = Math.trunc(Number(s));
   }
   if (key) {
-    vm.globals.set('__pending_binary__', key);
-    // the set it was asked of, for the live read behind GetBinaryDataString
-    vm.globals.set('__pending_binary_set__', set);
+    vm._pendingBinary = key;
+    vm._pendingBinarySet = set;
     vm.out.reads.push(key);
   }
-  // rc: the script prints "????" for a code it could not read; live that
-  // is a result the wire did not carry, offline every read succeeds
+  // rc 0 when a live read lacks the result
   const refs = stack.filter(isRef);
   if (refs.length) {
     const have =
@@ -239,11 +210,8 @@ function bResultBinary(vm, stack) {
 }
 
 /**
- * A binary result as the hex text INPA's GetBinaryDataString hands the
- * script ("27C3"): bytes from a typed array, a plain array, or the object
- * a typed array turns into through JSON; a string with its separators
- * dropped ("27-C3", "0x27C3"); a number as four digits.
- * @param {*} v - the result value
+ * A binary result as hex text ("27C3").
+ * @param {*} v
  * @returns {string}
  */
 function ipoBinaryHex(v) {
@@ -271,8 +239,8 @@ function ipoBinaryHex(v) {
 }
 
 /**
- * GetBinaryDataString(->dst, ->src, ...): the destination takes the source's
- * binding (or the pending binary key) so a sliced display stays bound.
+ * GetBinaryDataString(->dst, ->src): live, the last binary result as hex and
+ * its length; offline, dst takes src's result key.
  * @type {IpoBuiltin}
  */
 function bGetBinaryDataString(vm, stack) {
@@ -280,41 +248,39 @@ function bGetBinaryDataString(vm, stack) {
   if (refs.length < 2) return;
   const dst = refs[0],
     src = refs[1];
-  // a live run: GetBinaryDataString(&text, &length) gives the script the
-  // bytes of the last INPAapiResultBinary as hex text, and their length in
-  // characters (E46.IPO's protokoll_hexcode walks it two characters a byte)
   if (vm.wireJobs) {
-    const key = vm.globals.get('__pending_binary__');
-    const set = vm.globals.get('__pending_binary_set__');
+    const key = vm._pendingBinary;
+    const set = vm._pendingBinarySet;
     if (key && vm.host && typeof vm.host.raw === 'function') {
       const hex = ipoBinaryHex(
         vm.host.raw(key, { set: set == null ? undefined : set })
       );
-      vm.globals.delete('__pending_binary__');
-      vm.globals.delete('__pending_binary_set__');
+      vm._pendingBinary = null;
+      vm._pendingBinarySet = null;
       storeOut(vm, [dst], mkBound(null, hex, key), key);
       storeOut(vm, [src], hex.length);
       return;
     }
   }
-  const dsc = dst[1] === IPO_REF_LOCAL && vm.frame != null ? LOCAL : GLOBAL;
-  const ssc = src[1] === IPO_REF_LOCAL && vm.frame != null ? LOCAL : GLOBAL;
-  let key = vm.bindKey(ssc, src[2]);
+  const dsc =
+    refKind(dst) === IPO_REF_LOCAL && vm.frame != null ? LOCAL : GLOBAL;
+  const ssc =
+    refKind(src) === IPO_REF_LOCAL && vm.frame != null ? LOCAL : GLOBAL;
+  let key = vm.bindKey(ssc, refId(src));
   if (!key) {
-    key = vm.globals.get('__pending_binary__');
-    vm.globals.delete('__pending_binary__');
+    key = vm._pendingBinary;
+    vm._pendingBinary = null;
   }
   if (!key) return;
-  const val = mkBound(mkSlot(dsc, dst[2]), '0', key);
-  vm.setBind(dsc, dst[2], key);
-  if (dsc === GLOBAL) vm.globals.set(dst[2], val);
-  else if (vm.frame) vm.frame.set(dst[2], val);
+  const n = refId(dst);
+  const val = mkBound(mkSlot(dsc, n), '0', key);
+  vm.setBind(dsc, n, key);
+  if (dsc === GLOBAL) vm.globals.set(n, val);
+  else if (vm.frame) vm.frame.set(n, val);
 }
 
 /**
- * getinputstate(->state): when the state machine is being DRIVEN (a resume
- * fed the user's on/off), that answer is the input state; the guard tests
- * `== 0`, so a valid pick is 0. Offline it falls to the host's placeholder.
+ * getinputstate(->state): the user's answer when given, else the host's.
  * @type {IpoBuiltin}
  */
 function bGetInputState(vm, stack) {
@@ -323,11 +289,7 @@ function bGetInputState(vm, stack) {
 }
 
 /**
- * builtin_16 = togglelist. Offline a noop (the picked row is runtime-only,
- * so the diff harness sees nothing). When DRIVEN, it writes the user's
- * picked component (an ORT key from the BITS table) into its out-var,
- * exactly as the widget does at runtime -- so the INPAapiJob that reads that
- * slot sends the pick as its argument (STEUERN_DIGITAL <ORT>).
+ * togglelist: store the picked component in a live run.
  * @type {IpoBuiltin}
  */
 function bToggleList(vm, stack) {
@@ -336,11 +298,8 @@ function bToggleList(vm, stack) {
 }
 
 /**
- * bmweb_pick(what, arg, ->choice): BMWeb's own picker builtin (home script).
- * Offline a noop; driven, the renderer parks the script (suspensions.js
- * 'pick'), asks the host for the list named by `what`, and resumes with the
- * user's choice, which lands in the out-string; a cancelled pick leaves it
- * as it was, and the script's own `if (choice != "")` is the guard.
+ * bmweb_pick(what, arg, ->choice): the app's own picker; stores the choice in
+ * a live run.
  * @type {IpoBuiltin}
  */
 function bBmwebPick(vm, stack) {
@@ -349,9 +308,7 @@ function bBmwebPick(vm, stack) {
 }
 
 /**
- * bmweb_status(->text): one line from the host (cable state, version) for
- * the home screen. The host hangs it on the VM as `homeStatus`; without one
- * the line is empty, which the screen tolerates.
+ * bmweb_status(->text): the host's status line for the home screen.
  * @type {IpoBuiltin}
  */
 function bBmwebStatus(vm, stack) {
@@ -370,12 +327,11 @@ function bBmwebStatus(vm, stack) {
  * @typedef {{start: (what: string) => void, read: (what: string) => string}} IpoRecoveryHost
  */
 
-/** @type {IpoRecoveryHost|null} The app's recovery host (ipoRecoverySetHost). */
+/** @type {IpoRecoveryHost|null} */
 let _ipoRecoveryHost = null;
 
 /**
- * Give the recovery script its host: the screen that runs the script does,
- * with the Flashing app's (screens/flashing/recovery.js, fbRecoveryFor).
+ * Set the recovery script's host.
  * @param {IpoRecoveryHost|null} host
  */
 function ipoRecoverySetHost(host) {
@@ -383,8 +339,7 @@ function ipoRecoverySetHost(host) {
 }
 
 /**
- * The recovery script's host: the app's, or one a host of another kind
- * hangs on the VM.
+ * The recovery script's host: the app's, or one hung on the VM.
  * @param {IpoVm} vm
  * @returns {IpoRecoveryHost|null}
  */
@@ -393,36 +348,29 @@ function ipoRecoveryHost(vm) {
 }
 
 /**
- * bmweb_recovery(what): tell the host to start a step of the DME recovery
- * ("ident", "recover") and come straight back. The step runs on the host
- * while the script's screen keeps cycling, which is how the screen shows
- * it happening (bmweb_recovery_read).
- *
- * ONLY A DRIVEN RUN STARTS ANYTHING. The decoders run every body of a
- * script to see what it sends; a body run that way must never reach a car.
+ * bmweb_recovery(what): start a DME recovery step on the host.
+ * Only a live run may start anything.
  * @type {IpoBuiltin}
  */
 function bBmwebRecovery(vm, stack) {
   if (!vm.wireJobs) return;
   const host = ipoRecoveryHost(vm);
-  const what = stack.filter((x) => !isRef(x)).map((x) => asStr(x))[0] || '';
+  const what = valueArgs(stack).map((x) => asStr(x))[0] || '';
   if (!host || typeof host.start !== 'function') return;
   try {
     host.start(what);
   } catch (e) {
-    // the host reports its own failures through the fields the screen reads
+    // the host reports its own failures
   }
 }
 
 /**
- * bmweb_recovery_read(what, ->text): one field of the recovery as the host
- * has it now ("state", "vin", "percent", ...); '' for a field it does not
- * have, and for every field when there is no host.
+ * bmweb_recovery_read(what, ->text): one field of the recovery state.
  * @type {IpoBuiltin}
  */
 function bBmwebRecoveryRead(vm, stack) {
   const host = ipoRecoveryHost(vm);
-  const what = stack.filter((x) => !isRef(x)).map((x) => asStr(x))[0] || '';
+  const what = valueArgs(stack).map((x) => asStr(x))[0] || '';
   let text = '';
   try {
     if (host && typeof host.read === 'function')
@@ -434,10 +382,7 @@ function bBmwebRecoveryRead(vm, stack) {
 }
 
 /**
- * The input family (inputint, inputhex, input2int, ...): record the prompts
- * on the item, store the placeholder through every out-ref, and taint the
- * next job (mirrors Python _b_input: a job sent after an ask has no static
- * arg).
+ * inputint, inputhex, ...: record the prompts and store placeholders.
  * @type {IpoBuiltin}
  */
 function bInput(vm, stack, item) {
@@ -452,9 +397,7 @@ function bInput(vm, stack, item) {
 }
 
 /**
- * inputdigital: capture+taint via bInput, then the CONFIRMING choice as the
- * placeholder -- the lift keeps the yes-branch's job (mirrors
- * _b_inputdigital).
+ * inputdigital: as bInput, with the confirming answer as the placeholder.
  * @type {IpoBuiltin}
  */
 function bInputDigital(vm, stack, item) {
@@ -463,14 +406,11 @@ function bInputDigital(vm, stack, item) {
 }
 
 /**
- * fileopen(path..., mode): open an in-memory file; the path is every
- * string/slot argument that is not the mode letter.
+ * fileopen(path..., mode): open an in-memory file.
  * @type {IpoBuiltin}
  */
 function bFileopen(vm, stack) {
-  // fileopen(path, mode): the path is usually computed (folder + name +
-  // extension), so take whatever string value the expression produced
-  const args = stack.filter((x) => !isRef(x));
+  const args = valueArgs(stack);
   let mode = 'r';
   const last = args.length > 1 ? asStr(args[args.length - 1]) : '';
   if (['r', 'w', 'a'].includes(last)) {
@@ -485,7 +425,6 @@ function bFileopen(vm, stack) {
 }
 
 /**
- * fileclose.
  * @type {IpoBuiltin}
  */
 function bFileclose(vm) {
@@ -493,16 +432,11 @@ function bFileclose(vm) {
 }
 
 /**
- * viewopen(path): INPA opens the file the script just wrote in its viewer
- * window (the whole-vehicle fault protocol). The runtime shows the same
- * text as the screen and prints it as the sheet.
- * @param {Best2Vm} vm
- * @param {*[]} stack
+ * viewopen(path, title): show the file the script just wrote.
+ * @type {IpoBuiltin}
  */
 function bViewopen(vm, stack) {
-  // viewopen(path, title): the path is computed (folder + name + extension),
-  // the title is the window caption
-  const args = stack.filter((x) => !isRef(x)).map(asStr);
+  const args = valueArgs(stack).map(asStr);
   let path = args[0] || '';
   if (!vm.files.has(path) && vm.lastWritten && vm.files.has(vm.lastWritten))
     path = vm.lastWritten;
@@ -514,11 +448,7 @@ function bViewopen(vm, stack) {
 }
 
 /**
- * printfile(->ErrorCode, FileName, PrinterName, PrinterPort, ErrorMsgFlag):
- * INPA prints the named file (the fault protocol a read wrote) on the
- * printer. The print itself is the runtime's (suspensions.js 'printfile');
- * here the error code is 0, printed or not, so the script never takes its
- * "could not print" branch over a sheet the browser handles.
+ * printfile(->ErrorCode, FileName): error code 0; printing happens elsewhere.
  * @type {IpoBuiltin}
  */
 function bPrintfile(vm, stack) {
@@ -531,20 +461,17 @@ function bPrintfile(vm, stack) {
  */
 function bFilewrite(vm, stack) {
   if (!vm.fh || vm.fh.mode === 'r') return;
-  // the line is usually computed (caption + value), not a literal
-  const args = stack.filter((x) => !isRef(x));
+  const args = valueArgs(stack);
   const txt = args.length ? asStr(args[0]) : '';
   if (!vm.files.has(vm.fh.path)) vm.files.set(vm.fh.path, []);
   vm.files.get(vm.fh.path).push(txt);
 }
 
 /**
- * fileread(->line): the next line of the open file, '' at its end.
+ * fileread(->line, ->status): the next line; status 0 while lines remain.
  * @type {IpoBuiltin}
  */
 function bFileread(vm, stack) {
-  // fileread(&line, &status): status 0 while a line came, else the end --
-  // the save keys copy the protocol with `while (status == 0)`
   let line = '';
   let status = 1;
   if (vm.fh && vm.fh.mode === 'r') {
@@ -561,9 +488,7 @@ function bFileread(vm, stack) {
 }
 
 /**
- * settimer(n, ms): arm one of INPA's per-script timer slots. A screen INIT
- * arms one and a LINE tests it every cycle; without them the test never
- * fires and a timed refresh runs on every tick instead.
+ * settimer(n, ms): arm one of the script's timers.
  * @type {IpoBuiltin}
  */
 function bSettimer(vm, stack) {
@@ -588,19 +513,8 @@ function bTesttimer(vm, stack) {
 }
 
 /**
- * setstate/start(&sm): enter a state machine. LIVE the machine is a guided
- * procedure (togglelist -> job -> parks): running it through the offline
- * executor here stopped at its first %STATE and the driver never saw the
- * picker, so it is emitted for the driver to run. Offline it runs to its
- * first yield and the job it fired is attributed to the item (the simple
- * case; the togglelist/fixed-job recovery of ipo_vm.py's _b_setstate is a
- * refinement not needed here).
- * @type {IpoBuiltin}
- */
-/**
- * callstatemachine(sm): run another machine and come back to this one
- * when it calls returnstatemachine(). The runtime enters the callee like
- * a setstatemachine; the caller's name waits on a stack for the return.
+ * callstatemachine(sm): run another state machine and come back when it
+ * calls returnstatemachine().
  * @type {IpoBuiltin}
  */
 function bCallStatemachine(vm, stack, item) {
@@ -610,8 +524,7 @@ function bCallStatemachine(vm, stack, item) {
 }
 
 /**
- * returnstatemachine(): back to the machine that called this one, when
- * one did; otherwise the machine simply ends.
+ * returnstatemachine(): back to the calling machine, or end.
  * @type {IpoBuiltin}
  */
 function bReturnStatemachine(vm) {
@@ -620,22 +533,26 @@ function bReturnStatemachine(vm) {
 }
 
 /**
- * An interface the browser has no counterpart for -- the factory line's
- * PLC (SPS*), the order system (ELDI*), the test management (DTM*, PEM*):
- * every out-parameter reads 0 / "", so the script takes the path it has
- * for "not available" instead of running on with unset slots.
+ * An interface the browser lacks (factory PLC, order systems): every
+ * out-parameter reads 0.
  * @type {IpoBuiltin}
  */
 function bUnavailable(vm, stack) {
   for (const r of stack.filter(isRef)) storeOut(vm, [r], 0);
 }
 
+/**
+ * setstate/start(&sm): enter a state machine.
+ * @type {IpoBuiltin}
+ */
 function bSetstate(vm, stack, item) {
   const ref = stack.find(
-    (x) => isRef(x) && (x[1] === IPO_REF_STATE || x[1] === IPO_REF_STATE_ALT)
+    (x) =>
+      isRef(x) &&
+      (refKind(x) === IPO_REF_STATE || refKind(x) === IPO_REF_STATE_ALT)
   );
   if (ref == null) return;
-  const name = vm.byid('state', ref[2]);
+  const name = vm.byid('state', refId(ref));
   if (!name || !vm.procs[name]) return;
   if (item) item.stateEnter = name;
   if (vm.wireJobs) {

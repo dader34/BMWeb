@@ -1,10 +1,6 @@
 /**
- * @file Tuning screen: the table editor dialog -- the full grid, in a
- * dialog with the quality-of-life tools that make a map editable rather
- * than merely visible: a heat map so the SHAPE is readable, multi-cell
- * selection, and bulk set / scale / offset over a selection. This piece
- * builds the dialog and wires its lifetime; table-grid.js draws and paints
- * the grid, table-actions.js performs the edits.
+ * @file Tuning screen: builds the table editor dialog and manages its
+ * lifetime; table-grid.js draws the grid, table-actions.js edits it.
  */
 
 /* exported tnTableRefreshOpen, tnTableStages */
@@ -12,32 +8,25 @@
 
 /**
  * @typedef {Object} TableModal
- * Everything one open table dialog holds. Fields that change while the
- * dialog is open are mutated in place by the grid and action pieces.
+ * State of one open table dialog.
  * @property {TuningEditor} ed
  * @property {XdfTable} item
  * @property {XdfHeader} h
- * @property {DecodedTable} t - The table as currently decoded from the image.
+ * @property {DecodedTable} t - current decode
  * @property {(string|null)[]} xLabels
  * @property {(string|null)[]} yLabels
- * @property {boolean} invertible - Whether the Z MATH can be inverted (else read-only).
- * @property {number} dp - Display decimal places.
- * @property {number} fineStep - One raw LSB in engineering units.
- * @property {number} coarseStep - The +/- key step.
- * @property {number|null|undefined} zLo - The definition's DECLARED lower
- *   limit, engineering units. A display hint: it flags cells and labels the
- *   footer, and never bounds a write (see tnStorageLimits).
- * @property {number|null|undefined} zHi - The declared upper limit.
+ * @property {boolean} invertible - else read-only
+ * @property {number} dp
+ * @property {number} fineStep - one raw LSB in engineering units
+ * @property {number} coarseStep - +/- key step
+ * @property {number|null|undefined} zLo - declared lower limit; display only
+ * @property {number|null|undefined} zHi - declared upper limit; display only
  * @property {boolean} hasLimit
- * @property {number|null} storeLo - Lowest value the cell's bytes can hold,
- *   in engineering units. This is what bounds a write.
- * @property {number|null} storeHi - Highest value the cell's bytes can hold.
- * @property {DecodedTable|null} baseTable - The table as it was when this
- *   FILE was loaded: tuningState.orig is the pristine image, so decoding
- *   this table out of it gives the baseline for both "vs original" shading
- *   and the revert op -- no extra bookkeeping.
- * @property {HTMLDivElement} back - The backdrop.
- * @property {HTMLDivElement} box - The dialog.
+ * @property {number|null} storeLo - lowest storable value; bounds writes
+ * @property {number|null} storeHi - highest storable value; bounds writes
+ * @property {DecodedTable|null} baseTable - decode of the image as loaded
+ * @property {HTMLDivElement} back - backdrop
+ * @property {HTMLDivElement} box - dialog
  * @property {HTMLElement} gridWrap
  * @property {HTMLInputElement} heatBox
  * @property {HTMLInputElement} cmpBox
@@ -46,16 +35,14 @@
  * @property {HTMLElement} heatHi
  * @property {HTMLElement} selInfo
  * @property {HTMLInputElement} bulkVal
- * @property {Set<string>} sel - The materialised set of "r,c" the bulk ops act on.
- * @property {{ r: number, c: number }|null} anchor - The corner a shift-click
- *   or drag extends FROM -- keeping it separate is what makes shift-click
- *   extend the same rectangle rather than starting a new one.
- * @property {Set<string>|null} baseSel - Selection to keep while additively dragging.
+ * @property {Set<string>} sel - selected "r,c" keys
+ * @property {{ r: number, c: number }|null} anchor - selection corner
+ * @property {Set<string>|null} baseSel - selection kept during an additive drag
  * @property {boolean} dragging
- * @property {HTMLTextAreaElement|null} proxy - The hidden clipboard/focus proxy.
+ * @property {HTMLTextAreaElement|null} proxy - hidden clipboard/focus proxy
  * @property {EditHistory} history
  * @property {ReturnType<typeof setTimeout>|null} infoTimer
- * @property {() => void} endDrag - The window mouseup handler, removed on close.
+ * @property {() => void} endDrag - window mouseup handler
  * @property {() => void} close
  */
 
@@ -63,19 +50,13 @@
  * The dialog's static markup.
  * @param {XdfTable} item
  * @param {DecodedTable} t
- * @param {TableModal} m - For the derived numbers the footer shows.
+ * @param {TableModal} m
  * @returns {string}
  */
 function tnTableModalHtml(item, t, m) {
   const ro = m.invertible ? '' : 'disabled';
   const dp = m.dp;
-  // Two different numbers, and conflating them is what made the old footer
-  // misleading: the definition's declared range is a hint about what values
-  // are SENSIBLE, while the storage limit is what can actually be WRITTEN.
-  // Definitions disagree with their own storage often enough (a 16-bit
-  // table declaring max 255) that showing only the declared one read as a
-  // hard limit that was not there. Show the writable limit whenever it
-  // differs from what the definition claims.
+  // Show the storable range when it differs from the declared one.
   const fmtSpan = (lo, hi) =>
     (lo != null ? fmtNum(lo, dp) : '−∞') +
     '…' +
@@ -158,10 +139,9 @@ function tnTableModalHtml(item, t, m) {
 }
 
 /**
- * Whether a span of the image belongs to the table that is open (its cells
- * or its break points). Live mode holds edits to it until Apply is pressed,
- * and sends everything else at once.
- * @param {number} start - IMAGE offset.
+ * Whether an image span belongs to the open table; live mode holds such
+ * edits until Apply.
+ * @param {number} start - image offset
  * @param {number} length
  * @returns {boolean}
  */
@@ -172,11 +152,7 @@ function tnTableStages(start, length) {
 }
 
 /**
- * Rule the rest of the pane into blank cells at the table's own pitch, so a
- * small table reads as the filled corner of a sheet and not as a scrap in an
- * empty pane. The lines are a background measured off the real cells (and
- * measured again whenever the pane changes size), not cells of their own:
- * nothing to select, tab into or scroll.
+ * Rule the rest of the pane as blank cells at the table's pitch (background only).
  * @param {TableModal} m
  * @returns {void}
  */
@@ -192,7 +168,7 @@ function tnTableBlankSheet(m) {
     const s = m.gridWrap.style;
     s.setProperty('--sheet-w', `${td.width}px`);
     s.setProperty('--sheet-h', `${td.height}px`);
-    // where the first data cell starts: past the row heads and the header row
+    // first data cell's origin
     s.setProperty('--sheet-x', `${td.left - tb.left}px`);
     s.setProperty('--sheet-y', `${td.top - tb.top}px`);
     m.gridWrap.classList.add('tn-sheet');
@@ -204,13 +180,11 @@ function tnTableBlankSheet(m) {
   }
 }
 
-/** The table editor that is open, if one is. */
+/** The open table editor, if any. */
 let tnOpenTable = null;
 
 /**
- * Re-decode and repaint the open table editor after the image changed from
- * outside it (a live read-back, a discard): with the editor docked in the
- * page, the rest of the screen can change bytes under it.
+ * Repaint the open table editor after an outside image change.
  * @returns {void}
  */
 function tnTableRefreshOpen() {
@@ -227,7 +201,7 @@ function tnOpenTableModal(ed, item) {
   const h = tuningState.def.header;
   const t0 = window.XDF.decodeTable(item, tuningState.bin, h);
   if (!t0) return;
-  // one table at a time: the pane it sits in holds one
+  // One table at a time.
   if (tnOpenTable) tnOpenTable.close();
   tuningState.openTable = item.key;
   tnSaveSoon();
@@ -237,11 +211,7 @@ function tnOpenTableModal(ed, item) {
   const limits = tnEngineeringLimits(t0.z);
   const store = tnStorageLimits(t0.spec, t0.z);
 
-  // The table takes over the right-hand pane (the hex view and inspector
-  // make way) instead of floating over the page: the list, the live toolbar
-  // and everything else stay in reach while it is open. `back` is still the
-  // dialog's wrapper, docked in the pane; without the pane (never, today)
-  // it falls back to an overlay.
+  // Docks over the hex pane, else an overlay.
   const pane = document.getElementById('tn-hexpane');
   const back = document.createElement('div');
   back.className = pane ? 'tn-modal-back tn-docked' : 'tn-modal-back';
@@ -299,16 +269,11 @@ function tnOpenTableModal(ed, item) {
   m.selInfo = box.querySelector('.tn-sel-info');
   m.bulkVal = box.querySelector('.tn-bulk-v');
 
-  // The closing button reads "Apply" once this visit has changed something
-  // (a figure being typed counts), and "Done" while it has not -- or again
-  // after everything was undone.
-  // LIVE: the same button is what sends. Edits to this table are held (not
-  // sent to the car as each figure is typed) until Apply is pressed; the
-  // table then stays open and the button goes back to "Done". Closing the
-  // table without Apply drops what was not applied.
+  // The button reads "Apply" when there are changes; live, Apply sends the
+  // held edits and closing without it drops them.
   const doneBtn = box.querySelector('.tn-modal-done');
   const undoAtOpen = tuningState.history.length;
-  m.appliedAt = undoAtOpen; // how far the edit history has been applied to the car
+  m.appliedAt = undoAtOpen; // history length already sent to the car
   let typing = false;
   const live = () => typeof tnLive !== 'undefined' && tnLive.armed;
   const unapplied = () => live() && (tnLive.staged.size > 0 || typing);
@@ -328,7 +293,6 @@ function tnOpenTableModal(ed, item) {
     labelDone();
   });
   m.gridWrap.addEventListener('focusout', () => {
-    // the figure was committed (or dropped): the undo stack says which
     typing = false;
     setTimeout(labelDone, 0);
   });
@@ -349,8 +313,7 @@ function tnOpenTableModal(ed, item) {
 
   const onKey = (e) => tnTableOnKey(m, e);
   m.close = () => {
-    // LIVE, with edits that were never applied: they were not sent, so the
-    // editor's copy goes back to what the car has
+    // Undo unsent live edits so the editor matches the car.
     if (typeof tnLive !== 'undefined' && tnLive.armed && tnLive.staged.size) {
       while (tuningState.history.length > m.appliedAt && m.history.undo());
       tnLiveDropStaged();
@@ -361,12 +324,12 @@ function tnOpenTableModal(ed, item) {
     tuningState.openTable = null;
     tnSaveSoon();
     document.removeEventListener('keydown', onKey);
-    window.removeEventListener('mouseup', m.endDrag); // added per-modal
+    window.removeEventListener('mouseup', m.endDrag);
     if (typeof tnLiveCursorDetach === 'function') tnLiveCursorDetach(m);
     if (typeof tnSurfaceDetach === 'function') tnSurfaceDetach(m);
     if (m.sheet) m.sheet.disconnect();
     if (m.infoTimer) clearTimeout(m.infoTimer);
-    tnRenderDefs(ed); // reflect any edits in the list + hex view
+    tnRenderDefs(ed);
     ed.hex.refresh();
   };
   tnTableWireClipboard(m);
@@ -374,7 +337,6 @@ function tnOpenTableModal(ed, item) {
   document.addEventListener('keydown', onKey);
   box.querySelector('.tn-modal-x').onclick = m.close;
   doneBtn.onclick = () => {
-    // the figure being typed was committed when the button took focus
     if (unapplied()) {
       typing = false;
       tnLiveApplyStaged();
@@ -385,10 +347,7 @@ function tnOpenTableModal(ed, item) {
     }
     m.close();
   };
-  // A click on the backdrop closes -- but only one that STARTED there. A
-  // drag-select released outside the dialog also "clicks" the backdrop (the
-  // nearest common ancestor of where it began and ended), and that closed
-  // the table under a selection in progress.
+  // Close on a backdrop click only if the press started there.
   let pressedBack = false;
   back.onmousedown = (e) => {
     pressedBack = e.target === back;
@@ -402,7 +361,7 @@ function tnOpenTableModal(ed, item) {
     pane.appendChild(back);
   } else document.body.appendChild(back);
   tnOpenTable = m;
-  // what "this table" covers, for holding live edits: its cells and its axes
+  // Cells and axes, for holding live edits.
   m.stageRanges = [];
   try {
     const cells = tnItemByteRange(item);
@@ -424,15 +383,13 @@ function tnOpenTableModal(ed, item) {
       });
     }
   } catch (e) {
-    /* nothing held: edits are sent as they are made */
+    /* nothing held */
   }
   tnTablePaint(m);
   tnTableBlankSheet(m);
-  // LIVE mode: mark the cell the DME is reading while this table is open
   if (typeof tnLiveCursorAttach === 'function') tnLiveCursorAttach(m);
 
-  // LIVE mode: read this map's values from the ECU on demand, then re-decode
-  // and repaint the grid with what the car actually holds.
+  // Live mode: read the map from the ECU, then repaint.
   if (typeof tnLiveFillTable === 'function') {
     tnLiveFillTable(item).then(() => {
       if (tuningState.openTable === item.key) tnTableRefresh(m);

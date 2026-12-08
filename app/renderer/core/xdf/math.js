@@ -1,12 +1,7 @@
 /**
- * @file XDF engine, piece 2 of 6: the MATH expression parser, evaluator and
- * linear inverse, plus the tally of equations that could not be compiled.
- *
- * TunerPro MATH is strictly arithmetic: term (('+'|'-') term)*, term is
- * factor (('*'|'/') factor)*, factor is -factor | (expr) | NUMBER | IDENT.
- * Real samples: "X", "0.75*X-48.0", "X*0.01", "X-100".
- *
- * Adds to the shared `window.XDF` namespace; see xml.js for the load order.
+ * @file XDF MATH equations (arithmetic only, e.g. "0.75*X-48"): parse,
+ * evaluate, invert linear ones, and tally those that fail to compile. Adds
+ * to `window.XDF`.
  */
 
 (function (root) {
@@ -22,15 +17,12 @@
    * @typedef {MathNum|MathVar|MathNeg|MathBinop} MathNode
    */
 
-  /**
-   * Error raised when a MATH string does not fit the arithmetic grammar.
-   * Carries the source and the offset so the message can point at the spot.
-   */
+  /** A MATH string outside the grammar, with the offending position. */
   class MathParseError extends Error {
     /**
-     * @param {string} message - What was expected or found.
-     * @param {string} source - The MATH string being parsed.
-     * @param {number} position - Character offset of the problem.
+     * @param {string} message
+     * @param {string} source
+     * @param {number} position
      */
     constructor(message, source, position) {
       super(`${message} at position ${position} of "${source}"`);
@@ -42,7 +34,7 @@
 
   /**
    * Parse a MATH string into an expression tree.
-   * @param {string} src - The equation, e.g. "0.75*X-48".
+   * @param {string} src
    * @returns {MathNode}
    * @throws {MathParseError} On any token outside the grammar.
    */
@@ -125,9 +117,9 @@
   }
 
   /**
-   * Evaluate an expression tree against a variable binding.
-   * @param {MathNode} expr - Tree from parseMath.
-   * @param {Object<string, number>} vars - Upper-cased variable name -> value.
+   * Evaluate an expression tree.
+   * @param {MathNode} expr
+   * @param {Object<string, number>} vars - Upper-cased names.
    * @returns {number}
    * @throws {Error} On an unbound variable or a malformed node.
    */
@@ -161,28 +153,16 @@
     throw new Error('bad expr node');
   }
 
-  // UNPARSEABLE MATH MUST NOT BE SILENT.
-  //
-  // Every decode path falls back to the raw byte when compileMath throws --
-  // which is the right behaviour (better a raw number than nothing), but done
-  // quietly it presents raw bytes AS engineering units, and nothing on screen
-  // says the conversion did not happen. TunerPro's V5 MATH supports
-  // multi-variable <MATH><VAR> forms we do not implement; a definition using
-  // one would render plausible-looking, wrong values.
-  //
-  // So every fallback records itself here. parseXdf attaches the tally to the
-  // returned file as `mathFailures`, and the UI can say so.
-
   /**
-   * Equation -> fallback count for the current parse. Cleared by parseXdf and
-   * shared with the codec, which records decode-time misses into it.
+   * Count of uncompilable equations, which fall back to raw values; shown to
+   * the user via parseXdf's `mathFailures`.
    * @type {Map<string, number>}
    */
   const mathMisses = new Map();
 
   /**
-   * Record one failed compile of `eq` in the tally.
-   * @param {string|null|undefined} eq - The MATH string that would not compile.
+   * Count one failed compile.
+   * @param {string|null|undefined} eq
    * @returns {void}
    */
   function noteMathMiss(eq) {
@@ -191,7 +171,7 @@
   }
 
   /**
-   * The tally as a sorted list, most frequent first.
+   * Failed equations, most frequent first.
    * @returns {{ equation: string, count: number }[]}
    */
   function mathMissReport() {
@@ -201,11 +181,11 @@
   }
 
   /**
-   * Compile a MATH string into a raw -> engineering function.
-   * @param {string} src - The equation.
-   * @param {string} [varName] - The variable name the equation uses (default "X").
+   * Compile a MATH string to a raw-to-engineering function.
+   * @param {string} src
+   * @param {string} [varName] - Default "X".
    * @returns {(x: number) => number}
-   * @throws {MathParseError} When the equation does not parse.
+   * @throws {MathParseError}
    */
   function compileMath(src, varName) {
     varName = (varName || 'X').toUpperCase();
@@ -214,10 +194,10 @@
   }
 
   /**
-   * Detect the linear form aX + b of an expression tree.
-   * @param {MathNode} expr - Tree from parseMath.
-   * @param {string} [varName] - The variable (default "X").
-   * @returns {{ a: number, b: number }|null} The coefficients, or null when non-linear.
+   * The tree as aX + b, or null when non-linear.
+   * @param {MathNode} expr
+   * @param {string} [varName] - Default "X".
+   * @returns {{ a: number, b: number }|null}
    */
   function linearize(expr, varName) {
     const v = (varName || 'X').toUpperCase();
@@ -258,12 +238,11 @@
   }
 
   /**
-   * Build the inverse (engineering -> raw) of a linear MATH string.
-   * @param {string} src - The equation.
-   * @param {string} [varName] - The variable (default "X").
-   * @returns {((y: number) => number)|null} null when not invertible
-   *   (non-linear, or a constant with no X dependence).
-   * @throws {MathParseError} When the equation does not parse.
+   * Engineering-to-raw inverse of a linear MATH string.
+   * @param {string} src
+   * @param {string} [varName] - Default "X".
+   * @returns {((y: number) => number)|null} null when not invertible.
+   * @throws {MathParseError}
    */
   function invertLinear(src, varName) {
     const lin = linearize(parseMath(src), varName);
@@ -279,7 +258,6 @@
     linearize,
     invertLinear,
     MathParseError,
-    // the live tally of MATH the engine could not compile
     mathMisses,
     noteMathMiss,
     mathMissReport,

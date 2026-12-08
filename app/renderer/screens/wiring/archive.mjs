@@ -1,10 +1,6 @@
 /**
- * @file Wiring archive access. Wiring diagrams come from BMW's own WDS:
- * tools/wds_import.py packs one .wiring archive per car, with schematics as
- * .svgz (gzipped SVG, vector) and functional descriptions as HTML, straight
- * out of WDS. Inflating is fflate. This piece fetches and caches an archive,
- * inflates one document out of it, probes which cars ship one, flattens the
- * tree for search, and resolves the photographs the archive does not carry.
+ * @file Wiring archive access: fetches and caches a car's .wiring archive
+ * (schematics and descriptions), reads its documents, and fetches photos.
  */
 
 import {
@@ -20,46 +16,46 @@ import {
 } from './shell.mjs';
 
 /**
- * One node of a WDS tree: a folder (children) or a document leaf (doc).
+ * A tree node: a folder (children) or a document leaf (doc).
  * @typedef {Object} WiringTreeNode
- * @property {string} name - the title WDS gives the folder or document
- * @property {string} [doc] - SP doc id of a leaf; absent on a folder
- * @property {string} [kind] - leaf kind, a WIRING_KIND_LABEL key
- * @property {WiringTreeNode[]} [children] - folder contents
+ * @property {string} name
+ * @property {string} [doc] - Document id of a leaf.
+ * @property {string} [kind] - A WIRING_KIND_LABEL key.
+ * @property {WiringTreeNode[]} [children]
  */
 
 /**
  * A loaded .wiring archive.
  * @typedef {Object} WiringArchive
- * @property {WiringTreeNode} tree - the root of the WDS tree (tree.json)
- * @property {Map<string, Uint8Array>} files - every archive member by path;
- *   for a PACKED archive, the members read so far (see wiringNeed)
- * @property {{reader: any, name: string}} [packed] - set when the archive is
- *   read out of an offline build's packs, member by member
- * @property {Map<string, string>} [imgUrls] - blob URLs minted for photos, by path
+ * @property {WiringTreeNode} tree
+ * @property {Map<string, Uint8Array>} files - Members by path (read so far,
+ *   when packed).
+ * @property {{reader: any, name: string}} [packed] - Set when read from an
+ *   offline build's packs.
+ * @property {Map<string, string>} [imgUrls] - Photo blob URLs by path.
  */
 
 /**
- * A leaf lifted out of the tree for search and prev/next stepping.
+ * A leaf for search and prev/next.
  * @typedef {Object} WiringIndexEntry
- * @property {string} name - document title
- * @property {string} kind - leaf kind
- * @property {string} doc - SP doc id
- * @property {string[]} trail - the folder names above the leaf, top down
+ * @property {string} name
+ * @property {string} kind
+ * @property {string} doc
+ * @property {string[]} trail - Folder names above, top down.
  */
 
 /**
- * One document inflated and ready for the view pane.
+ * A document ready to show.
  * @typedef {Object} WiringDocContent
- * @property {'svg' | 'html'} type - a schematic or a description
- * @property {string} text - the SVG or HTML markup
+ * @property {'svg' | 'html'} type
+ * @property {string} text
  */
 
-/** @type {Map<string, WiringArchive>} chassis -> loaded archive */
+/** @type {Map<string, WiringArchive>} chassis -> archive */
 export const WIRING_CACHE = new Map();
 
 /**
- * Kinds the tree uses, in the order a person looks for them.
+ * Document kinds and their labels, in display order.
  * @type {Object<string, string>}
  */
 export const WIRING_KIND_LABEL = {
@@ -76,8 +72,7 @@ export const WIRING_KIND_LABEL = {
 };
 
 /**
- * The fetch that reaches the real network. The web shim wraps window.fetch to
- * answer /api/ routes locally; data archives must bypass it.
+ * The network fetch, bypassing the /api shim.
  * @returns {typeof fetch}
  */
 export function wiringRealFetch() {
@@ -85,8 +80,8 @@ export function wiringRealFetch() {
 }
 
 /**
- * Absolute URL of a shipped data file, honouring the hosted site's base path.
- * @param {string} path - path under data/, e.g. 'wiring/E46.wiring'
+ * URL of a shipped data file.
+ * @param {string} path - Under data/.
  * @returns {string}
  */
 export function wiringDataUrl(path) {
@@ -95,9 +90,8 @@ export function wiringDataUrl(path) {
 }
 
 /**
- * Decode a base64 string into bytes. The offline export inlines archives this
- * way (window.BMWEB_WIRING / BMWEB_DOCS).
- * @param {string} b64 - base64 text
+ * Base64 to bytes.
+ * @param {string} b64
  * @returns {Uint8Array}
  */
 export function wiringBase64Bytes(b64) {
@@ -108,8 +102,8 @@ export function wiringBase64Bytes(b64) {
 }
 
 /**
- * Where an archive is in an offline build's packs, if this build has packs.
- * @param {string} path - path under data/, e.g. 'wiring/E46.wiring'
+ * An archive's location in an offline build's packs, if any.
+ * @param {string} path - Under data/.
  * @returns {{reader: any, name: string} | null}
  */
 function wiringPacked(path) {
@@ -119,17 +113,10 @@ function wiringPacked(path) {
 }
 
 /**
- * Have these members of an archive ready in `data.files`.
- *
- * An archive that was fetched whole has them all, and this does nothing. A
- * PACKED one (an offline build: scripts/build/pack_offline.py) is read a
- * member at a time, so whoever is about to take a document out of
- * `data.files` asks for it here first. A member that was gzipped in the
- * archive comes back gzipped (stored, which costs nothing either way), so
- * the readers below gunzip exactly what they always did. One that cannot
- * be read whole is left out and said: a missing drawing, never a wrong one.
- * @param {WiringArchive} data - the loaded archive
- * @param {string[]} paths - the members about to be read
+ * Load these members into `data.files` for a packed archive; unreadable ones
+ * are left out, never shown wrong.
+ * @param {WiringArchive} data
+ * @param {string[]} paths
  * @returns {Promise<void>}
  */
 export async function wiringNeed(data, paths) {
@@ -150,11 +137,10 @@ export async function wiringNeed(data, paths) {
 }
 
 /**
- * Fetch a zipped data archive, preferring an inlined copy (offline export)
- * over the network, and unpack it into its tree plus a member map.
- * @param {string} path - path under data/, e.g. 'wiring/E46.wiring'
- * @param {string | null} inline - base64 archive from the offline export, or null
- * @param {string} missing - error message when the file is not shipped
+ * Load and unzip a data archive: inlined copy, packs, or network.
+ * @param {string} path - Under data/.
+ * @param {string | null} inline - Base64 archive, or null.
+ * @param {string} missing - Error message when not shipped.
  * @returns {Promise<{tree: any, files: Map<string, Uint8Array>}>}
  */
 export async function wiringFetchArchive(path, inline, missing) {
@@ -162,7 +148,7 @@ export async function wiringFetchArchive(path, inline, missing) {
   if (inline) {
     bytes = wiringBase64Bytes(inline);
   } else {
-    // an offline build's packs: the tree now, a document when it is opened
+    // packs: read the tree now, documents on open
     const packed = wiringPacked(path);
     if (packed && (await packed.reader.has(packed.name))) {
       const tree = await packed.reader.file(packed.name, 'tree.json');
@@ -183,8 +169,8 @@ export async function wiringFetchArchive(path, inline, missing) {
 }
 
 /**
- * Does a shipped data file exist? A HEAD request; any failure reads as no.
- * @param {string} path - path under data/
+ * Whether a shipped data file exists.
+ * @param {string} path - Under data/.
  * @returns {Promise<boolean>}
  */
 export async function wiringDataExists(path) {
@@ -199,9 +185,8 @@ export async function wiringDataExists(path) {
 }
 
 /**
- * Load one car's .wiring archive, once. The offline export inlines archives
- * as base64; that copy wins when present.
- * @param {string} chassisId - chassis code, any case
+ * Load a car's .wiring archive once.
+ * @param {string} chassisId - Any case.
  * @returns {Promise<WiringArchive>}
  */
 export async function loadWiring(chassisId) {
@@ -218,8 +203,8 @@ export async function loadWiring(chassisId) {
 }
 
 /**
- * Does this car have wiring data? Asked before drawing a button that'd fail.
- * @param {string} chassisId - chassis code, any case
+ * Whether this car has wiring data.
+ * @param {string} chassisId - Any case.
  * @returns {Promise<boolean>}
  */
 export async function hasWiring(chassisId) {
@@ -230,10 +215,9 @@ export async function hasWiring(chassisId) {
 }
 
 /**
- * A document ready for screen: schematics inflate to SVG, descriptions are
- * HTML. Null when the WDS release the data was built from lacks it.
- * @param {WiringArchive} data - the loaded archive
- * @param {string} docId - SP doc id
+ * A document as SVG (schematic) or HTML (description), or null if absent.
+ * @param {WiringArchive} data
+ * @param {string} docId
  * @returns {WiringDocContent | null}
  */
 export function wiringDoc(data, docId) {
@@ -246,29 +230,24 @@ export function wiringDoc(data, docId) {
   return null;
 }
 
-// Photographs the .wiring archive doesn't carry (539 MB, and a GitHub Pages
-// site may hold 1 GB in all), fetched on the hosted site from the same dataset
-// mirrors the archives themselves are built from. One file per photograph,
-// under a folder named for the first two characters of its name, lower-cased:
-// a dataset folder may hold 10,000 files and there are 11,549 photographs.
+// Photos not in the archive come from the mirrors, in folders named by the
+// first two characters of the file name.
 const wiringImgMirrors = () => hfFolderMirrors(hfFilesMirrors(), 'wiring/img/');
 export const WIRING_IMG_CACHE = 'bmweb-wiring-images-v4'; // bump when the layout changes
-/** The same cache under the app's old name: dropped, its photos fetch again on view. */
+/** Old cache name, deleted. */
 export const WIRING_IMG_CACHE_OLD = 'bmacw-wiring-images-v4';
 
 /**
- * A blob URL per image, made once and kept: the same photo appears on many
- * documents, and minting a URL per view would leak one each time.
- * @param {WiringArchive} data - the archive the photo belongs to
- * @param {string} path - the image path as the document references it
- * @param {Uint8Array | Blob} bytesOrBlob - archive bytes, or a CDN Blob
+ * One blob URL per image, reused.
+ * @param {WiringArchive} data
+ * @param {string} path - Image path as the document references it.
+ * @param {Uint8Array | Blob} bytesOrBlob
  * @returns {string}
  */
 export function wiringImageUrl(data, path, bytesOrBlob) {
   if (!data.imgUrls) data.imgUrls = new Map();
   let url = data.imgUrls.get(path);
   if (!url) {
-    // from the archive it is bytes; from the CDN it is already a Blob
     const blob =
       bytesOrBlob instanceof Blob
         ? bytesOrBlob
@@ -280,11 +259,8 @@ export function wiringImageUrl(data, path, bytesOrBlob) {
 }
 
 /**
- * Fetch a photograph the archive doesn't hold, and cache it (Cache API
- * survives reloads, so a car browsed once keeps its pictures offline). A miss
- * re-fetches. The mirrors are tried in order; the cache is keyed on the first
- * so a photograph is kept once whichever mirror answered.
- * @param {string} name - the photograph's file name
+ * Fetch and cache a photo not in the archive.
+ * @param {string} name - File name.
  * @returns {Promise<Blob | null>}
  */
 export async function wiringFetchImage(name) {
@@ -298,7 +274,7 @@ export async function wiringFetchImage(name) {
     const hit = await cache.match(key);
     if (hit) return hit.blob();
   } catch {
-    // no Cache API (file://, private mode): still show the picture
+    // no Cache API: fetch uncached
     cache = null;
   }
   for (const mirror of wiringImgMirrors()) {
@@ -308,16 +284,15 @@ export async function wiringFetchImage(name) {
       if (cache) await cache.put(key, res.clone()).catch(() => {});
       return res.blob();
     } catch {
-      // this mirror is unreachable; the next one carries the same files
+      // try the next mirror
     }
   }
   return null;
 }
 
 /**
- * Flatten the tree once for search: every leaf with the folder path above it,
- * in tree order (which is also the prev/next stepping order).
- * @param {WiringTreeNode} tree - the archive's root node
+ * Every leaf with its folder path, in tree order.
+ * @param {WiringTreeNode} tree
  * @returns {WiringIndexEntry[]}
  */
 export function wiringIndex(tree) {
@@ -332,28 +307,26 @@ export function wiringIndex(tree) {
 }
 
 /**
- * Which cars WDS covers, asked once and remembered so the picker draws only
- * what can actually open.
+ * Chassis with wiring data, once probed.
  * @type {string[] | null}
  */
 export let WIRING_CHASSIS = null;
 
 /**
- * The chassis codes that ship a .wiring archive, probed once in parallel.
+ * Chassis codes that ship a .wiring archive, probed once.
  * @returns {Promise<string[]>}
  */
 export async function wiringChassisList() {
   if (WIRING_CHASSIS) return WIRING_CHASSIS;
   const ids = await api('/api/chassis').catch(() => []);
-  // all 21 probes in parallel: serially it was seconds of blank screen
   const have = await Promise.all(ids.map((id) => hasWiring(id)));
   WIRING_CHASSIS = ids.filter((_, i) => have[i]);
   return WIRING_CHASSIS;
 }
 
 /**
- * Is wiring shipped for this chassis? (the section's "resolvable" gate)
- * @param {string} chassis - chassis code, any case
+ * Whether wiring is shipped for this chassis.
+ * @param {string} chassis - Any case.
  * @returns {Promise<boolean>}
  */
 export async function wiringHasChassis(chassis) {

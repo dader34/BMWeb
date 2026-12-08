@@ -1,10 +1,10 @@
 /**
- * @file Map switch builder: reading a built image back (which version and maps it carries), and the safety monitor's sums.
+ * @file Map switch: which build an image carries, and the safety monitor's sums.
  */
 
 /* exported msCarriesVersion, msVersionOf, msOurCodeSamples, msLooksLikeOurCode, msCarriesSomeBuild, msFreeAreaMatches, msCheckFreeArea, msVersionOnCar, msVersionSummary, msRomTestSum, msReadRomTestSum, msCalTestSum, msReadCalTestSum, msWriteCalTestSum, msHex16 */
 
-// ---- inspection ---------------------------------------------------------------------------------
+// ---- inspection ----
 function msCarriesVersion(mpc, version) {
   if (!mpc || mpc.length !== MAPSWITCH_MPC_LENGTH) return false;
   const built = msBuildCode(version);
@@ -54,11 +54,7 @@ function msBranchesIntoFreeArea(mpc, at, link) {
   return target >= MAPSWITCH_FREE_START && target < MAPSWITCH_FREE_END;
 }
 
-/**
- * Whether the free area begins with this module's lookup stubs, which every
- * build of a generation shares.
- */
-/** One build of each generation: what "our code" is recognised by. */
+/** One build per generation, to recognise our code. */
 function msOurCodeSamples() {
   return [
     msCurrentVersion('dsc'),
@@ -68,6 +64,7 @@ function msOurCodeSamples() {
   ];
 }
 
+/** Whether the free area starts with our lookup stubs. */
 function msLooksLikeOurCode(freeArea) {
   for (const sample of msOurCodeSamples()) {
     const built = msBuildCode(sample);
@@ -146,7 +143,7 @@ const msVersionSummary = (v) =>
       }
     : { trigger: null, presses: null, scope: null, maps: null, layout: null };
 
-// ---- the safety monitor's sums -------------------------------------------------------------------
+// ---- safety monitor sums ----
 function msRomTestSum(flash, mpc) {
   let sum = MS_ROM_TEST_SEED;
   for (let i = 0; i < MS_ROM_TEST_RANGES.length; i += 2) {

@@ -1,12 +1,5 @@
 #!/usr/bin/env node
-// The write guard must hold: a job that CHANGES the ECU does not transmit
-// unless the caller opted in.
-//
-// This exists because the guard is one `if` protecting real hardware, and
-// an `if` is easy to delete during a refactor without anyone noticing --
-// nothing else in the suite would fail. The interesting assertion is not
-// "it throws" but "it throws having sent NOTHING", including the implicit
-// INITIALISIERUNG that runs before every job.
+// Checks a write job sends nothing, not even its init, unless the caller allows writes.
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -25,7 +18,7 @@ function check(what, ok) {
   } else console.log(`  ok    ${what}`);
 }
 
-// ---- classification, including the pairs that must NOT be confused
+// ---- classification ----
 for (const [name, want] of [
   ['STATUS_UBATT', false],
   ['IDENT', false],
@@ -42,15 +35,9 @@ for (const [name, want] of [
   check(`${want ? 'write' : 'read '} ${name}`, isWriteJob(name) === want);
 }
 
-// ---- an unrecognised job runs but sends nothing; a named write is refused
-//
-// FA.PRG's FA_STREAM2STRUCT names no read verb, so it is a write to the
-// classifier (default-deny). It never talks to a module -- it decodes a
-// vehicle order -- and a coding script calls it while reading the order, so
-// it must run with writes off; the transmit check still holds it off the bus.
+// ---- unrecognised job runs but sends nothing; a named write is refused ----
 {
-  // FA.PRG serves no module, so it is not in a car's tree: read it from
-  // data/ecu-src, where the generated SGBDs live
+  // FA.PRG is not in a car's tree, so read it from data/ecu-src
   const zlib = require('zlib');
   const src = (n) => {
     const f = path.join(ROOT, 'data/ecu-src', `fa.${n}.json.gz`);
@@ -92,14 +79,7 @@ for (const [name, want] of [
   }
 }
 
-// ---- behaviour, against a real job with real captured telegrams
-//
-// This half is the reason the file exists ("throws having sent NOTHING") and
-// it needs generated fixtures that are gitignored. It used to skip SILENTLY
-// when they were absent -- a machine without data/ reported "write guard
-// holds" having tested only name classification. A safety test that can pass
-// without running is worse than none, so a missing fixture is now a FAILURE
-// naming what to regenerate, not a quiet green.
+// ---- behaviour against captured telegrams ----
 const T = require('./ecu_tree.js');
 const code0 = T.readEcuJson('ms450ds0', 'job-code.json');
 const fixP = path.join(ROOT, 'data/sim-captures/vmfix.json');
@@ -150,10 +130,7 @@ if (!code0) {
         )
       );
 
-    // WRITES ARE ENABLED BY DEFAULT (owner's decision, 2026-08-19) so actuator
-    // tests reach the wire. The gate still EXISTS and still refuses when a
-    // caller asks it to -- that is what group probing relies on, and it is the
-    // one-line change back to refuse-everything.
+    // writes are on by default; a caller can still turn them off
     sent = 0;
     let threw = false;
     try {

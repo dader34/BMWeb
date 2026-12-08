@@ -1,15 +1,10 @@
-// Package the loaded app into a folder that opens with no server: the app is
-// already static, so an offline copy is the same files zipped in the browser.
-// Scoped to one car (the whole site is 203 MB; one chassis is 2-13 MB).
+// Zips the loaded app in the browser into a folder that opens with no
+// server, for one car or all cars.
 
-// Files the renderer needs whatever car you picked.
-// THIS LIST MUST MIRROR index.html: every <script src> and <link> the page
-// carries appears here (or in offlineSingleFile's OMIT set). The single-file
-// build FAILS LOUDLY on a tag it can't inline — a silently dropped script boots
-// broken in the field with nothing to say why.
-/** The app files every export carries, mirroring index.html. @type {string[]} */
+// Keep in step with index.html: every <script src> and <link> must be here
+// or in offlineSingleFile's OMIT set.
+/** App files every export carries. @type {string[]} */
 const OFFLINE_SHELL = [
-  // the page itself, plus the icon it names
   'index.html',
   'logo.svg',
 
@@ -93,10 +88,7 @@ const OFFLINE_SHELL = [
   'core/print.js',
   'core/router.js',
   'core/translate.js',
-  // maintained freeze-frame (Umwelt) field dictionary. Eager <script> tag (env
-  // text is translated synchronously at fault render), so the tag inliner
-  // carries it — it must be listed here to mirror index.html, or the inliner
-  // throws on a src it can't resolve.
+  // freeze-frame field dictionary (loaded eagerly)
   'data/envmap.js',
   'data/i18n-shared.js',
   'core/nav.js',
@@ -111,6 +103,7 @@ const OFFLINE_SHELL = [
   'core/flash/gs20.js',
   'core/flash/gs20-program.js',
   'core/ms45/ms45.js',
+  'core/generated/livetune-map.js',
   'core/ms45/livetune.js',
   'core/generated/ms45-cursor-map.js',
   'core/generated/ms45-value-map.js',
@@ -162,6 +155,8 @@ const OFFLINE_SHELL = [
   'screens/scanner/scanner-assets.js',
   'screens/scanner/scanner-data.js',
   'screens/scanner/scanner-carinfo.js',
+  'screens/scanner/scanner-algorithm.js',
+  'screens/scanner/scanner-words.js',
   'screens/scanner/scanner-proc.js',
   'screens/scanner/scanner-faults.js',
   'screens/scanner/scanner-scan.js',
@@ -169,6 +164,8 @@ const OFFLINE_SHELL = [
   'screens/scanner/scanner-vcl.js',
   'screens/scanner/scanner-eeprom.js',
   'screens/scanner/scanner-reads.js',
+  'screens/scanner/scanner-bluetooth.js',
+  'screens/scanner/scanner-tyre.js',
   'screens/scanner/scanner-unit.js',
   'screens/scanner/scanner.js',
   'screens/module/ir.js',
@@ -314,6 +311,7 @@ const OFFLINE_SHELL = [
   'screens/tuning/table-editor.js',
   'screens/tuning/xdf-library.js',
   'screens/tuning/session.js',
+  'screens/tuning/live-pool.js',
   'screens/tuning/live-mode.js',
   'screens/tuning/live-faults.js',
   'screens/tuning/live-gauges.js',
@@ -372,18 +370,14 @@ const OFFLINE_SHELL = [
 
   'app.js',
 
-  // coding-value meanings (small, so they travel with the shell not opt-in)
+  // coding-value meanings and keyword labels
   'data/codingmap.js',
-  // ...and the English labels of BMW's coding keywords (the coding files
-  // themselves are per chassis, data/daten/<CHASSIS>.json)
   'data/datenmap.js',
-  // what the car's option numbers are called (small, dated)
+  // option (SA) names
   'data/sanames.js',
 ];
 
-// The fault tables, 80 MB together, so opt-in: without them CODES still read,
-// they just show without English text.
-/** The opt-in fault tables (80 MB together). @type {string[]} */
+/** Opt-in fault text tables (80 MB); codes still read without them. @type {string[]} */
 const OFFLINE_FAULTS = [
   'data/faultdb.js',
   'data/faultindex.js',
@@ -392,10 +386,7 @@ const OFFLINE_FAULTS = [
   'data/faultinfo.js',
 ];
 
-// The single file drops faultinfo (60 MB) + faultmeta (14 MB) and ships only
-// the names and P-codes (5 MB) — a code still reads "Oil level sensor" not hex;
-// only the extended prose is lost. 82 MB is too much for one .html on a phone.
-/** The fault tables a single-file export carries (names + P-codes only). @type {string[]} */
+/** Fault tables in a single-file export: names and P-codes only. @type {string[]} */
 const SINGLE_FAULTS = [
   'data/faultdb.js',
   'data/faultindex.js',
@@ -403,8 +394,7 @@ const SINGLE_FAULTS = [
 ];
 
 /**
- * The directory the app is served from (no trailing slash), for building
- * offline fetch URLs.
+ * The directory the app is served from, no trailing slash.
  * @returns {string}
  */
 function offlineBase() {
@@ -412,10 +402,8 @@ function offlineBase() {
   return p.replace(/\/$/, '');
 }
 
-// Who built this copy, and when. Stamped into every export because a field file
-// with no version is undebuggable.
 /**
- * The "who built this copy, and when" stamp written into every export.
+ * Build stamp written into every export.
  * @returns {string}
  */
 function offlineStamp() {
@@ -424,14 +412,9 @@ function offlineStamp() {
   return `${app} ${ver} · exported ${new Date().toISOString()}`;
 }
 
-// A DROPPED PIECE MUST BE SAID. Exporters catch per-item failures and press on
-// (right for a car WDS never covered), but other failures used to ship a copy
-// silently missing pieces while the button read "saved". They collect here and
-// this surfaces them, since the caller only prints success.
 /**
- * Surface any per-item export failures (a dropped piece must be said), both to
- * the console and as a dismissable banner.
- * @param {string[]} warnings - The collected warnings.
+ * Show skipped export items in the console and a dismissable banner.
+ * @param {string[]} warnings
  * @returns {void}
  */
 function offlineWarn(warnings) {
@@ -465,27 +448,14 @@ function offlineWarn(warnings) {
   document.body.appendChild(box);
 }
 
-// The ECU index maps sgbd -> chassis. An entry pointing at a chassis not inlined
-// here dead-ends (file:// blocks the fetch), including "SONDER", which has no
-// archive at all. Keep only what this copy can resolve; in an all-cars export
-// every entry should have matched, so a drop there is worth a warning by name.
-// The synthetic catch-all chassis web_export.py packs every orphan SGBD into
-// (see web_export SGBD_CATCHALL). It is not a car and is not in chassis.json,
-// so a whole-site export must add it by hand or the 579 orphans -- every .prg
-// no chassis config names, exactly what a live IDENTIFIKATION can resolve to --
-// travel with no data and loadEcu 404s them offline. Only for "all cars": a
-// single-car copy has no business carrying the whole corpus (56 MB), and its
-// cross-chassis index entries are dropped the same as any other car's.
+// Catch-all chassis holding SGBDs no chassis lists (web_export SGBD_CATCHALL);
+// not in chassis.json, so an all-cars export adds it.
 const OFFLINE_SGBD_CATCHALL = '_SGBD';
 
-// Append the catch-all to a whole-site export's id list IF its archive exists.
-// Guarded by a real fetch so a build made before the catch-all shipped (or one
-// that never had orphans) simply omits it rather than inlining a 404.
 /**
- * Append the orphan catch-all chassis to a whole-site export's id list, if its
- * archive exists.
- * @param {string[]} ids - The chassis ids so far.
- * @param {string} chassis - The requested chassis, or '*' for all.
+ * Add the catch-all chassis to an all-cars export, if its archive exists.
+ * @param {string[]} ids
+ * @param {string} chassis - Requested chassis, or '*' for all.
  * @returns {Promise<string[]>}
  */
 async function offlineWithCatchAll(ids, chassis) {
@@ -507,13 +477,13 @@ async function offlineWithCatchAll(ids, chassis) {
 }
 
 /**
- * Keep only the ECU-index entries this export can resolve; warn by chassis for
- * any dropped in a whole-site export.
- * @param {Object<string,string>} idx - The sgbd -> chassis index.
- * @param {string[]} ids - The chassis ids inlined in this export.
- * @param {boolean} allCars - Whether this is a whole-site export.
- * @param {string[]} warnings - Collected warnings, appended to.
- * @returns {Object<string,string>} The filtered index.
+ * Keep only ECU-index entries whose chassis this export inlines; in an
+ * all-cars export, warn about the rest.
+ * @param {Object<string,string>} idx - sgbd -> chassis.
+ * @param {string[]} ids - Chassis inlined.
+ * @param {boolean} allCars
+ * @param {string[]} warnings - Appended to.
+ * @returns {Object<string,string>}
  */
 function offlineFilterIndex(idx, ids, allCars, warnings) {
   const have = new Set(ids.map((i) => String(i).toUpperCase()));
@@ -539,22 +509,18 @@ function offlineFilterIndex(idx, ids, allCars, warnings) {
   return out;
 }
 
-// FETCH THE FILE, NOT THE ROUTE. The transport shim installs over window.fetch and
-// answers /api/... from the archives, so use the real pre-shim fetch (which
-// the shim stores) to read the bytes on disk.
+// The real fetch, bypassing the shim's /api routes, to read files on disk.
 const OFFLINE_FETCH =
   typeof webRealFetch === 'function' ? webRealFetch : window.fetch.bind(window);
 
 /**
- * Fetch one file (not a shimmed route) as bytes.
- * @param {string} path - Path relative to {@link offlineBase}.
+ * Fetch one file as bytes.
+ * @param {string} path - Relative to {@link offlineBase}.
  * @returns {Promise<Uint8Array>}
  * @throws {Error} `missing ${path}` when the file is not there.
  */
 async function offlineGet(path) {
-  // A build that carries its ECUs packed has no .chassis files (see
-  // loadEcuPacks in core/webshim/api-router.js); a car's archive is then
-  // made from the packs.
+  // Packed builds have no .chassis files: build the archive from the packs.
   const car = /^api\/chassis\/([^/]+)\.chassis$/.exec(path);
   if (
     car &&
@@ -564,7 +530,7 @@ async function offlineGet(path) {
     const made = await webChassisArchive(car[1]);
     if (made) return made;
   }
-  // The same for a car's wiring and document archives.
+  // Likewise for wiring and document archives.
   const arc = /^data\/(wiring|docs)\/([^/]+\.(?:wiring|docs))$/.exec(path);
   if (arc && typeof dataPackedFolder === 'function') {
     const folder = dataPackedFolder(arc[1]);
@@ -576,18 +542,12 @@ async function offlineGet(path) {
   return new Uint8Array(await r.arrayBuffer());
 }
 
-// The fault tables are BMW-derived and NOT in the repo (see .gitignore), so a
-// hosted build serves 404 for them and fetches them from Hugging Face at
-// runtime instead -- which is what faults.js and translate.js already do. The
-// exporter looked only at data/, so an offline copy taken from the hosted site
-// came out with no fault text at all and warned about four missing files, on a
-// site where fault text works. Fall back to the same dataset the app uses.
+// Fault tables are not in the repo; hosted builds fetch them from Hugging Face.
 const OFFLINE_FAULT_HF = hfFolderMirrors(HF_MIRRORS, 'faults/');
 
 /**
- * Fetch a fault table, falling back to the Hugging Face dataset the hosted app
- * uses (the tables are not in the repo).
- * @param {string} path - The data/ path.
+ * Fetch a fault table, falling back to Hugging Face.
+ * @param {string} path - data/ path.
  * @returns {Promise<Uint8Array>}
  * @throws {Error} The original miss when both sources fail.
  */
@@ -600,16 +560,15 @@ async function offlineGetFault(path) {
       const r = await OFFLINE_FETCH(base + name).catch(() => null);
       if (r && r.ok) return new Uint8Array(await r.arrayBuffer());
     }
-    throw e; // report the ORIGINAL miss, not the fallback's
+    throw e; // the original miss
   }
 }
 
-// README for the folder, so it is obvious how to open it a year from now.
 /**
- * The README shipped in a zip export.
- * @param {string} chassis - The chassis name (or a joined list for all-cars).
- * @param {boolean} withFaults - Whether fault text is included.
- * @param {boolean} withWiring - Whether wiring diagrams are included.
+ * README for a zip export.
+ * @param {string} chassis - Name, or a joined list for all cars.
+ * @param {boolean} withFaults
+ * @param {boolean} withWiring
  * @returns {string}
  */
 function offlineReadme(chassis, withFaults, withWiring) {
@@ -644,15 +603,13 @@ Other chassis are not included. Export them separately from Settings.
 `;
 }
 
-// Build the zip. onProgress(text) is called as it goes; runs in the tab.
 /**
- * Build a zip export of one car (or all cars) in the browser and hand it to the
- * user as a download.
- * @param {string} chassis - The chassis id, or '*' for every car.
- * @param {boolean} withFaults - Include the fault tables.
- * @param {(text: string) => void} [onProgress] - Progress callback.
- * @param {boolean} [withWiring=true] - Include wiring diagrams and documents.
- * @returns {Promise<number>} The zip size in bytes.
+ * Build a zip export of one car (or all cars) and download it.
+ * @param {string} chassis - Chassis id, or '*' for every car.
+ * @param {boolean} withFaults
+ * @param {(text: string) => void} [onProgress]
+ * @param {boolean} [withWiring=true] - Wiring diagrams and documents.
+ * @returns {Promise<number>} Zip size in bytes.
  * @throws {Error} When fflate is missing or the save is cancelled.
  */
 async function offlineExport(
@@ -677,8 +634,7 @@ async function offlineExport(
   for (const f of OFFLINE_SHELL) {
     files[f] = await offlineGet(f);
   }
-  // the inline data has to exist before the transport shim (core/webshim/,
-  // whose first piece is timers.js) looks for it
+  // Inline data must load before the shim (timers.js is its first script).
   {
     const html = new TextDecoder()
       .decode(files['index.html'])
@@ -692,7 +648,6 @@ async function offlineExport(
     files['index.html'] = enc0.encode(html);
   }
 
-  // "*" means every car (the whole site in one Blob): offered, not the default.
   let ids;
   if (chassis === '*') {
     const r = await OFFLINE_FETCH(`${offlineBase()}/api/chassis.json`);
@@ -700,12 +655,8 @@ async function offlineExport(
   } else {
     ids = [chassis];
   }
-  // whole-site export: carry the orphan catch-all too (no-op for one car)
   ids = await offlineWithCatchAll(ids, chassis);
-  // INLINE, NOT FETCHED. file:// gets an opaque origin where fetch() is blocked,
-  // so data in separate files needs a server (or a launcher script macOS then
-  // refuses to run). A <script> tag has no such restriction; base64 costs 33%
-  // and lets the folder open by double-clicking index.html.
+  // Inline as base64 in a script: file:// pages cannot fetch().
   const b64 = (u8) => {
     let str = '';
     const CH = 0x8000;
@@ -728,11 +679,10 @@ async function offlineExport(
       warnings
     );
   } catch (e) {
-    // only used for a cross-chassis lookup, but its absence must be said
     warnings.push(`ECU index (cross-chassis lookup): ${e.message}`);
   }
   try {
-    // the configs alone, so a config read never unpacks an inlined archive
+    // configs alone, so reading one never unpacks an archive
     const all = JSON.parse(
       new TextDecoder().decode(await offlineGet('api/chassis-configs.json'))
     );
@@ -744,15 +694,13 @@ async function offlineExport(
       `chassis configs (read from the archives instead): ${e.message}`
     );
   }
-  // the stamp rides in the data file and prints at boot
   files['data/inline.js'] = enc0.encode(
     `// ${stamp}\n` +
       `console.log(${JSON.stringify(`offline copy: ${stamp}`)});\n` +
       `window.BMWEB_OFFLINE=true;window.BMWEB_INLINE=${JSON.stringify(inline)};`
   );
 
-  // Wiring diagrams, inlined the same way. Absent for a car WDS never covered
-  // (not an error). Opt-out, 2 to 24 MB per car.
+  // Wiring diagrams (2-24 MB per car), inlined the same way.
   const wiring = {};
   if (withWiring) {
     for (const id of ids) {
@@ -760,8 +708,7 @@ async function offlineExport(
         say(`collecting ${id} wiring`);
         wiring[id] = b64(await offlineGet(`data/wiring/${id}.wiring`));
       } catch (e) {
-        // "missing ..." = WDS never covered it (normal); any other failure
-        // dropped wiring the user asked for
+        // "missing" means no wiring for this car, which is fine
         if (!/^missing /.test(e.message))
           warnings.push(`${id} wiring: ${e.message}`);
       }
@@ -773,9 +720,7 @@ async function offlineExport(
     );
   }
 
-  // ISTA reference documents, inlined the same way. Small (~0.3-2.3 MB per car),
-  // shipped with wiring since they live in the same merged screen. Absent for a
-  // car with no .docs bundle (not an error).
+  // ISTA documents, shipped with wiring (they share a screen).
   const docs = {};
   if (withWiring) {
     for (const id of ids) {
@@ -797,7 +742,6 @@ async function offlineExport(
   if (withFaults) {
     for (const f of OFFLINE_FAULTS) {
       say(`collecting ${f.split('/').pop()}`);
-      // not fatal, but a missing table means codes read as bare hex — say it
       try {
         files[f] = await offlineGet(f);
       } catch (e) {
@@ -836,17 +780,13 @@ async function offlineExport(
   return zipped.length;
 }
 
-// ONE FILE, EVERY PLATFORM. A phone can't unpack a zip and open one page, but a
-// single .html taps open on every OS. Everything is inlined (file:// blocks
-// fetch). Wiring is opt-in and expensive (72 MB for E46), so the caller chooses.
 /**
- * Build a single self-contained .html export (everything inlined, since file://
- * blocks fetch) and hand it to the user.
- * @param {string} chassis - The chassis id, or '*' for every car.
- * @param {boolean} withFaults - Include the names + P-codes tables.
- * @param {(text: string) => void} [onProgress] - Progress callback.
- * @param {boolean} [withWiring=false] - Include wiring diagrams and documents.
- * @returns {Promise<number>} The document size in bytes.
+ * Build a single self-contained .html export and download it.
+ * @param {string} chassis - Chassis id, or '*' for every car.
+ * @param {boolean} withFaults - Names and P-codes tables.
+ * @param {(text: string) => void} [onProgress]
+ * @param {boolean} [withWiring=false] - Wiring diagrams and documents (large).
+ * @returns {Promise<number>} Document size in bytes.
  * @throws {Error} When the app page or the data marker cannot be resolved, or the save is cancelled.
  */
 async function offlineSingleFile(
@@ -868,9 +808,7 @@ async function offlineSingleFile(
     if (f === 'index.html') continue; // fetched by name below
     shell[f] = await offlineGet(f);
   }
-  // THE APP IS NOT ALWAYS index.html: on the published site the installer holds
-  // that name and the app is app.html. Ask for both, real app first, and pick
-  // the one that actually has the transport shim's tags.
+  // The app page may be app.html (published site) or index.html.
   for (const name of ['app.html', 'index.html']) {
     try {
       const doc = await offlineGet(name);
@@ -889,10 +827,7 @@ async function offlineSingleFile(
 
   let html = dec.decode(shell['index.html']);
 
-  // REPORT FAILURES WHERE THEY CAN BE SEEN. A phone has no console (iOS local
-  // origins hide it), so a boot error would leave the splash stuck silently.
-  // Errors go to alert() and the splash; and because a hang is not an error,
-  // the boot leaves CHECKPOINTS naming the last stage reached.
+  // Show boot errors and hangs on the splash and in alert() (phones have no console).
   html = html.replace(
     '</head>',
     `  <!-- ${stamp} -->
@@ -932,8 +867,7 @@ async function offlineSingleFile(
 </head>`
   );
 
-  // styles first, in document order. A sheet the shell list lacks is a BROKEN
-  // EXPORT, not a tag to drop quietly.
+  // Inline styles in order; a sheet missing from the shell list fails the export.
   html = html.replace(
     /[ \t]*<link rel="stylesheet" href="([^"]+)"[^>]*>\n?/g,
     (m, href) => {
@@ -946,13 +880,9 @@ async function offlineSingleFile(
     }
   );
 
-  // Then the scripts, each in place, preserving load order. The car's data must
-  // be defined BEFORE the transport shim runs (it reads BMWEB_INLINE), so the
-  // shim's first piece (core/webshim/timers.js) is the anchor; a MARK sentinel
-  // reserves the spot. The sentinel must not appear in source or prose or it
-  // corrupts the output silently.
+  // Inline scripts in place. MARK reserves the spot for the car data before
+  // the shim's first script; it must not appear anywhere else.
   const MARK = '<!--BMWEB_DATA_HERE-->';
-  // tags a single file leaves out: no copies of itself
   const OMIT = new Set(['core/offline-export.js']);
   let sawWebshim = false;
   html = html.replace(
@@ -960,15 +890,13 @@ async function offlineSingleFile(
     (m, src) => {
       if (OMIT.has(src)) return '';
       if (!shell[src]) {
-        // fail the export: a silently dropped script boots broken with no clue why
         throw new Error(
           `OFFLINE_SHELL is missing ${src} (the list must mirror index.html)`
         );
       }
       // </script> inside a string literal would end the tag early
       const js = dec.decode(shell[src]).replace(/<\/script>/gi, '<\\/script>');
-      // a checkpoint before each file: a hang/throw leaves the PREVIOUS mark on
-      // screen, naming it — the only way to localise a failure with no console
+      // checkpoint before each file, to name where a boot stopped
       const tag =
         `  <script>window.__bmwebMark&&window.__bmwebMark('loading ${src}');</script>\n` +
         `  <script>\n${js}\n  </script>\n`;
@@ -981,7 +909,7 @@ async function offlineSingleFile(
   );
   if (!sawWebshim) throw new Error('index.html has no core/webshim/ tag');
 
-  // the car's data, as the same globals the zip build sets
+  // Car data, as the same globals the zip build sets.
   const b64 = (u8) => {
     let str = '';
     const CH = 0x8000;
@@ -997,12 +925,8 @@ async function offlineSingleFile(
   } else {
     ids = [chassis];
   }
-  // whole-site export: carry the orphan catch-all too (no-op for one car)
   ids = await offlineWithCatchAll(ids, chassis);
-  // ONE COPY AT A TIME. Building an object of all cars then JSON.stringify-ing
-  // it holds the payload TWICE; "all cars" is 184 MB, so the peak hit ~700 MB
-  // and iOS killed the tab (an OOM kill raises nothing to catch). Emit the
-  // object literal as fragments: encode, append and drop each car before the next.
+  // Build the literal in fragments, one car at a time, to save memory.
   const dataParts = ['window.BMWEB_OFFLINE=true;window.BMWEB_INLINE={'];
   let first = true;
   for (const id of ids) {
@@ -1014,9 +938,7 @@ async function offlineSingleFile(
     first = false;
   }
   try {
-    // PARSED, NOT SPLICED RAW: a truncated ecu-index.json spliced straight in
-    // used to corrupt the data script silently. JSON.parse fails HERE where it
-    // can be reported (and the filter drops unresolvable entries).
+    // parsed so a bad file is reported here
     const idx = JSON.parse(dec.decode(await offlineGet('api/ecu-index.json')));
     dataParts.push(
       `,"_index":${JSON.stringify(
@@ -1024,11 +946,10 @@ async function offlineSingleFile(
       )}`
     );
   } catch (e) {
-    // only used for a cross-chassis lookup, but its absence must be said
     warnings.push(`ECU index (cross-chassis lookup): ${e.message}`);
   }
   try {
-    // the configs alone, so a config read never unpacks an inlined archive
+    // configs alone, so reading one never unpacks an archive
     const all = JSON.parse(
       dec.decode(await offlineGet('api/chassis-configs.json'))
     );
@@ -1054,8 +975,7 @@ async function offlineSingleFile(
         );
         wfirst = false;
       } catch (e) {
-        // "missing ..." = WDS never covered it; any other failure dropped
-        // wiring the user asked for
+        // "missing" means no wiring for this car, which is fine
         if (!/^missing /.test(e.message))
           warnings.push(`${id} wiring: ${e.message}`);
       }
@@ -1063,7 +983,7 @@ async function offlineSingleFile(
     if (parts.length) {
       dataParts.push('\nwindow.BMWEB_WIRING={', ...parts, '};');
     }
-    // ISTA reference documents alongside wiring (same merged screen)
+    // ISTA documents alongside wiring
     const dparts = [];
     let dfirst = true;
     for (const id of ids) {
@@ -1086,7 +1006,6 @@ async function offlineSingleFile(
   if (withFaults) {
     for (const f of SINGLE_FAULTS) {
       say(`collecting ${f.split('/').pop()}`);
-      // not fatal, but a missing table means codes read as bare hex — say it
       try {
         dataParts.push('\n', dec.decode(await offlineGetFault(f)));
       } catch (e) {
@@ -1094,11 +1013,7 @@ async function offlineSingleFile(
       }
     }
   }
-  // codingmap.js / datenmap.js have NO <script src> tag (translate.js lazy-loads
-  // them), so the tag inliner never carries them and a single file has no
-  // sibling to fetch — coding labels were silently lost. Inline them with the
-  // data; loadCodingMap()/loadDatenMap() check the globals first, so the lazy
-  // path becomes a no-op.
+  // Lazily loaded data maps have no script tag: inline them with the data.
   for (const f of [
     'data/codingmap.js',
     'data/datenmap.js',
@@ -1113,8 +1028,7 @@ async function offlineSingleFile(
   const dataJs = dataParts.join('');
   dataParts.length = 0;
 
-  // the biggest single script by far, so bracket it with its own marks: a
-  // parser or memory limit is most likely to give out here.
+  // The largest script, with its own checkpoints.
   html = html.replace(
     MARK,
     "  <script>window.__bmwebMark&&window.__bmwebMark('parsing car data');</script>\n" +
@@ -1129,10 +1043,9 @@ async function offlineSingleFile(
   say('saving');
   const name = `bmweb-${chassis === '*' ? 'all' : chassis.toLowerCase()}.html`;
 
-  // a Blob takes PARTS, so the doc never exists as string AND bytes at once
   const size = html.length;
   const blob = new Blob([html], { type: 'text/html' });
-  // drop the string: the blob holds the bytes now
+  // free the string
   // eslint-disable-next-line no-useless-assignment
   html = '';
   const url = URL.createObjectURL(blob);

@@ -1,16 +1,13 @@
 /**
- * @file Drawing the results: chassis groups, module groups, and one row per
- * key or screen. Reads a finished SearchResult (screens/search/match.js) and
- * writes DOM; it does no matching of its own.
+ * @file Draws search results grouped by chassis and module.
  */
 
 /* exported searchRenderResults, searchRenderMessage */
 
 /**
- * The F-key a menu item sits on, as INPA prints it. Numbers above 10 are the
- * shifted bank, so 14 is Shift+F4.
- * @param {number|undefined} nr - the item's key number
- * @returns {string} e.g. "F4", "⇧F4", or '' when the entry has no key
+ * F-key label; numbers above 10 are shifted (14 is ⇧F4).
+ * @param {number|undefined} nr
+ * @returns {string} '' when no key
  */
 function searchKeyLabel(nr) {
   if (typeof nr !== 'number' || !nr) return '';
@@ -19,7 +16,7 @@ function searchKeyLabel(nr) {
 
 /**
  * One result row.
- * @param {SearchHit} hit - the row
+ * @param {SearchHit} hit
  * @returns {string} HTML
  */
 function searchRowHtml(hit) {
@@ -27,8 +24,6 @@ function searchRowHtml(hit) {
   const key = searchKeyLabel(e.n);
   const jobs = (hit.jobs || []).slice(0, 4);
   const kind = e.t === 'k' ? 'key' : 'screen';
-  // a write key is marked so the row itself says what pressing it would do;
-  // opening the row never presses it (screens/search/open.js)
   const write = e.w
     ? '<span class="search-tag search-tag-write">writes</span>'
     : '';
@@ -53,10 +48,10 @@ function searchRowHtml(hit) {
 }
 
 /**
- * Draw a finished search into a container, wiring each row to open it.
- * @param {HTMLElement} host - where the results go (emptied first)
- * @param {SearchResult} res - the finished search
- * @param {(hit: SearchHit, chassis: string) => void} onOpen - row click handler
+ * Draw results into `host`, wiring each row to `onOpen`.
+ * @param {HTMLElement} host - emptied first
+ * @param {SearchResult} res
+ * @param {(hit: SearchHit, chassis: string) => void} onOpen
  * @returns {void}
  */
 function searchRenderResults(host, res, onOpen) {
@@ -89,10 +84,9 @@ function searchRenderResults(host, res, onOpen) {
 }
 
 /**
- * Draw a one-line state (searching, nothing found, index unavailable) in
- * place of results.
- * @param {HTMLElement} host - where it goes
- * @param {string} msg - the message
+ * Draw a one-line message in place of results.
+ * @param {HTMLElement} host
+ * @param {string} msg
  * @returns {void}
  */
 function searchRenderMessage(host, msg) {

@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
 """Pack the repair manual into transport archives.
 
-WHY THIS ONE IS DIFFERENT FROM .ista. The ISTA bundles are read by the app
-itself -- a module graph is fetched and parsed, so it can come out of a zip
-in memory. The repair pictures cannot: repairPicUrl hands its result to an
-<img src>, and an <img> cannot read from an archive. They have to be loose
-files on disk in a packaged build.
-
-So these archives are for TRANSPORT ONLY. The release fetch pulls ~125 of
-them instead of 55,480 separate files and unpacks them into exactly the
-layout the app expects. Nothing about the hosted site or the app changes.
+The repair pictures must be loose files (repairPicUrl feeds an <img src>), so
+these archives are for transport only: the release fetch pulls about 125 of
+them instead of 55,480 files and unpacks them into the layout the app reads.
 
     repair-text.zip     every chassis's documents and indexes (~800 files)
     repair-pics-<NN>.zip  one per pool folder, ~550 pictures each
@@ -64,8 +58,7 @@ def main():
                 n_text += 1
     print(f"  repair-text.zip        {n_text:6} files  {os.path.getsize(text)/1e6:7.1f} MB")
 
-    # 2. the pictures: one archive per pool folder. They are .webp already,
-    #    so storing beats deflating -- it saves the CPU on both ends.
+    # 2. the pictures: one stored (not deflated) archive per pool folder
     pics = os.path.join(ns.repair, "pics")
     total = 0
     pools = sorted(d for d in os.listdir(pics) if os.path.isdir(os.path.join(pics, d)))

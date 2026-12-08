@@ -1,29 +1,14 @@
 /* exported showTool32 */
 
-// Tool32: the raw SGBD job runner. INPA's screens are a curated frontend over
-// EDIABAS; Tool32 is the opposite -- pick any SGBD, run any job it declares,
-// and read the full result register set with no screen definition in between.
-// It is the tool for the ECUs BMW never drew a UI for (ScreenCount=0), and for
-// jobs INPA's layouts don't surface.
-//
-// Everything here rides endpoints that already exist and are already tested:
-//   GET  /api/ecu/:sgbd/jobs            the job list
-//   GET  /api/ecu/:sgbd/results/:JOB    the declared result registers
-//   POST /api/ecu/:sgbd/run/:JOB?arg=   execute (BEST2 VM -> cable)
-// so this file is a screen, not an engine.
+// Web32 (Tool32): runs any job of any SGBD and shows the raw result
+// registers, with no INPA screen in between.
 
-// ecu-index.json keys ARE the runnable SGBDs (each maps to the chassis whose
-// archive carries it). It's a STATIC FILE the webshim doesn't route (the shim
-// only handles /api/ecu/…), so fetch it raw — via webRealFetch in the web
-// build (bypassing the fetch override), or api() on desktop where it's a real
-// route. In the web build an inlined index may also be present.
-/** The sorted runnable SGBD names, cached after the first load. @type {string[]|null} */
+/** Sorted SGBD names, cached. @type {string[]|null} */
 let TOOL32_SGBDS = null;
 
 /**
- * Load the runnable SGBD list from the ECU index (inlined, static file, or
- * server route, in that order).
- * @returns {Promise<string[]>} Sorted SGBD names; empty when no data ships.
+ * Load the SGBD list: inlined index, static file, then server route.
+ * @returns {Promise<string[]>} sorted; empty when no data ships
  */
 async function tool32SgbdList() {
   if (TOOL32_SGBDS) return TOOL32_SGBDS;
@@ -31,11 +16,10 @@ async function tool32SgbdList() {
     TOOL32_SGBDS = Object.keys(idx || {}).sort();
     return TOOL32_SGBDS;
   };
-  // 1) inlined offline index, if the single-file export baked one in
   if (typeof BMWEB_INLINE === 'object' && BMWEB_INLINE && BMWEB_INLINE._index) {
     return fromIndex(BMWEB_INLINE._index);
   }
-  // 2) the static file — raw fetch so the shim's /api catch-all doesn't 404 it
+  // Raw fetch: the shim's /api catch-all would 404 it.
   const base = typeof WEB_BASE === 'string' ? WEB_BASE : '';
   const apiBase = typeof WEB_API_BASE === 'string' ? WEB_API_BASE : 'api';
   const real =
@@ -53,7 +37,6 @@ async function tool32SgbdList() {
       /* try next */
     }
   }
-  // 3) desktop: it's a real server route
   try {
     return fromIndex(await api('/api/ecu-index.json'));
   } catch (e) {
@@ -63,26 +46,22 @@ async function tool32SgbdList() {
 }
 
 /**
- * The name of a job entry, which may arrive as a bare string or as
- * `{name, args, results, comment}`.
- * @param {string|{name?: string}} j - The job entry.
+ * A job entry's name (string or object entry).
+ * @param {string|{name?: string}} j
  * @returns {string}
  */
 function tool32JobName(j) {
   return typeof j === 'string' ? j : (j && j.name) || '';
 }
 
-// What Tool32 remembers across a reload: the SGBD, the job and the argument
-// you had open. A reload mid-test used to drop all three and send you back
-// to an empty screen. Kept in localStorage; a missing or unparsable entry
-// just means nothing to restore.
+// localStorage key for the open SGBD, job and argument.
 const TOOL32_STORE = 'bmweb.tool32';
 function tool32Remember(patch) {
   try {
     const cur = JSON.parse(localStorage.getItem(TOOL32_STORE) || '{}');
     localStorage.setItem(TOOL32_STORE, JSON.stringify({ ...cur, ...patch }));
   } catch (e) {
-    /* storage unavailable: nothing to remember */
+    /* storage unavailable */
   }
 }
 function tool32Remembered() {
@@ -94,8 +73,7 @@ function tool32Remembered() {
 }
 
 /**
- * Render the Tool32 screen: SGBD list, job list, run panel, and the trace
- * section.
+ * Show the Web32 screen.
  * @returns {void}
  */
 function showTool32() {
@@ -107,10 +85,6 @@ function showTool32() {
   ]);
   document.body.classList.add('apps-section');
   sbLeft.textContent = 'tool32';
-  // The INPA-style layout is EDIABAS ToolSet 32's own window: its title bar
-  // and banner, the panes inside drawn the way Windows drew them
-  // (styles.css, .t32-win). The modern one is the same panes as a card
-  // under the page heading.
   const classic = inpaMode();
   let win = null;
   if (classic) {
@@ -144,11 +118,10 @@ function showTool32() {
   const card = document.createElement('div');
   card.className = 'etk-idcard t32-card';
 
-  // three panes: SGBD list | job list | run panel (args + results)
   const cols = document.createElement('div');
   cols.className = 't32-cols';
 
-  // -- SGBD pane (filterable, since there are ~380) ------------------------
+  // ---- SGBD pane ----
   const sgbdCol = document.createElement('div');
   sgbdCol.className = 'etk-idcol t32-col';
   const sgbdFilter = document.createElement('input');
@@ -159,7 +132,7 @@ function showTool32() {
   const sgbdBox = tool32ListBox();
   sgbdCol.append(labelSpan('SGBDs'), sgbdFilter, sgbdBox);
 
-  // -- job pane (filterable) ----------------------------------------------
+  // ---- job pane ----
   const jobCol = document.createElement('div');
   jobCol.className = 'etk-idcol t32-col';
   const jobFilter = document.createElement('input');
@@ -171,17 +144,14 @@ function showTool32() {
   const jobBox = tool32ListBox();
   jobCol.append(labelSpan('Jobs'), jobFilter, jobBox);
 
-  // -- run pane -----------------------------------------------------------
+  // ---- run pane ----
   const runCol = document.createElement('div');
   runCol.className = 'etk-idcol t32-col t32-runcol';
   const runHead = document.createElement('div');
   runHead.className = 't32-runhead';
   runHead.textContent = 'Select an SGBD and a job.';
-  // a column label so the run pane's top row lines up with the two filter
-  // inputs on the left, instead of floating above them.
   const runLabel = labelSpan('Arguments');
-  // Always shown (disabled until a job is picked) so its box lines up with the
-  // two filter inputs on the left as the run column's first control row.
+  // Always shown so it lines up with the filters.
   const argRow = document.createElement('div');
   argRow.className = 't32-argrow';
   const argInput = document.createElement('input');
@@ -197,9 +167,7 @@ function showTool32() {
   runBtn.disabled = true;
   argRow.append(argInput, runBtn);
 
-  // -- TEST mode: repeat the job on an interval, watching the raw values
-  //    change (EDIABAS ToolSet's Test menu). Off by default; when on, Run
-  //    starts a loop and the button flips to Stop.
+  // Repeat mode: Run loops the job until Stop.
   const repRow = document.createElement('div');
   repRow.className = 't32-reprow';
   repRow.hidden = true;
@@ -224,21 +192,12 @@ function showTool32() {
   const out = document.createElement('div');
   out.className = 't32-out';
 
-  // Order: label, then the arg row FIRST (so it lines up with the two filter
-  // inputs on the left), then the job-name/status line, the repeat controls,
-  // and the results. The trace is a full-width section BELOW the three columns
-  // (Tool32's Trace window), built separately.
   runCol.append(runLabel, argRow, runHead, repRow, labelSpan('Results'), out);
 
   cols.append(sgbdCol, jobCol, runCol);
   card.append(cols);
 
-  // ---- TRACE section (Tool32's Trace window) ----------------------------
-  // EDIABAS writes two cumulative trace files while tracing is on: api.trc
-  // (the job layer -- job, args, result sets, status) and ifh.trc (the wire
-  // layer -- raw telegrams). This mirrors that: a persistent on/off toggle
-  // (not per-run), a level switch between the two layers, a cumulative log
-  // that grows across runs, Clear, and Export to a .trc-style text file.
+  // ---- trace ----
   const trace = buildTraceSection();
   card.append(trace.el);
   if (win) {
@@ -249,11 +208,10 @@ function showTool32() {
   }
 
   const state = { sgbds: [], jobs: [], sgbd: null, job: null };
-  // A remembered job + argument waiting for its SGBD's job list to load
-  // (set by the restore at the bottom, applied in sgbdBox.onpick).
+  // Remembered job and argument, applied once the job list loads.
   let restoring = null;
 
-  // ---- populate SGBD list -----------------------------------------------
+  // ---- SGBD list ----
   function paintSgbds() {
     const q = sgbdFilter.value.trim().toLowerCase();
     const items = state.sgbds
@@ -280,7 +238,6 @@ function showTool32() {
     out.innerHTML = '';
     try {
       const jobs = await api(`/api/ecu/${sgbd}/jobs`);
-      // jobs.json is either an array or the spec object {jobs:[...]}
       const list = Array.isArray(jobs) ? jobs : (jobs && jobs.jobs) || [];
       state.jobs = list
         .map((j) =>
@@ -297,9 +254,7 @@ function showTool32() {
         .sort((a, b) => a.name.localeCompare(b.name));
       paintJobs();
       if (!state.jobs.length) jobBox.setLoading('This SGBD declares no jobs.');
-      // Restoring after a reload: re-pick the remembered job, then put the
-      // argument back (jobBox.onpick clears the argument field, so it goes
-      // in after). A job this SGBD no longer declares is simply dropped.
+      // Set the argument after picking the job, which clears it.
       if (restoring) {
         const r = restoring;
         restoring = null;
@@ -317,7 +272,7 @@ function showTool32() {
     }
   };
 
-  // ---- job list ---------------------------------------------------------
+  // ---- job list ----
   function paintJobs() {
     const q = jobFilter.value.trim().toLowerCase();
     const items = state.jobs
@@ -347,8 +302,6 @@ function showTool32() {
     argInput.placeholder = 'argument (optional)';
     out.innerHTML = '';
     tool32Remember({ sgbd: state.sgbd, job: name, arg: '' });
-    // fetch the declared arguments + results (present in every build via the
-    // arguments/:JOB and results/:JOB routes, independent of the jobs array).
     const jobKey = name;
     try {
       const a = await api(
@@ -375,8 +328,7 @@ function showTool32() {
     }
   };
 
-  // results/:JOB is either ["NAME : comment", ...] (web build) or
-  // [{name, unit}, ...] (spec build); normalise to display rows.
+  // Results come as "NAME : comment" strings or {name, unit} objects.
   function renderResultSkeleton(results) {
     const rows = (Array.isArray(results) ? results : [])
       .map((r) => {
@@ -401,12 +353,9 @@ function showTool32() {
         .join('')}</tbody></table>`;
   }
 
-  // ---- run --------------------------------------------------------------
+  // ---- run ----
   async function run() {
-    // The button reads "Stop" while a repeat loop runs. Clicking it then
-    // must end the loop -- without this, the repeat branch below called
-    // startRepeat() again, which cleared the timer and started a fresh one,
-    // so Stop only ever restarted the loop.
+    // The button is Stop while repeating.
     if (repTimer) {
       stopRepeat();
       return;
@@ -414,11 +363,7 @@ function showTool32() {
     if (!state.sgbd || !state.job) return;
     const name = state.job.name;
     const write = typeof isWriteJob === 'function' && isWriteJob(name);
-    // Writes really run: Best2Vm is permissive by default, so STEUERN_DIGITAL
-    // commands the module. The warning says so plainly -- telling the user a
-    // write would harmlessly error is the most dangerous thing it could say --
-    // and it follows the user's own actuator-confirmation setting, as the IR
-    // screens do.
+    // Confirm before any write job.
     if (
       write &&
       (typeof confirmActuators !== 'function' || confirmActuators())
@@ -438,8 +383,7 @@ function showTool32() {
           : true;
       if (!okGo) return;
     }
-    // REPEAT / TEST MODE. A write job never loops -- commanding an ECU on a
-    // timer is exactly what you do NOT want -- so repeat is read-only.
+    // Never repeat a write job.
     const repeat = repChk.checked && !write;
     if (repeat) {
       startRepeat(name);
@@ -448,8 +392,7 @@ function showTool32() {
     await runOnce(name);
   }
 
-  // One execution: run the job, render results, then refresh the trace view
-  // (cumulative -- the trace grows across runs, like EDIABAS's .trc files).
+  // Run the job once and show results and trace.
   async function runOnce(name, quiet) {
     const arg = argInput.value.trim();
     if (!quiet) {
@@ -476,8 +419,7 @@ function showTool32() {
     }
   }
 
-  // The Test loop: fire runOnce on the chosen interval until stopped. The
-  // button becomes Stop; leaving the screen (or picking another job) clears it.
+  // Repeat loop; leaving or picking another job stops it.
   let repTimer = null;
   function stopRepeat() {
     if (repTimer) {
@@ -498,7 +440,7 @@ function showTool32() {
       inFlight = true;
       const ok = await runOnce(name, true);
       inFlight = false;
-      if (!ok) stopRepeat(); // a failed exchange ends the loop
+      if (!ok) stopRepeat();
     };
     tick();
     repTimer = setInterval(tick, ms);
@@ -531,7 +473,6 @@ function showTool32() {
         .join('')}</tbody></table>`;
   }
 
-  // load the SGBD list
   (async () => {
     sgbdBox.setLoading('Loading SGBDs…');
     state.sgbds = await tool32SgbdList();
@@ -540,10 +481,7 @@ function showTool32() {
       return;
     }
     paintSgbds();
-    // Put back what was open before the reload. Picking the SGBD loads its
-    // jobs; the job and argument are applied once they arrive (see
-    // sgbdBox.onpick). The remembered values are read into `restoring`
-    // first, so the pick's own bookkeeping cannot wipe them.
+    // Restore the last SGBD; set `restoring` first so the pick cannot wipe it.
     const was = tool32Remembered();
     if (was.sgbd && state.sgbds.includes(was.sgbd)) {
       restoring = { job: was.job || null, arg: was.arg || '' };
@@ -552,12 +490,9 @@ function showTool32() {
   })();
 }
 
-// The Trace section: Tool32's Trace window. A persistent on/off toggle (starts
-// both webshim recorders -- apiTrace for the job layer, busTrace for the wire
-// layer), a layer switch, a cumulative merged log, Clear, and Export to a
-// .trc-style text file. Returns { el, refresh }.
 /**
- * Build the Trace section (toggle, layer switch, merged log, Clear, Export).
+ * Build the trace section: toggle, layer switch, merged job/wire log, Clear
+ * and Export.
  * @returns {{el: HTMLElement, refresh: () => void}}
  */
 function buildTraceSection() {
@@ -571,14 +506,10 @@ function buildTraceSection() {
   title.className = 't32-tracetitle';
   title.textContent = 'Trace';
 
-  // on/off toggle
   const toggle = document.createElement('button');
   toggle.type = 'button';
   toggle.className = 't32-tracetoggle';
 
-  // layer switch: a fully custom dropdown (the native <select> opens the OS
-  // menu even when styled). Reuses the Lookup screen's lookupDropdown so it
-  // matches the DTC app's chassis pickers.
   const LAYERS = [
     { val: 'both', label: 'API + Wire' },
     { val: 'api', label: 'API (job)' },
@@ -592,7 +523,7 @@ function buildTraceSection() {
           refresh();
         })
       : null;
-  // fallback to a native select only if the shared dropdown isn't loaded
+  // Native select if the shared dropdown is missing.
   const layerSel = layerDd ? null : document.createElement('select');
   if (layerSel) {
     layerSel.className = 't32-select';
@@ -663,8 +594,7 @@ function buildTraceSection() {
   };
   exportBtn.onclick = () => exportTrc(mergedRows());
 
-  // Merge the two layers into one time-ordered list. api rows carry {job,...};
-  // ifh rows carry {tag, hex}. The layer switch filters which show.
+  // Both layers in time order, filtered by the layer switch.
   function mergedRows() {
     const layer = layerVal;
     const a = AT(),
@@ -673,8 +603,7 @@ function buildTraceSection() {
     if (layer !== 'ifh' && a)
       rows = rows.concat(a.rows.map((r) => ({ ...r, _layer: 'api' })));
     if (layer !== 'api' && b) {
-      // prefer the verbose buffer (only fills while tracing); fall back to the
-      // always-on ring so something shows even before the toggle was flipped.
+      // The trace buffer, else the always-on ring.
       const src = b.rows && b.rows.length ? b.rows : b.recent;
       rows = rows.concat((src || []).map((r) => ({ ...r, _layer: 'ifh' })));
     }
@@ -716,7 +645,6 @@ function buildTraceSection() {
             `<span class="t32-tnote ${stcls}">${esc(st)}${nsets ? ` · ${nsets}` : ''}</span></div>`
           );
         }
-        // A real telegram: tx/rx, shown with its hex bytes.
         if (r.tag === 'tx' || r.tag === 'rx') {
           const cls = r.tag === 'tx' ? 't32-tx' : 't32-rx';
           const tag = r.tag === 'tx' ? '→' : '←';
@@ -728,7 +656,6 @@ function buildTraceSection() {
             `<span class="t32-tnote">${esc(r.note || '')}</span></div>`
           );
         }
-        // A real error.
         if (r.tag === 'err') {
           return (
             `<div class="t32-trow t32-terr">` +
@@ -737,8 +664,7 @@ function buildTraceSection() {
             `<span class="t32-thex">${esc(r.note || '')}</span></div>`
           );
         }
-        // Everything else (kline wake, config, ws notes) is INFO, not an error:
-        // one neutral row, just the note, no hex column and no red marker.
+        // Anything else is an info note.
         return (
           `<div class="t32-trow t32-inforow">` +
           `<span class="t32-tms">${esc(ms)}</span>` +
@@ -755,11 +681,9 @@ function buildTraceSection() {
   return { el, refresh };
 }
 
-// Export the merged trace as a .trc-style text file, the way ToolSet saves
-// api.trc / ifh.trc -- one line per entry, API and wire interleaved by time.
 /**
- * Download the merged trace as a .trc-style text file.
- * @param {Array<{t?: number, _layer?: string, tag?: string, hex?: string, note?: string, sgbd?: string, job?: string, arg?: string, status?: string, error?: string, sets?: object[]}>} rows - Time-ordered trace rows.
+ * Download the trace as a .trc-style text file.
+ * @param {Array<{t?: number, _layer?: string, tag?: string, hex?: string, note?: string, sgbd?: string, job?: string, arg?: string, status?: string, error?: string, sets?: object[]}>} rows - time-ordered
  * @returns {void}
  */
 function exportTrc(rows) {
@@ -780,7 +704,7 @@ function exportTrc(rows) {
       return `${ms}  ${tag} ${r.hex || ''}${r.note ? `   ; ${r.note}` : ''}`;
     }
     if (r.tag === 'err') return `${ms}  ERR  ${r.note || ''}`;
-    return `${ms}  INFO ${r.note || ''}`; // kline wake, config, etc.
+    return `${ms}  INFO ${r.note || ''}`;
   });
   const header =
     `EDIABAS-style trace (BMWeb Web32)\n` +
@@ -801,8 +725,8 @@ function exportTrc(rows) {
 }
 
 /**
- * The job's one-line status (JOB_STATUS lives in the first set).
- * @param {object[]|null|undefined} sets - A job's result sets.
+ * The job status from the first set.
+ * @param {object[]|null|undefined} sets
  * @returns {string}
  */
 function tool32Status(sets) {
@@ -812,8 +736,8 @@ function tool32Status(sets) {
 }
 
 /**
- * A column caption matching the ETK columns.
- * @param {string} text - The caption.
+ * A column caption.
+ * @param {string} text
  * @returns {HTMLSpanElement}
  */
 function labelSpan(text) {
@@ -823,13 +747,9 @@ function labelSpan(text) {
   return s;
 }
 
-// a scrolling single-select list box with a loading/empty message and an
-// optional per-row "write" marker. Mirrors etk/attributes.js's listBox but standalone so
-// Tool32 doesn't depend on the ETK screen being loaded.
 /**
- * Tool32's list box: the shared control (ui/listbox.js) with the write-job
- * marker (a "W" badge on items flagged write:true) and the t32-lb skin class.
- * @returns {HTMLDivElement} The list box element (see makeListBox).
+ * A list box that badges write jobs.
+ * @returns {HTMLDivElement}
  */
 function tool32ListBox() {
   return makeListBox({ extraClass: 't32-lb', writeTag: true });

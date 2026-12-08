@@ -1,38 +1,18 @@
 /**
- * @file Drawing an ISTA page from the tool's OWN layout.
+ * @file Draws an ISTA page from its XAML layout, compiled to JSON by
+ * tools/ista/xaml_compile.py, against data and handlers the app supplies.
  *
- * WHAT A TEMPLATE IS. tools/ista/xaml_compile.py turns one of ISTA's XAML
- * views into JSON: its panels, its tables and their columns, every label as
- * a string key, and the bindings that show, hide, disable and fill each
- * control. This file draws one against a context the app supplies. So the
- * STRUCTURE of the page is BMW's -- which columns, which buttons, in which
- * order, under which conditions -- and the data and the handlers are ours.
- *
- * WHY THE CHROME IS STILL OURS. A view carries its own status row and button
- * row. The shell already has a status line and a bottom bar, painted to
- * match the tool, so a view is split into three parts and each goes where
- * the shell keeps that part: the content into the page, the status row into
- * the status line, the buttons into the bottom bar. Nothing is drawn twice.
- *
- * WHAT A BINDING NAMES. `{bind: 'FaultsCollectionView'}` is a property on
- * the view model ISTA's C# builds. Here it is a key on `ctx.data`, and a
- * command (`CmdQuickDelete`) is a key on `ctx.commands`. A command the
- * context does not supply draws its button DISABLED, which is the honest
- * shape for a control the tool has and this build cannot yet perform: the
- * button is where a technician expects it and does not pretend to work.
- *
- * WHAT IS NOT IN A TEMPLATE. Styles, control templates and triggers. The
- * page paints with the shell's stylesheet, and a cell whose look came from a
- * trigger (a state dot's colour) is supplied by the context through
- * `ctx.cells`. That is also the "keep ours" switch at the smallest grain:
- * any cell, any custom control, can be handed back to the app's own drawing.
+ * - A view splits into content, status row and button row.
+ * - Bindings are keys on `ctx.data`, commands keys on `ctx.commands`; a
+ *   missing command draws its button disabled.
+ * - Styles come from the shell's stylesheet; trigger-driven cells from `ctx.cells`.
  */
 
 /* exported istaXamlLoad istaXamlStrings istaXamlParts istaXamlButtons
    istaXamlStatus istaXamlRender istaXamlEval istaXamlOn istaXamlText
    ISTA_XAML_KEY */
 
-/** Settings key: which pages draw from the tool's own layout. */
+/** Settings key: which pages draw from ISTA's layout. */
 const ISTA_XAML_KEY = 'bmweb.ista.xaml';
 
 /** @type {Map<string, Promise<object|null>>} view name -> its template */
@@ -40,7 +20,7 @@ const istaXamlTemplates = new Map();
 /** @type {Map<string, Promise<object|null>>} culture -> its string table */
 const istaXamlTables = new Map();
 
-/** The string keys of the plan-state legend, and the dot each one paints. */
+/** Legend string key -> dot class. */
 const ISTA_XAML_LEGEND = {
   '#EcuWithoutFaultMemory': 'ok',
   '#EcuResponding': 'ok',
@@ -57,14 +37,8 @@ const ISTA_XAML_LEGEND = {
 };
 
 /**
- * Whether a page draws from the tool's layout.
- *
- * ON UNLESS TURNED OFF. The tool's layout is the page; the hand-built one
- * is what draws when a build ships no template, or when the setting names
- * the page off -- 'off' for every page, or {page: false} for one. That
- * switch is the way back while a template is still being checked against a
- * real car, and the reason the hand-built pages stay in the tree.
- * @param {string} page - the page id (fault-memory, test-plan, basic ...)
+ * Whether a page draws from ISTA's layout; the setting is 'off' or {page: false}.
+ * @param {string} page - the page id, e.g. fault-memory
  * @returns {boolean}
  */
 function istaXamlOn(page) {
@@ -75,8 +49,8 @@ function istaXamlOn(page) {
 }
 
 /**
- * One compiled view, or null when this build does not ship it.
- * @param {string} view - the view's class name (FaultMemoryView)
+ * One compiled view, or null when missing.
+ * @param {string} view - the view's class name
  * @returns {Promise<object|null>}
  */
 function istaXamlLoad(view) {
@@ -110,8 +84,7 @@ function istaXamlStrings(culture) {
 // ---- expressions ------------------------------------------------------------
 
 /**
- * Read a dotted path off an object. `.` is the object itself; `Count` on an
- * array is its length, which is what a WPF collection calls it.
+ * Read a dotted path off an object; `.` is the object, `Count` an array's length.
  * @param {*} obj - the data context
  * @param {string} path - e.g. 'DTC.F_UW_KM'
  * @returns {*}
@@ -131,17 +104,13 @@ function istaXamlPath(obj, path) {
 const istaXamlInv = (p) => /^(true|invers|inverse)$/i.test(String(p || ''));
 
 /**
- * The converters a template can name, by the tool's own class names.
- *
- * Each is (value, param, ctx) -> value. Only the ones that are pure logic
- * live here; one that needs the app's data (a fault class, a brand) is
- * supplied per page through `ctx.converters`.
+ * Built-in value converters, (value, param, ctx) -> value; pages add their
+ * own through `ctx.converters`.
  * @type {Object<string, Function>}
  */
 const ISTA_XAML_CONVERTERS = {
   BooleanVisibilityConverter: (v, p) => !!v !== istaXamlInv(p),
   BooleanInversionConverter: (v) => !v,
-  // every input false: a control that is live only while nothing is busy
   MultiBooleanInversionConverter: (v) =>
     !(Array.isArray(v) ? v : [v]).some(Boolean),
   HasValueVisibilityConverter: (v, p) =>
@@ -151,8 +120,7 @@ const ISTA_XAML_CONVERTERS = {
   IsNullBooleanConverter: (v, p) => (v == null) !== istaXamlInv(p),
   NumberBooleanConverter: (v, p) => Number(v) > 0 !== istaXamlInv(p),
   EnumBooleanConverter: (v, p) => String(v) === String(p),
-  // the tool runs in several modes (ISTA, TELESERVICE ...) and a control
-  // lists the modes it shows in; this build is plain ISTA
+  // this app runs as plain ISTA mode
   OperationalModeVisibilityConverter: (v, p, ctx) =>
     String(p || '')
       .split(',')
@@ -171,7 +139,7 @@ const ISTA_XAML_CONVERTERS = {
  */
 function istaXamlText(ctx, key) {
   const t = ctx && ctx.strings ? ctx.strings[key] : null;
-  // the table writes a line break as the two characters \n
+  // unescape \n
   return t != null ? String(t).replace(/\\n/g, '\n') : String(key).slice(1);
 }
 
@@ -193,7 +161,7 @@ function istaXamlEval(e, data, ctx) {
     const vals = e.multi.map((p) => istaXamlEval(p, data, ctx));
     const conv = e.conv && istaXamlConv(e.conv, ctx);
     if (conv) return conv(vals, e.param, ctx);
-    // nothing to format: an empty field, not a line of separators
+    // all empty: no separators
     if (e.fmt && vals.every((v) => v == null || v === '')) return '';
     if (e.fmt)
       return e.fmt.replace(/\{(\d+)[^}]*\}/g, (_, i) => {
@@ -205,10 +173,7 @@ function istaXamlEval(e, data, ctx) {
   if (!('bind' in e)) return undefined;
   let v;
   if (e.res) v = istaXamlPath(istaXamlResource(e.res, data, ctx), e.bind);
-  // a binding to another element or a relative source reads live WPF state
-  // (a grid's actual width); nothing here stands in for that
-  // ...unless the page models that element (`ctx.elements`): a control with
-  // state of its own, like the fault filter's graph and its two cursors
+  // element bindings read only what the page models in `ctx.elements`
   else if (e.el && ctx && ctx.elements && ctx.elements[e.el])
     v = istaXamlPath(ctx.elements[e.el], e.bind);
   else if (e.el || e.rel) v = undefined;
@@ -223,11 +188,7 @@ function istaXamlEval(e, data, ctx) {
 }
 
 /**
- * A command by the name a view binds it under.
- *
- * A view may reach its command through a nested view model
- * (`TreeViewModel.CmdStartSearch`); a page supplies it under the full path
- * or, more usually, under the command's own name.
+ * A command by its full bound path or its last segment.
  * @param {object} ctx - the render context
  * @param {object|undefined} e - the Command expression
  * @returns {Function|object|null}
@@ -253,9 +214,8 @@ function istaXamlConv(name, ctx) {
 }
 
 /**
- * What a named resource lists. The page may hand the rows over directly
- * (`ctx.resources`); otherwise the resource's own Source binding is read.
- * @param {string} key - the resource key (TestPlanCollectionViewSource)
+ * A named resource's value, from `ctx.resources` or its Source binding.
+ * @param {string} key - the resource key
  * @param {*} data - the data context
  * @param {object} ctx - the render context
  * @returns {*}
@@ -267,8 +227,7 @@ function istaXamlResource(key, data, ctx) {
 }
 
 /**
- * Whether an expression says "shown". Unknown reads as shown: a control the
- * build cannot decide about is drawn rather than silently dropped.
+ * Whether an expression says shown. Unknown reads as shown.
  * @param {object|undefined} e - the Visibility expression
  * @param {*} data - the data context
  * @param {object} ctx - the render context
@@ -294,7 +253,7 @@ function istaXamlEnabled(e, data, ctx) {
   return !(v === false || (typeof v === 'string' && /^false$/i.test(v)));
 }
 
-// ---- the three parts of a view ----------------------------------------------
+// ---- view parts ----
 
 /**
  * Whether a subtree holds a node matching a test.
@@ -308,7 +267,7 @@ function istaXamlHas(node, test) {
 }
 
 const istaXamlIsButton = (n) => n.t === 'Button' || n.t === 'ToggleButton';
-/** A control the reader types into or ticks: never part of a status row. */
+/** An input control; never part of a status row. */
 const istaXamlIsInput = (n) =>
   /^(TextBox|MaskedTextBox|CheckBox|RadioButton|ComboBox|ListBox|DatePicker)$/.test(
     n.t
@@ -316,16 +275,11 @@ const istaXamlIsInput = (n) =>
 const istaXamlIsTable = (n) => !!(n.columns && n.columns.length);
 
 /**
- * Split a view into its content, its status row and its button row.
- *
- * ISTA's pages share one skeleton: a Grid whose rows are the content, a
- * status line and a row of buttons. The split is by what a row HOLDS, not
- * by its index, because a view may wrap the grid in a Border, leave the
- * status row out, or put the buttons first.
+ * Split a view into content, status row and button row, by what each grid
+ * row holds.
  * @param {object} tpl - a compiled view
- * @param {{inner?: boolean}} [opts] - `inner`: the view is a frame around
- *   ONE nested view that carries the skeleton (a page that only hosts a
- *   browser), so the split is made in the nested view's grid
+ * @param {{inner?: boolean}} [opts] - `inner`: split inside the single
+ *   nested view
  * @returns {{content: object[], status: object[], buttons: object[],
  *   resources: object}}
  */
@@ -342,8 +296,6 @@ function istaXamlParts(tpl, opts) {
     const kids = grid.kids || [];
     grid = kids.length === 1 ? kids[0] : kids.find((k) => k.t === 'Grid');
   }
-  // a frame around one nested view: look through it for the grid that
-  // holds the rows
   while (opts && opts.inner && grid && (grid.kids || []).length === 1) {
     let deeper = grid.kids[0];
     while (deeper && !(deeper.t === 'Grid' && deeper.rows)) {
@@ -375,12 +327,7 @@ function istaXamlParts(tpl, opts) {
 }
 
 /**
- * The bottom bar's rows for a view's button row, in the shape
- * istaRealBottom draws.
- *
- * A button is LIVE when the context supplies its command, and drawn off
- * when it does not. A hidden one is left out. Everything docked or aligned
- * to the right goes after one spacer, which is how the tool splits the row.
+ * The bottom bar's rows for istaRealBottom; buttons without a command are greyed.
  * @param {object[]} nodes - the button rows from istaXamlParts
  * @param {object} ctx - the render context (`data`, `commands`, `toggles`)
  * @returns {Array<object>} rows for istaRealBottom
@@ -396,8 +343,7 @@ function istaXamlButtons(nodes, ctx) {
       isRight || a.dock === 'Right' || a.horizontalAlignment === 'Right';
     if (!istaXamlIsButton(n)) {
       const en = enabled && istaXamlEnabled(n.en, ctx.data, ctx);
-      // a button row laid out as a Grid splits at its star column: what
-      // sits past the column that takes the slack is the right-hand group
+      // columns after the star column go right
       const star = (n.cols || []).findIndex((c) => /\*/.test(c));
       for (const k of n.kids || [])
         walk(k, r || (star >= 0 && Number((k.a || {}).col || 0) > star), en);
@@ -409,7 +355,7 @@ function istaXamlButtons(nodes, ctx) {
     if (tog) fn = tog.toggle;
     const off =
       !fn || !enabled || !istaXamlEnabled(n.en, ctx.data, ctx) || !!fn.off;
-    // a control docked right is placed from the right edge inwards
+    // docked-right controls fill from the right edge
     (a.dock === 'Right' ? docked : r ? right : left).push({
       id: n.n || name || '',
       command: name || '',
@@ -426,8 +372,7 @@ function istaXamlButtons(nodes, ctx) {
 }
 
 /**
- * The status line for a view's status row, in the shape istaRealStatus
- * draws: label/value pairs, and a legend where the row carries dots.
+ * The status line for istaRealStatus: label/value pairs and a dot legend.
  * @param {object[]} nodes - the status rows from istaXamlParts
  * @param {object} ctx - the render context
  * @returns {{items: Array<{k: string, v: string}>, legend: Array<object>}}
@@ -475,8 +420,8 @@ function istaXamlStatus(nodes, ctx) {
 // ---- drawing ----------------------------------------------------------------
 
 /**
- * A WPF length as CSS: a number is pixels, `Auto` is auto, `*` is a share.
- * @param {string} v - the length as written
+ * A WPF length as CSS.
+ * @param {string} v
  * @param {boolean} [track] - a grid track, where `*` becomes a fraction
  * @returns {string}
  */
@@ -507,7 +452,7 @@ function istaXamlThickness(v) {
 
 /**
  * Apply a node's layout attributes to its element.
- * @param {HTMLElement} el - the element
+ * @param {HTMLElement} el
  * @param {object} n - the template node
  * @returns {void}
  */
@@ -533,7 +478,7 @@ function istaXamlLayout(el, n) {
   if (a.col != null || a.colSpan)
     s.gridColumn = `${Number(a.col || 0) + 1} / span ${Number(a.colSpan || 1)}`;
   if (a.horizontalAlignment === 'Right') s.marginLeft = 'auto';
-  // a row pinned to the bottom of its panel (a dialog's buttons) goes last
+  // bottom-pinned rows go last
   if (a.verticalAlignment === 'Bottom' && a.height) s.order = '1';
   if (a.fontWeight === 'Bold') s.fontWeight = 'bold';
   if (n.style) el.dataset.xstyle = n.style;
@@ -541,16 +486,14 @@ function istaXamlLayout(el, n) {
 }
 
 /**
- * Draw one table: a ListView, a GridView, a DataGrid -- anything with
- * columns.
+ * Draw one control with columns (ListView, GridView, DataGrid).
  * @param {object} n - the table's template node
  * @param {*} data - the data context
  * @param {object} ctx - the render context
  * @returns {HTMLElement}
  */
 function istaXamlTable(n, data, ctx) {
-  // a list the view fills from code has no name and no items binding; it
-  // goes by its control's name, and the page hands its rows over
+  // unbound lists get their rows from ctx.rows by name
   const name = n.n || (n.items && (n.items.res || n.items.bind)) || n.t || '';
   const hidden = (ctx.hideColumns && ctx.hideColumns[name]) || [];
   const cols = n.columns.filter(
@@ -575,9 +518,8 @@ function istaXamlTable(n, data, ctx) {
     th.textContent = h == null ? '' : String(h);
     const w = c.width || c.minWidth;
     if (w && /^\d/.test(w)) th.style[c.width ? 'width' : 'minWidth'] = `${w}px`;
-    // a star column takes whatever the fixed ones leave
     else if (/\*$/.test(c.width || '')) th.style.width = '100%';
-    // a page sorts the columns it names (`cols`), or all of them
+    // sortable: the columns in `cols`, or all
     const sorter = ctx.sort && ctx.sort[name];
     const sortable =
       sorter && (!sorter.cols || sorter.cols.includes(colKey(c)));
@@ -609,7 +551,7 @@ function istaXamlTable(n, data, ctx) {
     }
     const tr = body.insertRow();
     tr.dataset.i = String(i);
-    // a page with no SelectedItem binding to read says which row is picked
+    // ctx.picked marks the pick when there is no SelectedItem binding
     const mine = ctx.picked && ctx.picked[name];
     if ((selected !== undefined && selected === row) || (mine && mine(row)))
       tr.className = 'sel';
@@ -617,7 +559,6 @@ function istaXamlTable(n, data, ctx) {
       const td = tr.insertCell();
       const own = custom[colKey(c)];
       if (own) {
-        // the app's own drawing for this cell: a state dot, a note marker
         const got = own(row);
         if (got instanceof Node) td.appendChild(got);
         else td.innerHTML = got == null ? '' : String(got);
@@ -633,8 +574,7 @@ function istaXamlTable(n, data, ctx) {
       }
     }
     tr.onclick = () => {
-      // the highlight moves in place: the page decides whether a pick needs
-      // more than its chrome repainted
+      // move the highlight in place
       if (selected !== undefined || n.sel || mine) {
         body.querySelectorAll('tr.sel').forEach((x) => {
           x.classList.remove('sel');
@@ -654,10 +594,7 @@ function istaXamlTable(n, data, ctx) {
     td.colSpan = cols.length;
     td.textContent = ctx.empty[name];
   }
-  // A LIST WITH A HEIGHT OF ITS OWN IS A SCROLLING PANE, NOT A TALL TABLE.
-  // A <table> given a height shares it out among its rows, so one entry in
-  // a 512-pixel list would sit in the middle of a 512-pixel row. The height
-  // goes on a pane around the table and the rows keep their own.
+  // a sized list scrolls in a wrapper, so rows do not stretch
   if (table.style.height) {
     const pane = document.createElement('div');
     pane.className = 'ixlist';
@@ -674,20 +611,18 @@ function istaXamlTable(n, data, ctx) {
 /**
  * Draw one template node and everything under it.
  * @param {object} n - the node
- * @param {*} data - the data context it reads
+ * @param {*} data - the data context
  * @param {object} ctx - the render context
- * @returns {Node} an element, or an empty text node for a hidden control
+ * @returns {Node} an empty text node when hidden
  */
 function istaXamlNode(n, data, ctx) {
   if (!istaXamlVisible(n.vis, data, ctx)) return document.createTextNode('');
-  // a nested view may rebind its data context; `.` keeps the parent's
   const dc = n.dc && n.dc.bind !== '.' ? istaXamlEval(n.dc, data, ctx) : data;
   const scope = dc === undefined ? data : dc;
 
   if (istaXamlIsTable(n)) return istaXamlTable(n, scope, ctx);
 
-  // a control the tool draws in C#: the app's own widget, where it has one,
-  // and nothing at all where it does not (an on-screen keyboard panel)
+  // custom controls: the page's widget, else hidden
   if (n.custom && n.t !== 'MaskedTextBox') {
     const el = document.createElement('div');
     el.className = 'ixcustom';
@@ -699,8 +634,7 @@ function istaXamlNode(n, data, ctx) {
     return el;
   }
 
-  // a control the page draws itself, by its name: a canvas the tool paints
-  // in code has no children to render and needs the app's own drawing
+  // a control the page draws itself, by name
   const named = n.n && ctx.widgets ? ctx.widgets[n.n] : null;
   if (named) {
     const el = document.createElement('div');
@@ -728,14 +662,9 @@ function istaXamlNode(n, data, ctx) {
         el.style.gridTemplateColumns = n.cols
           .map((c) => istaXamlLen(c, true) || 'auto')
           .join(' ');
-      // columns that are all Auto take their content's width and stay
-      // together at the start; CSS would stretch them across the row
       if (n.cols && n.cols.every((c) => /^auto$/i.test(c)))
         el.style.justifyContent = 'start';
-      // A GRID CHILD WITH NO CELL OF ITS OWN SITS IN THE FIRST ONE, and
-      // several may share it (a progress ring laid over a tree). Left to
-      // CSS they would each take the next free cell and push one another
-      // down the page, so the default is written out.
+      // children without a cell share the first one
       for (const kid of kids()) {
         if (kid.style && !kid.style.gridRow) kid.style.gridRow = '1';
         if (kid.style && !kid.style.gridColumn) kid.style.gridColumn = '1';
@@ -771,8 +700,7 @@ function istaXamlNode(n, data, ctx) {
       el = document.createElement('button');
       el.type = 'button';
       el.className = n.t === 'RepeatButton' ? 'irbtn ixstep' : 'irbtn';
-      // a button the tool draws as an icon alone is named by its style,
-      // and gets the words the tool uses for the same action elsewhere
+      // icon-only buttons are known by their style
       el.textContent = text();
       const icon = /StartSearch/.test(n.style || '')
         ? [
@@ -790,8 +718,7 @@ function istaXamlNode(n, data, ctx) {
           `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" ` +
           `stroke="currentColor" stroke-width="1.6">${icon[1]}</svg>`;
       }
-      // a button acts through its command, or -- for one the view wires up
-      // in code (a Click handler) -- through the page's handler for its name
+      // toggle, else command, else ctx.clicks by name
       const tog = n.t === 'ToggleButton' && ctx.toggles && ctx.toggles[n.n];
       const fn = tog
         ? tog.toggle
@@ -810,8 +737,7 @@ function istaXamlNode(n, data, ctx) {
       break;
     }
     case 'TabControl': {
-      // WHICH TAB IS OPEN IS THE PAGE'S STATE (`ctx.tabs`), so a redraw
-      // keeps it; only the open tab's content is drawn
+      // open tab kept in ctx.tabs; only its content is drawn
       el = document.createElement('div');
       el.className = 'ixtabs';
       const items = (n.kids || []).filter(
@@ -849,9 +775,7 @@ function istaXamlNode(n, data, ctx) {
       break;
     }
     case 'TreeView': {
-      // WHAT IS OPEN AND WHAT IS PICKED IS THE PAGE'S STATE (`ctx.trees`),
-      // so a redraw keeps both. A node is {id, Title, Children}; one with
-      // IsSelectable false is a heading: it opens, and reads greyed.
+      // open and picked nodes kept in ctx.trees; unselectable nodes are greyed
       el = document.createElement('div');
       el.className = 'ixtree';
       const key = n.n || 'tree';
@@ -892,7 +816,7 @@ function istaXamlNode(n, data, ctx) {
       break;
     }
     case 'ItemsControl': {
-      // one copy of the item template per row, each reading its own row
+      // the item template once per row
       el = document.createElement('div');
       el.className = 'ixitems';
       const rows = n.item ? istaXamlEval(n.items, scope, ctx) || [] : [];
@@ -912,7 +836,7 @@ function istaXamlNode(n, data, ctx) {
       box.onchange = () => {
         if (n.checked && n.checked.bind && ctx.set)
           ctx.set(n.checked.bind, box.checked, n, scope);
-        // a radio that carries a command reports which answer it stands for
+        // a radio's command gets its answer value
         if (pick)
           (typeof pick === 'function' ? pick : pick.run)(
             n.checked ? n.checked.param : undefined,
@@ -933,7 +857,7 @@ function istaXamlNode(n, data, ctx) {
       el.spellcheck = false;
       if (n.text && n.text.bind && ctx.set)
         el.oninput = () => ctx.set(n.text.bind, el.value, n);
-      // the view's own key binding: Enter runs the command it names
+      // Enter runs the bound command
       if (n.key && n.key.bind)
         el.onkeydown = (e) => {
           const fn = istaXamlCommand(ctx, n.key);
@@ -948,8 +872,7 @@ function istaXamlNode(n, data, ctx) {
       break;
     }
     case 'Image': {
-      // the views use one image inside a page: the warning triangle beside
-      // a field whose online lookup failed
+      // the only image used: a warning triangle
       el = document.createElement('span');
       el.className = 'ixwarn';
       if (typeof istaRealIcon === 'function')
@@ -958,15 +881,14 @@ function istaXamlNode(n, data, ctx) {
     }
     case 'CircularProgressBar':
     case 'ProgressBar': {
-      // a busy indicator the tool shows from code while it loads; it is
-      // laid over the control it waits for, so it must not be there at rest
+      // busy indicator, hidden at rest
       el = document.createElement('div');
       el.className = 'ixbusy';
       el.hidden = !ctx.busy;
       break;
     }
     default: {
-      // Border, ScrollViewer, UserControl, a nested view: a plain box
+      // anything else: a plain box
       el = document.createElement('div');
       el.className = n.t === 'ScrollViewer' ? 'ixbox ixscroll' : 'ixbox';
       if (n.view) el.dataset.xview = n.view;
@@ -983,11 +905,9 @@ function istaXamlNode(n, data, ctx) {
 
 /**
  * Draw a view's content into a host.
- * @param {HTMLElement} host - where to draw
+ * @param {HTMLElement} host
  * @param {object[]} nodes - the content rows from istaXamlParts
- * @param {object} ctx - the render context: `data`, `commands`, `strings`,
- *   and optionally `resources`, `declared`, `converters`, `cells`, `groups`,
- *   `widgets`, `select`, `sort`, `empty`, `set`, `mode`
+ * @param {object} ctx - the render context
  * @returns {void}
  */
 function istaXamlRender(host, nodes, ctx) {

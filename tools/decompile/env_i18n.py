@@ -1,36 +1,19 @@
 #!/usr/bin/env python3
-"""Environment / freeze-frame text, translated the way this project translates
-everything else: a MAINTAINED German->English dictionary, not word-munging.
+"""Freeze-frame (environment) labels and enum values, from a maintained
+German -> English dictionary.
 
     tools/decompile/env_i18n.py            -> tools/decompile/env_i18n_de.json
-                                              (the SOURCE a maintainer edits)
+                                              (the source a maintainer edits)
                                            -> app/renderer/data/envmap.js
-                                              (only the translated entries ship)
+                                              (only translated entries ship)
+    tools/decompile/env_i18n.py --stats    print coverage
 
-WHAT THESE STRINGS ARE. When a fault is read in detail, the DME hands back a
-snapshot of what the engine was doing when the code set -- RPM, battery
-voltage, temperatures, the gear, the engine state. Each field carries a LABEL
-and, for enum fields, a VALUE, and BMW ships both in German:
+BMW ships these strings in German only (FUMWELTTEXTE.UWTEXT labels, STATE_*
+and FUNKTIONSTATUS enum values). Collects every distinct string with its
+count into a frequency-sorted source file (german -> english|null).
 
-    FUMWELTTEXTE.UWTEXT          the label  ("Batteriespannung", "Motordrehzahl")
-    STATE_*.UWTEXT               enum value ("2 IS - Motor im Leerlauf")
-    FUNKTIONSTATUS.UWTEXT        enum value ("0 Funktion nicht aktiv")
-
-There is NO English in the data -- BMW ships it German. WE author the English,
-exactly as the coding/DATEN/fault dictionaries in this repo do. This tool
-collects every distinct label and enum value with an occurrence count, writes a
-frequency-sorted SOURCE file (german -> english|null) for a human to fill in,
-and emits the runtime dictionary from the entries that have been filled.
-
-IDEMPOTENT. Re-running keeps every english already written in env_i18n_de.json
-and only appends german keys newly seen in the corpus, as null. It never
-overwrites a human's translation and never drops a key.
-
-    tools/decompile/env_i18n.py            regenerate both files
-    tools/decompile/env_i18n.py --stats    print coverage (% of occurrences
-                                           the translated entries cover)
-
-Read-only against the car: reads gzipped table dumps on disk, nothing else.
+Re-running keeps every translation already written and only adds newly seen
+keys as null; it never overwrites or drops an entry.
 """
 
 import glob
@@ -50,19 +33,13 @@ OUT = os.path.join(ROOT, 'app', 'renderer', 'data', 'envmap.js')
 
 
 def _enum_table(name):
-    """A freeze-frame enum-value table? FUNKTIONSTATUS or a STATE_* table.
-
-    Kept deliberately narrow. Hundreds of other {WERT,UWTEXT} result tables
-    exist (mileage read-outs, message catalogues), but those are job-result
-    values, not the environment enums that print on a fault snapshot. Widening
-    the net pulls ~5000 unrelated strings into a dictionary meant for the ~100
-    that actually appear next to a code."""
+    """Whether the table holds freeze-frame enum values (FUNKTIONSTATUS, STATE_*)."""
     u = name.upper()
     return u == 'FUNKTIONSTATUS' or u == 'STATE' or u.startswith('STATE_')
 
 
 def collect():
-    """{'label': Counter, 'value': Counter} over the whole corpus."""
+    """Count label and value strings over all table dumps; returns (labels, values, n_files)."""
     labels = {}
     values = {}
     files = sorted(glob.glob(os.path.join(SRC, '*.tables.json.gz')))
@@ -92,7 +69,7 @@ def collect():
 
 
 def load_de():
-    """Existing human-edited source (german -> english|null), or {}."""
+    """The edited source (german -> english|null), or {}."""
     if not os.path.exists(DE_JSON):
         return {}
     with open(DE_JSON, encoding='utf-8') as fh:
@@ -103,13 +80,7 @@ def load_de():
 
 
 # ---------------------------------------------------------------------------
-# The maintainer's translations. Anything not here (and not already in
-# env_i18n_de.json) lands as null and falls back to the German string. Author
-# correct automotive English; leave the genuinely uncertain out.
-#
-# Keyed on the EXACT German string, including any leading state code the enum
-# carries ("2 IS - Motor im Leerlauf"), because the renderer keys on the full
-# value string it receives.
+# Seed translations, keyed on the exact German string the renderer receives.
 SEED = {
     # --- labels: the common freeze-frame fields ---------------------------
     'unbekannte Umweltbedingung': 'Unknown environment condition',
@@ -161,7 +132,7 @@ SEED = {
     'Lichtmaschine Sollspannung': 'Alternator target voltage',
     'Spannung Kl.87': 'Terminal 87 voltage',
     'Spannung Kl.30': 'Terminal 30 voltage (battery)',
-    # the specific strings on the user's E46 (MS45 / EGS / MRS) report
+    # MS45 / EGS / MRS
     'Zeit seit Startende': 'Time since engine start',
     'Zeit nach Startende': 'Time since engine start',
     'Zeitzähler ab Startende': 'Time counter since engine start',
@@ -175,7 +146,7 @@ SEED = {
     'Endefehleruhr': 'Fault-end time',
     'Systemzeit Fehlerbeginn': 'Fault-onset time',
     'Systemzeit Fehlerende': 'Fault-end time',
-    # the freeze-frame secondary-air diagnostics on the same report
+    # the secondary-air freeze-frame fields
     'Differenz zwischen Maximum und Minimum SAF':
         'Max-min difference, secondary air mass',
     'Mittlere Diagnosewert minimale Luftmasse':
@@ -183,17 +154,16 @@ SEED = {
     'Sekundärluftmasse': 'Secondary air mass',
     'minimale Luftmasse': 'Minimum air mass',
     'Superklopfen': 'Super knock',
-    # placeholder / no-content labels BMW ships (translate so they don't read
-    # as German, but keep the "empty" sense)
+    # placeholder labels
     'unbenutzt': 'unused',
     'nicht benutzt': 'not used',
     'nicht realisiert': 'not implemented',
     'ohne Bedeutung': 'no meaning',
     'EEProm ECU': 'ECU EEPROM',
-    # unit that occasionally rides inside a label/value
+    # a unit inside a label
     'Sek.': 'sec',
 
-    # --- enum values (STATE_* / FUNKTIONSTATUS), keyed on the full string ---
+    # --- enum values (STATE_* / FUNKTIONSTATUS) ---
     # engine state (STATE_ENG)
     '0 ES - Motor steht': '0 ES - engine stopped',
     '1 ST - Motor startet': '1 ST - engine cranking',
@@ -250,10 +220,10 @@ SEED = {
     '10 Anti Roll Stabilisierung': '10 anti-roll stabilization',
     '20 Servolenkung Typ 2': '20 power steering type 2',
     'FF unbekannter Eingriff': 'FF unknown intervention',
-    # generic value words that arrive alone
+    # generic words
     'unbekannt': 'unknown',
 
-    # --- more common labels, by frequency ---------------------------------
+    # --- more labels ---
     'Getriebeoeltemperatur': 'Transmission oil temperature',
     'Getriebeöltemperatur': 'Transmission oil temperature',
     'Umweltbedingung unbekannt': 'Unknown environment condition',
@@ -315,7 +285,7 @@ SEED = {
         'DMTL current-measurement voltage',
     'CAN - Stand': 'CAN status',
     'CAN Stand DME': 'CAN status (DME)',
-    # engine-internal signals with the BMW mnemonic in parentheses
+    # signals with their mnemonic in parentheses
     'Motordrehzahl (nmot)': 'Engine RPM',
     'Motortemperatur (tmot)': 'Engine temperature',
     'Motortemperatur linear. (tmotlin)': 'Engine temperature (linearized)',
@@ -341,9 +311,8 @@ def build():
     """Regenerate env_i18n_de.json and envmap.js from the table dumps.
 
     Returns:
-        ``(corpus, de_sorted, shipped, n_files)``: string frequencies, the
-        full dictionary (None = untranslated), the shipped subset, and how
-        many table dumps were scanned.
+        ``(corpus, de_sorted, shipped, n_files)``: frequencies, the full
+        dictionary (None = untranslated), the shipped subset, dumps scanned.
     """
     labels, values, n_files = collect()
     corpus = dict(labels)
@@ -352,25 +321,21 @@ def build():
 
     existing = load_de()
 
-    # start from the seed, then keep every human translation already on disk
+    # the seed, then every translation already on disk
     de = {}
     for k, v in SEED.items():
         de[k] = v
     for k, v in existing.items():
-        if v is not None:                 # never lose a human's work
+        if v is not None:                 # never drop a translation
             de[k] = v
         elif k not in de:
             de[k] = None
 
-    # add any newly-seen german key as null (untranslated), so the maintainer
-    # can find it. keys no longer in the corpus are kept (harmless, and a
-    # maintainer may have translated a rare one on purpose).
+    # new keys as null; old keys stay
     for k in corpus:
         if k not in de:
             de[k] = None
 
-    # frequency order, most common first; ties broken alphabetically so the
-    # file is stable across runs. keys absent from the corpus sort last.
     def rank(k):
         """Sort key: most frequent first, then alphabetical."""
         return (-corpus.get(k, 0), k)
@@ -398,8 +363,7 @@ def build():
 
 
 def stats(corpus, de_sorted, shipped):
-    """Print coverage by distinct strings and by occurrences, then the most
-    frequent untranslated strings."""
+    """Print coverage and the most frequent untranslated strings."""
     total = sum(corpus.values())
     covered = sum(corpus.get(k, 0) for k in shipped)
     n_keys = len(corpus)
@@ -413,8 +377,6 @@ def stats(corpus, de_sorted, shipped):
     print('  occurrences      : {}'.format(total))
     print('  covered          : {} ({:.1f}% of occurrences)'
           .format(covered, pct_occ))
-    # the highest-frequency strings still untranslated -- the maintainer's
-    # next-best targets
     todo = [(corpus[k], k) for k in corpus if de_sorted.get(k) is None]
     todo.sort(reverse=True)
     if todo:
@@ -424,8 +386,7 @@ def stats(corpus, de_sorted, shipped):
 
 
 def main():
-    """CLI entry: regenerate both files; ``--stats`` prints coverage instead
-    of the write summary."""
+    """Regenerate both files and print a summary, or coverage with ``--stats``."""
     ns = parse_args(__doc__, flags={'--stats': 'print coverage figures'})
     corpus, de_sorted, shipped, n_files = build()
     if ns.stats:

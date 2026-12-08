@@ -1,30 +1,16 @@
 /**
- * @file The live cursor's arithmetic: where on a table the DME is reading.
- *
- * Nothing on the DME reports that. But every lookup searches an axis with a
- * value that comes straight out of one RAM variable, and which variable is
- * known per table and axis (core/generated/ms45-cursor-map.js, traced in the emulator
- * and checked there against every lookup the program made). So: read the
- * variable with the stock read-by-address, search the axis the way the
- * lookup library does, and the cell is known -- on any live-tune build, with
- * nothing added to the program.
- *
- * This file is the part with no page in it: which variables a table needs,
- * how to fetch several in few requests, and the search itself.
+ * @file Live cursor math: which RAM variables locate the DME's current cell
+ * in a table, how to read them in few requests, and the axis search.
+ * Variable map: core/generated/ms45-cursor-map.js.
  */
 /* exported LT_PROGRAM_AT, LT_CURSOR_CANARY, ltCursorInputs, ltCursorReads, ltCursorValue, ltAxisPosition, ltCursorCell */
 
-/** Where the program reference sits in the external flash (12 ASCII bytes). */
+/** Program reference in external flash (12 ASCII bytes). */
 const LT_PROGRAM_AT = 0x6031c;
-/** Two variables this close are fetched in one request: a request costs far
- *  more in turnaround than the bytes between them do on the wire. */
+/** Variables this close together are fetched in one request. */
 const LT_CURSOR_JOIN = 48;
 
-/** The first piece of the cursor's packet: the live-tune state block's
- *  magic, four bytes that never change while the build runs. The DME has one
- *  definable packet and BMW's own measurement-block jobs define it too, some
- *  with pieces the same total size as ours; a packet that does not begin
- *  with this is somebody else's. */
+/** Magic at the start of our cursor packet; any other packet isn't ours. */
 const LT_CURSOR_CANARY = {
   address: 0x3f9e74,
   size: 4,
@@ -36,18 +22,16 @@ const LT_CURSOR_CANARY = {
  * @property {number} address - The RAM variable.
  * @property {1|2} size
  * @property {boolean} signed
- * @property {string} name - What the variable is, when known.
- * @property {boolean} guessed - Not traced for this table: the variable every
- *   other table reading this axis uses.
+ * @property {string} name
+ * @property {boolean} guessed - Borrowed from other tables on the same axis.
  */
 
 /**
  * The variable behind each of a table's axes.
  * @param {{vars:Array, tables:Object, axes:Object}} map - MS45_CURSOR_MAP.
- * @param {number} table - Calibration offset of the table's first cell.
- * @param {Array<number|null>} axes - Calibration offset of each axis's first
- *   break point; null for an axis the definition gives no address.
- * @returns {Array<CursorInput|null>} One per axis asked for.
+ * @param {number} table - Calibration offset of the first cell.
+ * @param {Array<number|null>} axes - Calibration offset of each axis; null if unknown.
+ * @returns {Array<CursorInput|null>} One per axis.
  */
 function ltCursorInputs(map, table, axes) {
   const traced = map.tables[table];
@@ -56,7 +40,7 @@ function ltCursorInputs(map, table, axes) {
     let index;
     let guessed = false;
     if (traced) {
-      // a table the program was seen reading: only what was seen counts
+      // traced table: trust only the traced pairs
       const hit = traced.find((pair) => pair[0] === first);
       if (hit) index = hit[1];
     } else if (map.axes[first] != null) {
@@ -114,14 +98,10 @@ function ltCursorValue(input, blocks) {
 }
 
 /**
- * Where a value falls on an axis, as the lookup library finds it: held at
- * the first break point below it and at the last above it, a fraction of the
- * way between two otherwise.
- * @param {number} value - In the units the break points are in.
- * @param {number[]} points - The break points, rising.
- * @returns {{index:number, edge:-1|0|1}|null} `index` runs 0..points.length-1
- *   and may be fractional; `edge` says the value is off the axis's low (-1) or
- *   high (1) end. null for an axis that cannot be searched.
+ * Fractional position of a value on an axis, clamped at the ends, as the DME's lookup finds it.
+ * @param {number} value
+ * @param {number[]} points - Break points, rising.
+ * @returns {{index:number, edge:-1|0|1}|null} `edge` is -1/1 when off the low/high end.
  */
 function ltAxisPosition(value, points) {
   const n = points.length;
@@ -142,10 +122,10 @@ function ltAxisPosition(value, points) {
 }
 
 /**
- * The table's value at a position, interpolated between the cells around it.
+ * Table value at a fractional position, interpolated.
  * @param {Array<Array<number|null>>} cells - Rows of columns.
- * @param {number} row - May be fractional.
- * @param {number} col - May be fractional.
+ * @param {number} row
+ * @param {number} col
  * @returns {number|null}
  */
 function ltCursorCell(cells, row, col) {

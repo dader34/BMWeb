@@ -1,6 +1,5 @@
-// Flashing/Tuning: the map switch section of Custom Options
-// (screens/flashing/options.js draws it). File preparation only: nothing
-// here talks to the car. The built pair is handed to Flash Program.
+// Flashing/Tuning: the map switch section of Custom Options. Builds files
+// only; the built pair goes to Flash Program.
 
 /* exported fbMs, fbMsHtml, fbMsWire, fbMsInputsChanged */
 
@@ -9,14 +8,13 @@ const fbMs = {
   flash: null,
   mpc: null,
   map1: null,
-  /** Maps 2 and up: {cal, name}; a slot without a file stores a copy of map 1. */
+  /** Maps 2 and up; an empty slot stores a copy of map 1. */
   maps: [{ cal: null, name: '(none)' }],
   built: null,
   trigger: 'dsc',
   presses: 4,
 };
 
-/** Anything that changes an input throws the last build away. */
 /** @returns {string} The section's markup. */
 function fbMsHtml() {
   return `
@@ -55,7 +53,6 @@ function fbMsHtml() {
     </div>`;
 }
 
-/** Wire the trigger choice, the file buttons and Build / Save / Load. */
 function fbMsWire() {
   document
     .querySelectorAll(
@@ -90,7 +87,7 @@ function fbMsWire() {
   fbEls['ms-send'].onclick = () => fbMsSend();
 }
 
-/** The rows for maps 2 and up: a file button, the file's name, and a remove button when there is more than one. */
+/** Draws the rows for maps 2 and up. */
 function fbMsRenderMaps() {
   const host = fbEls['ms-maps'];
   if (!host) return;
@@ -119,7 +116,7 @@ function fbMsRenderMaps() {
   });
 }
 
-/** Map 1 as the build will see it: the file chosen, else the tune in the loaded flash. */
+/** Map 1: the chosen file, else the tune in the loaded flash. */
 function fbMsEffectiveMap1() {
   if (fbMs.map1) return fbMs.map1;
   if (fbMs.flash && fbMs.flash.length === mapSwitch.FULL_FLASH_LENGTH)
@@ -127,7 +124,7 @@ function fbMsEffectiveMap1() {
   return null;
 }
 
-/** How the maps fit, shown under the rows; the add button follows it. */
+/** Shows how the maps fit and gates the add button. */
 function fbMsRefreshSpace() {
   if (!fbEls['ms-space']) return null;
   const plan = mapSwitch.plan(
@@ -137,7 +134,7 @@ function fbMsRefreshSpace() {
     fbMs.mpc
   );
   const full = fbMs.maps.length + 2 > mapSwitch.MAX_MAPS;
-  // one map at a time: the next slot opens once the last one has its file
+  // The next slot opens once the last has its file.
   const pending = fbMs.maps.findIndex((slot) => !slot.cal);
   fbEls['ms-add-map'].disabled = full || pending >= 0 || !plan.canAddAnother;
   fbEls['ms-add-map'].title = full
@@ -156,6 +153,7 @@ function fbMsRefreshSpace() {
   return plan;
 }
 
+/** Discards the last build after an input change. */
 function fbMsInputsChanged() {
   if (!fbEls['ms-build']) return;
   fbMs.built = null;
@@ -286,7 +284,7 @@ async function fbMsBuild() {
       fbMs.trigger,
       fbMs.presses
     );
-    // an EWS-deleted program needs the immobilizer off in the tunes too
+    // An EWS-deleted program needs the immobilizer off in the tunes too.
     built.flash = await fbDmeMatchImmobilizer(
       built.flash,
       built.mpc,
@@ -298,8 +296,7 @@ async function fbMsBuild() {
       'Map Switch',
       built.log
     );
-    // checksum and sign here as well, so the saved files are complete on
-    // their own; the flash path repeats both
+    // Checksum and sign so the saved files are complete.
     let cal = Uint8Array.from(
       built.flash.subarray(MS45_CAL_START, MS45_CAL_START + MS45_CAL_LENGTH)
     );

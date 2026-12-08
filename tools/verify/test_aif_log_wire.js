@@ -1,13 +1,6 @@
 #!/usr/bin/env node
-// The AIF editor's wire client (core/flash/aif.js) against a mock DME:
-// the marker ladder's rules, the AND-physics backstop on direct writes,
-// the rewrite's trusted-sector check and read fallback. The PROTOCOL is
-// proven on the emulator (ms45-emu tools/aif_editor_test.py, ALL OK
-// 2026-10-27, on the bootloader image); this proves the client emits that
-// sequence and converges. No hardware, no NRV2B (the mock client takes
-// plain bytes).
-//
-//   node tools/verify/test_aif_log_wire.js
+// The AIF log wire client (core/flash/aif.js) against a mock DME: marker
+// ladder, AND-programming on direct writes, rewrite checks and recovery after a cut.
 if (typeof global.window === 'undefined') global.window = {};
 const {
   fastFlashWire,
@@ -31,10 +24,8 @@ const check = (what, ok) => {
   } else console.log(`  ok    ${what}`);
 };
 
-// A mock DME: the boot sector as a chip buffer, a 64-slot marker ladder
-// (v11 rules: read the current slot, arm FRESH, done ARMED, DONE only when
-// every slot is spent), AND-programming with the body's read-back compare,
-// and the READ the read-fallback needs.
+// A mock DME: boot sector buffer, 64-slot marker ladder, AND-programming with
+// read-back compare, and READ.
 function mockDme() {
   const chip = new Uint8Array(BOOT_END);
   // loader-ish content below the log, a four-slot log above it
@@ -60,7 +51,7 @@ function mockDme() {
     erases: 0,
     reads: 0,
     chunks: 0,
-    /** The nth CHUNK from now goes unanswered (0: none). `landed`: whether it was programmed first. */
+    /** The nth CHUNK from now goes unanswered (0: none); loseLanded: programmed first. */
     loseChunk: 0,
     loseLanded: false,
     resets: 0,
@@ -100,7 +91,7 @@ function mockDme() {
           throw new Error('fast flasher: no reply to CHUNK');
         for (let i = 0; i < plain.length; i++) dme.chip[off + i] &= plain[i];
         if (lost) throw new Error('fast flasher: no reply to CHUNK');
-        // the body's read-back compare: a chunk that would set bits NAKs
+        // a chunk that would set bits NAKs
         for (let i = 0; i < plain.length; i++)
           if (dme.chip[off + i] !== plain[i])
             throw new fastFlashWire.Nak(fastFlashWire.SVC.CHUNK, 4);
@@ -131,7 +122,7 @@ const cb = () => {
 (async () => {
   const stock = () => mockDme();
 
-  // ---- writeDirect: two bit-clear edits, no erase -------------------------
+  // ---- writeDirect: two bit-clear edits, no erase ----
   {
     const dme = stock();
     const e1 = dme.chip.slice(AIF, AIF + 64);
@@ -163,7 +154,7 @@ const cb = () => {
     );
   }
 
-  // ---- writeDirect: a bit-set edit NAKs and says why ----------------------
+  // ---- writeDirect: a bit-set edit NAKs and says why ----
   {
     const dme = stock();
     const bad = dme.chip.slice(AIF, AIF + 64);
@@ -194,7 +185,7 @@ const cb = () => {
     );
   }
 
-  // ---- writeDirect: bounds and shape --------------------------------------
+  // ---- writeDirect: bounds and shape ----
   {
     const dme = stock();
     let threw = '';
@@ -227,7 +218,7 @@ const cb = () => {
     );
   }
 
-  // ---- rewrite: a trusted sector that matches, splice and restore ---------
+  // ---- rewrite: a trusted sector that matches, splice and restore ----
   {
     const dme = stock();
     const sector = dme.chip.slice(BOOT, BOOT_END); // what the app holds
@@ -248,7 +239,7 @@ const cb = () => {
     check('rewrite: nothing read off the DME', dme.reads === 0);
   }
 
-  // ---- rewrite: a stale sector falls back to reading the DME --------------
+  // ---- rewrite: a stale sector falls back to reading the DME ----
   {
     const dme = stock();
     const sector = dme.chip.slice(BOOT, BOOT_END);
@@ -271,7 +262,7 @@ const cb = () => {
     );
   }
 
-  // ---- rewrite: no sector given, wrong log length, spent ladder -----------
+  // ---- rewrite: no sector given, wrong log length, spent ladder ----
   {
     const dme = stock();
     const aif = new Uint8Array(LOG_LEN).fill(0xff);
@@ -330,9 +321,7 @@ const cb = () => {
     );
   }
 
-  // ---- a rewrite cut after its erase ---------------------------------------
-  // One CHUNK of the restore goes unanswered. The boot sector is erased
-  // past that point; the image to finish it from is on this side only.
+  // ---- a rewrite cut after its erase ----
   const wire = fastFlashWire;
   const cutRewrite = async (landed) => {
     wire.rewriteEnd();
@@ -368,8 +357,7 @@ const cb = () => {
       (await wire.rewriteState(dme.client)) === 'open'
     );
 
-    // the retry that used to brick: the same rewrite again WITHOUT the
-    // finish. It must refuse the part-erased sector as a source.
+    // a rerun must not take the part-erased sector as its source
     const kept = wire.rewriteOpen();
     wire.rewriteEnd(); // as after a page that lost the image
     let refused = '';
@@ -410,8 +398,7 @@ const cb = () => {
     );
   }
   {
-    // the lost frame had been programmed, and it was the last one: the
-    // sector is whole, only VERIFY and DONE never ran
+    // the lost last frame was programmed; only VERIFY and DONE are missing
     wire.rewriteEnd();
     const dme = stock();
     const aif = new Uint8Array(LOG_LEN).fill(0xff);
@@ -452,8 +439,7 @@ const cb = () => {
       (await wire.rewriteState(dme.client)) === 'none'
     );
     check('stale: the record is dropped', wire.rewriteOpen() === null);
-    // ... or armed, but the sector has bits clear that the image wants set
-    // (an erase that never ran, another DME): not written over
+    // armed, but bits clear that the image wants set: not written over
     wire.rewriteBegin(
       BOOT,
       new Uint8Array(BOOT_END - BOOT).fill(0xff),
@@ -469,7 +455,7 @@ const cb = () => {
     );
   }
   {
-    // an erase the body refuses outright leaves nothing open
+    // an erase the program refuses outright leaves nothing open
     wire.rewriteEnd();
     const dme = stock();
     dme.client.erase = async () => {
@@ -487,7 +473,7 @@ const cb = () => {
     check('refused erase: nothing is open', wire.rewriteOpen() === null);
   }
 
-  // ---- RESET is not sent while a boot sector is part-written -----------------
+  // ---- RESET is not sent while a boot sector is part-written ----
   {
     const { dme } = await cutRewrite(false);
     // the real client's reset(), over the mock's services
@@ -517,15 +503,12 @@ const cb = () => {
     check('reset: sent once the sector is whole again', dme.resets === 1);
   }
 
-  // ---- the bootloader client over the same window ----------------------------
-  // bl.restore's 96 KB rewrite cut after its erase: run again, it used to
-  // read the erased sector, find "the ring blanked" and report the boot
-  // region already stock -- with no loader in it.
+  // ---- bootloader client ----
+  // a rerun of a cut bl.restore must not take the erased sector for stock
   {
     wire.rewriteEnd();
     const dme = stock();
-    // a boot region as bl.restore expects: the installer ring in its span,
-    // both words patched, and an 8 KB sector / low sectors to read
+    // a boot region as bl.restore expects
     const ringAt = blBlob.ring.at;
     const ring = Uint8Array.from(
       blBlob.installerRing.hex

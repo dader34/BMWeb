@@ -1,8 +1,5 @@
 /**
- * @file The schematic viewer: zoom and pan by rewriting the SVG's viewBox,
- * so nothing re-renders but the attribute. Wheel, pinch, drag and the
- * on-screen zoom controls all drive one WiringPanZoom; a resize observer
- * re-fits a diagram the user has not touched.
+ * @file The schematic viewer: zoom and pan by rewriting the SVG's viewBox.
  */
 
 import { tipify } from './shell.mjs';
@@ -12,31 +9,27 @@ import { wiringShareButton } from './share-print.mjs';
 export const WIRING_ZOOM_STEP = 1.3;
 /** Zoom factor of one wheel notch. */
 export const WIRING_WHEEL_STEP = 1.12;
-/** The widest view allowed, as a multiple of the diagram's own width. */
+/** Widest view, as a multiple of the diagram's width. */
 export const WIRING_ZOOM_OUT_MAX = 20;
-/** The narrowest view allowed, as a fraction of the diagram's own width. */
+/** Narrowest view, as a fraction of the diagram's width. */
 export const WIRING_ZOOM_IN_MAX = 100;
-/** A stage narrower than this (px) is not laid out yet; skip fitting. */
+/** A stage smaller than this (px) is not laid out yet. */
 export const WIRING_STAGE_MIN_PX = 2;
-/**
- * The sheet assumed when an SVG carries neither viewBox nor width/height:
- * a WDS strip is roughly 4:1.
- */
+/** Sheet size for an SVG with no viewBox or width/height. */
 export const WIRING_DEFAULT_SHEET = { w: 10000, h: 2500 };
 
 /**
  * An SVG viewBox as numbers.
  * @typedef {Object} WiringViewBox
- * @property {number} x - left edge in user units
- * @property {number} y - top edge in user units
- * @property {number} w - width in user units
- * @property {number} h - height in user units
+ * @property {number} x
+ * @property {number} y
+ * @property {number} w
+ * @property {number} h
  */
 
 /**
- * The diagram's own viewBox: the attribute when it parses, else the
- * width/height, else the default sheet.
- * @param {SVGSVGElement} svg - the schematic
+ * The diagram's own viewBox, falling back to width/height, then the default sheet.
+ * @param {SVGSVGElement} svg
  * @returns {WiringViewBox}
  */
 export function wiringHomeViewBox(svg) {
@@ -55,14 +48,10 @@ export function wiringHomeViewBox(svg) {
   return { x: vb[0], y: vb[1], w: vb[2], h: vb[3] };
 }
 
-/**
- * The viewBox camera over one schematic. `touched` records whether the user
- * has zoomed or panned by hand; an untouched diagram re-fits on resize, a
- * touched one is left alone.
- */
+/** Zoom and pan over one schematic; re-fits on resize until the user moves it. */
 export class WiringPanZoom {
   /**
-   * @param {SVGSVGElement} svg - the schematic
+   * @param {SVGSVGElement} svg
    * @param {HTMLElement} stage - the box the schematic fills
    */
   constructor(svg, stage) {
@@ -90,7 +79,7 @@ export class WiringPanZoom {
   }
 
   /**
-   * User units per screen pixel at the current zoom, with the stage's box.
+   * User units per screen pixel, and the stage's box.
    * @returns {{r: DOMRect, k: number}}
    */
   metrics() {
@@ -103,10 +92,9 @@ export class WiringPanZoom {
   }
 
   /**
-   * Where a screen point sits in the current view, as fractions of its width
-   * and height (unclamped: a point in the letterbox falls outside 0..1).
-   * @param {number} clientX - screen x
-   * @param {number} clientY - screen y
+   * A screen point as fractions of the view (unclamped).
+   * @param {number} clientX
+   * @param {number} clientY
    * @returns {{k: number, fx: number, fy: number}}
    */
   focusAt(clientX, clientY) {
@@ -118,11 +106,9 @@ export class WiringPanZoom {
   }
 
   /**
-   * Zoom by a factor about a point of the view. k > 1 widens the view (zooms
-   * out); the view is clamped between the diagram's own width divided by
-   * WIRING_ZOOM_IN_MAX and multiplied by WIRING_ZOOM_OUT_MAX.
+   * Zoom about a point of the view; k > 1 zooms out.
    * @param {number} k - width multiplier
-   * @param {number} [fx] - anchor x as a fraction of the view (0.5 = centre)
+   * @param {number} [fx] - anchor x as a fraction of the view
    * @param {number} [fy] - anchor y as a fraction of the view
    * @returns {void}
    */
@@ -143,8 +129,8 @@ export class WiringPanZoom {
 
   /**
    * Move the view by an offset in user units.
-   * @param {number} dx - horizontal offset
-   * @param {number} dy - vertical offset
+   * @param {number} dx
+   * @param {number} dy
    * @returns {void}
    */
   panBy(dx, dy) {
@@ -155,8 +141,8 @@ export class WiringPanZoom {
 
   /**
    * Put the view's top-left corner at a point in user units.
-   * @param {number} x - left edge
-   * @param {number} y - top edge
+   * @param {number} x
+   * @param {number} y
    * @returns {void}
    */
   panTo(x, y) {
@@ -166,8 +152,7 @@ export class WiringPanZoom {
   }
 
   /**
-   * Show the whole diagram centred in the stage, letterboxed to the stage's
-   * aspect ratio, and mark the view untouched.
+   * Show the whole diagram centred and mark the view untouched.
    * @returns {void}
    */
   fit() {
@@ -191,8 +176,8 @@ export class WiringPanZoom {
 
 /**
  * Wheel zooms about the pointer.
- * @param {WiringPanZoom} zoom - the camera
- * @param {HTMLElement} stage - the schematic's box
+ * @param {WiringPanZoom} zoom
+ * @param {HTMLElement} stage
  * @returns {void}
  */
 export function wiringBindWheel(zoom, stage) {
@@ -208,9 +193,9 @@ export function wiringBindWheel(zoom, stage) {
 }
 
 /**
- * Touch: pinch-zoom about the touch centre and pan with it; one finger pans.
- * @param {WiringPanZoom} zoom - the camera
- * @param {HTMLElement} stage - the schematic's box
+ * Pinch zooms and pans; one finger pans.
+ * @param {WiringPanZoom} zoom
+ * @param {HTMLElement} stage
  * @returns {void}
  */
 export function wiringBindTouch(zoom, stage) {
@@ -222,7 +207,7 @@ export function wiringBindTouch(zoom, stage) {
 
   /**
    * The gap and midpoint of the first two touches.
-   * @param {TouchList} touches - the event's touches
+   * @param {TouchList} touches
    * @returns {{dist: number, midX: number, midY: number}}
    */
   const pinchOf = (touches) => {
@@ -265,8 +250,8 @@ export function wiringBindTouch(zoom, stage) {
           const f = zoom.focusAt(midX, midY);
           const fx = Math.max(0, Math.min(1, f.fx));
           const fy = Math.max(0, Math.min(1, f.fy));
-          zoom.by(factor, fx, fy); // around the touch centre
-          // pan with the midpoint, at the scale before the zoom
+          zoom.by(factor, fx, fy);
+          // pan at the scale before the zoom
           zoom.panBy(
             (lastTouchMidX - midX) * f.k,
             (lastTouchMidY - midY) * f.k
@@ -301,10 +286,9 @@ export function wiringBindTouch(zoom, stage) {
 }
 
 /**
- * Mouse drag pans (desktop). The move and up listeners sit on window so a
- * drag that leaves the stage still tracks and still ends.
- * @param {WiringPanZoom} zoom - the camera
- * @param {HTMLElement} stage - the schematic's box
+ * Mouse drag pans; tracked on window so a drag can leave the stage.
+ * @param {WiringPanZoom} zoom
+ * @param {HTMLElement} stage
  * @returns {void}
  */
 export function wiringBindMouse(zoom, stage) {
@@ -332,12 +316,10 @@ export function wiringBindMouse(zoom, stage) {
 }
 
 /**
- * On-screen zoom controls, mirroring the F-keys, plus Share (copies a link to
- * this exact document so it can be sent to someone else). WDS kept these in
- * the footer; the modern layout puts them on the document bar.
- * @param {WiringPanZoom} zoom - the camera
+ * On-screen zoom controls plus a Share button.
+ * @param {WiringPanZoom} zoom
  * @param {HTMLElement} bar - where the controls go
- * @param {boolean} classic - INPA mode: WDS's button glyphs and classes
+ * @param {boolean} classic - INPA look
  * @returns {void}
  */
 export function wiringZoomControls(zoom, bar, classic) {
@@ -366,15 +348,9 @@ export function wiringZoomControls(zoom, bar, classic) {
 }
 
 /**
- * Fit on every stage resize while the view is untouched, and once up front.
- * On a hard reload the stage is already at its final size when the observer
- * attaches, so the ResizeObserver's first callback can be a no-op (same
- * signature) and the diagram would render unfitted until the pane next
- * resized. A next-frame fit guarantees a correct first paint; it records the
- * size so the observer won't fight it, and skips if the user already zoomed
- * before the frame ran.
- * @param {WiringPanZoom} zoom - the camera
- * @param {HTMLElement} stage - the schematic's box
+ * Fit on each resize while untouched, and once on the next frame.
+ * @param {WiringPanZoom} zoom
+ * @param {HTMLElement} stage
  * @returns {void}
  */
 export function wiringAutoFit(zoom, stage) {
@@ -398,12 +374,11 @@ export function wiringAutoFit(zoom, stage) {
 }
 
 /**
- * Make a schematic zoomable and pannable, add the zoom controls to the bar,
- * and fit it. The returned camera's `by` and `fit` back the F-keys.
- * @param {SVGSVGElement} svg - the schematic
+ * Make a schematic zoomable and pannable, add the controls, and fit it.
+ * @param {SVGSVGElement} svg
  * @param {HTMLElement} stage - the box the schematic fills
  * @param {HTMLElement} bar - where the zoom controls go
- * @param {boolean} [classic] - INPA mode: WDS's footer buttons
+ * @param {boolean} [classic] - INPA look
  * @returns {WiringPanZoom}
  */
 export function fitAndPan(svg, stage, bar, classic = false) {

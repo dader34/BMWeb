@@ -1,24 +1,6 @@
 #!/usr/bin/env node
-// A block-addressed module (E46 light switch centre, LSZ) read and written
-// through BMW's own coding script, OFFLINE and end to end:
-//
-//   BMW's coding script A_ALSZ (data/coding-dispatch/c_lsza)
-//     -> this app's host callbacks, block mode (write.js flattenBlocked)
-//       -> BMW's own coding SGBD jobs (data/ecu-src/c_lsza), in the BEST/2 VM
-//         -> a simulated LSZ with 18 numbered blocks of 31 bytes, the same
-//            telegrams projects/ihk-emu answers (read d0 05 08 <block>,
-//            write d0 24 09 <block> <31 bytes>).
-//
-// WHAT THIS PROVES
-//   1. The read pages every block by number and the flat image holds block N
-//      at N * 256, byte for byte what the module holds.
-//   2. The DATEN functions decode from it at their block (flatRule).
-//   3. A write of one function sends its block whole -- the other bytes as
-//      the module holds them -- and nothing to any other block.
-//
-//   node tools/verify/test_coding_block.js
-//
-// Needs the generated data (data/ecu-src, app/renderer/data); skips without.
+// Block-addressed coding (E46 LSZ via A_ALSZ/c_lsza) against a simulated module:
+// the read pages every block and a write sends only its own block, whole.
 
 const fs = require('fs');
 const path = require('path');
@@ -66,8 +48,7 @@ function lsz(mem, vin = [0x4b, 0x4d, 0x12, 0x34, 0x50]) {
       ]);
     // the answer echoes the block number ahead of its 31 bytes
     if (cmd === 0x08) return ds2([0xa0, out[3], ...mem[out[3]]]);
-    // the VIN's last seven: two letters, five digits BCD (C_FG_LESEN /
-    // C_FG_AUFTRAG)
+    // VIN's last seven: two letters, five BCD digits
     if (cmd === 0x02 && out[3] === 0x02) return ds2([0xa0, 0x02, ...vin]);
     if (cmd === 0x03 && out[3] === 0x02) {
       vin.splice(0, 5, ...out.slice(4, 9));
@@ -79,8 +60,7 @@ function lsz(mem, vin = [0x4b, 0x4d, 0x12, 0x34, 0x50]) {
     }
     // end of diagnosis (DIAGNOSE_ENDE), the script's last step
     if (cmd === 0x9f) return ds2([0xa0]);
-    // anything else is a telegram the real module's shape is not known for:
-    // fail loudly rather than answer OK (the emulator stays silent too)
+    // any other telegram fails
     throw new Error(
       `LSZ sim: unknown telegram ${out.map((b) => b.toString(16)).join(' ')}`
     );
@@ -169,7 +149,7 @@ async function main() {
     now: new Date(0),
   });
 
-  // -- the read --------------------------------------------------------------
+  // -- the read --
   const mem = fresh();
   const sim = lsz(mem);
   let r;
@@ -221,7 +201,7 @@ async function main() {
     `${decoded} of ${fields.length} functions decode from it at their block`
   );
 
-  // -- a write ----------------------------------------------------------------
+  // -- a write --
   const target = fields.find((f) => (f.block | 0) > 0 && f.byte === 1);
   if (!target) return;
   const flat = W.flatRule(target);
@@ -264,7 +244,7 @@ async function main() {
     "with no VIN known, the module's VIN is left alone (ZZ00000)"
   );
 
-  // -- a script's read job: what NCS's Read Vin/ZCS runs ---------------------
+  // -- a script's read job: what NCS's Read Vin/ZCS runs --
   {
     const fsim = lsz(mem);
     const r3 = await W.runCodingReadJob('c_lsza', {
@@ -285,7 +265,7 @@ async function main() {
     );
   }
 
-  // -- the car's VIN, when known, goes to the module ---------------------------
+  // -- the car's VIN, when known, goes to the module --
   {
     for (let b = 0; b < BLOCKS; b++) mem[b] = before[b].slice();
     const vsim = lsz(mem);
@@ -305,10 +285,7 @@ async function main() {
   }
 }
 
-// A script that writes the car's VIN unconditionally (the E46 climate
-// module's A_IHK46 does on every SG_CODIEREN) is refused before anything is
-// sent when no VIN is known -- not left to fail on the VIN job mid-run, after
-// the coding went out.
+// A script that always writes the VIN is refused before sending when no VIN is known.
 async function vinRequired() {
   console.log('\na script that writes the VIN, with none known');
   const need = [
@@ -382,10 +359,8 @@ async function vinRequired() {
   );
 }
 
-// The E46 body module (GM5) on coding file C05/C06 is coded through ZKE5_S12,
-// whose jobs take the block from the address's high byte -- the same flat
-// image as the LSZ. A strict simulation seeded with a real car's two blocks
-// (read off a 2005 325i with zke5 COD_LESEN): read, one edit, write, verify.
+// GM5 body module via ZKE5_S12 (block from the address's high byte): read,
+// edit, write, verify against a simulation seeded with real blocks.
 async function gm5() {
   console.log('\nthe body module (GM5 C05) through ZKE5_S12 and A_GM5');
   const need = [

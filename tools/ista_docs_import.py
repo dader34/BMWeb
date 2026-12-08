@@ -1,52 +1,7 @@
 #!/usr/bin/env python3
-"""Extract ISTA reference documents (all text types) into a per-chassis bundle.
+"""Extract ISTA's text reference documents into data/ista-docs/<CHASSIS>.docs.
 
-The Wiring Diagrams app was built from the WDS ISO, which only carries wiring
-schematics (ISTA's SSP type). ISTA's DiagDocDb holds far more: repair
-instructions (REP), pin assignments (PIB), installation locations (EBO),
-connector views (STA), functional descriptions (FUB), technical data (TED),
-tightening torques (AZD), special tools (SWZ), service information (SIT/SBS/
-SWS/FTD/NEU), and more. This extracts the TEXT-bodied types (graphics-only SSP
-and executable ABL / attached-PDF ANL are handled elsewhere / deferred) into a
-.docs bundle shaped like the .wiring / .chassis archives the renderer already
-inflates.
-
-RESOLUTION CHAIN (proven against the E46 A1 pin-assignment doc):
-
-    XEP_INFOOBJECTS   doc row: ID, INFOTYPE, TITLE_ENGB, CONTROLID
-        │ CONTROLID
-        ▼
-    XEP_REFCONTENTS   ID(=controlid) -> CONTENTCONTROLID
-        │
-        ▼
-    XEP_IOCONTENTS    CONTROLID(=contentcontrolid) -> CONTENT_ENGB (content id)
-        │ content id
-        ▼
-    xmlvalueprimitive_ENGB.sqlite   id -> data (the document body XML)
-
-WHICH DOCS BELONG TO A CHASSIS. Same authority as wiring: the applicability
-index (build_applicability.py) decodes ISTA's own validity rules. A doc is in
-E46's bundle if the applicability index says its rule names E46 (or it is
-generally valid and its identifier/tree ties it to E46). This spike selects by
-identifier chassis-token OR applicability, and packs one chassis.
-
-BODY SCHEMAS. The taxonomy collapses to a few root elements, each parsed into
-the SAME typed-block format ista_extract.py already uses so the renderer has
-one code path:
-    {"t":"p","s":..} | {"t":"bullet","s":..} | {"t":"table","rows":[[..],..]}
-    {"t":"h","s":..}  (a sub-heading inside a chapter)
-
-    DIAGNOSISDOCUMENT   EBO, FUB, PIB, STA  (FUNCTIONALDESCRIPTION | PINASSIGNMENTS)
-    REPAIRMANUALDOCUMENT REP, FEB, REH
-    SI / SERVICEDOCUMENT FTD, SIT, SBS, SWS, NEU, GPI, COM
-    TECHNICALDATA        TED
-    TIGHTENINGTORQUES    AZD
-    SPECIALTOOLDOCUMENT  SWZ
-    INTRODUCTION         MSM
-
-Output: data/ista-docs/<CHASSIS>.docs  (a zip: manifest.json + docs/<id>.json)
-    manifest = {chassis, types:{TYPE:count}, docs:[{id,type,title,tree?}]}
-    docs/<id>.json = {id, type, title, chapters:[{heading, blocks:[...]}]}
+A document belongs to a chassis when its rule or identifier names it.
 
 Usage:
     tools/ista_docs_import.py --diagdoc DiagDocDb.decrypted.sqlite \\
@@ -62,11 +17,11 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
-# reuse the proven inline-text + table helpers from the fault extractor
+# reuse the inline-text and table helpers from the fault extractor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ista_extract import _flat, _text_of, _parse_table  # noqa: E402
 
-# text-bodied types this tool ingests (graphics/executable/PDF excluded)
+# text-bodied types this tool reads (graphics, executables and PDFs excluded)
 TEXT_TYPES = [
     "REP", "EBO", "PIB", "STA", "FUB", "TED", "AZD", "SWZ",
     "FTD", "SIT", "SBS", "SWS", "NEU", "MSM", "FEB", "REH", "COM", "GPI",
@@ -74,15 +29,13 @@ TEXT_TYPES = [
 
 
 # ---- generic block collection ----------------------------------------------
-# A superset of ista_extract._collect_blocks that also emits sub-headings as
-# {"t":"h"} so repair steps and multi-section docs keep their structure.
+# like ista_extract._collect_blocks, but also emits sub-headings as {"t":"h"}
 def _blocks(el):
     """Flatten an element into heading/paragraph/bullet/table blocks."""
     out = []
 
     def walk(node):
-        """Append each block-level child in document order, recursing into
-        containers."""
+        """Append each block-level child, recursing into containers."""
         for child in node:
             tag = child.tag
             if tag == "HEADING":
@@ -115,9 +68,7 @@ def _blocks(el):
 
 # ---- schema parsers: each -> {title, chapters:[{heading, blocks:[...]}]} -----
 def _rows_from_generic_table(parent, rowtags, headtag, celltags):
-    """Flat table schemas (PIB pin tables, plug tables) that use their own
-    element names instead of the CALS TABLE/ROW/ENTRY model. celltags is the
-    ordered list of cell element names; headtag names the header row."""
+    """Rows of a table with its own row and cell element names."""
     rows = []
     for row in parent:
         if row.tag == headtag or row.tag in rowtags:
@@ -239,15 +190,13 @@ def parse_diagnosisdocument(xml):
 
 
 def parse_generic_root(xml, expect=None):
-    """REPAIRMANUALDOCUMENT / TECHNICALDATA / TIGHTENINGTORQUES /
-    SPECIALTOOLDOCUMENT / INTRODUCTION / SI / SERVICEDOCUMENT: walk the whole
-    tree into blocks, using any DOCUMENTTITLE/HEADING found as the title."""
+    """Any other document root as titled chapters of blocks."""
     try:
         root = ET.fromstring(xml)
     except ET.ParseError:
         return None
     if expect and root.tag != expect:
-        # SI vs SERVICEDOCUMENT etc. are interchangeable within a type; accept any
+        # SI and SERVICEDOCUMENT are interchangeable within a type
         pass
     # prefer a real document-title element over the first stray HEADING/TITLE
     title = (root.findtext(".//DOCUMENTTITLE")
@@ -261,7 +210,7 @@ def parse_generic_root(xml, expect=None):
     blocks = _blocks(root)
     if not blocks:
         return None
-    # split into chapters on top-level {"t":"h"} boundaries for readability
+    # split into chapters at top-level {"t":"h"} blocks
     chapters, cur = [], {"heading": "", "blocks": []}
     for blk in blocks:
         if blk["t"] == "h":
@@ -321,11 +270,7 @@ class Store:
         return None
 
     # ---- component tree ----------------------------------------------------
-    # ISTA groups a component's documents under a diagnosis-tree node whose id
-    # is a XEP_REFINFOOBJECTS.ID with LINK_TYPE_ID='DiagobjDocumentLink'. That
-    # same id is a XEP_DIAGNOSISOBJECTS.CONTROLID (the component, e.g. A1
-    # "Control unit, General Module"), and XEP_REFDIAGNOSISTREE gives its parent
-    # chain up to the "Components" root -- exactly the component browser tree.
+    # A component's documents hang off a diagnosis-tree node.
     def load_tree(self):
         """Load the diagnosis tree (parent map and node names) once."""
         if getattr(self, "_parent", None) is not None:
@@ -352,8 +297,7 @@ class Store:
             (doc_id,))]
 
     def node_chain(self, node):
-        """node -> [ (id, name), ... ] from the component up to (not incl.) the
-        unnamed structure roots. Empty if the node isn't a named diag object."""
+        """[(id, name)] from the node up to the unnamed roots; empty if unnamed."""
         chain, seen, x = [], set(), node
         while x and x not in seen:
             seen.add(x)
@@ -368,16 +312,7 @@ class Store:
 
 
 def _ident_names_chassis(ident, chassis):
-    """True if an ISTA identifier carries the chassis token. The token appears
-    in several forms across doc types:
-        EBO/PIB/STA:  ...-E46_...            (underscore-delimited)
-        REP:          ...-RAE4611N42-...     ("RA" + chassis, then engine/digits)
-        TED:          ...-TD16-E461614B1...  (chassis embedded, followed by digits)
-    So match the chassis as a token whose left edge is a non-alphanumeric (or the
-    'RA' repair prefix) and whose right edge is a non-letter (digit, '_' or end).
-    The right edge must not be a LETTER, so 'E46' never matches inside 'E460'..;
-    but a digit is allowed (E461614) because chassis+figure-number is REP/TED's
-    own convention."""
+    """True if an ISTA identifier carries the chassis token, not followed by a letter."""
     c = re.escape(chassis)
     # left: start | non-alnum | the RA repair prefix ; right: not a letter
     return re.search(r"(?:^|[^A-Za-z0-9]|RA)" + c + r"(?![A-Za-z])", ident or "") \
@@ -385,9 +320,7 @@ def _ident_names_chassis(ident, chassis):
 
 
 def chassis_doc_ids(store, chassis, types, applic):
-    """The doc ids belonging to a chassis. A doc qualifies if the applicability
-    index says its rule names the chassis, OR its identifier carries the chassis
-    token (covers docs the index leaves generally-valid)."""
+    """The doc ids whose rule or identifier names the chassis."""
     ids = {}
     q = ("SELECT ID, INFOTYPE, TITLE_ENGB, IDENTIFIER FROM XEP_INFOOBJECTS "
          "WHERE INFOTYPE IN (%s)" % ",".join("?" * len(types)))
@@ -413,8 +346,7 @@ def _sp_of(ident):
 
 
 def main():
-    """CLI entry: extract one chassis' reference documents into a .docs bundle
-    with its pruned component tree and manifest."""
+    """CLI entry: write one chassis's .docs bundle."""
     ap = argparse.ArgumentParser(description="Extract ISTA reference documents")
     ap.add_argument("--diagdoc", required=True)
     ap.add_argument("--content", required=True)
@@ -438,11 +370,7 @@ def main():
         applic = json.loads(raw).get("sp", {})
 
     store = Store(args.diagdoc, args.content)
-    # THE SAME GRAMMAR THE WIRING INDEX SHIPS. A document's applicability is
-    # its own rule AND a gated path down the diagnosis tree to it, decoded as
-    # trees (tools/ista/validity_rules.py) and evaluated by the app against
-    # the car, three-valued. The byte scanner this used to share with the
-    # wiring index could not see AND/OR/NOT and shipped "not M54" as M54.
+    # applicability: own rule AND a gated tree path, for the app to evaluate
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "wiring"))
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ista"))
     from build_applicability import Rules, ancestor_paths, tree_paths
@@ -451,8 +379,7 @@ def main():
     parent_of, objs_by_ctrl, doc_ctrls = tree_paths(store.d)
 
     class _Applic:
-        """doc id -> {"r": <composed tree>} or None, the shape the app's
-        wiring VIN filter evaluates (screens/wiring/applicability.js)."""
+        """doc id -> {"r": <composed tree>} or None."""
 
         def doc_applicability(self, did):
             own, _unsure = rule_trees.get(did)
@@ -470,9 +397,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     bundle_path = os.path.join(args.out, f"{args.chassis}.docs")
     manifest = {"chassis": args.chassis, "types": {}, "count": 0}
-    # a component-structure tree: node id -> {name, parent, docs:[docid]}. Built
-    # only from branches that actually carry a doc for this chassis, so it's the
-    # pruned component browser rather than the whole 78k-object ISTA tree.
+    # the component tree, pruned to branches with documents
     nodes = {}
     order = []                 # child->parent edges discovered, for stable build
     n_ok = n_empty = n_untreed = 0
@@ -542,8 +467,7 @@ def main():
 
 
 def build_tree(nodes):
-    """Turn the flat {id:{name,parent,docs}} into nested {name, children:[],
-    docs:[]}, sorted, with single roots collected under one synthetic root."""
+    """Nest the flat node map into a sorted tree under one root."""
     children = {}
     roots = []
     for cid, n in nodes.items():

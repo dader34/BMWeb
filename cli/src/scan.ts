@@ -1,13 +1,8 @@
 /**
- * @file `scan`: INPA's own whole-vehicle script, run headless, its fault
- * report printed.
+ * @file `scan`: read every module's fault memory, by running the chassis's
+ * INPA script headless or by walking ISTA's control unit tree.
  *
- * The app's Garage does exactly this on screen: open the chassis script
- * (E46.IPO and friends), go to its fault-memory menu, press the read key,
- * and fold what the body put on the wire into a report (protocol.js).
- * Here the same program runs against a UI adapter that answers every
- * dialog the read-only way: a write is declined, a prompt is cancelled, a
- * message is printed, the progress window becomes a line on stderr.
+ * - Read-only: the UI adapter declines every write.
  */
 import { CliError } from './args.ts';
 import { openModule } from './live.ts';
@@ -26,10 +21,7 @@ import {
   type Runtime,
 } from './runtime.ts';
 
-/**
- * The whole-vehicle script each chassis ships, by the name the site files
- * it under (the search index's vehicle modules).
- */
+/** The whole-vehicle script name per chassis. */
 export const VEHICLE_SCRIPTS: Record<string, string> = {
   E46: 'e46',
   E53: 'e53',
@@ -43,45 +35,35 @@ export const VEHICLE_SCRIPTS: Record<string, string> = {
   R56: 'r56_all',
 };
 
-/**
- * The fault-memory read key of INPA's whole-vehicle scripts, by caption:
- * E46.IPO says "FS lesen", E53 and E85 "Read error memory", others spell it
- * out (the Garage's GARAGE_FAULT_KEY, widened for the English scripts).
- */
+/** Captions of the whole-vehicle scripts' fault-memory read key. */
 export const FAULT_KEY_RE =
   /^(FS lesen|Fehlerspeicher lesen|Read (fault|error) memory)$/i;
 
-/** The menu those scripts keep the read key on (nav.js IPO_VEHICLE_FAULT_MENU). */
+/** The menu holding the read key. */
 export const FAULT_MENU = 'm_fs';
 
-/** How `scan` is steered. */
 export interface ScanOptions {
   /** print a Garage share link as well */
   share?: boolean;
-  /** machine-readable output */
   json?: boolean;
-  /** where progress and messages go (stderr unless a test captures them) */
+  /** progress sink, stderr by default */
   progress?: (line: string) => void;
-  /** the engine client; the runtime's own unless a test fakes the car */
+  /** the engine client (tests pass a fake) */
   apiFn?: ApiFn;
-  /** the script, when a test supplies one instead of the site's */
+  /** the script (tests) */
   exec?: IpoExec;
-  /** the module record, when a test supplies one */
+  /** the module record (tests) */
   ecu?: EcuRecord;
   /** the car's label on the share link */
   label?: string;
-  /**
-   * walk ISTA's control unit tree instead of running INPA's script.
-   * Reaches every chassis ISTA draws a tree for -- 22 against the 10 that
-   * ship a script -- and more modules on the ones that ship both.
-   */
+  /** Walk ISTA's control unit tree instead of running INPA's script. */
   tree?: boolean;
 }
 
 /**
- * The read-only UI adapter a headless scan runs against.
- * @param progress - where progress and messages go
- * @returns the adapter
+ * The read-only UI adapter for a headless scan.
+ * @param progress
+ * @returns
  */
 export function headlessUi(progress: (line: string) => void): IpoUi {
   let lastBox = '';
@@ -94,9 +76,8 @@ export function headlessUi(progress: (line: string) => void): IpoUi {
     message: async (title, body) => {
       progress(`${title}${body ? `: ${body}` : ''}`);
     },
-    // a prompt cannot be answered headless: the key is abandoned
     askInput: async () => null,
-    // a scan reads; a key that would write is declined, never sent
+    // never send a write
     confirmKey: async () => false,
     confirmWrite: async () => false,
     pickComponent: async () => null,
@@ -123,10 +104,10 @@ export function headlessUi(progress: (line: string) => void): IpoUi {
 }
 
 /**
- * Run the whole-vehicle read and fold it into a report.
- * @param chassis - the chassis id
- * @param opts - see ScanOptions
- * @returns the report, the program's messages, and the lines to print
+ * Run the whole-vehicle read.
+ * @param chassis
+ * @param opts
+ * @returns the report, the lines to print and any share link
  */
 export async function scanCommand(
   chassis: string,
@@ -134,8 +115,6 @@ export async function scanCommand(
 ): Promise<{ report: ProtocolReport; lines: string[]; link?: string }> {
   const R = loadRuntime();
   const cid = chassis.toUpperCase();
-  // the program reaches the car through the runtime's own api(): a client
-  // handed in (a test's fake car) stands in for the shim while this runs
   if (opts.apiFn) setApiImpl(opts.apiFn);
   try {
     return opts.tree
@@ -147,11 +126,11 @@ export async function scanCommand(
 }
 
 /**
- * The scan itself, once the engine client is in place.
- * @param R - the runtime
- * @param cid - the chassis id, upper-case
- * @param opts - see ScanOptions
- * @returns the report and the lines
+ * Run the chassis's INPA script and press its fault read key.
+ * @param R
+ * @param cid - upper-case
+ * @param opts
+ * @returns
  */
 async function scanRun(
   R: Runtime,
@@ -246,18 +225,11 @@ async function scanRun(
 }
 
 /**
- * The tree-driven scan: ISTA's control unit tree walked module by module.
- *
- * Where scanRun drives INPA's whole-car script, this addresses each group the
- * tree names directly. It is the only whole-car read most chassis can have --
- * ISTA ships a tree for 22 of ours, INPA a script for 10 -- and on a chassis
- * with both it reaches more modules (75 targets against 41 on E46). The walk
- * itself lives in the app (screens/tree/treescan.js) so the terminal and the
- * page run the same scanner; only the progress sink differs.
- * @param R - the runtime
- * @param cid - the chassis id, upper-case
- * @param opts - see ScanOptions
- * @returns the report and the lines
+ * Walk ISTA's control unit tree with the app's own scanner.
+ * @param R
+ * @param cid - upper-case
+ * @param opts
+ * @returns
  */
 async function treeScanRun(
   R: Runtime,
@@ -272,8 +244,6 @@ async function treeScanRun(
       `no control unit tree for ${cid} (ISTA ships none, or the tree data is not reachable)`
     );
   progress(`${cid}: ${targets.length} modules on ISTA's tree`);
-  // jobNamesFor is a page-side helper the runtime does not export; the walk
-  // takes it as a dependency, so the CLI asks the engine the same way
   const apiOf = () => opts.apiFn || (runtimeGlobals().api as ApiFn);
   const jobNames = async (sgbd: string): Promise<string[]> => {
     try {
@@ -289,10 +259,7 @@ async function treeScanRun(
       return [];
     }
   };
-  // a fault read that declares an argument must be SENT with it: lsz_2
-  // declares FS_LESEN(ALL_BLOCKS) and answers F_ZAHL 0 -- blocks 1-3 only --
-  // when called bare, hiding a real fault in block 5. The /jobs route carries
-  // names only, so the arguments come from their own route.
+  // a fault read that declares an argument is sent with it
   const jobArgs = async (sgbd: string, job: string): Promise<unknown[]> => {
     try {
       const j = (await apiOf()(`/api/ecu/${sgbd}/arguments/${job}`)) as {

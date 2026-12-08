@@ -1,17 +1,14 @@
 /**
- * @file Tuning screen: small formatting and DOM helpers shared by the pieces
- * -- byte and number formatting, the empty-state and note blocks, the
- * attention animations, and the table heat ramp.
+ * @file Tuning screen: shared formatting and DOM helpers, and the heat ramp.
  */
 
 /* exported fmtBytes, fmtNum, tnHex2, tnHexOff, tnDefSizeLabel, makeEmpty, makeNote, tnDefsEmptyState, shake, tnFlash, heatColor, heatColorBright */
 
-/** Bytes in a megabyte, for size labels. */
 const TN_MB = 1048576;
 
 /**
  * "512 B" / "1.5 KB" / "1.00 MB".
- * @param {number} n - Byte count.
+ * @param {number} n
  * @returns {string}
  */
 function fmtBytes(n) {
@@ -21,13 +18,10 @@ function fmtBytes(n) {
 }
 
 /**
- * A number for display: integers clean, otherwise fixed to `dp` places with
- * trailing zeros trimmed -- only AFTER a decimal point. The old /\.?0+$/
- * also ate the zeros of a whole number, so an axis breakpoint of 49.9998 at
- * 0 dp came out as "5".
+ * A number for display, trailing decimal zeros trimmed.
  * @param {number|null|undefined} v
- * @param {number|null|undefined} dp - Decimal places (default 2, capped at 8).
- * @returns {string} '' for a missing or non-finite value.
+ * @param {number|null|undefined} dp - decimal places (default 2, max 8)
+ * @returns {string} '' for a missing or non-finite value
  */
 function fmtNum(v, dp) {
   if (v == null || !Number.isFinite(v)) return '';
@@ -48,7 +42,7 @@ function tnHex2(b) {
 }
 
 /**
- * An image offset as six upper-case hex digits (the hex grid's gutter width).
+ * An image offset as six upper-case hex digits.
  * @param {number} o
  * @returns {string}
  */
@@ -57,9 +51,7 @@ function tnHexOff(o) {
 }
 
 /**
- * The size of a library definition, in MB above one megabyte and whole KB
- * below. The OBD1 definitions are tens of KB, not megabytes -- a fixed MB
- * format renders every one of them as "0.0 MB".
+ * Size label for a library definition: MB, or whole KB below 1 MB.
  * @param {number|undefined} bytes
  * @returns {string}
  */
@@ -71,8 +63,7 @@ function tnDefSizeLabel(bytes) {
 }
 
 /**
- * An empty-state block: icon, title, optional subtitle. `title` and `sub`
- * are inserted as HTML.
+ * An empty-state block; `title` and `sub` are HTML.
  * @param {string} icon
  * @param {string} title
  * @param {string} sub
@@ -100,7 +91,7 @@ function makeNote(text) {
 }
 
 /**
- * The definition pane's empty state, shown whenever no .xdf is open.
+ * The definition pane's empty state.
  * @returns {HTMLDivElement}
  */
 function tnDefsEmptyState() {
@@ -112,7 +103,7 @@ function tnDefsEmptyState() {
 }
 
 /**
- * Wobble an element to say "that input was refused".
+ * Wobble an element to show refused input.
  * @param {Element} el
  * @returns {void}
  */
@@ -122,7 +113,7 @@ function shake(el) {
 }
 
 /**
- * Flash an element to say "applied".
+ * Flash an element to show it applied.
  * @param {Element} el
  * @returns {void}
  */
@@ -132,10 +123,7 @@ function tnFlash(el) {
 }
 
 /**
- * The table heat scale: deep teal for the low end, through slate, to a dark
- * red for the high end. Dark all the way, like the rest of the app, so every
- * figure is light ink on a tint and a table is not a white sheet in the
- * middle of a dark page.
+ * Dark heat ramp for table cells, teal to red.
  * @type {number[][]}
  */
 const HEAT_STOPS = [
@@ -145,8 +133,7 @@ const HEAT_STOPS = [
   [0x9a, 0x2c, 0x2c],
 ];
 /**
- * The same scale for lines and surfaces drawn on a dark plot, where a dark
- * tint would not show: pale cyan through grey to a soft red.
+ * Bright heat ramp for drawing on a dark plot.
  * @type {number[][]}
  */
 const HEAT_STOPS_BRIGHT = [
@@ -157,10 +144,9 @@ const HEAT_STOPS_BRIGHT = [
 ];
 
 /**
- * The fill for a 0..1 position on a heat ramp, and an ink that keeps
- * contrast on it.
- * @param {number} f - Position, clamped to 0..1.
- * @param {number[][]} [stops] - The ramp: the cells' dark one unless given.
+ * Fill and contrasting ink for a 0..1 position on a heat ramp.
+ * @param {number} f - clamped to 0..1
+ * @param {number[][]} [stops]
  * @returns {{ bg: string, ink: string }}
  */
 function heatColor(f, stops = HEAT_STOPS) {
@@ -183,8 +169,8 @@ function heatColor(f, stops = HEAT_STOPS) {
 }
 
 /**
- * A heat colour for a graph: the bright ramp, to be seen on a dark plot.
- * @param {number} f - Position, clamped to 0..1.
+ * Heat colour on the bright ramp.
+ * @param {number} f
  * @returns {{ bg: string, ink: string }}
  */
 function heatColorBright(f) {

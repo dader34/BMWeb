@@ -1,37 +1,22 @@
-// Flashing/Tuning: the EWS/ISN matcher's EWS-side client. BENCH ONLY
-// (localhost), like the rest of the flash lane.
-//
-// The EWS3 answers at DS2 address 0x44 on the K-line; the telegrams come
-// from our own mined INPA rip (ews job-code JSON) and the M5.2.1 EWS3.3
-// thread on MHH: the ISN is TWO bytes, big-endian, reply bytes [3..4],
-// stored with 3-way redundancy on the module. Everything here rides the
-// webshim DS2 wire the coding screens already use -- transfer(0x44, job)
-// -- so the matcher page needs no transport of its own.
-//
-// Scope is deliberately the legitimate repair flow: read the ISN from the
-// module, compare it with the DME's (the EEPROM dump, see EWS-ISN.md),
-// and write a new ISN ONLY through the factory job -- a module that
-// wants a password first answers ERROR_NO_PASSWORD and the attempt ends
-// there. No password material is carried here.
+// Reads and writes the EWS3's ISN over DS2, for the ISN matcher. Bench only.
+// - Write the ISN only through the factory job (ISN_SCHREIBEN); carry no password material.
 
-/** The EWS3's K-line address. */
 const EWS_ADDR = 0x44;
 
-/** Job bytes the mined SGBD actually sends (docs/EWS-ISN.md has the table). */
+/** DS2 job bytes (see docs/EWS-ISN.md). */
 const JOB = {
   IDENT: 0x00,
   READ_ISN: 0x60,
   WRITE_ISN: 0x61,
-  SYNC: 0x67, // WECHSELCODE_SYNC_DME: one telegram, from the ews3.prg bytecode
+  SYNC: 0x67, // WECHSELCODE_SYNC_DME
   STATUS: 0x53,
 };
 
-/** DS2 positive status (the coding lane reads the same byte). */
+/** DS2 positive status. */
 const POS = 0xa0;
 
 /**
- * The ISN as one 16-bit number from a reply frame, or null when the frame
- * cannot hold it. Bytes [3..4], big-endian, per the mined ISN_LESEN spec.
+ * ISN from a reply frame, or null if too short.
  * @param {ArrayLike<number>} frame
  * @returns {number|null}
  */
@@ -41,7 +26,7 @@ function isnFromReply(frame) {
 }
 
 /**
- * The ISN the way INPA shows it: four hex digits.
+ * ISN as four hex digits.
  * @param {number} isn @returns {string}
  */
 function isnText(isn) {
@@ -49,18 +34,16 @@ function isnText(isn) {
 }
 
 /**
- * One job exchange: send, check the reply's status byte is positive.
- * @param {object} sess - A webshim ds2 session (transfer).
+ * Send a job and require a positive status.
+ * @param {object} sess - Webshim DS2 session.
  * @param {number[]} payload
  * @param {string} what - For error messages.
- * @returns {Promise<number[]>} The full reply frame.
+ * @returns {Promise<number[]>} The reply frame.
  */
 async function ewsJob(sess, payload, what) {
   const r = await sess.transfer(EWS_ADDR, payload);
   const status = r.length > 2 ? r[2] & 0xff : -1;
   if (status !== POS) {
-    // 0xA1/0xFF family: the module refused -- a locked write shows up
-    // here as ERROR_NO_PASSWORD rather than a silent nothing
     throw new Error(
       `EWS ${what}: negative status 0x${status.toString(16)} (${r
         .slice(0, 8)
@@ -72,7 +55,7 @@ async function ewsJob(sess, payload, what) {
 }
 
 /**
- * IDENT -- the module's own identity block, for the page's header.
+ * Read the module's identity block.
  * @returns {Promise<number[]>}
  */
 async function ident(sess) {
@@ -80,9 +63,7 @@ async function ident(sess) {
 }
 
 /**
- * Read the ISN (2 bytes). Two independent reads by default: a value that
- * lives three times with 2-of-3 voting should not flip between reads,
- * and a flaky line shows up as a mismatch instead of a wrong answer.
+ * Read the ISN, twice by default, and require the reads to agree.
  * @param {{reads?: number}} [opts]
  * @returns {Promise<{isn: number, reads: number[]}>}
  */
@@ -105,9 +86,7 @@ async function readIsn(sess, opts = {}) {
 }
 
 /**
- * Write the ISN through the factory job (ISN_SCHREIBEN). Read-back
- * verified; a module that demands a password first refuses with its own
- * negative status and nothing is written.
+ * Write the ISN through the factory job and read it back.
  * @param {number} isn
  * @returns {Promise<{isn: number, verified: boolean}>}
  */
@@ -122,13 +101,8 @@ async function writeIsn(sess, isn) {
 }
 
 /**
- * Trigger the rolling-code sync (WECHSELCODE_SYNC_DME). Decoded from the
- * ews3.prg bytecode (2026-10-28): the job is ONE telegram, `44 04 67`, and
- * a status read -- not the 63/62/67 sequence this once sent. The 0x67 just
- * tells the EWS to re-align its rolling code with the DME over their own
- * wire; the code exchange itself never touches the K-line, so there is
- * nothing to carry between steps.
- * @returns {Promise<string[]>} the step sent, for the log.
+ * Trigger the EWS-DME rolling-code sync (WECHSELCODE_SYNC_DME).
+ * @returns {Promise<string[]>} Steps sent, for the log.
  */
 async function syncDme(sess) {
   await ewsJob(sess, [JOB.SYNC], 'WECHSELCODE_SYNC_DME (67)');
@@ -136,10 +110,8 @@ async function syncDme(sess) {
 }
 
 /**
- * The match state the page shows: both sources read, compared, and said
- * plainly. `dmeIsn` is whatever the caller read from the DME's EEPROM
- * dump (EWS-ISN.md); null when the dump has not located it yet.
- * @param {number|null} dmeIsn
+ * Compare the DME and EWS ISNs for display.
+ * @param {number|null} dmeIsn - From the DME EEPROM dump.
  * @param {number|null} ewsIsn
  * @returns {{state: string, text: string}}
  */

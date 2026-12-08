@@ -1,25 +1,10 @@
 /**
- * @file XDF engine, piece 3 of 6: the raw <-> engineering codec.
+ * @file XDF raw/engineering codec: reads and encodes scalars, flags, table
+ * cells and axis points through each item's MATH. Never mutates the image;
+ * encoders return bytes and an address for the caller to splice in.
  *
- * Resolves an item's EMBEDDEDDATA descriptor into concrete read/write
- * parameters, reads and writes scalars, flags and table cells, and runs
- * values through the item's MATH in both directions. Pure, offline, no
- * hardware: everything operates on a Uint8Array firmware image already held
- * client-side, and nothing here mutates that image -- encoders return the
- * bytes and the address so the caller can splice them in (which keeps every
- * edit undoable).
- *
- * Type-flag bit layout (mmedtypeflags):
- *   bit 0 (0x01) = signed   bit 1 (0x02) = lsbfirst (LE)   bit 2 (0x04) = float
- * The flags are authoritative, and 0 means exactly what it says: unsigned,
- * MSB-first, integer. TunerPro omits the attribute when it is zero. The
- * header <DEFAULTS> are the editor's template for NEW items, not a runtime
- * fallback: an MS45 definition ships lsbfirst="1" in DEFAULTS while every one
- * of its 988 sixteen-bit axes only decodes in order MSB-first, so honouring
- * DEFAULTS for flag-less items byte-swapped every axis label in the app.
- *
- * Adds to the shared `window.XDF` namespace; see xml.js for the load order.
- * Uses compileMath / invertLinear / noteMathMiss from math.js at call time.
+ * - Type flags are authoritative; header DEFAULTS only fill a missing size.
+ * - Adds to `window.XDF`; needs math.js.
  */
 
 (function (root) {
@@ -29,27 +14,26 @@
 
   /**
    * @typedef {Object} XdfEmbed
-   * EMBEDDEDDATA as parsed: where an item's bytes live and how they are laid out.
-   * @property {number} typeflags - Literal mmedtypeflags (see the bit layout above).
-   * @property {number} address - mmedaddress before BASEOFFSET is applied.
-   * @property {number} elementsizebits - Bits per element; 0 defers to DEFAULTS.
-   * @property {number} rowcount - Table rows (Z axis only).
-   * @property {number} colcount - Table columns (Z axis only).
-   * @property {number} majorstridebits - Bits between neighbouring cells in a row; 0 = element size.
-   * @property {number} minorstridebits - Bits from a row's last cell to the next row; 0 = element size.
-   * @property {boolean} addressed - False for a label-only axis with no EMBEDDEDDATA.
+   * Where an item's bytes live and how they are laid out.
+   * @property {number} typeflags - 0x01 signed, 0x02 little-endian, 0x04 float.
+   * @property {number} address - Before BASEOFFSET.
+   * @property {number} elementsizebits - 0 defers to DEFAULTS.
+   * @property {number} rowcount
+   * @property {number} colcount
+   * @property {number} majorstridebits - Between cells in a row; 0 = element size.
+   * @property {number} minorstridebits - Row's last cell to next row; 0 = element size.
+   * @property {boolean} addressed - False for a label-only axis.
    */
 
   /**
    * @typedef {Object} XdfBaseOffset
-   * @property {number} offset - BASEOFFSET value.
-   * @property {boolean} subtract - Whether the offset is subtracted rather than added.
+   * @property {number} offset
+   * @property {boolean} subtract
    */
 
   /**
    * @typedef {Object} XdfDefaults
-   * The header DEFAULTS: the editor's template for new items. Only
-   * `datasizeinbits` is consulted at runtime (for a missing element size).
+   * Header DEFAULTS; only datasizeinbits is used.
    * @property {number} datasizeinbits
    * @property {number} sigdigits
    * @property {number} outputtype
@@ -60,31 +44,31 @@
 
   /**
    * @typedef {Object} ScalarSpec
-   * Concrete parameters for one scalar read or write.
+   * One scalar read or write.
    * @property {boolean} signed
-   * @property {boolean} lsbfirst - Little-endian when true.
-   * @property {boolean} float - IEEE float (32 or 64 bit) when true.
+   * @property {boolean} lsbfirst
+   * @property {boolean} float
    * @property {number} sizeBits
-   * @property {number} address - Absolute offset into the image.
+   * @property {number} address - Absolute offset.
    */
 
   /**
    * @typedef {Object} EncodedWrite
-   * @property {number} address - Absolute offset the bytes belong at.
-   * @property {Uint8Array} bytes - The encoded bytes.
-   * @property {number} raw - The raw integer/float that was encoded.
+   * @property {number} address
+   * @property {Uint8Array} bytes
+   * @property {number} raw
    */
 
   /**
    * @typedef {Object} DecodedTable
    * @property {number} rows
    * @property {number} cols
-   * @property {(number|null)[][]} cells - Engineering values, null where unreadable.
+   * @property {(number|null)[][]} cells - null where unreadable.
    * @property {XdfAxis} z
    * @property {XdfAxis|undefined} x
    * @property {XdfAxis|undefined} y
-   * @property {ScalarSpec} spec - Resolved Z-axis parameters.
-   * @property {XdfEmbed} embed - The Z-axis EMBEDDEDDATA (for cell addressing).
+   * @property {ScalarSpec} spec
+   * @property {XdfEmbed} embed
    */
 
   const FLAG_SIGNED = 0x01;
@@ -92,9 +76,9 @@
   const FLAG_FLOAT = 0x04;
 
   /**
-   * Apply BASEOFFSET to a raw mmedaddress.
-   * @param {number} raw - Address as written in the file.
-   * @param {XdfBaseOffset} base - The header base offset.
+   * Apply BASEOFFSET to an address.
+   * @param {number} raw
+   * @param {XdfBaseOffset} base
    * @returns {number}
    */
   function resolveAddress(raw, base) {
@@ -102,9 +86,7 @@
   }
 
   /**
-   * Resolve EMBEDDEDDATA + BASEOFFSET + DEFAULTS into concrete parameters.
-   * The type flags are read literally (see the bit layout in the file
-   * header); DEFAULTS only supply a missing element size.
+   * Resolve an embed into a concrete scalar spec.
    * @param {XdfEmbed} embed
    * @param {XdfBaseOffset} base
    * @param {XdfDefaults} defaults
@@ -125,7 +107,7 @@
   }
 
   /**
-   * Whole bytes a spec occupies (at least one).
+   * Bytes a spec occupies, at least one.
    * @param {ScalarSpec} spec
    * @returns {number}
    */
@@ -134,11 +116,10 @@
   }
 
   /**
-   * Read a raw scalar from the image per spec.
-   * @param {Uint8Array} buffer - The firmware image.
+   * Read a raw scalar.
+   * @param {Uint8Array} buffer
    * @param {ScalarSpec} spec
-   * @returns {number|null} null when out of range or an unsupported width, so
-   *   the UI shows "-" instead of crashing.
+   * @returns {number|null} null when out of range or an unsupported width.
    */
   function readScalar(buffer, spec) {
     const bytes = byteWidth(spec);
@@ -173,10 +154,10 @@
   }
 
   /**
-   * Encode a raw scalar into a fresh Uint8Array.
-   * @param {number} value - Raw value (truncated to an integer unless float).
+   * Encode a raw scalar.
+   * @param {number} value - Truncated unless float.
    * @param {ScalarSpec} spec
-   * @returns {Uint8Array|null} null when the value cannot fit the storage type.
+   * @returns {Uint8Array|null} null when it does not fit.
    */
   function encodeScalar(value, spec) {
     const bytes = byteWidth(spec);
@@ -227,11 +208,11 @@
   }
 
   /**
-   * Whether the masked bit(s) are set in the byte at `address`.
+   * Masked bits set at `address`.
    * @param {Uint8Array} buffer
    * @param {number} address
    * @param {number} mask
-   * @returns {boolean|null} null when the address is outside the image.
+   * @returns {boolean|null} null when out of range.
    */
   function readFlag(buffer, address, mask) {
     if (address < 0 || address >= buffer.length) return null;
@@ -239,8 +220,8 @@
   }
 
   /**
-   * The byte with the masked bit(s) set or cleared, neighbours untouched.
-   * @param {number} byte - Current byte value.
+   * Set or clear the masked bits of a byte.
+   * @param {number} byte
    * @param {number} mask
    * @param {boolean} on
    * @returns {number}
@@ -250,12 +231,11 @@
   }
 
   /**
-   * Byte offset of table cell (row, col) within a Z embed, per the .xdf
-   * stride convention.
-   * @param {XdfEmbed} embed - The Z-axis EMBEDDEDDATA.
+   * Address of table cell (row, col).
+   * @param {XdfEmbed} embed - Z axis.
    * @param {number} row
    * @param {number} col
-   * @returns {number|null} null when the cell isn't byte-aligned.
+   * @returns {number|null} null when not byte-aligned.
    */
   function tableCellAddress(embed, row, col) {
     const ele = embed.elementsizebits;
@@ -270,7 +250,7 @@
   }
 
   /**
-   * Whether `data` matches the image at `address` byte for byte.
+   * `data` matches the image at `address`.
    * @param {Uint8Array} buffer
    * @param {number} address
    * @param {Uint8Array} data
@@ -287,8 +267,8 @@
    * Which side of a patch entry the image currently holds.
    * @param {Uint8Array} buffer
    * @param {number} address
-   * @param {Uint8Array} patchdata - The patched bytes.
-   * @param {Uint8Array} basedata - The stock bytes (may be empty).
+   * @param {Uint8Array} patchdata
+   * @param {Uint8Array} basedata - Stock bytes; may be empty.
    * @returns {'applied'|'virgin'|'neither'}
    */
   function patchEntryState(buffer, address, patchdata, basedata) {
@@ -302,9 +282,7 @@
   }
 
   /**
-   * Compile an item's MATH, falling back to identity (and recording the miss)
-   * when it does not parse -- better a raw number than nothing, but never a
-   * silent one.
+   * Compile MATH, or identity (counted as a miss) when it does not parse.
    * @param {string} equation
    * @returns {(x: number) => number}
    */
@@ -317,19 +295,14 @@
     }
   }
 
-  // ==========================================================================
-  // High-level convenience: decode/encode an item's DISPLAY value (raw run
-  // through / inverted through its MATH). The Tuning screen leans on these so
-  // it never re-implements the raw<->engineering step per widget.
-  // ==========================================================================
+  // ---- item values ----
 
   /**
-   * Constant/axis scalar -> engineering value.
-   * @param {XdfConstant|XdfAxis} item - Anything with `embed` and `mathEquation`.
+   * A constant or axis scalar as an engineering value.
+   * @param {XdfConstant|XdfAxis} item
    * @param {Uint8Array} buffer
    * @param {XdfHeader} header
-   * @returns {number|null} null when the bytes are outside the image; the raw
-   *   value (and a recorded miss) when the MATH does not compile.
+   * @returns {number|null} null when out of range; raw when MATH fails.
    */
   function decodeConstant(item, buffer, header) {
     const spec = resolveEmbedded(
@@ -348,12 +321,11 @@
   }
 
   /**
-   * Engineering value -> the bytes to write, plus the absolute address.
+   * Encode a constant's engineering value.
    * @param {XdfConstant} item
    * @param {number} engValue
    * @param {XdfHeader} header
-   * @returns {EncodedWrite|null} null when the MATH isn't invertible or the
-   *   value won't fit.
+   * @returns {EncodedWrite|null} null when not invertible or it won't fit.
    */
   function encodeConstant(item, engValue, header) {
     const spec = resolveEmbedded(
@@ -370,12 +342,11 @@
   }
 
   /**
-   * Table geometry + decoded cells. rows/cols come from the Z axis embed
-   * (falling back to the axis indexcounts). Each cell is the engineering value.
+   * Decode a table's geometry and engineering cell values.
    * @param {XdfTable} table
    * @param {Uint8Array} buffer
    * @param {XdfHeader} header
-   * @returns {DecodedTable|null} null when the table has no Z axis.
+   * @returns {DecodedTable|null} null without a Z axis.
    */
   function decodeTable(table, buffer, header) {
     const z = table.axes.find((a) => a.id === 'z');
@@ -388,10 +359,7 @@
     if (rows < 1) rows = 1;
     if (cols < 1) cols = 1;
     const spec = resolveEmbedded(embed, header.baseOffset, header.defaults);
-    // Cells are addressed from the RESOLVED start: tableCellAddress works
-    // from embed.address, and the raw one lacks BASEOFFSET, so a definition
-    // with a base (the MS45 1024K one: 0x40000) read and wrote every table
-    // that far too low while its axes and single values were right.
+    // Cell addresses need BASEOFFSET applied.
     const placed = Object.assign({}, embed, { address: spec.address });
     const convert = convertOrRaw(z.mathEquation);
     const cells = [];
@@ -412,7 +380,7 @@
   }
 
   /**
-   * The Z-axis spec re-addressed to one cell.
+   * The spec at another address.
    * @param {ScalarSpec} spec
    * @param {number} address
    * @returns {ScalarSpec}
@@ -434,8 +402,7 @@
    * @param {number} row
    * @param {number} col
    * @param {number} engValue
-   * @returns {EncodedWrite|null} null when the cell is unaddressable, the
-   *   MATH isn't invertible, or the value won't fit.
+   * @returns {EncodedWrite|null}
    */
   function encodeTableCell(table, header, row, col, engValue) {
     const z = table.axes.find((a) => a.id === 'z');
@@ -457,15 +424,10 @@
   }
 
   /**
-   * Encode one AXIS point's engineering value.
-   *
-   * An axis is a plain vector of scalars at `address + i * elementSize`, which
-   * is how the Tuning screen's axis labels already read them back. Axes whose
-   * values come from <LABEL> text rather than the image carry no address and
-   * are not editable: there are no bytes to write.
+   * Encode one axis point; label-only axes are not editable.
    * @param {XdfAxis} axis
    * @param {XdfHeader} header
-   * @param {number} index - Breakpoint index.
+   * @param {number} index
    * @param {number} engValue
    * @returns {EncodedWrite|null}
    */
@@ -486,12 +448,11 @@
   }
 
   /**
-   * Read one axis point back out, so the UI can show what the image really
-   * holds after quantisation rather than the text that was typed.
+   * Read one axis point as an engineering value.
    * @param {XdfAxis} axis
    * @param {Uint8Array} buffer
    * @param {XdfHeader} header
-   * @param {number} index - Breakpoint index.
+   * @param {number} index
    * @returns {number|null}
    */
   function decodeAxisPoint(axis, buffer, header, index) {

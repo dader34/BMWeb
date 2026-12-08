@@ -1,24 +1,11 @@
-/**
- * @file ISTA shell: opening it, the route it keeps in the URL, and the windows for one control unit (the tree, its slots, the live test, its documents).
- */
+/** @file ISTA shell: its route, wrapped screens, and the windows for one control unit. */
 
 /* exported istaRouteStamp, istaOpen, istaBottomBar, istaTreeBind, istaLoadSlots, istaTestLiveState, istaTestLive, istaOpenEcuWindow, istaTestPlan, istaDiagFetch, istaDiagBodies, istaOpenDiagDoc, istaTechDataFilter, istaOpenBasic, istaOpenStoredScan */
 
-// ---- the entry point -------------------------------------------------------
+// ---- entry point ----
 
 /**
- * Stamp the shell's route into the URL. Done by hand rather than through
- * ROUTE_FOR_SCREEN because the route carries the tab, the sub-tab, the
- * level-3 tab and the car, none of which a function name can express.
- *
- * THE LAST TWO SLOTS ARE NOT THE SHELL'S. A sub-tab with pages of its own
- * (Repair/maintenance, the diagnosis structures, Workshop) writes them, and
- * this runs BEFORE that sub-tab has drawn -- so stamping only the first four
- * would erase the view and the document a deep link named, a moment before
- * the sub-tab tried to read them. They are therefore carried through from
- * whatever is in the URL, but only while the tab, sub-tab and level-3 still
- * match: a stale view from the tab the reader just left would otherwise
- * follow them to the next one.
+ * Write the shell's route into the URL, keeping the sub-tab's own slots while the tabs match.
  * @returns {void}
  */
 function istaRouteStamp() {
@@ -40,36 +27,23 @@ function istaRouteStamp() {
     same ? now.view : null,
     same ? now.item : null
   );
-  // ENTERING workshop mode is a new history entry, so the browser's Back
-  // returns to where it was opened from (core/router.js routeEnter). Moving
-  // between its tabs is not: Back should leave the shell, not walk its tabs.
+  // Only entering the shell adds a history entry.
   const inside = /^#?\/?ista(\/|$)/.test(String(location.hash || ''));
   if (!inside && typeof routeEnter === 'function') routeEnter(route);
   else history.replaceState(null, '', '#' + route);
 }
 
 /**
- * Open a wrapped screen and keep the shell around it.
- *
- * The screen renders into `#view` as it always does. What this adds is the
- * two lines that stop it taking the shell's identity with it: `lastScreen`
- * goes back to the shell (so the next setCrumbs, wherever it comes from,
- * syncs to the shell rather than the wrapped screen), and the hash is
- * re-stamped after the render (so the wrapped screen's own routeSetX call
- * does not win). Esc is re-pointed at the shell's home for the same reason.
+ * Open a wrapped app screen inside the shell, keeping the shell's route and Esc.
  * @param {IstaSub|IstaSub3} sub - the leaf being opened
  * @returns {Promise<void>}
  */
 async function istaOpen(sub) {
-  // a synthetic row (a stored scan, one module's script) carries its own
-  // call rather than a global name: the tab table names functions, but these
-  // are built from a row the reader just picked
   const fn = sub._call || window[sub.open];
-  istaOpeningSet(true); // the router must not read this render as "left"
+  istaOpeningSet(true);
   try {
     await fn();
   } catch (e) {
-    // a wrapped screen that throws must not take the shell down with it
     const host = document.getElementById('view');
     if (host && typeof errorBlock === 'function')
       host.innerHTML = errorBlock(
@@ -81,18 +55,11 @@ async function istaOpen(sub) {
   lastScreen = () => showIsta(istaState.tab, istaState.sub, istaState.sub3);
   istaRouteStamp();
   istaBackAction();
-  // the wrapped screen owns #view; the shell still owns the bars around it
   if (istaSkinOn()) istaRealChromeBars(sub);
 }
 
 /**
- * Put the shell's Back on Esc, keeping whatever else the wrapped screen
- * installed. A wrapped screen owns its F-keys; the shell only claims the
- * back slot, so Esc leaves the sub-tab rather than the app.
- *
- * kind:'print' is carried through whatever the screen had, and the shell's
- * own rows always ship one, so Cmd/Ctrl+P keeps working on every screen in
- * the shell (core/print.js searches only the row painted right now).
+ * Bind Esc to the shell's Back, keeping the screen's other keys.
  * @returns {void}
  */
 function istaBackAction() {
@@ -113,14 +80,7 @@ function istaBackAction() {
 }
 
 /**
- * Draw the bottom bar a page offers, binding each button id to what it does.
- *
- * The WHAT and the ORDER live in the model's ISTA_BOTTOM table; this is the
- * only place that knows what any of them does. So a page's row of buttons is
- * a fact about that page rather than a template every page inherits.
- *
- * A button whose id has no action here draws greyed rather than dead: the
- * tool shows the control and refuses it, which is the honest shape.
+ * Draw a page's bottom bar from ISTA_BOTTOM; buttons without an action are greyed.
  * @param {string} pageId - the key into ISTA_BOTTOM
  * @param {Object<string, Function|null>} [actions] - id to what it does
  * @returns {void}
@@ -132,10 +92,7 @@ function istaBottomBar(pageId, actions) {
       return { nav: true, back: act._back || null, fwd: act._fwd || null };
     if (b.spacer) return { spacer: true };
     const fn = act[b.id];
-    // A button is off when the page gave it nothing to do. The model's
-    // `off` only says what the button looks like before a page binds it
-    // (Show fault code with no fault picked); it must not pin a button
-    // shut once the page hands it a handler, which it did.
+    // The model's `off` must not disable a bound button.
     return {
       label: b.label,
       fn: fn || null,
@@ -147,12 +104,7 @@ function istaBottomBar(pageId, actions) {
 }
 
 /**
- * The status line and bottom bar for a wrapped screen.
- *
- * A wrapped screen keeps its own F-key row (which the skin hides) and its
- * own buttons inside #view. What the skin adds around it is the status line;
- * the buttons are whatever the model says that page offers, which for a
- * screen the shell merely wraps is nothing of its own.
+ * Status line and bottom bar for a wrapped screen.
  * @param {IstaSub|IstaSub3} sub - the leaf that was opened
  * @returns {void}
  */
@@ -169,13 +121,7 @@ function istaRealChromeBars(sub) {
 }
 
 /**
- * Give the drawn bus map ISTA's own behaviour: hover shows the unit's
- * details, a click SELECTS it and nothing else.
- *
- * The app's own tree opens a module when a box is clicked, which is one
- * click too few for this tool: ISTA selects, and the window is a separate,
- * deliberate press of Call up ECU functions. So the box's own handler is
- * replaced rather than wrapped.
+ * Make bus map boxes show details on hover and select on click.
  * @param {IstaSlot[]} slots - the car's slots
  * @param {string} chassis - the chassis id
  * @param {(p: {slot: object, box: object}|null) => void} onPick - selection
@@ -191,15 +137,11 @@ function istaTreeBind(slots, chassis, onPick) {
     tip = null;
   };
   host.querySelectorAll('.tree-box').forEach((el) => {
-    // the tree stamps data-key as "<name>@<addr>", which is the box's own
-    // identity; its text is a caption that may have been shortened
+    // data-key is "<name>@<addr>".
     const key = String(el.getAttribute('data-key') || '');
     const at = key.lastIndexOf('@');
     const name = at > 0 ? key.slice(0, at) : key;
     const addr = at > 0 ? key.slice(at + 1) : '';
-    // the slot carries the box it was keyed on, so a box matches its own
-    // slot by identity rather than by a name that may have been replaced
-    // with the identified variant's
     const slot =
       (slots || []).find(
         (x) =>
@@ -220,8 +162,7 @@ function istaTreeBind(slots, chassis, onPick) {
       d.className = 'irtip-wrap';
       d.innerHTML = istaEcuTip(box, slot);
       document.body.appendChild(d);
-      // anchored below the box, and pulled back inside the window when the
-      // box sits near its right or bottom edge
+      // Below the box, kept inside the window.
       const r = el.getBoundingClientRect();
       const t = d.getBoundingClientRect();
       const x = Math.min(r.left, window.innerWidth - t.width - 8);
@@ -247,19 +188,13 @@ function istaTreeBind(slots, chassis, onPick) {
 }
 
 /**
- * The car's control unit slots, with what the newest scans found in each.
- *
- * Both scans are asked for: the fault scan says which slots hold faults, the
- * identification scan says WHICH VARIANT is in a slot. They are different
- * reads and a car may have had only one of them.
+ * The car's control unit slots, with the newest scans' faults and variants.
  * @param {string} chassis - the chassis id
  * @param {object|null} car - the picked GarageCar
  * @returns {Promise<IstaSlot[]>}
  */
 async function istaLoadSlots(chassis, car) {
-  // the bus map comes along because it is the authority on what counts as
-  // ONE control unit: an E46's DME is filed under two group files, and only
-  // the map's box says they are the same unit
+  // The bus map decides what counts as one control unit.
   const [cfg, tree] = await Promise.all([
     istaProbe(() => api(`/api/chassis/${chassis}`)),
     istaProbe(() =>
@@ -272,20 +207,12 @@ async function istaLoadSlots(chassis, car) {
     car && typeof garageScans === 'function' ? garageScans(car.id) : [];
   let faults = (scans.find((x) => x.kind === 'faults') || {}).report || null;
   let ident = (scans.find((x) => x.kind === 'ident') || {}).report || null;
-  // A READ IN PROGRESS REPLACES THE STORED ONE ENTIRELY. The test paints the
-  // screen it is already on as each module answers, the way the tree app's
-  // own Fault scan does. Falling back to the LAST scan for the half that has
-  // not answered yet would paint the previous run's colours as though they
-  // were this one's -- a module cleared since then would still show amber,
-  // and the whole tree came up coloured before a single module had replied.
-  // While a test runs, only what this test has heard is drawn.
   const now = istaTestLive() || istaTestDone;
   if (now) {
     ident = now.ident || ident;
     faults = now.faults || faults;
   }
-  // while a test is RUNNING, only what it has heard is drawn: falling back
-  // to the last scan would paint the previous run's colours as this one's
+  // While a test runs, draw only what it has heard.
   if (istaTestLive()) {
     ident = istaTestLive().ident || null;
     faults = istaTestLive().faults || null;
@@ -295,7 +222,7 @@ async function istaLoadSlots(chassis, car) {
     : [];
 }
 
-/** @type {{ident: object|null, faults: object|null}|null} the live read */
+/** @type {{ident: object|null, faults: object|null}|null} */
 let istaTestLiveState = null;
 
 /**
@@ -308,11 +235,6 @@ function istaTestLive() {
 
 /**
  * Open the control unit window for a slot.
- *
- * The module's decoded script comes with it, because the window's two live
- * tabs list the screens that script offers. A slot nothing has identified
- * has no script to list, and the window says so on its Identification tab
- * rather than guessing which of eight candidates to load.
  * @param {object} slot - the slot, from istaSlots
  * @param {object|null} box - its tree box, when opened from the map
  * @param {string} chassis - the chassis id
@@ -320,20 +242,12 @@ function istaTestLive() {
  */
 async function istaOpenEcuWindow(slot, box, chassis) {
   if (!slot || typeof istaEcuWindow !== 'function') return;
-  // the same endpoint the module view reads its script from, so the window
-  // lists exactly the screens that view would offer
   const code =
     slot.ecu && slot.ecu.code
       ? `?code=${encodeURIComponent(slot.ecu.code)}`
       : '';
-  // AN UNIDENTIFIED SLOT IS IDENTIFIED BEFORE IT IS TALKED TO. A slot no
-  // scan has read has only its candidates -- one for most, eight for an
-  // E46 engine -- and the tool's function lists are per variant. Sending
-  // a candidate's jobs on the wire is sending MS42 jobs to an MSS54, so
-  // the slot's group is probed first, the way the vehicle test identifies
-  // it; the car's own answer picks the variant. When nothing answers (no
-  // cable, or a module that is not there) the window lists the first
-  // candidate's functions to read, says so, and refuses to send them.
+  // Identify the slot by probing its group first.
+  // Never send jobs to an unidentified module; show candidates read-only.
   let variant = slot.sgbd || '';
   let identified = !!variant;
   if (!variant && typeof webResolveVariant === 'function') {
@@ -382,8 +296,7 @@ async function istaOpenEcuWindow(slot, box, chassis) {
         throw new Error(
           'control unit not identified: run Identification first'
         );
-      // the same rule the raw job runner follows: a job that commands the
-      // ECU asks first unless the user turned actuator confirmations off
+      // Confirm a job that commands the ECU, unless actuator confirms are off.
       if (
         write &&
         (typeof confirmActuators !== 'function' || confirmActuators())
@@ -407,12 +320,7 @@ async function istaOpenEcuWindow(slot, box, chassis) {
       });
     },
     run: async (screen) => {
-      // RUNNING A SCREEN IS LEAVING THIS WINDOW. The app already has one
-      // path that opens a module at a named screen, with the confirm on
-      // anything that writes and the release-on-leave that a live actuator
-      // needs; re-implementing a second runner inside a dialog would be a
-      // second place for those promises to be got wrong. So the window
-      // closes and the module view opens where it was pointed.
+      // Open the module view at that screen; it handles confirms and release.
       if (typeof showEcu !== 'function' || !slot.ecu) return [];
       await istaOpen({
         label: slot.name || slot.abbr,
@@ -425,11 +333,9 @@ async function istaOpenEcuWindow(slot, box, chassis) {
 }
 
 /**
- * The Service plan's Test plan, for the car in front of the shell.
- *
- * The plan is stored per car (plan.js); this is the shell's reader of it.
- * @param {object|null} [car] - the picked GarageCar; the shell's by default
- * @returns {object[]} the rows, in the tool's Priority order
+ * The test plan rows for a car, in priority order.
+ * @param {object|null} [car] - defaults to the shell's car
+ * @returns {object[]}
  */
 function istaTestPlan(car) {
   const c = car === undefined ? istaState.car : car;
@@ -439,11 +345,8 @@ function istaTestPlan(car) {
     : istaPlanRows(c);
 }
 
-/** Hosted copy of the tool's control-unit function lists. */
-
 /**
- * The tool's function lists for one ECU variant, local first then the
- * dataset; null when neither ships it (36 configured modules have none).
+ * Load ISTA's function lists for one ECU variant, local first.
  * @param {string} variant - the SGBD name
  * @returns {Promise<object|null>}
  */
@@ -473,14 +376,8 @@ async function istaEcuFnLoad(variant) {
   return null;
 }
 
-/** Hosted copy of the diagnosis structures, beside the repair extract. */
-
 /**
- * Fetch one diagnosis-structure file, local first then the dataset.
- *
- * The same rule as repairUrls: a build with a local extract never reaches
- * the network, and the hosted site, which ships no data/ista/diag, still
- * finds the file. Null when neither answers.
+ * Fetch one diagnosis-structure file, local first.
  * @param {string} rel - the path under data/ista/diag/
  * @returns {Promise<Response|null>}
  */
@@ -509,12 +406,7 @@ async function istaDiagFetch(rel) {
 }
 
 /**
- * The body text of every diagnosis document for a chassis, by id.
- *
- * The extract ships one lowercased blob so the page can offer a full-text
- * search without fetching thousands of per-document files. A build without
- * it gets an empty map, and the scope says it has no index rather than
- * silently matching nothing.
+ * Every diagnosis document's lowercased body text by id, for full-text search.
  * @param {string} chassis - the chassis id
  * @returns {Promise<Map<string, string>>}
  */
@@ -558,12 +450,7 @@ async function istaOpenDiagDoc(chassis, doc) {
 }
 
 /**
- * The Workshop page's Filter dialog.
- *
- * One checkbox, because the app's page has one filter worth exposing: by
- * default it shows the documents that apply to THIS car, and Show all drops
- * that scoping. The checkbox it drives is the page's own, so the two cannot
- * disagree about what is on screen.
+ * The Workshop page's Filter dialog, driving its Show all checkbox.
  * @param {HTMLElement} host - the page
  * @returns {void}
  */
@@ -585,27 +472,20 @@ function istaTechDataFilter(host) {
   overlay.querySelector('.iradmin-cancel').onclick = () => close();
   overlay.querySelector('.iradmin-ok').onclick = () => {
     const only = overlay.querySelector('#ista-td-only').checked;
-    // "Only this vehicle" is the inverse of the page's "Show all"
     if (box.checked === only) box.click();
     close();
   };
 }
 
 /**
- * Open the vehicle a set of basic features narrowed to.
- *
- * There is no VIN here, so the car is filed by what the catalogue says it
- * is. The Garage keeps it like any other, which is what lets its scans be
- * stored against it afterwards.
+ * Open the vehicle basic features narrowed to, saved without a VIN.
  * @param {object} row - the single matching catalogue row
  * @returns {Promise<void>}
  */
 async function istaOpenBasic(row) {
   if (!row) return;
   let car = null;
-  // a build date the characteristic tree does not carry is LEFT OUT, not
-  // stored as an empty string: a car saved with prod '' reads as dateless
-  // forever, and every dated validity rule stays undecided for it
+  // Omit an unknown build date rather than saving an empty one.
   const prod = `${row._year || ''}${row._month || ''}`;
   if (typeof garageAddCar === 'function')
     car = garageAddCar({
@@ -627,9 +507,7 @@ async function istaOpenBasic(row) {
  */
 function istaOpenStoredScan(scan) {
   if (!scan) return Promise.resolve();
-  // inside the shell the scan is redrawn in the tool's own language rather
-  // than opening the Garage's INPA-faithful sheet; outside it, that sheet is
-  // still the right thing and nothing here changes it
+  // Modern skin uses the Garage's sheet.
   if (!istaSkinOn()) {
     if (typeof showGarageScan !== 'function' || !istaState.car)
       return Promise.resolve();

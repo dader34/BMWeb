@@ -1,17 +1,6 @@
 /**
- * @file Vehicle identity: the assembled `VehicleIdentity` API.
- *
- * Last piece of core/vehicle-identity/. In the browser the earlier pieces
- * have already filled the namespace by load order and this only pins it to
- * the window; under node it requires them, so
- * `require('core/vehicle-identity/index.js')` answers with the same surface
- * the single file used to export:
- *
- *   tables.js    tables, tablesFor, identityMasters, familyMap
- *   zcs.js       maskHolds, zstMatches, sabitsMatches, typeRows,
- *                chassisFromKeys, saCodesFromZcs, keysFromRegion
- *   fa.js        FA_MARKERS, parseFa, formatFa, saCode, saCodesFromFa
- *   sa-names.js  saLabel, saName
+ * @file The assembled `VehicleIdentity` API. Loads last in the browser; under
+ * node it requires the other pieces.
  */
 
 (function (root) {

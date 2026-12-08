@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// The DME-side of the ISN/EWS matcher (core/flash/eeprom.js) against a
-// mock fast-flash wire: the 4 KB dump rides offset bit 30 through the
-// client's read() untouched, a page at a time, and the scan helpers see
-// the 3-copy redundancy the stored-data blocks use (docs/EWS-ISN.md).
-// No hardware.
-//
-//   node tools/verify/test_eeprom.js
+// Checks the DME EEPROM dump, scan and ISN rewrite (core/flash/eeprom.js) against a mock wire.
 if (typeof global.window === 'undefined') global.window = {};
 const { eepromDump } = require('../../app/renderer/core/flash/eeprom.js');
 
@@ -17,16 +11,12 @@ const check = (what, ok) => {
   } else console.log(`  ok    ${what}`);
 };
 
-/** The mock car's ISN: what its EWS holds, and what the dump keeps three
- *  times (straight / inverted / straight). */
+/** The mock car's ISN, stored three times (straight / inverted / straight). */
 const OLD_ISN = [0x2f, 0x7f, 0xa3, 0x5c];
 
-/** A mock part plus the wire client the v15 body serves: read(off, len)
- *  and call(0x0B, payload) both carry the bit-30 window and the 16-bit
- *  address exactly as given; write refusals mirror the module's. */
+/** A mock EEPROM and its wire client; write refusals match the module's. */
 function mockPart() {
-  // blank, then a block that keeps the ISN three times the way task10
-  // restores it: straight, inverted (a 16-bit word at a time), straight
+  // ISN stored straight, inverted (per 16-bit word), straight
   const img = new Uint8Array(eepromDump.SIZE).fill(0xff);
   const put = (at, bytes) => bytes.forEach((b, i) => (img[at + i] = b));
   put(0x003a, OLD_ISN);
@@ -69,7 +59,7 @@ function mockPart() {
 }
 
 const main = async () => {
-  // the dump: one page read (the part is 4 KB), its offset masked with the window
+  // the dump
   {
     const { client, img, reads } = mockPart();
     const progress = [];
@@ -93,10 +83,9 @@ const main = async () => {
     );
   }
 
-  // the window constant the page offsets are built from
   check('the window is offset bit 30', eepromDump.WINDOW === 0x40000000);
 
-  // the scan: the ISN shows where the vault keeps it, thrice
+  // the scan
   {
     const { client } = mockPart();
     const img = await eepromDump.dump(client);
@@ -112,7 +101,7 @@ const main = async () => {
     );
   }
 
-  // the block map: blank spans separate the blocks, heads come along
+  // the block map
   {
     const { client } = mockPart();
     const img = await eepromDump.dump(client);
@@ -133,7 +122,7 @@ const main = async () => {
     );
   }
 
-  // the write: one verified op, the module's rules enforced client-side
+  // the write
   {
     const { client, writes } = mockPart();
     await eepromDump.write(client, 0x003a, OLD_ISN);
@@ -166,13 +155,13 @@ const main = async () => {
     check('write: refusals never reached the part', writes.length === 1);
   }
 
-  // the readback is a check, not a formality: a part that lies fails the promise
+  // a wrong readback fails the write
   {
     const { client } = mockPart();
     const honestRead = client.read.bind(client);
     client.read = async (off, len) => {
       const back = await honestRead(off, len);
-      back[0] ^= 0xff; // the write "took", the read says otherwise
+      back[0] ^= 0xff;
       return back;
     };
     try {
@@ -187,7 +176,7 @@ const main = async () => {
     }
   }
 
-  // the ISN rewrite: dump, find the three copies, retarget them, re-dump
+  // the ISN rewrite
   {
     const { client } = mockPart();
     const img = await eepromDump.dump(client);
@@ -222,7 +211,7 @@ const main = async () => {
     );
   }
 
-  // an ISN the dump does not hold: no ops, never a write blind
+  // an ISN the dump does not hold: no writes
   {
     const { client, writes } = mockPart();
     const img = await eepromDump.dump(client);

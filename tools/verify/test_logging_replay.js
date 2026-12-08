@@ -1,18 +1,5 @@
 #!/usr/bin/env node
-// A logging run kept in the History and read back
-// (app/renderer/screens/logging/replay.js): the part with no page in it.
-//
-// WHAT THIS PROVES
-//   1. A snapshot takes each reading's samples between two times, with its
-//      name and unit, and nothing from a reading that was not sampled then.
-//   2. Saving writes one History entry that carries the run and says what is
-//      in it.
-//   3. The value at a time is the latest sample at or before it.
-//   4. Readings in the same unit are drawn to one shared scale, others to
-//      their own, and a flat reading still gets a band.
-//   5. The CSV has a row a sample time and a column a reading.
-//
-// Run: node tools/verify/test_logging_replay.js
+// The logging replay helpers: snapshots, history, value lookup, scales, CSV.
 const assert = require('assert');
 const path = require('path');
 

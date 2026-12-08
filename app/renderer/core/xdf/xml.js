@@ -1,17 +1,9 @@
 /**
- * @file XDF engine, piece 1 of 6: the minimal XML parser and the parse error.
+ * @file Minimal XML parser for .xdf files (works in node, which has no
+ * DOMParser) and the XDF parse error.
  *
- * The browser ships DOMParser and node does not; rather than branch (and to
- * keep the tools/verify tests exercising the SHIPPED code path), .xdf XML is
- * parsed here. .xdf files are plain, namespace-free XML with attributes and
- * text, so a recursive-descent tokenizer covers them. It produces a DOM-ish
- * tree with just the surface the structure parser (parser.js) touches.
- *
- * Every core/xdf/ piece is an IIFE that adds to the shared `window.XDF`
- * namespace, so the whole engine stays dependency-free and runs identically
- * in the browser and in node (tools/verify/test_xdf.js evaluates the pieces
- * in index.html order into one `window` object). Load order: xml, math,
- * codec, legacy, checksum, parser.
+ * Each core/xdf/ file adds to `window.XDF`. Load order: xml, math, codec,
+ * legacy, checksum, parser.
  */
 
 (function (root) {
@@ -20,12 +12,11 @@
   const XDF = root.XDF || (root.XDF = {});
 
   /**
-   * Error raised for a malformed, unsupported or encrypted .xdf. Callers show
-   * the message in the definition pane rather than crashing.
+   * A malformed, unsupported or encrypted .xdf.
    */
   class XdfParseError extends Error {
     /**
-     * @param {string} message - Plain-English reason the file was refused.
+     * @param {string} message - Why the file was refused.
      */
     constructor(message) {
       super(message);
@@ -34,11 +25,9 @@
   }
 
   /**
-   * One element of the parsed tree. Mirrors the subset of the DOM Element
-   * surface the structure parser uses: attributes, element children, direct
-   * text, and a document-order tag search.
+   * One element, with the subset of the DOM Element API parser.js uses.
    * @constructor
-   * @param {string} tagName - Element name as written in the file.
+   * @param {string} tagName
    */
   function XmlNode(tagName) {
     this.tagName = tagName;
@@ -47,13 +36,13 @@
     this.childNodes = [];
     /** @type {XmlNode|null} */
     this.parentElement = null;
-    /** direct text content of this element (descendants excluded) */
+    /** Own text, descendants excluded. */
     this._text = '';
   }
 
   /**
-   * Attribute value by name, or null when absent (DOM semantics).
-   * @param {string} name - Attribute name.
+   * Attribute value, or null when absent.
+   * @param {string} name
    * @returns {string|null}
    */
   XmlNode.prototype.getAttribute = function (name) {
@@ -62,10 +51,8 @@
   };
 
   /**
-   * All descendant elements (self excluded) with the given tag, in document
-   * order. '*' matches every element. The array carries an `item(i)` method
-   * so callers can use the DOM idiom.
-   * @param {string} tag - Tag name, or '*'.
+   * Descendants with the given tag ('*' for all), in document order.
+   * @param {string} tag
    * @returns {XmlNode[] & { item: (i: number) => XmlNode|null }}
    */
   XmlNode.prototype.getElementsByTagName = function (tag) {
@@ -82,7 +69,6 @@
     return out;
   };
 
-  // textContent: this node's text plus all descendants', in order
   Object.defineProperty(XmlNode.prototype, 'textContent', {
     get() {
       let s = this._text;
@@ -91,7 +77,6 @@
     },
   });
 
-  // children: array-like of element children with .item()/.length
   Object.defineProperty(XmlNode.prototype, 'children', {
     get() {
       /** @type {any} */
@@ -102,9 +87,8 @@
   });
 
   /**
-   * Replace XML character and numeric entities with the characters they
-   * stand for. Unknown named entities are left as written.
-   * @param {string} s - Raw attribute or text content.
+   * Decode XML entities; unknown named ones stay as written.
+   * @param {string} s
    * @returns {string}
    */
   function decodeEntities(s) {
@@ -135,15 +119,13 @@
 
   /**
    * @typedef {Object} XmlDocument
-   * @property {XmlNode|null} documentElement - The root element.
-   * @property {(tag: string) => XmlNode[]} getElementsByTagName - Document-wide tag search.
+   * @property {XmlNode|null} documentElement
+   * @property {(tag: string) => XmlNode[]} getElementsByTagName
    */
 
   /**
-   * Parse an XML string into an XmlNode tree. Comments, CDATA (as text),
-   * processing instructions and doctypes are handled; the grammar is the plain
-   * subset TunerPro emits.
-   * @param {string} xml - The document text.
+   * Parse an XML string into an XmlNode tree.
+   * @param {string} xml
    * @returns {XmlDocument}
    * @throws {XdfParseError} On an unterminated, unexpected or mismatched tag.
    */
@@ -161,11 +143,9 @@
         break;
       }
       if (lt > i) {
-        // text between tags -> attach to the current element
         const txt = xml.slice(i, lt);
         if (cur !== rootNode) cur._text += decodeEntities(txt);
       }
-      // dispatch on what follows '<'
       if (xml.startsWith('<!--', lt)) {
         const end = xml.indexOf('-->', lt + 4);
         i = end === -1 ? n : end + 3;
@@ -179,7 +159,7 @@
         continue;
       }
       if (xml.startsWith('<?', lt) || xml.startsWith('<!', lt)) {
-        // processing instruction / doctype
+        // Processing instruction / doctype.
         const end = xml.indexOf('>', lt + 2);
         i = end === -1 ? n : end + 1;
         continue;
@@ -191,7 +171,6 @@
       let raw = xml.slice(lt + 1, gt);
 
       if (raw[0] === '/') {
-        // closing tag
         const name = raw.slice(1).trim();
         if (cur === rootNode) throw new XdfParseError(`unexpected </${name}>`);
         if (cur.tagName !== name) {
@@ -207,7 +186,6 @@
       const selfClose = raw.endsWith('/');
       if (selfClose) raw = raw.slice(0, -1);
 
-      // tag name then attributes
       const sp = raw.search(/\s/);
       const tagName = (sp === -1 ? raw : raw.slice(0, sp)).trim();
       const el = new XmlNode(tagName);

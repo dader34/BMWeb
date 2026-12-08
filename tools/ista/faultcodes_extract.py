@@ -2,14 +2,13 @@
 """Extract what ISTA knows about each fault code: its weighting and whether
 it is relevant.
 
-Two columns of XEP_FAULTCODES decide what the tool does with a stored fault,
-and neither is on the wire -- the car sends a fault location, the database
-says what that location is worth:
+Two columns of XEP_FAULTCODES decide what the tool does with a stored fault
+(neither is on the wire):
 
   RELEVANCE   0 marks a fault the tool treats as not relevant ("bogus"): it
               is hidden from the fault memory by default and never reaches
               the test plan. A code the table does not list for the ECU
-              variant has NO verdict, which the tool shows but also keeps
+              variant has no verdict, which the tool shows but also keeps
               out of the plan.
   WEIGHTING   25 / 50 / 75 / 100: how strongly the fault points at the
               components it is linked to (low, middle, strong, sure

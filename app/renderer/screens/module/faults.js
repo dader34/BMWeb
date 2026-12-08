@@ -1,65 +1,50 @@
 /**
- * @file Fault rendering: the fault-name database, the shared fault
- * projection every fault view and report draws from, the two fault views
- * (INPA-style and modern card), and the freeze-frame environment blocks.
- *
- * German->English tables and the bmwCode/phraseText/envLabel helpers
- * live in core/translate.js (loaded before this file).
+ * @file Fault views (INPA-style and modern card), the fault-name database
+ * and freeze-frame values.
  */
 
 /* exported renderFaults, loadFaultDb */
 
 /**
- * The fault projection shared by the screen rows and the printed reports:
- * one home for the "momentan vorhanden && !nicht vorhanden" logic.
+ * One fault's display fields, shared by screens and reports.
  * @typedef {object} FaultFields
- * @property {string} code - The code shown: the text's own DTC, else the
- *   ECU's P-code, else the location number, else the raw hex.
- * @property {string} hex - The raw fault word when it differs from `code`.
- * @property {string} pcode - The SAE P-code when it differs from `code`.
- * @property {string} name - The English fault name.
- * @property {boolean} present - Present now, as opposed to stored.
- * @property {string} ftype - 'static' / 'intermittent' / the ECU's own text.
- * @property {string|number} count - Occurrence counter (F_HFK, else F_LZ).
+ * @property {string} code - the code shown
+ * @property {string} hex - raw fault word, when it differs from `code`
+ * @property {string} pcode - P-code, when it differs from `code`
+ * @property {string} name - English name
+ * @property {boolean} present - present now, not just stored
+ * @property {string} ftype - 'static', 'intermittent' or the ECU's text
+ * @property {string|number} count - occurrence count
  */
 
 /**
  * The module a fault view is drawn for.
  * @typedef {object} FaultEcu
- * @property {string} sgbd - The SGBD.
- * @property {string} [label] - Display label.
- * @property {string} [chassis] - Chassis id, for the printed report.
+ * @property {string} sgbd
+ * @property {string} [label]
+ * @property {string} [chassis]
  */
 
 /**
- * The pending fault-name database load, so screens that kick it off before
- * rendering can await the same promise.
+ * The pending fault-name database load.
  * @type {Promise<void>|null}
  */
 let _faultDbPromise = null;
 
-/**
- * Where faultdb.js (BMW_FAULT_DB / BMW_FAULT_PHRASES) is fetched from when
- * the local build has no copy: it is large BMW-derived data, not shipped in
- * the repo.
- */
+/** Mirrors of faultdb.js, when the build has no local copy. */
 const FAULT_DB_HF = hfFolderMirrors(HF_MIRRORS, 'faults/faultdb.js');
 
-/** The last F_UWn field a detailed read may carry. */
+/** Highest F_UWn field number. */
 const ENV_FIELDS_MAX = 8;
-/** How many F_UWn fields the modern card shows inline. */
+/** F_UWn fields shown on the modern card. */
 const ENV_INLINE_MAX = 4;
 /** The unit EDIABAS reports for a unitless value. */
 const ENV_NO_UNIT = '0-n';
 
 /**
- * Load the fault-name DB (faultdb.js, generated): a big literal kept out of
- * the initial script list so it isn't parsed before first paint. Injected on
- * demand; resolves once window.BMW_FAULT_DB is set, or once every source has
- * failed (faultName then falls back to phraseText). Screens kick this off
- * before rendering so faultName lookups stay synchronous. Local build copy
- * first, then the dataset mirror.
- * @returns {Promise<void>} Resolves when the DB is present or unavailable.
+ * Load the fault-name database on demand, from the local copy, then the
+ * mirrors. Screens start it before rendering.
+ * @returns {Promise<void>} resolves when loaded or unavailable
  */
 function loadFaultDb() {
   if (typeof loadPcodes === 'function') loadPcodes();
@@ -68,20 +53,17 @@ function loadFaultDb() {
   if (_faultDbPromise) return _faultDbPromise;
   const base = typeof WEB_BASE === 'string' ? WEB_BASE : '';
   const urls = [`${base}/data/faultdb.js`, ...FAULT_DB_HF];
-  // the local copy is probed quietly first (core/translate.js): a hosted
-  // build has none and must not log a 404 on every fault screen
   _faultDbPromise = webInjectFirst(urls).then((loaded) => {
-    if (!loaded) _faultDbPromise = null; // fall back to phraseText
+    if (!loaded) _faultDbPromise = null;
   });
   return _faultDbPromise;
 }
 
 /**
- * The reading ECU's own codespace ({ code -> English }), or null. GOTCHA:
- * the flat BMW_FAULT_DB collides across ECU families (27C3 is oil-level on
- * the E46 MS45, something else on an S65) -- the per-SGBD scoped map wins.
- * @param {string|null|undefined} sgbd - The SGBD.
- * @returns {Object<string, string>|null} The scoped map, or null.
+ * This ECU's own fault names (code -> English), which win over the shared
+ * table since codes clash across ECUs.
+ * @param {string|null|undefined} sgbd
+ * @returns {Object<string, string>|null}
  */
 function scopedFaultDb(sgbd) {
   const s =
@@ -90,15 +72,13 @@ function scopedFaultDb(sgbd) {
 }
 
 /**
- * Fault name: look up the BMW code for the English component name (27DA ->
- * "Alternator BSD fault"), scoped codespace over flat DB. Falls back to
- * translating F_ORT_TEXT; orig (EDIABAS) mode keeps raw German.
- * @param {string|null|undefined} loc - F_ORT_TEXT.
- * @param {string} hex - The raw fault word as dashed hex.
- * @param {string|null|undefined} sgbd - The SGBD, for the scoped map.
- * @param {string|number|null} [nr] - F_ORT_NR, which says whether the code
- *   the text leads with is this fault's (translate.js bmwCode).
- * @returns {string} The name, "CODE Name" where the DB knows it.
+ * A fault's English name: the ECU's own table, the shared table, else a
+ * translation of the text. Original mode keeps the German.
+ * @param {string|null|undefined} loc - F_ORT_TEXT
+ * @param {string} hex - dashed hex
+ * @param {string|null|undefined} sgbd
+ * @param {string|number|null} [nr] - F_ORT_NR
+ * @returns {string} "CODE Name" when known
  */
 function faultName(loc, hex, sgbd, nr) {
   if (lang() === 'orig') return loc || '';
@@ -111,12 +91,9 @@ function faultName(loc, hex, sgbd, nr) {
 }
 
 /**
- * The ECU's fault-type list (F_ART1..F_ART_ANZ), "--" entries dropped,
- * joined for a one-line display. This is what a body module reports in
- * place of the DME's F_SYMPTOM -- IHKA46_3's 0x20 comes back as
- * "Kurzschluss gegen U-Batt".
- * @param {FaultEntry} c - The fault entry.
- * @returns {string} The types, comma-joined; '' when none.
+ * The fault-type list (F_ART1..F_ART_ANZ) on one line, "--" entries dropped.
+ * @param {FaultEntry} c
+ * @returns {string}
  */
 function faultTypeText(c) {
   const n = parseInt(c.F_ART_ANZ, 10) || 0;
@@ -131,27 +108,15 @@ function faultTypeText(c) {
 }
 
 /**
- * The shared fault projection: code, English name, present/stored, type
- * and count.
- *
- * F_ORT_NR: a 16-bit value is either a real 2-byte DTC (DSC 0x5DC2, in the
- * DB -- show the whole code) or a text-scheme location+detail word (LWS
- * 0x0B3F, unknown as a code -- show the location byte FORTTEXTE keys on).
- * The scoped codespace decides; flat DB as fallback.
- *
- * SAE P-code: the ECU's own F_PCODE_STRING (a live detail read) is the ONLY
- * source. No BMW-hex -> P-code mapping on our side during a fault read: the
- * module is the authority, and a plain read that carries no P-code simply
- * shows none rather than a value we inferred.
- * @param {FaultEntry} c - The fault entry.
- * @param {string|null|undefined} sgbd - The SGBD it was read from.
- * @returns {FaultFields} The projection.
+ * A fault's display fields. A 16-bit F_ORT_NR is either a full code or a
+ * location byte plus detail; the ECU's own table decides.
+ * @param {FaultEntry} c
+ * @param {string|null|undefined} sgbd
+ * @returns {FaultFields}
  */
 function faultFields(c, sgbd) {
   const hex = hexText(c.F_HEX_CODE);
-  // a real 4-hex DTC only when the fault TEXT leads with its own ("27DA
-  // BSD-Generator"). NOT bmwCode's hex fallback -- that would surface the full
-  // F_HEX_CODE and defeat the location-byte preference below.
+  // Only a code the fault text itself starts with.
   const textCode = bmwTextCode(c.F_ORT_TEXT, c.F_HEX_CODE, c.F_ORT_NR);
   const pstr = c.F_PCODE_STRING || c.F_PCODE7_STRING || '';
   const vt = String(c.F_VORHANDEN_TEXT || '').toLowerCase();
@@ -160,13 +125,9 @@ function faultFields(c, sgbd) {
   const ortFull = ortNrFull(c.F_ORT_NR);
   const own = scopedFaultDb(sgbd);
   const flat = (typeof window !== 'undefined' && window.BMW_FAULT_DB) || {};
-  // A module with a codespace of its own reports 16-bit CODES: a number it
-  // has no name for is still one (a fault the SGBD cannot word, 1F27 under
-  // "FFFF unbekannter Fehlerort"), not a location and a detail byte.
+  // A module with its own table reports full 16-bit codes, named or not.
   const knownFull = ortFull && (own ? true : !!flat[ortFull]);
   const ortNr = knownFull ? ortFull : ortNrCode(c.F_ORT_NR);
-  // fault type (static vs sporadic) + occurrence counter (F_HFK, falling back to
-  // the logistic counter)
   const art = c.F_ART1_TEXT || '';
   const ftype = /statisch/i.test(art)
     ? 'static'
@@ -174,19 +135,12 @@ function faultFields(c, sgbd) {
       ? 'intermittent'
       : phraseText(art) || art || '';
   const count = c.F_HFK || c.F_LZ || '';
-  // A FAULT ITS READER ALREADY WORDED IS SHOWN AS IT CAME. The BMWeb
-  // Scanner's lists (scanner-report.js) are read with no SGBD, so there is
-  // no codespace to look the code up in, and the flat DB is the wrong one
-  // to guess from: 27C7 is the main relay on an MS45 and an O2 sensor trim
-  // elsewhere. Such an entry carries its code as printed (F_CODE_STRING)
-  // and its text; neither is replaced.
+  // A fault that already has its code and text is shown as it came.
   const worded = c.F_CODE_STRING != null && c.F_CODE_STRING !== '';
   const code = worded
     ? String(c.F_CODE_STRING)
     : textCode || pstr || ortNr || hex || '—';
   const pcode = c.F_PCODE_STRING || c.F_PCODE7_STRING || '';
-  // `hex` is the ECU's raw fault word ("F6-88-A6"); `code` is the shorter
-  // location byte the DB keys on. The screen shows both, so the report can too.
   return {
     code,
     hex: hex !== code ? hex : '',
@@ -201,13 +155,10 @@ function faultFields(c, sgbd) {
 }
 
 /**
- * One freeze-frame value as shown: long decimals rounded
- * (13.1015625 -> 13.10), the unit appended unless it is the unitless
- * marker. String(): on web the VM hands back live numbers, and the
- * leading-digit test needs a string.
- * @param {unknown} val - F_UWn_WERT.
- * @param {unknown} unit - F_UWn_EINH.
- * @returns {string} The translated value text with its unit.
+ * One freeze-frame value with its unit, decimals rounded to 2 places.
+ * @param {unknown} val - F_UWn_WERT
+ * @param {unknown} unit - F_UWn_EINH
+ * @returns {string}
  */
 function envValueText(val, unit) {
   const s = String(val);
@@ -220,12 +171,10 @@ function envValueText(val, unit) {
 }
 
 /**
- * The environment snapshot the DME captured when the fault was logged (RPM,
- * voltages, engine state, mileage), only present after a detailed read
- * (F_UW*), as [label, value] pairs. Shared by the screen and the printed
- * report so both show the same environment, formatted the same way.
- * @param {FaultEntry} c - The fault entry.
- * @returns {[string, string][]} The pairs; empty without a detailed read.
+ * The values captured when the fault was stored, as [label, value] pairs;
+ * only after a detailed read.
+ * @param {FaultEntry} c
+ * @returns {[string, string][]}
  */
 function envPairs(c) {
   const out = [];
@@ -240,9 +189,9 @@ function envPairs(c) {
 }
 
 /**
- * The INPA-style environment block for one fault.
- * @param {FaultEntry} c - The fault entry.
- * @returns {string} The block HTML, '' without a snapshot.
+ * The INPA-style freeze-frame block for one fault.
+ * @param {FaultEntry} c
+ * @returns {string} HTML, '' if none
  */
 function envBlock(c) {
   const rows = envPairs(c).map(
@@ -254,18 +203,11 @@ function envBlock(c) {
 }
 
 /**
- * INPA fault view: mirrors the "MS45 error memory with environment" screen
- * -- a numbered block per fault with the BMW fault title and MIL state.
- *
- * DRAW THE FIELDS THE ECU ACTUALLY RETURNED, not a fixed OBD template. A
- * DME's FS_LESEN declares F_SYMPTOM/F_READY/F_VORHANDEN/F_WARNUNG; a body
- * module (IHKA46_3) declares none of those -- it reports the fault type in
- * F_ART1..F_ART_ANZ_TEXT instead. Showing the DME labels as "-" on an IHKA
- * both hid its real type field and invented four the module never sends.
- * Each row is emitted only if its result is present.
- * @param {FaultEntry[]|null|undefined} codes - The fault list.
- * @param {HTMLElement} container - The view to draw into.
- * @param {FaultEcu|null|undefined} ecu - The module.
+ * INPA-style fault view: a numbered block per fault, showing only the
+ * fields the ECU returned.
+ * @param {FaultEntry[]|null|undefined} codes
+ * @param {HTMLElement} container
+ * @param {FaultEcu|null|undefined} ecu
  * @returns {void}
  */
 function renderFaultsInpa(codes, container, ecu) {
@@ -281,11 +223,10 @@ function renderFaultsInpa(codes, container, ecu) {
     .map((c, i) => {
       const hex = hexText(c.F_HEX_CODE);
       const code = bmwCode(c.F_ORT_TEXT, hex, c.F_ORT_NR);
-      // P-code from the ECU's own detailed read only -- no local hex->P mapping.
       const pstr = c.F_PCODE_STRING || c.F_PCODE7_STRING || '';
       const ptext = phraseText(c.F_PCODE_TEXT || c.F_PCODE7_TEXT || '');
-      const freq = c.F_HFK || c.F_LZ; // how many times seen
-      const km = c.F_UW_KM; // mileage at entry
+      const freq = c.F_HFK || c.F_LZ;
+      const km = c.F_UW_KM;
       const { present } = faultFields(c, ecu && ecu.sgbd);
       const has = (k) => c[k] != null && String(c[k]).trim() !== '';
       const row = (label, k, nrKey) =>
@@ -293,8 +234,7 @@ function renderFaultsInpa(codes, container, ecu) {
           ? `<div class="inpa-ff"><span class="inpa-ff-k">${label}</span><span class="inpa-ff-v">` +
             `${esc(`${nrKey && c[nrKey] != null ? `(${c[nrKey]}) ` : ''}${phraseText(c[k])}`)}</span></div>`
           : '';
-      // F_ART1..N: the fault-type list (F_ART_ANZ counts them). "--" entries
-      // are the ECU's own "not this type", so drop them.
+      // Fault-type rows; "--" means not this type.
       const artN = parseInt(c.F_ART_ANZ, 10) || 0;
       const artRows = [];
       for (let a = 1; a <= artN; a++) {
@@ -333,15 +273,10 @@ function renderFaultsInpa(codes, container, ecu) {
 }
 
 /**
- * Draw a fault list in the current UI mode. The UI mode is STYLE ONLY --
- * modern must show the same fields INPA mode does, just as a card. A detail
- * row is emitted only when the ECU returned that field (numbered `(NN) text`
- * like INPA), so nothing is invented or hidden.
- * @param {FaultEntry[]|null|undefined} codes - The fault list; only real
- *   fault entries (with a hex/ort code) are drawn, which filters the
- *   telegram/summary sets.
- * @param {HTMLElement} container - The view to draw into.
- * @param {FaultEcu|null|undefined} ecu - The module.
+ * Draw a fault list in the current UI mode.
+ * @param {FaultEntry[]|null|undefined} codes - entries without a code are skipped
+ * @param {HTMLElement} container
+ * @param {FaultEcu|null|undefined} ecu
  * @returns {void}
  */
 function renderFaults(codes, container, ecu) {
@@ -365,15 +300,14 @@ function renderFaults(codes, container, ecu) {
 
 /**
  * One fault as a modern card.
- * @param {FaultEntry} c - The fault entry.
- * @param {FaultEcu|null|undefined} ecu - The module.
- * @returns {HTMLElement} The card.
+ * @param {FaultEntry} c
+ * @param {FaultEcu|null|undefined} ecu
+ * @returns {HTMLElement}
  */
 function faultCard(c, ecu) {
   const ff = faultFields(c, ecu && ecu.sgbd);
   const present = ff.present;
   const hex = hexText(c.F_HEX_CODE);
-  // prefer the detailed P-code (FS_LESEN_DETAIL) over our static map
   const pstr = c.F_PCODE_STRING || c.F_PCODE7_STRING || ff.pcode || '';
   const ptext = phraseText(c.F_PCODE_TEXT || c.F_PCODE7_TEXT || '');
   const warn = phraseText(c.F_WARNUNG_TEXT);
@@ -387,7 +321,7 @@ function faultCard(c, ecu) {
       ? `<div class="fd-row"><span class="fd-k">${label}</span>` +
         `<span class="fd-v">${esc(numbered(k, nrKey))}</span></div>`
       : '';
-  // fault-type: F_SYMPTOM, or the F_ART1..N list (body modules use that)
+  // Fault type: F_SYMPTOM, or the F_ART1..N list (body modules).
   const typeText = has('F_SYMPTOM_TEXT')
     ? numbered('F_SYMPTOM_TEXT', 'F_SYMPTOM_NR')
     : faultTypeText(c) || '';
@@ -432,10 +366,9 @@ function faultCard(c, ecu) {
 }
 
 /**
- * Inline environment values for the modern fault card, shown only when a
- * detailed read captured them.
- * @param {FaultEntry} c - The fault entry.
- * @returns {string} The row HTML, '' without a snapshot.
+ * Freeze-frame values for the modern fault card.
+ * @param {FaultEntry} c
+ * @returns {string} HTML, '' if none
  */
 function faultEnvInline(c) {
   const items = [];

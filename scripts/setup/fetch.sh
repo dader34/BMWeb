@@ -10,23 +10,12 @@
 #   scripts/setup/fetch.sh --all            # the lot (~7 GB)
 #   scripts/setup/fetch.sh --list           # what is available, and sizes
 #
-# WHAT YOU ACTUALLY NEED, which is less than people assume:
+# What you need:
 #
-#   Running BMWeb ............ NOTHING. The app is self-contained; the
-#                              renderer reads static JSON out of dist-web/.
-#                              vendor/ is a BUILD input, not runtime data.
-#   Wiring diagrams .......... --wiring. Optional, per chassis, and the only
-#                              one an ordinary user is likely to want.
-#   Rebuilding the ECU data .. --vendor. BMW's SGBDs and INPA's menu files.
-#   Re-importing wiring ...... --wds, to run tools/wds_import.py against a
-#                              newer WDS release. Rarely.
-#
-# WHY ONE HOST. These used to come from three: Google Drive (vendor), two
-# GitHub release repos (wiring, coding). Drive rate-limits and rewrites its
-# download URLs, and release assets need `gh` and an auth dance. Hugging Face
-# serves plain HTTPS with resumable ranges and no login for a public dataset,
-# so all of it is one curl away and a half-finished download can be resumed
-# rather than restarted.
+#   Running BMWeb ............ nothing; the app reads its data from dist-web/
+#   Wiring diagrams .......... --wiring, per chassis (optional)
+#   Rebuilding the ECU data .. --vendor: BMW's SGBDs and INPA's menu files
+#   Re-importing wiring ...... --wds, for tools/wds_import.py
 #
 # Needs: curl, and 7z (brew install sevenzip) only for --vendor and --wds.
 set -euo pipefail
@@ -45,9 +34,7 @@ die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 command -v curl >/dev/null || die "curl not found"
 
-# Resumable, and never leaves a half file where the real one goes: download
-# to .part and rename only once curl exits clean. A truncated .wiring is
-# worse than a missing one -- the app opens it and shows an empty tree.
+# Resumable; a truncated download never replaces the real file.
 get() {
   local url="$1" dest="$2" label="$3"
   mkdir -p "$(dirname "$dest")"
@@ -91,10 +78,7 @@ do_list() {
   echo "==> wds      BMW_WDS_v15_English.iso  4.7 GB   only to re-import wiring"
 }
 
-# ---- vendor: BMW's SGBDs and INPA's menu files -----------------------------
-# ec-apps.zip is the EXTRACTED tree, flat at its root. fetch-vendor.sh used to
-# pull a 710 MB zip off Google Drive and dig EDIABAS/Ecu and EC-APPS/INPA out
-# of it; same idea, one stable URL.
+# ---- vendor ----
 do_vendor() {
   command -v 7z >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1 \
     || die "7z not found (brew install sevenzip)"
@@ -113,7 +97,7 @@ do_vendor() {
   trap 'rm -rf "$tmp"' RETURN
   "$SEVEN" x -y -o"$tmp" "$zip" >/dev/null
 
-  # case and nesting vary between packagings, so find them rather than assume
+  # case and nesting vary, so search
   local ECU INPA
   ECU=$(find "$tmp" -maxdepth 4 -type d -iname Ecu   | head -1)
   INPA=$(find "$tmp" -maxdepth 4 -type d -iname INPA | head -1)
@@ -127,9 +111,7 @@ do_vendor() {
   say "vendor/EDIABAS/Ecu and vendor/EC-APPS/INPA in place"
 }
 
-# ---- wiring: one .wiring per chassis ---------------------------------------
-# These carry the diagrams, the descriptions AND the component photographs, so
-# the app needs no network once they are here.
+# ---- wiring ----
 do_wiring() {
   local want=("$@")
   local dest=app/renderer/data/wiring
@@ -153,7 +135,7 @@ do_wiring() {
   say "$got wiring archive(s) in $dest"
 }
 
-# ---- coding: NCS Expert's parameter descriptions ---------------------------
+# ---- coding ----
 do_coding() {
   local dest=vendor/EC-APPS/NCSEXPER/DATEN
   mkdir -p "$dest"
@@ -162,11 +144,7 @@ do_coding() {
   say "unpacking into $dest"
   tar xzf "$tgz" -C "$dest"
 
-  # NCS Dummy's Translations.csv: daten_map.py reads it for English labels.
-  # The archive is NCS Dummy 0.6.10 (exe, manual, translations), repacked
-  # without its distributor's archive password; only the CSV is taken from
-  # it. Optional: without 7z, or without the archive, the build still runs
-  # and daten_map.py says what is missing.
+  # Optional: NCS Dummy's Translations.csv, English labels for daten_map.py.
   local SEVEN; SEVEN=$(command -v 7z || command -v 7zz || true)
   if [ -n "$SEVEN" ] && [ ! -f vendor/NCSDummy/Translations.csv ]; then
     local nd=.cache/NCS-Dummy-0.6.10.7z
@@ -182,7 +160,7 @@ do_coding() {
   say "coding data in place"
 }
 
-# ---- wds: BMW's WDS ISO, only to re-run the importer -----------------------
+# ---- wds ----
 do_wds() {
   local iso=vendor/WDS/BMW_WDS_v15_English.iso
   get "$HF/BMW_WDS_v15_English.iso" "$iso" "WDS ISO (4.7 GB)"
@@ -191,7 +169,7 @@ do_wds() {
   say "  tools/wds_import.py --wds /Volumes/<mounted>"
 }
 
-# ---- menu ------------------------------------------------------------------
+# ---- menu ----
 interactive() {
   echo "What do you need?"
   echo

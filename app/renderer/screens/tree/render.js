@@ -1,9 +1,7 @@
-// Control unit tree: the picture. One SVG from a layout and a status map,
-// drawn the way ISTA draws it: bus lines in their colours, a box per module,
-// the box's outline saying what the last scan found. Pure string building,
-// so the same markup serves the screen and the print sheet.
+// Control unit tree SVG: coloured bus lines and a box per module, outlined
+// by the last scan's result.
 
-/** The state each box outline stands for, in ISTA's legend order. */
+/** Box outline states, in legend order. */
 const ECU_TREE_LEGEND = [
   { state: 'ok', label: 'Module without fault memory' },
   { state: 'faults', label: 'Module with fault memory' },
@@ -13,8 +11,8 @@ const ECU_TREE_LEGEND = [
 
 /**
  * The tree as SVG markup.
- * @param {EcuTreeLayout} layout - from ecuTreeLayout
- * @param {Map<string, EcuTreeStatus>} status - from ecuTreeStatus
+ * @param {EcuTreeLayout} layout
+ * @param {Map<string, EcuTreeStatus>} status
  * @returns {string}
  */
 function ecuTreeSvg(layout, status) {
@@ -75,9 +73,8 @@ function ecuTreeSvg(layout, status) {
 }
 
 /**
- * The legend under the picture: the buses this tree draws, then the box
- * outlines.
- * @param {EcuTreeLayout} layout - the layout (its buses)
+ * The legend: drawn buses, then box states.
+ * @param {EcuTreeLayout} layout
  * @returns {string}
  */
 function ecuTreeLegendHtml(layout) {

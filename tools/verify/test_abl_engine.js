@@ -1,24 +1,6 @@
 #!/usr/bin/env node
-// The test-module step player, against the module the video shows running.
-//
-// ABL-DIT-B1362_D6LDF is the charging pressure sensor test. The recorded
-// session walks it screen by screen, so this drives the same module with a
-// scripted user and a fake car and asserts the screens come out in the same
-// order with the same words -- including the one number the tool COMPUTES
-// rather than reads (the difference between boost and ambient pressure),
-// which is the only place a wrong expression evaluator shows up as a wrong
-// answer rather than a crash.
-//
-// What a failure here means:
-//   wrong step order     -- a branch read the wrong way; a technician is sent
-//                           down the other half of the test
-//   wrong verdict        -- the No answer on a setpoint stopped setting
-//                           NotOk, and every sensor test silently passes
-//   a halt that was not  -- the engine met a node kind it should model
-//   no halt where one is -- an unmodelled kind was skipped, and the procedure
-//                           did less than the tool would have, quietly
-//
-//   node tools/verify/test_abl_engine.js
+// The test-module player runs B1362 (boost pressure sensor) with a scripted
+// user and fake car: step order, texts, values, verdicts and halts.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -32,8 +14,6 @@ const ok = (what) => {
   if (process.env.V) console.log('  ok', what);
 };
 
-// the engine is a renderer script: plain <script> globals plus a module
-// export, so requiring it directly is enough (it touches no DOM)
 const E = require(
   path.join(ROOT, 'app', 'renderer', 'core', 'abl', 'engine.js')
 );
@@ -47,7 +27,7 @@ const B1362 = load('B1362');
 const FSLISTE1 = load('FSLISTE1');
 
 async function main() {
-  // ---- the pieces the walker leans on ----------------------------------------
+  // ---- the pieces the walker leans on ----
   {
     // an EDIABAS answer, in the shape the app's job runner returns
     const answer = {
@@ -85,9 +65,7 @@ async function main() {
   }
 
   {
-    // THE RULE THE EXIT DISPATCH LEANS ON: an unset register is 0, so the
-    // compiler's `num3 != 0` is false and the false arm -- the one carrying
-    // goto_step -- is taken. Every step in the corpus ends this way.
+    // an unset register is 0
     const ctx = { vars: {}, out: {}, answer: null };
     assert.strictEqual(ablEval('num3 != 0', ctx), false);
     assert.strictEqual(ablEval('(num) != 0', ctx), false);
@@ -108,8 +86,7 @@ async function main() {
   }
 
   {
-    // the job descriptor: the group is ISTA's own addressing, and an override
-    // that names a variable is the variant a previous IDENT resolved
+    // an override naming a variable is the variant IDENT resolved
     const start = B1362.steps.Start.nodes.find((n) => n.type === 'ecu_job');
     const s1 = ablJobSpec(start, {});
     assert.strictEqual(s1.job, 'IDENT');
@@ -127,8 +104,7 @@ async function main() {
   }
 
   {
-    // placeholders name module variables, and a measured double prints the
-    // way the frames show it (1034mbar, -32mbar) rather than as a float
+    // placeholders name module variables
     const live = B1362.steps.Status_Fuehler_05_s.nodes.find(
       (n) =>
         n.type === 'message' &&
@@ -145,11 +121,7 @@ async function main() {
     assert.ok(t.includes('Difference: -32 mbar'), t);
     ok('a text substitutes its variables');
 
-    // A COMPOSITE TEXT IS LINES, NOT ONE RUN. The measurement instruction
-    // is built by concatenation, and the recovery carries the base API's
-    // newline flag as an empty _NEWLINE part. Joining the list with nothing
-    // gives "Voltage measurementTest probe 1 (+): A_LDF", which is one
-    // unreadable sentence where the frames show four lines.
+    // a composite text is lines: an empty _NEWLINE part is a line break
     const meas = B1362.steps.Pruefung_Sensor_08_s.nodes.find(
       (n) => n.type === 'measurement'
     );
@@ -163,10 +135,10 @@ async function main() {
     ok('a composite text lays out as the lines the frames show');
   }
 
-  // ---- a scripted run of the whole module ------------------------------------
+  // ---- a scripted run of the whole module ----
 
   /**
-   * A run of B1362 with a scripted user and a fake car.
+   * Run B1362 with a scripted user and a fake car.
    * @param {object} script - {selections, value, reached, quits}
    * @returns {Promise<object>} {verdict, engine, shown}
    */
@@ -184,8 +156,7 @@ async function main() {
       ui: {
         message: async (m) => {
           shown.push(m);
-          // the live frame is the loop's own redraw: it answers "not yet"
-          // until the pass the script says the user pressed Continue on
+          // the live frame stays open until the scripted Continue
           if (m.live) return { quit: --liveQuit <= 0 };
           return { quit: true };
         },
@@ -217,13 +188,10 @@ async function main() {
         return { sets: [] };
       },
       native: {
-        // the fault-memory library stands in: the app has already read the
-        // car's faults, so the module gets the count and the resolved SGBD
+        // the fault-memory library stands in with the count and resolved SGBD
         submodule: async ({ identifier, seed }) => {
           assert.strictEqual(identifier, 'ABL-GEN-GISTA_FSLISTE1');
-          // the caller fills the compiler's string[300] before handing it
-          // over, so the group arrives as element 0 of an array, and the
-          // library's answers come back the same way
+          // values travel as one-element string arrays
           assert.deepStrictEqual(
             seed.SG_gruppe_v,
             ['D_MOTOR'],
@@ -243,8 +211,7 @@ async function main() {
   }
 
   {
-    // THE RUN THE VIDEO SHOWS: a stored fault, the live comparison read off
-    // the car, Check boost pressure sensor, 1.3 V, and Yes.
+    // stored fault, live comparison, sensor check, 1.3 V, Yes
     const { verdict, engine, shown, steps } = await runB1362({
       faults: 1,
       selections: [2, 3, 4],
@@ -252,7 +219,7 @@ async function main() {
       reached: true,
     });
 
-    // the step order the recovery names, walked for real
+    // the step order the recovery names
     assert.deepStrictEqual(
       steps,
       [
@@ -297,7 +264,7 @@ async function main() {
     );
     ok('the texts are the ones the frames show');
 
-    // THE NUMBER THE TOOL COMPUTES. The frames read 1034 / 1002 / -32.
+    // the computed number: the frames read 1034 / 1002 / -32
     const cmp = texts.find((t) => t.startsWith('Compare setpoints'));
     assert.ok(cmp.includes('Boost pressure: 1034 mbar'), cmp);
     assert.ok(cmp.includes('Ambient pressure: 1002 mbar'), cmp);
@@ -338,8 +305,7 @@ async function main() {
     assert.strictEqual(jobs[1].sgbd, 'd63mm670');
     ok('the measurement job addresses the resolved variant');
 
-    // the documents the module opened: the wiring diagram and the function
-    // description, one per pane, exactly as the two right-hand tabs show
+    // the documents the module opened, one per right-hand tab
     assert.deepStrictEqual(
       engine.documents.map((d) => [d.name, d.info, d.slot]),
       [
@@ -351,9 +317,7 @@ async function main() {
   }
 
   {
-    // ANSWERING NO IS THE OTHER HALF OF EVERY SENSOR TEST. The dialog sets
-    // NotOk, the module branches on it, and the causes-of-fault screen shows
-    // instead of the bare return to the selection.
+    // answering No sets NotOk, and the causes-of-fault screen shows
     const { shown } = await runB1362({
       faults: 1,
       selections: [2, 3, 4],
@@ -371,12 +335,7 @@ async function main() {
   }
 
   {
-    // A CLEAN FAULT MEMORY takes the other arm of Fehlerstatus_04_s: the
-    // "no fault code is stored" selection, whose second button ends the
-    // module with the no-fault-found feedback.
-    // picking 2 there shows the no-fault-found feedback and then goes on
-    // to the pressure comparison anyway, which is what the graph does; the
-    // rest of the script carries it to the end
+    // a clean fault memory takes the "no fault code is stored" arm
     const { shown, verdict } = await runB1362({
       faults: 0,
       selections: [2, 3, 4],
@@ -401,15 +360,11 @@ async function main() {
     ok('a clean fault memory offers its own selection');
   }
 
-  // ---- the library module, run for real --------------------------------------
+  // ---- the library module, run for real ----
   {
-    // With no native stand-in the engine loads and runs the recovered library
-    // graph itself. FSLISTE1 reads the fault list through a service with no
-    // GUI, so the native side supplies that one, and the sub-module's
-    // variables travel home by name.
+    // no native stand-in: the library graph runs, sub-module variables return by name
     let ran = 0;
-    // the selections that walk the module to its end rather than round its
-    // own loop: the sensor test, then the feedback
+    // the selections that walk the module to its end
     const picks = [2, 3, 4];
     const engine = new AblEngine(B1362, {
       ui: {
@@ -450,14 +405,9 @@ async function main() {
     ok('the library module runs as a real sub-module');
   }
 
-  // ---- what it refuses -------------------------------------------------------
+  // ---- what it refuses ----
   {
-    // AN UNKNOWN NODE KIND HALTS, NAMING ITSELF. Skipping it would show a
-    // procedure that quietly did less than the tool would have. The example
-    // is synthetic on purpose: a census of every node kind across all 891
-    // E46 modules against the switch leaves nothing unmodelled (oscilloscope
-    // was this test's example until it was), so only an invented kind can
-    // exercise the guard now.
+    // an unknown node kind halts, naming itself
     const graph = {
       entry: 'Start',
       steps: {
@@ -489,8 +439,7 @@ async function main() {
   }
 
   {
-    // a step the recovery did not reach is named too, rather than ending the
-    // module as though it had finished
+    // a step the recovery did not reach is named too
     const graph = {
       entry: 'Start',
       steps: {
@@ -511,8 +460,7 @@ async function main() {
   }
 
   {
-    // a service with no handler halts by the service's own name, so a build
-    // that cannot answer the vehicle-state wait says which one it was
+    // a service with no handler halts by the service's name
     const graph = {
       entry: 'Start',
       steps: {
@@ -535,12 +483,8 @@ async function main() {
     ok('a service this build lacks halts by name');
   }
 
-  // ---- a vehicle_state step: bring a part to a state, in the tool's words ---
-  // 343 of the 891 E46 modules call it. It used to fall to the "does not run
-  // a vehicle_state step" halt, which ended the oil-level module on the real
-  // car right after its fault read. The ids resolve through the shipped
-  // part/state table; the technician confirms with Continue unless the host
-  // can read the state itself.
+  // ---- vehicle_state step ----
+  // Ids resolve through the shipped table; the user confirms unless the host can read the state.
   {
     const vs = (id, next) => ({
       type: 'vehicle_state',
@@ -619,7 +563,7 @@ async function main() {
     );
     ok('a host that reads the state confirms it without asking');
 
-    // and a host with neither still halts by name, honestly
+    // a host with neither halts by name
     await assert.rejects(
       () => new AblEngine(graph, { ui: {}, native: {} }).run(),
       (e) => e instanceof AblHalt && /vehicleState/.test(e.message)
@@ -627,12 +571,7 @@ async function main() {
     ok('a host with no way to ask or read halts by name');
   }
 
-  // ---- the last three node kinds the E46 corpus has: no more no-ops --------
-  // A census of every node kind across all 891 E46 modules against the
-  // engine's switch left exactly three unhandled: oscilloscope (259 nodes,
-  // 69 modules), input (96, 35) and feedback (1, 1). Each used to fall to
-  // the "does not run a ... step" halt -- the oil-level module hit the first
-  // of them right after its self-test on the real car.
+  // ---- oscilloscope, input and feedback steps ----
   {
     const wrap = (nodes) => ({
       identifier: 'T',
@@ -827,7 +766,7 @@ async function main() {
     );
     ok('a feedback dialog journals the chosen diagnosis code');
 
-    // and a host that can show none of them still halts by name
+    // a host that can show none of them halts by name
     await assert.rejects(
       () =>
         new AblEngine(wrap([osc, { type: 'end', id: 3 }]), {
@@ -847,11 +786,7 @@ async function main() {
     ok('a host with no way to ask halts by name');
   }
 
-  // ---- a job that fails says why; an activation's failure is shown --------
-  // The host used to turn every thrown job into null, and the engine read
-  // null as "no communication": on the real car the cluster self-test the
-  // technician had just been warned about simply did not happen, with no
-  // word about why. The router's reason now travels back on the answer.
+  // ---- failed jobs and activations ----
   {
     const job = (id, name, next) => ({
       type: 'ecu_job',
@@ -875,7 +810,7 @@ async function main() {
         },
       },
     };
-    // an activation that failed: the technician sees the reason, the module goes on
+    // an activation that failed: the reason is shown, the module goes on
     const seen = [];
     const e1 = new AblEngine(graph, {
       native: {},
@@ -927,12 +862,7 @@ async function main() {
     ok('a declined activation is recorded as such');
   }
 
-  // ---- a job that never settles must not stop the module forever -------------
-  // There was no timeout on a job at all. On the real car a module sat on
-  // "Fault code memory being read..." indefinitely -- no error, no halt,
-  // nothing in the console -- because a runner promise never resolved. A
-  // module that reads nothing is a path the flow already handles; a module
-  // that hangs is not.
+  // ---- a job that never settles times out ----
   {
     const graph = {
       identifier: 'T',
@@ -977,12 +907,7 @@ async function main() {
     ok('a job that never settles times out and the module goes on');
   }
 
-  // ---- what a finished run leaves on the plan row ----------------------------
-  // A module that ran and was never written back is a plan the technician
-  // cannot read: every row stays "not called" however much work was done.
-  // So every CollectiveResult the engine can return must land on a state
-  // the legend has a colour for, and the mapping must not quietly widen
-  // when a new result value is added to the engine.
+  // ---- plan row state of a finished run ----
   {
     const PLAN = require(
       path.join(ROOT, 'app', 'renderer', 'screens', 'ista', 'plan.js')
@@ -999,15 +924,12 @@ async function main() {
       assert.strictEqual(PLAN.istaPlanStateFor(result), state, result);
     ok('every result maps to its plan state');
 
-    // the engine's own list is the whole domain: a value it can return and
-    // this table does not name would fall through to "canceled" and read as
-    // a test the technician abandoned
+    // every engine result is mapped
     for (const r of E.ABL_RESULTS)
       assert.ok(want[r], `ABL_RESULTS has ${r} but the plan does not map it`);
     ok('the plan maps every result the engine can return');
 
-    // closing the window, and a step this build cannot run, are both
-    // canceled rather than a pass
+    // closed window or unrunnable step: canceled
     assert.strictEqual(PLAN.istaPlanStateFor('canceled'), 'canceled');
     assert.strictEqual(PLAN.istaPlanStateFor(''), 'canceled');
     ok('an abandoned run is canceled, not performed');
@@ -1025,13 +947,9 @@ async function main() {
     ok('every plan state has its legend colour');
   }
 
-  // ---- a switch on a string, and a word against a number ------------------
+  // ---- a switch on a string, and a word against a number ----
   {
-    // THE EXTRACT KEEPS THE COMPILER'S LABELS, QUOTES AND ALL. A module that
-    // dispatches on the selected fault location switches on a string, and
-    // its arms are labelled "4550", "30D8F". The engine's key was numeric
-    // first -- "4550" became 4550, "30D8F" became 30 -- so no quoted label
-    // ever matched and every fault-location dispatch took `default`.
+    // a string switch matches its quoted labels as strings
     const said = [];
     const graph = (value) => ({
       entry: 'Start',
@@ -1161,9 +1079,7 @@ async function main() {
     assert.deepStrictEqual(said, ['two']);
     ok('a numeric switch still matches its bare label');
 
-    // A STRING WITH NO NUMBER IN IT EQUALS NO NUMBER. "OKAY" read as
-    // null-or-0, so a status word compared against a register took the
-    // equal arm whatever the ECU had said.
+    // a string with no number in it equals no number
     const ctx = {
       vars: { st: 'OKAY', n: 0, hex: '3F00' },
       out: {},

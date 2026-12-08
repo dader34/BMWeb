@@ -1,21 +1,7 @@
 #!/usr/bin/env node
-// The zstd decoder the app ships (app/renderer/vendor/fzstd.js) against the
-// reference one built into Node, on the kind of frames BMWeb's packs are:
-// level 19, long-distance matching, a 32 MB window.
-//
-//   node tools/verify/test_fzstd.js
-//   SPDATEN_PACKED=~/.../sp-daten-packed node tools/verify/test_fzstd.js
-//
-// WHY THIS EXISTS. fzstd reads a match offset through 32 bits and decodes an
-// offset of 64 MB or more WRONG, with no error (seen on real data packed
-// with --long=27). The packs keep every offset under that with a 2^25
-// window. This test is what says the decoder is right INSIDE that limit:
-// it builds data whose matches reach back almost the whole window and
-// compares fzstd's output with the original, byte for byte.
-//
-// With SPDATEN_PACKED set it also reads every file of every pack in that
-// folder through the app's own reader and fzstd, which checks each file's
-// length and CRC-32.
+// Checks vendor/fzstd.js matches Node's zstd on pack-like frames (32 MB window).
+// Keep the pack window under 64 MB; fzstd decodes larger offsets wrongly.
+// With SPDATEN_PACKED set, also reads back every file of every pack there.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -36,7 +22,7 @@ const fzstd = require(path.join(R, 'vendor', 'fzstd.js'));
 const daten = require(path.join(R, 'core', 'kfp', 'daten.js'));
 const C = zlib.constants;
 
-// a small deterministic generator, so a failure can be reproduced
+// deterministic generator
 let seed = 0x2545f491;
 const rnd = () => {
   seed ^= seed << 13;
@@ -88,9 +74,7 @@ const cases = {
   'one byte, many times': Buffer.alloc(5 << 20, 0x5a),
   empty: Buffer.alloc(0),
 };
-// matches that reach back nearly the whole 32 MB window: a block, then
-// filler up to just under 2^25, then the block again (twice, so that the
-// second copy is also found at the limit, and once shifted by one byte)
+// matches reaching back nearly the whole window
 {
   const block = noise(1 << 20);
   const gap = (1 << WINDOW_LOG) - block.length - 4096;
@@ -103,7 +87,7 @@ const cases = {
     block,
   ]);
 }
-// two "versions" of an image, the second with bytes inserted near its start
+// a second image version with bytes inserted near the start
 {
   const image = noise(8 << 20);
   cases['a version shifted against the last'] = Buffer.concat([
@@ -140,7 +124,7 @@ if (dir) {
       new Uint8Array(fs.readFileSync(path.join(dir, 'packs', name))),
       fzstd.decompress
     );
-    // read() throws on a file whose length or CRC-32 is not the packed one
+    // read() checks length and CRC-32
     opened.files.forEach((f, place) => {
       bytes += opened.read(place).bytes.length;
       files++;

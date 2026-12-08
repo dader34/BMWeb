@@ -1,13 +1,6 @@
-// The live .IPO runtime, driven offline against a fake car.
+// Shipped .IPO scripts send the right jobs to a fake car and draw the right
+// screens, keys and dialogs.
 //
-// Two shipped scripts, run exactly as the module view runs them: entry
-// (startup + inpainit), the root menu the script sets, key presses in the
-// same VM, screen cycles with their own jobs, the script's own Back as the
-// release. The wire is a fake that records every POST and answers the way the
-// real cars did (E46 IHKA46_3 and MS45), so the assertions are the exact job
-// sequences INPA would put on the K-line.
-//
-//   node tools/verify/test_ipo_runtime.js
 //   V=1 node tools/verify/test_ipo_runtime.js     # per-check output
 
 const assert = require('assert');
@@ -23,24 +16,20 @@ const ok = (what) => {
   if (process.env.V) console.log('  ok', what);
 };
 
-// ---- the browser globals the runtime leans on ------------------------------
+// ---- browser globals ----
 global.window = global;
 global.document = { getElementById: () => null };
 global.sbLeft = { textContent: '' };
 global.esc = (s) => String(s == null ? '' : s);
 global.irLabel = (s) => s;
-// the runtime-text dictionaries as the app defines them (translate.js is a
-// classic script: evaluated here so phraseText/bmwCode/ortNrFull are the
-// shipped functions), gated on the same language setting
+// runtime-text dictionaries from translate.js, gated on the language setting
 let LANG = 'en';
 global.lang = () => LANG;
 require('vm').runInThisContext(
   fs.readFileSync(R('core/translate.js'), 'utf8'),
   { filename: R('core/translate.js') }
 );
-// the generated fault dictionaries (faultdb.js is not in the repo): one
-// phrase pair, and the 27C3 collision -- the E46 MS45's own codespace says
-// oil-level sensor where the flat DB says something else
+// stand-in fault dictionaries; MS45 names 27C3 differently from the flat DB
 global.window.BMW_ENV_TEXT = {
   '(Motor) - Öltemperatur': 'Engine oil temperature',
   'Motor Status': 'Engine status',
@@ -76,8 +65,7 @@ global.dataSets = (sets) => {
   return list.length && isSystemSet(list[0]) ? list.slice(1) : list;
 };
 
-// the VM and the write classifier, as shipped (the VM is a folder of classic
-// scripts sharing one scope, loaded in index.html order)
+// the VM and the write classifier, loaded in index.html order
 const { loadClassic } = require('./lib/load_classic.js');
 const { IpoVm, FeedHost } = loadClassic('core/ipovm/');
 global.IpoVm = IpoVm;
@@ -86,8 +74,7 @@ const bv = require(R('core/bestvm/index.js'));
 global.isWriteJob = bv.isWriteJob || global.isWriteJob;
 assert.strictEqual(typeof global.isWriteJob, 'function', 'isWriteJob missing');
 
-// the job scanner the runtime uses to word its confirm (the same walk ir.js
-// ships; copied here so this harness does not load the whole screen file)
+// copy of ir.js's job scanner, used to word the confirm
 global.irItemBodyJobs = (exec, toks, i0, end) => {
   const out = [];
   const scan = (tk, a, b, depth) => {
@@ -133,12 +120,7 @@ const {
 // ---- execs ------------------------------------------------------------------
 function loadExec(chassis, ecu) {
   const tree = path.join(ROOT, 'data', 'chassis', chassis);
-  // the folder is named by the menu CODE (E46's engine row is MS450 with
-  // sgbd ms450ds0) or by the variant's own name (ihka46_3, derived from the
-  // group); find it by the SGBD its ecu.json declares, then by folder name
-  // ...and the folder name itself compares case-insensitively: the runner's
-  // filesystem is case-sensitive (klima_5B is the E46 code, and that entry
-  // row's sgbd is ihka38), a Mac's is not, and the harness must agree.
+  // match ecu.json's SGBD, then the folder name, case-insensitively
   const want = ecu.toLowerCase();
   const bySgbd = [];
   try {
@@ -173,7 +155,7 @@ function loadExec(chassis, ecu) {
     const raw = fs.readFileSync(p);
     return JSON.parse(p.endsWith('.gz') ? zlib.gunzipSync(raw) : raw);
   }
-  // the served export carries it inside the chassis archive
+  // otherwise read it from the chassis archive
   const chz = path.join(
     ROOT,
     'dist-web',
@@ -195,11 +177,9 @@ function loadExec(chassis, ecu) {
   return null;
 }
 
-// ---- a fake car -----------------------------------------------------------------
-//
-// answers(job, arg) -> {sets, system}. Records every POST in `sent`.
-// the shim's run route resolves a group SGBD to the module on the wire
-// (api-router.js); the fake car answers these groups
+// ---- fake car ----
+// answers(job, arg) -> {sets, system}; every POST lands in `sent`.
+// Group SGBDs resolve to a module, as in api-router.js.
 const FAKE_GROUPS = {
   d_005b: 'ihka46_3',
   d_0072: 'sm46_4',
@@ -286,8 +266,7 @@ function fakeUi(opts = {}) {
     },
     linesPick: null, // what the next Select picks (array), null = cancel
     pickLines: async () => ui.linesPick,
-    // a %STATE park: the real UI auto-ticks after IPO_TICK_MS unless the
-    // user presses Stop; here the machine runs on, bounded
+    // state-machine ticks, bounded
     machineTick: async () => (++ui.ticks > 50 ? 'stop' : 'tick'),
     ticks: 0,
     renderKeys: (p) => {
@@ -315,7 +294,7 @@ const sysSet = (sgbd) => ({
 // 0. Which jobs a user is asked about
 // =============================================================================
 {
-  // the script's own session plumbing runs the way INPA runs it: silently
+  // the script's own session jobs run silently, as in INPA
   for (const j of [
     'INITIALISIERUNG',
     'INFO',
@@ -328,7 +307,7 @@ const sysSet = (sgbd) => ({
   ]) {
     assert.strictEqual(ipoNeedsConfirm(j), false, `${j} must not prompt`);
   }
-  // an actuator command, a write, a clear or a reset is the user's decision
+  // an actuator command, a write, a clear or a reset needs the user's OK
   for (const j of [
     'STEUERN_DISPLAY',
     'STEUERN_DIGITAL',
@@ -386,9 +365,7 @@ const sysSet = (sgbd) => ({
   assert.strictEqual(p.screen, 's_main', 'inpainit names the root screen');
   ok('IHKA46: inpainit opens m_main / s_main');
 
-  // The prologue's language check: the script expects "English Metric", the
-  // SGBD said "englisch". INPA would box "Language variants do not match.
-  // Malfunction possible!" and carry on; here it is noted, never shown.
+  // the prologue's language check fails: noted, never shown
   assert.strictEqual(
     ui.messages.length,
     0,
@@ -448,8 +425,7 @@ const sysSet = (sgbd) => ({
   assert.ok(disp, `Display test key: ${sub.map((k) => k.label).join(' | ')}`);
   ok('IHKA46: Activate -> the variant submenu with Display test');
 
-  // Display test: the menu prologue sends STEUERN_DISPLAY 1, and the backdrop
-  // screen's LINE sends DIAGNOSE_AUFRECHT every cycle
+  // Display test: STEUERN_DISPLAY 1 once, DIAGNOSE_AUFRECHT every cycle
   const before = sent.length;
   await p.press(disp.nr);
   assert.strictEqual(p.menu, 'm_steuern_display_ihka46_ihka46_2_ihka46_3');
@@ -530,10 +506,7 @@ const sysSet = (sgbd) => ({
   );
   ok('IHKA46: digital key toggles ON/OFF across presses (state persists)');
 
-  // leaving the module runs inpaexit (INPAapiEnd + its own job) and reports.
-  // The job has to REACH THE WIRE: marking the program closed before the
-  // exit proc ran let drive() cancel it at its first step, and the module
-  // was left mid-session with DIAGNOSE_ENDE never sent.
+  // leaving the module runs inpaexit and its job reaches the wire
   const bLeave = sent.length;
   await p.leaveModule();
   assert.strictEqual(ui.lefts, 1, 'left once');
@@ -579,7 +552,7 @@ const sysSet = (sgbd) => ({
   );
 
   // =============================================================================
-  // 2. MS45 (ms450ds0): the idle actuator that stalled the engine
+  // 2. MS45 (ms450ds0): the idle speed actuator
   // =============================================================================
   let mp = null;
   const mexec = loadExec('E46', 'ms450ds0');
@@ -611,10 +584,7 @@ const sysSet = (sgbd) => ({
             },
           ],
         };
-      // a fault list as EDIABAS returns it: one set per fault, then the
-      // set that carries JOB_STATUS. The texts are German, as the SGBD
-      // sends them; the third fault is the real E46 MS45 one (F_ORT_NR
-      // 10179 = 0x27C3) with the ECU's standard status texts
+      // one set per fault, then the JOB_STATUS set; German texts
       if (/^FS_LESEN/.test(job)) {
         const fault = (nr, text, more) => ({
           F_ORT_NR: String(nr),
@@ -627,8 +597,7 @@ const sysSet = (sgbd) => ({
           F_VORHANDEN_TEXT: 'present',
           F_WARNUNG_NR: '1',
           F_WARNUNG_TEXT: 'MIL on',
-          // the freeze-frame screen reads set 1's environment; F_HFK (how
-          // often the fault was seen) gates how many entries it prints
+          // occurrence count; gates how many freeze-frame entries print
           F_HFK: '13',
           F_LZ: '40',
           F_UW_KM: '372336',
@@ -665,8 +634,7 @@ const sysSet = (sgbd) => ({
     assert.strictEqual(mr.ok, true, `MS45 start: ${mr.reason}`);
     assert.strictEqual(mp.menu, 'm_main');
     ok('MS45: inpainit opens m_main');
-    // a menu legend is ONE LINE printing a dozen screen rows: modern mode
-    // shows them one under the other, never as a paragraph
+    // a legend LINE prints several rows; modern mode stacks them
     const legend = ipoLineRows(mp);
     assert.ok(
       legend.length >= 10 &&
@@ -675,9 +643,7 @@ const sysSet = (sgbd) => ({
     );
     ok('MS45: the main-menu legend is one modern row per screen row');
 
-    // ...and as a menu it is the function-group tiles: one per ITEM, described
-    // by the legend line the screen printed for that key, coloured by the job
-    // the key's body sends
+    // menu tiles: one per ITEM, legend text, coloured by the key's job
     const tiles = ipoMenuTiles(mp);
     assert.ok(
       tiles && tiles.tiles.length === 12,
@@ -700,10 +666,7 @@ const sysSet = (sgbd) => ({
     );
     ok('MS45: the main menu renders as tiles described by its own legend');
 
-    // The short fault list is formatted by the script: INPAapiResultSets
-    // counts the wire's sets (faults + the JOB_STATUS set), and each LINE
-    // reads ITS set by number. Fed one flat map, every module read
-    // "no error entries" with the MIL lit.
+    // short fault list: each LINE reads its result set by number
     await mp.openMenu('m_fehlersp');
     const short = mui.keys.find((k) => k.nr === 1);
     assert.ok(short, `fault menu F1: ${JSON.stringify(mui.keys)}`);
@@ -716,8 +679,7 @@ const sysSet = (sgbd) => ({
       `both faults printed: ${text}`
     );
     assert.ok(/EndOfList/.test(text), 'the list ends where the script ends it');
-    // each LINE is a logical line of INPA's virtual screen: the second fault
-    // sits BELOW the first, its rows relative to its own LINE
+    // the second fault sits below the first
     const cellOf = (re) => [...mp.cells.values()].find((c) => re.test(c.text));
     const one = cellOf(/Lambda sensor heater bank 1/);
     const two = cellOf(/Tank vent valve/);
@@ -729,8 +691,7 @@ const sysSet = (sgbd) => ({
       /Nr: 42\b/.test(text) && /Nr: 77\b/.test(text),
       `fault numbers via longtoreal: ${text}`
     );
-    // the freeze-frame screen: env labels and enum values through the
-    // curated freeze-frame dictionary, the P-code line part by part
+    // freeze-frame labels and enums translated, P-code line part by part
     LANG = 'en';
     await mp.openMenu('m_fehlersp');
     await mp.press(3);
@@ -744,8 +705,7 @@ const sysSet = (sgbd) => ({
     ok(
       'MS45: freeze frame shows env labels, enum values and P-code parts in English'
     );
-    // a status screen's lamps show the script's own on/off words for the
-    // value the wire returned; they painted nothing at all before
+    // a status screen's lamps show the script's own on/off words
     if (mexec.procs.m_digital) {
       await mp.openMenu('m_digital');
       await mp.press(1); // Switch: s_digital1, the switch-position lamps
@@ -757,7 +717,7 @@ const sysSet = (sgbd) => ({
         `every lamp shows a word: ${JSON.stringify(lamps.slice(0, 4))}`
       );
       ok('MS45: digital status lamps paint their on/off word');
-      // ...as INPA's lamp: a filled circle beside the on-word, empty beside off
+      // filled circle for on, empty for off
       const l0 = lamps[0];
       assert.ok(
         l0.meta && l0.meta.on && l0.meta.off,
@@ -769,8 +729,7 @@ const sysSet = (sgbd) => ({
         /ipo-dot on/.test(onHtml) && !/ipo-dot on/.test(offHtml),
         'lamp fill follows the word'
       );
-      // and a bar from analogout's declaration: scale ends, the good band,
-      // the fill at the reading, the number beside it
+      // an analogout bar
       const bar = ipoGaugeHtml({
         kind: 'gauge',
         text: '720',
@@ -796,8 +755,7 @@ const sysSet = (sgbd) => ({
       await mp.openMenu('m_fehlersp'); // the checks below press its F1
     }
 
-    // INPA's Select / Deselect: the screen's named logical lines are offered,
-    // only the picked ones are painted, Deselect shows them all again
+    // Select / Deselect: only the picked lines are painted, Deselect shows all
     if (mexec.procs.m_status && mexec.procs.s_laufunruhe) {
       await mp.openMenu('m_status');
       await mp.press(7); // Laufunruhe: six cylinder bars and two sensors
@@ -871,12 +829,7 @@ const sysSet = (sgbd) => ({
       'MS45: FS_LESEN prints one entry per result set, not "no error entries"'
     );
 
-    // The script glues F_ORT_TEXT + F_SYMPTOM_TEXT + ... into its own lines,
-    // so English has to reach the VM in the fed results: the phrase
-    // dictionary for the texts it carries whole, the ECU's own codespace for
-    // a location whose number it knows (27C3, NOT the flat DB's collision),
-    // and the standard status texts from the phrase table. Untranslatable
-    // text ('Lambda sensor heater bank 1', 'Signal too high') is as sent.
+    // *_TEXT results arrive translated; unknown text passes as sent
     assert.ok(!/Tankentlueftungsventil/.test(text), `phrase raw: ${text}`);
     assert.ok(/Thermal oil level sensor/.test(text), `code lookup: ${text}`);
     assert.ok(
@@ -914,9 +867,8 @@ const sysSet = (sgbd) => ({
     LANG = 'en';
     ok('MS45: Original mode feeds the results untouched');
 
-    // the way INPA gets there: m_system's LL key sets the screen
-    // (s_system_llerh, frequent) whose LINE reads the CURRENT setpoint into
-    // slot 49 every cycle, then opens m_system_llerh
+    // the LL key's screen reads the setpoint into slot 49 each cycle, then
+    // opens m_system_llerh
     await mp.openMenu('m_system');
     const ll = mui.keys.find((k) => k.label === 'LL');
     assert.ok(ll, `LL key in m_system: ${mui.keys.map((k) => k.label)}`);
@@ -939,11 +891,7 @@ const sysSet = (sgbd) => ({
     );
     ok("MS45: m_system_llerh keys are the script's ITEMs, not toggles");
 
-    // The key bar's leave hook fires on every unheld repaint. The keys must be
-    // painted BEFORE this menu's release is registered, or the hook sends the
-    // new menu's Back job the moment its keys appear; and a script-driven
-    // menu switch forgets the old registration (its Back body already ran)
-    // instead of letting the re-registration send it again.
+    // keys paint before the menu's release registers; a menu switch drops it
     const llerhKey = `${mecu.sgbd}:m_system_llerh`;
     assert.notStrictEqual(
       mui.keysRegisteredAs,
@@ -961,9 +909,7 @@ const sysSet = (sgbd) => ({
     );
     ok('MS45: keys paint before release registration; switch forgets the old');
 
-    // Modern skin: the same cycle grouped per LINE -- the setpoint LINE is a
-    // row whose value cell is keyed by the result the script bound, holding
-    // the value the wire returned. No grid arithmetic, no label guessing.
+    // modern skin: one row per LINE, value keyed by the bound result
     const rows = ipoLineRows(mp);
     const soll = rows.find((r) =>
       r.cells.some((c) => /MOTORDREHZAHL/i.test(c.key || '') && c.text)
@@ -978,8 +924,7 @@ const sysSet = (sgbd) => ({
     );
     ok('MS45: modern rows group the screen per LINE, keyed by result');
 
-    // +10 runs llerh(10): STOP then START_SYSTEMCHECK_LLERH <setpoint>, the
-    // setpoint being the script's own slot 49 + 10, clamped 0..2000
+    // +10: STOP, then START with slot 49 + 10, clamped 0..2000
     const slot = (n) => {
       const v = mp.vm.globals.get(n);
       return Number(v && typeof v === 'object' ? (v.s != null ? v.s : v.v) : v);
@@ -1017,8 +962,7 @@ const sysSet = (sgbd) => ({
     ok(
       `MS45: +10 -> STOP, START_SYSTEMCHECK_LLERH ${arg} (from slot 49 = ${seed})`
     );
-    // both jobs of that one key press carry the same action tag, named
-    // after the key, so a remote owner approves "+10" once
+    // both jobs of one press share the key as action tag
     {
       const tagged = msent.filter(
         (x) => x.action && /SYSTEMCHECK_LLERH/.test(x.job)
@@ -1030,9 +974,7 @@ const sysSet = (sgbd) => ({
     }
     ok('MS45: every job of a key press carries that key as its action');
 
-    // and again: the second press builds on the first (INPA's persistent globals)
-    // the screen re-reads the setpoint between presses (frequent screen), and
-    // the ECU reports what was just commanded, so the next +10 builds on it
+    // a second press builds on the re-read setpoint
     const b2 = msent.length;
     await mp.press(1);
     const s2 = msent
@@ -1045,7 +987,7 @@ const sysSet = (sgbd) => ({
     );
     ok('MS45: a second +10 adds to the persisted setpoint');
 
-    // m_llabg: the keys ASK (inputint) instead of doing nothing
+    // m_llabg: the keys ask for a value (inputint)
     await mp.openMenu('m_llabg');
     assert.strictEqual(mp.menu, 'm_llabg');
     const mui2 = mui; // same ui, answers 0
@@ -1058,8 +1000,7 @@ const sysSet = (sgbd) => ({
     ok("MS45: m_llabg keys prompt with INPA's own inputint");
     void b3;
 
-    // the Ident key: its screen formats hex through the script's own
-    // structure helpers; a live run must not pop "Error: Handle"
+    // Ident formats hex without an error popup
     if (mexec.procs.m_ident) {
       mui.messages.length = 0;
       await mp.openMenu('m_ident');
@@ -1085,8 +1026,7 @@ const sysSet = (sgbd) => ({
       ok('MS45: m_speicher lists the address keys as keys');
     }
 
-    // the fault-memory clear asks through INPA's two-string OK/Cancel box
-    // (builtin_3f): a confirm, not a number to type
+    // the fault-memory clear asks through INPA's OK/Cancel box (builtin_3f)
 
     const asked = [];
     mui.askInput = async (step) => {
@@ -1256,8 +1196,7 @@ const sysSet = (sgbd) => ({
     lp = new IpoProgram(lecu, lexec, lui);
     const lr = await lp.start();
     assert.strictEqual(lr.ok, true, `LSZ start: ${lr.reason}`);
-    // inpainit asks the LSZ whether headlight levelling is fitted; a read
-    // the classifier cannot name must still go without a dialog at entry
+    // inpainit's levelling-fitted read goes without a dialog at entry
     assert.ok(
       lsent.some((x) => x.job === 'LWR_VORHANDEN'),
       `entry sent LWR_VORHANDEN: ${JSON.stringify(lsent.map((x) => x.job))}`
@@ -1284,7 +1223,7 @@ const sysSet = (sgbd) => ({
   }
 
   // =============================================================================
-  // 7. IHKA46 analog screen: unary minus must not eat the argument under it
+  // 7. IHKA46 analog screen: unary minus must not consume the argument under it
   // =============================================================================
   {
     const kexec = loadExec('E46', 'ihka46');
@@ -1336,12 +1275,7 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
-  // scriptchange: KLIMA_5B is the E46 climate ENTRY script; its inpainit
-  // reads VARIANTE and hands an IHKA46_3 to IHKA46.IPO, whose own inpainit
-  // then runs and names the root. The module view opens klima_5B (the
-  // configured base, since BMW ships no IHKA46_3.IPO) and must end up in
-  // IHKA46's menus -- the derived path once stayed in KLIMA_5B and had no
-  // Activate arm for the car.
+  // scriptchange: KLIMA_5B hands an IHKA46_3 to IHKA46.IPO
   // ===========================================================================
   {
     const kexec = loadExec('E46', 'klima_5b');
@@ -1390,9 +1324,7 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
-  // Settings 'confirmActuators' = "Send immediately (like INPA)": an actuator
-  // drive runs without the prompt; a permanent write (SCHREIBEN, LOESCHEN,
-  // CODIER, RESET...) still asks whatever the setting says.
+  // 'confirmActuators' off: actuators run unasked; permanent writes still ask
   // ===========================================================================
   {
     const { ipoConfirmWanted, ipoTranslateSet } = RT;
@@ -1441,8 +1373,7 @@ const sysSet = (sgbd) => ({
     cp.close();
     ok('confirmActuators off: drives send immediately, permanent writes ask');
 
-    // MESSWERTBLOCK rows carry FUMWELTTEXTE labels: the env dictionary
-    // translates them like a freeze-frame field
+    // MESSWERTBLOCK labels translate like freeze-frame fields
     const t = ipoTranslateSet(
       {
         STAT_MESSWERT0_TEXT: '(Motor) - Öltemperatur',
@@ -1456,11 +1387,7 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
-  // INPA's `stop`: MS45's injector screen sends STEUERN_EV_<n> only once a
-  // valve is picked -- `if (sel == 0) stop` guards it. As a noop the script
-  // fell through and put a job named "2000" (the on-time) on the wire every
-  // cycle, and the ECU's silence popped "STEUERN_EV / ERROR_NO_ANSWER" each
-  // tick. With stop ending the LINE, nothing is sent until F1..F6.
+  // `stop`: the MS45 injector screen sends nothing until a valve is picked
   // ===========================================================================
   {
     const eexec = loadExec('E46', 'ms450ds0');
@@ -1506,9 +1433,7 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
-  // Print screen: INPA's F9 builds a clean sheet (core/print.js document),
-  // not the browser's print of the live page with its chrome. INPA mode =
-  // the text grid; modern mode = caption/value rows; both list the keys.
+  // Print screen: F9 builds a clean sheet in both modes, keys listed
   // ===========================================================================
   {
     const { ipoPrintDocument, ipoPrintGridText } = RT;
@@ -1563,12 +1488,7 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
-  // scriptchange FROM A KEY: SM46's Shift+F9 "change to passenger's side" is
-  // scriptchange("B_SM46") -- INPA drops the driver's script for the
-  // passenger module's own, a different ECU on its own address. The runtime
-  // loads the script, lets the car name the module it addresses (the
-  // script's inpainit lists B_SM46_3 / B_SM46_4 / EASY_E_B, the group that
-  // identifies one of them is asked), runs its entry and opens its menu.
+  // scriptchange from a key: SM46's Shift+F9 loads B_SM46 and opens its menu
   // ===========================================================================
   {
     const { ipoScriptVariants } = RT;
@@ -1620,8 +1540,7 @@ const sysSet = (sgbd) => ({
     const dp = new IpoProgram(decu, dexec, dui);
     const dr = await dp.start();
     assert.strictEqual(dr.ok, true, `sm46 start: ${dr.reason}`);
-    // the key whose body calls scriptchange (Shift+F1 "Change Editor" is a
-    // different key with a similar caption)
+    // the key whose body calls scriptchange (not Shift+F1 "Change Editor")
     const changeKey = (exec, menu) => {
       const toks = exec.procs[menu] || [];
       let nr = null;
@@ -1683,9 +1602,7 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
-  // Modern rows for INPA's status idiom: captions on one screen row, the
-  // lamps under them on the next, column by column. Each lamp pairs with
-  // the caption over it; "Motor steht" is not "Klemme 15"'s value.
+  // Status layout in modern rows: each lamp pairs with the caption above it
   // ===========================================================================
   {
     const { ipoLineRows } = RT;
@@ -1732,9 +1649,7 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
-  // INPA's whole-vehicle script (E46.IPO): "Fehler -> FS lesen" reads every
-  // module's fault memory through its GROUP SGBD, exactly as INPA does, and
-  // writes the protocol INPA shows in its viewer
+  // E46.IPO: "Fehler -> FS lesen" reads every module's faults into a protocol
   // ===========================================================================
   {
     const vexec = loadExec('vehicle', 'e46');
@@ -1751,8 +1666,7 @@ const sysSet = (sgbd) => ({
       group: null,
       _ipoKnownSgbds: new Set(['e46', 'ms450ds0', 'ihka46_3']),
     };
-    // a group SGBD stays the wire target: the shim resolves it to the module
-    // the car names (api-router.js); a module's own startup group too
+    // a group SGBD stays the wire target; the shim resolves it to the module
     assert.strictEqual(ipoWireTarget(vecu, 'D_MOTOR'), 'd_motor');
     assert.strictEqual(
       ipoWireTarget({ sgbd: 'ihka46_3', group: 'D_005B' }, 'D_005B'),
@@ -1766,9 +1680,7 @@ const sysSet = (sgbd) => ({
     assert.strictEqual(ipoWireTarget(vecu, 'MS450DS0'), 'ms450ds0');
     ok('wire target: group SGBDs route to the resolver');
 
-    // the car: the engine has one fault, two addresses are silent, the
-    // rest answer clean. FS_LESEN returns one set per fault plus the status
-    // set, as EDIABAS does (the script counts sets - 1).
+    // engine has one fault, two addresses are silent, the rest are clean
     const fault = {
       F_ORT_NR: 5,
       F_ORT_TEXT: 'Lambdasonde',
@@ -1838,8 +1750,7 @@ const sysSet = (sgbd) => ({
         return {
           system: sys,
           sets: [
-            // the detail carries the memory's fields again, the hex as the
-            // bytes the SGBD's `binary` result is, plus the P-code
+            // detail adds hex bytes and the P-code
             { ...fault, F_HEX_CODE: [0x27, 0xc3], F_PCODE_STRING: 'P0135' },
             { JOB_STATUS: 'OKAY' },
           ],
@@ -1887,8 +1798,7 @@ const sysSet = (sgbd) => ({
     );
     ok('E46.IPO: every module read through its group, details by variant');
 
-    // the progress window INPA shows over the read: opened with its title,
-    // one line per module asked, closed before the protocol opens
+    // progress window: one line per module, closed before the protocol
     const boxes = vui.boxes || [];
     assert.ok(
       boxes.some((b) => b && b.title === 'Fehlerspeicher lesen'),
@@ -1905,8 +1815,7 @@ const sysSet = (sgbd) => ({
     assert.strictEqual(boxes[boxes.length - 1], null, 'closed at the end');
     ok('E46.IPO: the progress window fills as the modules are read');
 
-    // the read's tail relabels the keys: F9 prints the protocol, Shift+F9
-    // saves it (setitem(nr, text, 1) shows the key; 0 hides it)
+    // after the read F9 prints the protocol and Shift+F9 saves it
     const k9 = vp.items.find((it) => it.nr === 9);
     const k19 = vp.items.find((it) => it.nr === 19);
     assert.ok(
@@ -1949,8 +1858,7 @@ const sysSet = (sgbd) => ({
     assert.ok(has(/Kilometerstand.*123456/), 'the freeze-frame value');
     ok('E46.IPO: the protocol INPA writes (header, overview, details)');
 
-    // the same read as data: one record per module that answered, the
-    // detail pass merged into its fault, the silent addresses listed
+    // as data: one record per answering module, silent addresses listed
     const rep = vp.view.report;
     assert.ok(rep && rep.modules.length, 'the view carries a report');
     const eng = rep.modules.find((m) => m.sgbd === 'ms450ds0');
@@ -1990,9 +1898,7 @@ const sysSet = (sgbd) => ({
       ok('E46.IPO: printing the protocol');
     }
 
-    // Shift+F9 "FS speichern": the comment is typed (two text lines), the
-    // save-as dialog names the file, the script writes it in the VM and the
-    // runtime hands it to the platform
+    // Shift+F9 save: comment typed, save-as names the file
     vui.askInput = async (step) =>
       step.name === 'input2text' ? ['brake job notes', ''] : 0;
     vui.saveFile = async () => ({ name: 'e46-faults.txt' });
@@ -2023,8 +1929,7 @@ const sysSet = (sgbd) => ({
     );
     ok('E46.IPO: Save fault memory writes the protocol with the comment');
 
-    // Cancel on the progress window: the body ends before its next job and
-    // the window closes; the menu is still up
+    // Cancel stops before the next job; the menu stays
     vsent.length = 0;
     vui.boxes = [];
     let cancelAt = 0;
@@ -2047,8 +1952,7 @@ const sysSet = (sgbd) => ({
     assert.strictEqual(vp.menu, 'm_fs', 'the menu stays');
     ok('E46.IPO: Cancel ends the read between two jobs');
 
-    // F2 Ident from the main menu: one IDENT per group, the protocol is an
-    // identification report (kind 'ident') with the module's record
+    // F2 Ident: one IDENT per group, reported as an identification report
     await vp.press(10); // Zurück: back to m_main
     await vuntil(() => vp.menu === 'm_main' && !vp.busy);
     const identKey = vp.items.find((it) => it.label === 'Ident');
@@ -2086,7 +1990,7 @@ const sysSet = (sgbd) => ({
     );
     ok('E46.IPO: Ident reads every module into an identification report');
 
-    // a clear from the script drops the cells the runtime still holds there
+    // a clear from the script drops the cells held there
     vp.cells.set('2:3', { row: 2, lrow: 2, col: 3, text: 'gone' });
     vp.cells.set('7:3', { row: 7, lrow: 7, col: 3, text: 'stays' });
     vp.takeCells({
@@ -2103,8 +2007,7 @@ const sysSet = (sgbd) => ({
     vp.close();
   }
 
-  // the real UI factory (not the fake above) exposes every method the
-  // program calls -- an edit that drops one breaks the module view silently
+  // the real UI factory exposes every method the program calls
   {
     const container = {
       className: '',
@@ -2139,8 +2042,7 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
-  // builtins named from their call shapes: clearrect / ftextclear blank
-  // what was printed there, the factory-line interfaces answer 0
+  // clearrect / ftextclear blank their area; factory-line calls answer 0
   // ===========================================================================
   {
     const S = (v) => ({ op: 'const', t: 's', v });
@@ -2218,9 +2120,7 @@ const sysSet = (sgbd) => ({
   if (mp) mp.close();
   if (sp) sp.close();
   // ===========================================================================
-  // 6. The BMWeb home as an INPA script: compiled from the checked-in source,
-  //    started with no car, its picks answered by the host, and scriptchange
-  //    landing in the module's own script
+  // 6. Home script: compiled, run with no car, picks answered by the host
   // ===========================================================================
   {
     loadClassic('core/ipofile/');
@@ -2324,10 +2224,8 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
-  // 6b. The MS45.1 recovery as an INPA script: compiled from the checked-in
-  //     source; its screen reads the host's fields every cycle, its keys
-  //     start the host's steps and come straight back, and the Recover key
-  //     is there only while the host says the DME needs it
+  // 6b. MS45.1 recovery script: keys start host steps; Recover shows only
+  //     when the host says the DME needs it
   // ===========================================================================
   {
     const src = RT.ipoRecoverySource();
@@ -2369,8 +2267,7 @@ const sysSet = (sgbd) => ({
     assert.strictEqual(p.menu, 'm_main');
     assert.deepStrictEqual(keys(p), ['1:Ident', '20:Exit']);
     assert.ok(/Not identified yet\./.test(screenText(p)));
-    // with no DME identified the screen asks the host to look for one,
-    // every cycle (the host decides when a try is due); nothing else starts
+    // no DME: only the look-up step starts
     assert.ok(started.length > 0 && started.every((s) => s === 'watch'));
     ok('the recovery opens on the identification alone, looking for a DME');
 
@@ -2438,9 +2335,7 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
-  // 7. INPA's API fault read: the E46 airbag script reads fault memory only
-  //    through INPAapiFsLesen, which INPA's own API turns into FS_LESEN plus
-  //    the detail of every entry and a protocol file the script viewopen()s
+  // 7. INPAapiFsLesen: FS_LESEN plus each entry's detail, into a protocol file
   // ===========================================================================
   {
     const aexec = loadExec('E46', 'airbag');
@@ -2457,7 +2352,7 @@ const sysSet = (sgbd) => ({
       F_UW1_TEXT: 'Kilometerstand',
       F_UW1_WERT: 123456,
       F_UW1_EINH: 'km',
-      // a real as the SGBD computes it (17 * 0.1), github #260
+      // a real as the SGBD computes it (17 * 0.1)
       F_UW2_TEXT: 'aufgetreten vor (rel. BZ)',
       F_UW2_WERT: 1.7000000000000002,
       F_UW2_EINH: 'h',
@@ -2524,7 +2419,7 @@ const sysSet = (sgbd) => ({
       ap.view && ap.view.lines.some((l) => /Firing loop ZK0/.test(l)),
       `the protocol file names the fault: ${JSON.stringify(ap.view && ap.view.lines)}`
     );
-    // the file's own labels follow the language setting (github #260)
+    // the file's labels follow the language setting
     assert.ok(
       ap.view.lines.some((l) => /^1 fault in the fault memory$/.test(l)),
       `the count line in English: ${JSON.stringify(ap.view.lines)}`
@@ -2576,9 +2471,7 @@ const sysSet = (sgbd) => ({
       'INPAapiFsLesen: FS_LESEN + detail on the wire, protocol file written, report built'
     );
 
-    // the Print key after the read: printfile(ErrorCode, "na_fs.tmp", ...)
-    // prints the protocol file the API read wrote, answers rc 0, and leaves
-    // the viewer up
+    // Print: prints the protocol file, rc 0, viewer stays
     const awaitIdle = async () => {
       for (let i = 0; i < 200 && ap.busy; i++)
         await new Promise((r) => setTimeout(r, 5));
@@ -2609,8 +2502,8 @@ const sysSet = (sgbd) => ({
     );
     assert.strictEqual(ap.vm.globals.get(rcSlot), 0, 'ErrorCode is 0');
     assert.ok(ap.view && ap.view.report, 'printing keeps the viewer up');
-    // the sheet: the same report sections printscreen prints over the view
-    // (without the key bar), a plain file as a monospace block
+    // the sheet: the report sections without the key bar; a plain file as a
+    // monospace block
     const { ipoPrintFileDocument, ipoPrintDocument } = RT;
     const fileDoc = ipoPrintFileDocument(
       ap,
@@ -2657,9 +2550,7 @@ const sysSet = (sgbd) => ({
     );
     ok('viewclose: Clear closes the viewer, Read reopens it');
 
-    // F7 Memory on the main menu: input2hexnum asks the address and the
-    // count, the screen sends SPEICHER_LESEN and hexdump paints the bytes
-    // of the DATEN binary result as a hex table at (5, 20)
+    // F7 Memory: asks address and count, reads, hexdumps the bytes
     await ap.openMenu('m_main');
     const memKey = ap.items.find((i) => i.nr === 7);
     assert.ok(memKey && /Memory/.test(memKey.label), 'the Memory key');
@@ -2695,8 +2586,7 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
-  // 8. Esc on the root menu: a screen-only key (Ident) is undone first, the
-  //    module is left on the next Esc
+  // 8. Esc on the root menu undoes a screen-only key, then leaves
   // ===========================================================================
   {
     const iexec = loadExec('E46', 'ihka46');
@@ -2739,9 +2629,7 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
-  // 9. The model behind hexdump, viewclose and the colours: a synthetic body
-  //    driven live against a fed binary result, and the same body offline
-  //    (the lift's emissions must not change)
+  // 9. hexdump, viewclose and colours, live and offline
   // ===========================================================================
   {
     const S = (v) => ({ op: 'const', t: 's', v });
@@ -2822,8 +2710,7 @@ const sysSet = (sgbd) => ({
       ['0000  AB AB AB AB AB AB AB AB AB AB AB AB AB AB AB AB', '0010  AB'],
       'no address counts from 0, four digits wide'
     );
-    // offline the lift sees the call and nothing drawn (the bytes are the
-    // wire's)
+    // offline the lift sees the call and draws nothing
     const off = new IpoVm(
       { procs: { p: dumpToks }, byid: {} },
       { budget: 1000 }
@@ -2884,8 +2771,7 @@ const sysSet = (sgbd) => ({
     assert.strictEqual(offCloseOut.viewClose, false);
     ok('viewclose: order within the body decides, offline unchanged');
 
-    // setcolor(fg, bk) rides on the run and on every live cell after it;
-    // userboxsetcolor(box, fg, bk) on the open progress window
+    // setcolor colours later cells; userboxsetcolor the progress window
     const colorToks = [
       block,
       F,
@@ -2944,12 +2830,7 @@ const sysSet = (sgbd) => ({
     ok('setcolor / userboxsetcolor: the model carries the colours');
   }
 
-  // ---- A SINGLE-MODULE READ KEEPS THE SCRIPT'S OWN TEXT ----
-  // GS20's Error memory key writes a protocol file and opens it as a view,
-  // exactly as the whole-car script does. With no faults stored, the table
-  // rendered an empty one-row summary of the module already on screen and
-  // threw away the script's "no faults" printout. With faults, or across
-  // several modules, the table still earns the screen.
+  // ---- a single-module read keeps the script's own text ----
   {
     const src = fs.readFileSync(R('screens/ipo-runtime/protocol.js'), 'utf8');
     const fn = src.match(/function ipoReportBeatsText[\s\S]*?\n}/);
@@ -2959,10 +2840,7 @@ const sysSet = (sgbd) => ({
     const one = (codes) => ({ modules: [{ codes }], silent: [] });
     const cases = [
       ['one module, no faults (the GS20 bug)', one([]), false],
-      // ONE MODULE IS ONE MODULE, faults or not: the table is the
-      // whole-car scan's view, and a GS20 read that found a fault was
-      // dressed up as a vehicle scan that had "caught" it, down to
-      // offering Save to garage for a one-module report.
+      // one module is never shown as a vehicle scan, faults or not
       [
         'one module with a fault (GS20 m_fehler)',
         one([{ F_ORT_NR: 5 }]),
@@ -2992,9 +2870,7 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
-  // E46 M3 MSS54: Read error memory switches menu BEFORE it reads
-  // (setmenu(m_fehler_lesen), INPAapiFsLesen, viewopen), and mss54ds0 has no
-  // FS_LESEN_DETAIL. The protocol must still be the view (github #260).
+  // MSS54: no FS_LESEN_DETAIL and a menu switch first; the protocol still shows
   // ===========================================================================
   {
     const mexec = loadExec('E46', 'MSS54M3');

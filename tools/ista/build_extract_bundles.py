@@ -10,13 +10,9 @@ The hosted site reads these as loose files, a few per screen:
     ista/testplan    the test plans
     ista/ecu-names   the names on a control unit's tree button
 
-That is 9,253 files, and a release build that fetched them one at a time
-would spend three quarters of an hour being rate limited (1,000 requests
-per 300 s with a token). So, like the repair manual
-(build_repair_bundles.py), each set also goes up as ONE archive, for
-TRANSPORT ONLY: the release fetch (scripts/build/fetch_ista.py) pulls six
-files and unpacks them into exactly the layout the app expects. Nothing
-about the hosted site or the app changes, and the loose files stay.
+Each set also goes up as one archive, for transport only: the release fetch
+(scripts/build/fetch_ista.py) unpacks them into the layout the app reads,
+instead of thousands of rate-limited single fetches. The loose files stay.
 
     python3 tools/ista/build_extract_bundles.py
     python3 tools/ista/build_extract_bundles.py --ista data/ista --out data/ista/extract-bundles

@@ -1789,9 +1789,9 @@ var etk = (() => {
       chassis: null,
       body: null,
       model: null,
-      /** @type {Record<string, string[]>} series -> chassis codes after the filters */
+      /** @type {Record<string, string[]>} */
       codesBySeries: {},
-      /** @type {EtkVehicleRow[]} the picked model's rows */
+      /** @type {EtkVehicleRow[]} */
       variants: [],
     };
     function resetDrops() {
@@ -3022,8 +3022,7 @@ var etk = (() => {
           hotspots: rects,
           table: paneTable,
           scrollRows: false,
-          // a pick in the enlarged view answers the question and leaves: the
-          // view closes and the pane behind opens on that callout, row in view
+          // A pick closes the view and pins the callout in the pane.
           onPick: (pos) => {
             carry = pos;
             m.close();
@@ -3075,19 +3074,13 @@ var etk = (() => {
     variant: null,
     variantLabel: null,
     showAll: false,
-    // what a VIN said about the car, for the lines' validity (lines.js): the
-    // build month decides the from/up-to windows, the side and gearbox their
-    // lines; a variant picked by hand has a side and gearbox, never a month
+    // Car facts for line validity; a hand-picked variant has no build month.
     prod: null,
     steer: null,
     auto: null,
-    // the VIN the filter came from, for the URL (routeSetFiltered); null for
-    // a variant picked by hand
+    // Source VIN, null for a hand-picked variant.
     vin: null,
-    // what the catalogue's own line filter judges by beyond the above
-    // (rules.js): the type key, the plant (the VIN index does not carry it),
-    // the order's option codes from the garage, and the reader's answers to
-    // the conditions the catalogue asks about (element id -> '0'/'1'/'2')
+    // Line-condition inputs: type key, plant, option codes, user answers.
     typ: null,
     werk: null,
     sa: [],
@@ -3373,7 +3366,6 @@ var etk = (() => {
       escClose: false,
       closeOn: "click",
       focusDelay: null,
-      // focus immediately, as before
       activeClass: "etk-vdd-filtered",
       onChange: (idx, item) => {
         ETK_STATE.variant = idx;

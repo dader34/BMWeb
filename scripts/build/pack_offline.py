@@ -5,83 +5,26 @@
 
 e.g. dist-web  release-builds/packed
 
-An offline build carries every car, and the per-car archives it is made of
-repeat themselves. THE ECUS: api/chassis/*.chassis hold 4,081 ECU archives
-of which 1,415 are distinct, each deflated alone, 486 MB of a 1 GB download.
-Stored once, laid end to end by name so that a variant sits beside the ECU
-it varies, and compressed as zstd frames with a 32 MB window, they are a
-sixth of that.
-
-WHAT THIS WRITES, under <out dir>, as an OVERLAY for a staged copy of the
-site (scripts/build/offline-build.mjs lays it over each variant):
+An offline build carries every car, and the per-car archives repeat each
+other. This stores each file once, ordered so similar files sit together,
+in zstd packs, and writes an overlay for scripts/build/offline-build.mjs:
 
     api/ecu-packs/index.json    which car has which ECU, and where each is
     api/ecu-packs/ecu-NNN.zst   the packs
-    replaced.json               the site's files the overlay takes the place
-                                of, to be left out of the build
+    replaced.json               the site files the overlay replaces
 
-The app reads these with core/packs.js and its own zstd decoder
-(vendor/fzstd.js); core/webshim/api-router.js is the reader for the ECUs.
-The site dir itself is not touched, and the hosted site does not use packs:
-a hosted reader fetches one car's archive, and a pack is a slice of every car.
+plus the same for data/etk (pictures as plain files, once each), data/packs
+(plain data files, FILE_SETS), data/wiring, data/docs and data/ista bundles.
+The app reads them through core/packs.js and core/webshim/api-router.js. The
+site dir is not touched; the hosted site does not use packs.
 
-THE INDEX
-    {"version": 1,
-     "packs": ["ecu-000.zst", ...],  "raw": [unpacked bytes, ...],
-     "ecus": [[pack, offset, length, crc32], ...],
-     "chassis": {"E46": {"config": [pack, offset, length, crc32],
-                         "ecus": {"<sgbd>": <number in "ecus">, ...}}, ...}}
-
-THE PARTS CATALOGUE (data/etk/*.etk, 6 GB, the complete build only) is
-mostly pictures, and a picture is in the bundle of every car that uses the
-part: 177,878 pictures, 42,506 distinct, 6.6 GB for 1.4 GB. Pictures do not
-compress, so they are not packed: each is written ONCE, as a plain file,
-under data/etk/img/<first two characters of its name>/<name>, and the app
-shows it by its address like any image. (One name is one picture across
-every car; that is checked here, and it is what lets them be shared.) A
-car's tree.json, with a list of the pictures its bundle held (img.json) and
-its side files, goes into packs under data/etk/packs like the rest.
-
-THE PLAIN DATA FILES the app fetches one at a time (the WinKFP scripts and
-their SGBDs in data/kfp, the coding data, the group files, ISTA's technical
-data and tables: FILE_SETS) go the same way, into data/packs, as ONE list
-named "site" whose members are their paths in the site. The app's own file
-fetch answers those paths out of the packs (core/webshim/api-router.js
-packedFilesFetch), so no reader of them changes.
-
-THE WIRING ARCHIVES (data/wiring/*.wiring, 159 MB) and THE DOCUMENT ARCHIVES
-(data/docs/*.docs) are packed the same way as the ISTA bundles below, into
-data/wiring/packs and data/docs/packs: a car's schematics are mostly the
-next model year's.
-
-THE ISTA BUNDLES (data/ista/bundles/*.ista, 324 MB) are the same story one
-level down: a car's test modules, diagnosis documents and schematics, most
-of them shared with other cars or one edit away from another car's, every
-one gzipped alone. Their members are stored once, UNZIPPED, like beside
-like:
-
-    data/ista/packs/index.json     {"version", "packs", "raw",
-                                    "archives": {"E46.ista": [list file,
-                                                 its length, its crc32]}}
-    data/ista/packs/E46.idx.zst    that car's members, as zstd'd JSON:
-                                   {"abl/X.json.gz": [pack, offset, length,
-                                                      crc32, was gzipped]}
-    data/ista/packs/ista-NNN.zst   the packs
-
-A member that was gzipped is kept as what it unzips to, and the app hands
-it on re-wrapped (a stored gzip, which costs nothing to make or to undo):
-what a reader gunzips is byte for byte what it always got.
-
-AN ECU IN A PACK IS ITS OWN ARCHIVE WITH THE MEMBERS STORED, not deflated:
-the same names and the same bytes, so the app unzips it exactly as it does
-the original, and zstd sees the JSON instead of 60 small deflate streams.
-
-THE 32 MB WINDOW (--long=25) is the decoder's limit, not a tuning choice:
-fzstd gets a match offset of 64 MB or more wrong. See vendor/fzstd.js.
-
-Everything written is read back here (with the zstd command) and compared
-with the original, member by member. That the APP's decoder reads it too is
-scripts/build/verify_packs.mjs's check.
+- An ECU in a pack is its own archive with members stored, not deflated.
+- Gzipped members are kept unzipped and re-wrapped by the app, so readers get
+  the same bytes.
+- --long=25 (32 MB window) is fzstd's limit: it decodes match offsets of
+  64 MB or more wrongly.
+- Everything written is read back and compared here; verify_packs.mjs checks
+  the app's decoder.
 """
 import argparse
 import glob
@@ -97,14 +40,13 @@ import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
-# unpacked bytes per pack: what opening one ECU costs (one pack is unpacked
-# whole), against how much of its neighbours a file can be matched with
+# unpacked bytes per pack: smaller opens faster, larger compresses better
 PACK_RAW = 32 * 1024 * 1024
 WINDOW_LOG = 25
 
 
 def zstd(data):
-    """One zstd frame that says how long its content is."""
+    """Compress to one zstd frame that records its content length."""
     done = subprocess.run(
         ["zstd", "-q", "-19", f"--long={WINDOW_LOG}", "-T1", f"--stream-size={len(data)}", "-c"],
         input=data, stdout=subprocess.PIPE, check=True)
@@ -118,14 +60,13 @@ def unzstd(data):
 
 
 def members(blob):
-    """An archive's members, in its order: [(name, bytes)]."""
+    """An archive's members in order: [(name, bytes)]."""
     with zipfile.ZipFile(io.BytesIO(blob)) as z:
         return [(i.filename, z.read(i)) for i in z.infolist() if not i.is_dir()]
 
 
 def stored(blob):
-    """The same archive with every member stored, and nothing that varies
-    from one build to the next (dates, attributes)."""
+    """The archive with members stored and no dates or attributes."""
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
         for name, data in members(blob):
@@ -137,11 +78,9 @@ def stored(blob):
 
 
 def write_packs(dest, prefix, blobs, jobs):
-    """Lay blobs end to end into packs of about PACK_RAW and write them.
+    """Write [(key, bytes)] end to end into packs of about PACK_RAW.
 
-    blobs: [(key, bytes)] in the order they are to lie. Returns
-    (pack names, their unpacked lengths, their packed lengths,
-     {key: [pack, offset, length, crc32]}).
+    Returns (names, unpacked lengths, packed lengths, {key: [pack, offset, length, crc32]}).
     """
     groups, group, held = [], [], 0
     for item in blobs:
@@ -160,7 +99,7 @@ def write_packs(dest, prefix, blobs, jobs):
         n, group = job
         raw = b"".join(data for _, data in group)
         packed = zstd(raw)
-        # read it back before anything relies on it
+        # verify by unpacking
         if unzstd(packed) != raw:
             raise SystemExit(f"error: pack {prefix}-{n} does not unpack to what went in")
         name = f"{prefix}-{n:03d}.zst"
@@ -180,23 +119,21 @@ def write_packs(dest, prefix, blobs, jobs):
 
 
 def take(data):
-    """A member as it is kept: (its bytes, unzipped if it was gzipped, 1 if so)."""
+    """A member as kept: (bytes, gunzipped if gzipped; 1 if it was)."""
     if data[:2] == b"\x1f\x8b":
         try:
             return gzip.decompress(data), 1
         except (OSError, EOFError, zlib.error):
-            pass      # only looked like gzip: kept as it is
+            pass      # not really gzip
     return data, 0
 
 
 def pack_lists(out, dest_rel, prefix, label, lists, before, jobs):
-    """Pack named lists of members: each distinct member once, like beside
-    like, and per list a file saying where its members are.
+    """Pack {list name: {member: bytes}}, each distinct member once, with an index per list.
 
-    lists: {list name: {member name: bytes}}; `before` is what they weighed
-    in the site, for the report.
+    `before` is their size in the site, for the report.
     """
-    unique = {}       # content -> (a name it goes by, its bytes)
+    unique = {}       # content -> (a name, its bytes)
     placed = {}       # list -> {member: (content, was gzipped)}
     refs = 0
     for name, mine in lists.items():
@@ -209,8 +146,7 @@ def pack_lists(out, dest_rel, prefix, label, lists, before, jobs):
             refs += 1
 
     def like(item):
-        # the same kind of thing, then the same document's name, so one
-        # car's copy of a schematic lies beside the next car's
+        # group similar files from different cars together
         name, data = item[1]
         folder, _, leaf = name.rpartition("/")
         stem, _, ext = leaf.partition(".")
@@ -244,8 +180,7 @@ def pack_lists(out, dest_rel, prefix, label, lists, before, jobs):
 
 
 def pack_archives(site, out, pattern, dest_rel, prefix, label, jobs):
-    """A set of zip archives as packs of their members. Returns the site
-    files they replace ([] when the site has none of them)."""
+    """Pack the members of a set of zip archives; returns the site files replaced."""
     archives = sorted(glob.glob(os.path.join(site, *pattern.split("/"))))
     if not archives:
         print(f"  {label}: none in this site")
@@ -257,23 +192,19 @@ def pack_archives(site, out, pattern, dest_rel, prefix, label, jobs):
     return [os.path.relpath(p, site).replace(os.sep, "/") for p in archives]
 
 
-# Plain data files the app fetches one at a time, by folder (or one file).
-# Only what every reader takes through fetch: a file a <script> or an <img>
-# names has to stay a file.
+# Data files the app reads through fetch; anything a <script> or <img> names stays a file.
 FILE_SETS = (
     "data/kfp", "data/daten", "data/coding-dispatch", "data/groups",
     "data/ista/techdata", "data/ista/ecufn", "data/ista/ecu-tree",
     "data/ista/faulttests.json",
-    # the ISTA pages' own extracts: layouts, structure trees and document
-    # bodies, search indexes, fault code lists, test plans, unit names
+    # the ISTA pages' extracts
     "data/ista/xaml", "data/ista/infotree", "data/ista/search",
     "data/ista/faultcodes", "data/ista/testplan", "data/ista/ecu-names",
 )
 
 
 def pack_files(site, out, jobs):
-    """The plain data files, as one list ("site") keyed by their site paths.
-    Returns the site files it replaces."""
+    """Pack the plain data files as one list keyed by site path; returns the files replaced."""
     paths = []
     for rel in FILE_SETS:
         top = os.path.join(site, *rel.split("/"))
@@ -292,14 +223,12 @@ def pack_files(site, out, jobs):
     return rels
 
 
-# The parts catalogue's side files, fetched one at a time beside a car's
-# bundle (its line validity, its filter rules, its callout rectangles).
+# the parts catalogue's per-car side files
 ETK_SIDE_FILES = ("*.lines.json.gz", "*.rules.json.gz", "*.hs.json.gz")
 
 
 def pack_etk(site, out, jobs):
-    """The parts catalogue: each picture once, as a file; each car's tree
-    and side files in packs. Returns the site files replaced."""
+    """Pack the parts catalogue, pictures once each as files; returns the files replaced."""
     folder = os.path.join(site, "data", "etk")
     archives = sorted(glob.glob(os.path.join(folder, "*.etk")))
     if not archives:
@@ -308,7 +237,7 @@ def pack_etk(site, out, jobs):
     img_dir = os.path.join(out, "data", "etk", "img")
     if os.path.isdir(img_dir):
         shutil.rmtree(img_dir)
-    seen = {}         # picture name -> (crc32, length) of the one written
+    seen = {}         # picture name -> (crc32, length)
     lists = {}        # archive -> {member: bytes}
     refs = pictures = 0
     for path in archives:
@@ -330,10 +259,7 @@ def pack_etk(site, out, jobs):
                 refs += 1
                 same = (info.CRC, info.file_size)
                 if leaf in seen:
-                    # ONE NAME, ONE PICTURE is what lets every car share the
-                    # file. It holds for all 42,508 names in the catalogue;
-                    # if it ever does not, say so rather than show one car
-                    # another car's drawing.
+                    # never show one car another car's drawing
                     if seen[leaf] != same:
                         raise SystemExit(
                             f"error: {os.path.basename(path)} has a different picture "
@@ -349,8 +275,7 @@ def pack_etk(site, out, jobs):
                 pictures += len(data)
         if "tree.json" not in mine:
             raise SystemExit(f"error: {path} has no tree.json")
-        # which pictures this car's bundle held: the app answers "no such
-        # picture" for any other, as the bundle did
+        # this car's pictures; the app refuses any other
         mine["img.json"] = json.dumps(sorted(names), separators=(",", ":")).encode()
         lists[os.path.basename(path)] = mine
 
@@ -369,18 +294,17 @@ def pack_etk(site, out, jobs):
 
 
 def etk_shard(leaf):
-    """The folder a catalogue picture is kept in: its name's first two
-    characters, lower-cased (the app computes the same: screens/etk/data.mjs)."""
+    """A picture's folder: its first two characters, lower-cased (matches screens/etk/data.mjs)."""
     head = leaf[:2].lower()
     return head if len(head) == 2 and all(c.isalnum() for c in head) else "_"
 
 
 def pack_ecus(site, out, jobs):
-    """The ECU packs. Returns the site files they replace."""
+    """Pack the ECUs; returns the site files replaced."""
     archives = sorted(glob.glob(os.path.join(site, "api", "chassis", "*.chassis")))
     if not archives:
         raise SystemExit(f"error: no .chassis archives in {site}/api/chassis")
-    unique = {}      # content -> (sgbd, the original .ecu bytes)
+    unique = {}      # content -> (sgbd, .ecu bytes)
     chassis = {}     # id -> (config.json bytes, {sgbd: content})
     refs = 0
     for path in archives:
@@ -401,13 +325,12 @@ def pack_ecus(site, out, jobs):
             raise SystemExit(f"error: {path} has no config.json")
         chassis[cid] = (config, ecus)
 
-    # like beside like: by name, so ms450ds0 sits beside ms451ds0
+    # by name, so ms450ds0 sits beside ms451ds0
     order = sorted(unique.items(), key=lambda kv: (kv[1][0], len(kv[1][1]), kv[0]))
-    # the configs first, in a pack of their own kind
+    # configs first
     blobs = [("config", cid, chassis[cid][0]) for cid in sorted(chassis)]
     for key, (sgbd, data) in order:
         blob = stored(data)
-        # the stored archive must hold exactly what the original did
         if members(blob) != members(data):
             raise SystemExit(f"error: {sgbd} changed when its members were stored")
         blobs.append(("ecu", key, blob))

@@ -1,22 +1,5 @@
 #!/usr/bin/env node
-// The diagnosis-structure extract's contract, checked against a committed
-// fixture rather than against the 18 GB of databases it was cut from.
-//
-// What a wrong answer here would cost is not a crash. The extractor's two
-// failure modes are both SILENT: a document labelled with the wrong short
-// code sends a reader to a wiring diagram expecting a pin table, and a body
-// invented for a document ISTA does not hold in English reads as content
-// until someone trusts it on a car. So the fixture carries eight REAL
-// documents -- one of every section shape the corpus has, plus an SVG
-// wiring diagram and a document whose only paragraph is empty -- together
-// with the parse the extractor produced for each, and this test asserts the
-// parses are what a reader would need them to be.
-//
-// The tree half is checked for the property the emitted `n` exists to carry:
-// a node's document count is its own documents plus everything below it, so
-// a branch that says 0 really is empty and one that says 4 has four to find.
-//
-//   node tools/verify/test_diag_structure.js
+// The diagnosis-structure extract and its renderer, against a committed fixture.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -26,8 +9,7 @@ const vm = require('vm');
 const FIXTURE = path.join(__dirname, 'fixtures', 'ista', 'diag_structure.json');
 const fixture = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
 
-// the renderer half, loaded the way the page loads it: classic scripts in
-// the order index.html lists them, with the two globals they lean on
+// the renderer scripts, with the two globals they use
 const ROOT = path.join(__dirname, '..', '..', 'app', 'renderer', 'screens');
 const ctx = vm.createContext({
   esc: (s) =>
@@ -40,9 +22,7 @@ const ctx = vm.createContext({
   module: undefined,
   console,
 });
-// the runtime gate leans on techdata's rule evaluator, which is the JS twin
-// of validity_rules.py: the same file the repair browser filters with, so
-// the extract and the app cannot drift into two different answers
+// the runtime gate uses techdata's rule evaluator
 vm.runInContext(
   fs.readFileSync(path.join(ROOT, 'techdata', 'data.js'), 'utf8'),
   ctx,
@@ -67,7 +47,7 @@ const doc = (id) => {
   return d;
 };
 
-// every block's text, in order, so a check can ask what a reader would see
+// every block's text, in order
 const textOf = (body) =>
   body.sections
     .flatMap((s) => [s.heading, ...s.blocks.map((b) => b.s || '')])
@@ -76,9 +56,7 @@ const textOf = (body) =>
 const tablesOf = (body) =>
   body.sections.flatMap((s) => s.blocks.filter((b) => b.t === 'table'));
 
-// ---- the short codes -------------------------------------------------------
-// The type is the short code a workshop reads, derived from NODECLASS. It is
-// the label on every row of every tree, so a wrong one is wrong everywhere.
+// ---- short codes from NODECLASS ----
 {
   const expected = {
     2000004537299: 'PIB',
@@ -99,27 +77,20 @@ const tablesOf = (body) =>
   }
   ok('every document carries its short code');
 
-  // a code is never the raw class, and never blank -- an unmapped class is
-  // supposed to surface as C<class>, which is visibly unknown
+  // a code is never the raw class or blank; an unmapped class shows as C<class>
   for (const d of fixture.documents) {
     assert.ok(/^[A-Z]{3}$|^C\d+$/.test(d.type), `${d.id} type is a code`);
   }
   ok('codes are three letters, or a marked unknown');
 }
 
-// ---- the per-class body coverage table -------------------------------------
-// The bug this guards was a reader opening a Fault pattern leaf and being told
-// "This document's body is not in this build." Every class the structures link
-// must resolve except the two that genuinely hold no text, and the table is
-// what makes a class that silently STOPS resolving visible: a schema shifts, a
-// join stops matching, and the row goes to zero here instead of going quiet.
+// ---- per-class body coverage (all but ABL and SSP) ----
 {
   const table = fixture.docTypes;
   assert.ok(table && Object.keys(table).length, 'the coverage table ships');
   ok('index.json carries a per-class coverage table');
 
-  // ABL is a compiled test module and SSP an SVG wiring diagram. Those two
-  // are allowed a zero, and must SAY why rather than merely being empty.
+  // ABL (compiled test module) and SSP (SVG diagram) may be zero, with a reason
   const NO_TEXT = new Set(['ABL', 'SSP']);
   for (const [code, row] of Object.entries(table)) {
     assert.strictEqual(typeof row.docs, 'number', `${code} counts its links`);
@@ -130,7 +101,7 @@ const tablesOf = (body) =>
       assert.ok(row.why, `${code} says why it has none`);
       continue;
     }
-    // every other class: a zero here is the bug, not a fact about ISTA
+    // every other class must have bodies
     assert.ok(
       row.body > 0,
       `${code} has bodies (${row.body} of ${row.docs} linked)`
@@ -139,19 +110,13 @@ const tablesOf = (body) =>
   }
   ok('no class but ABL/SSP has zero bodies');
 
-  // FEB is the class the bug was reported against, and it is the Fault
-  // pattern tree's OWN payload: a symptom leads to a REPAIRMANUALDOCUMENT of
-  // TYPE="TROUBLESHOOTING", so a FEB with no body makes the one tree that is
-  // navigated by the customer's words the one tree with nothing behind it.
+  // FEB: the fault-pattern tree's own documents
   assert.ok(table.FEB, 'FEB is in the table');
   assert.strictEqual(table.FEB.body, table.FEB.docs, 'every FEB has a body');
   ok('every FEB linked for E46 carries a body');
 }
 
-// ---- a FEB body really parses ----------------------------------------------
-// Not just counted: read. A REPAIRMANUALDOCUMENT is a different schema from
-// the DIAGNOSISDOCUMENTs around it, and the count would be satisfied by any
-// non-null parse -- so this checks the words a reader would actually see.
+// ---- a FEB body parses ----
 {
   const feb = doc(2000038185238);
   assert.strictEqual(feb.type, 'FEB', 'the fixture document is a FEB');
@@ -168,8 +133,7 @@ const tablesOf = (body) =>
     text.some((t) => /Noise from rear axle differential/.test(t)),
     'the brief description came through'
   );
-  // the LIST of complaints is what a technician matches the customer against,
-  // and a run-together paragraph would be unreadable
+  // the list of complaints stays a list
   const bullets = feb.body.sections.flatMap((s) =>
     s.blocks.filter((b) => b.t === 'bullet')
   );
@@ -177,18 +141,15 @@ const tablesOf = (body) =>
   ok('a FEB keeps its description and its complaint list');
 }
 
-// ---- what gets a body, and what must not -----------------------------------
+// ---- what gets a body, and what must not ----
 {
-  // an SVG wiring diagram is not prose. Shipping a body for it -- any body --
-  // would claim ISTA holds text it does not.
+  // an SVG wiring diagram gets no body
   const svg = doc(2000005051335);
   assert.ok(svg.xml.startsWith('<svg'), 'the SSP fixture really is an SVG');
   assert.strictEqual(svg.body, null, 'an SVG wiring diagram ships no body');
   ok('SSP ships no body');
 
-  // a document whose only paragraph is empty has nothing to show. An empty
-  // {sections: []} would render as a blank page that looks like a bug; no
-  // body at all is the honest answer, and the row still lists in the tree.
+  // a document whose only paragraph is empty gets no body (it still lists)
   const empty = doc(2000033383546);
   assert.ok(
     empty.xml.includes('<PARAGRAPH/>'),
@@ -197,7 +158,7 @@ const tablesOf = (body) =>
   assert.strictEqual(empty.body, null, 'a document with no text ships no body');
   ok('a text-free document ships no body');
 
-  // every other fixture document parsed, and no parse is ever an empty shell
+  // every other fixture document parsed, and no parse is empty
   for (const d of fixture.documents) {
     if (!d.body) continue;
     assert.ok(d.body.sections.length > 0, `${d.id} has sections`);
@@ -208,11 +169,8 @@ const tablesOf = (body) =>
   ok('no parsed body is an empty shell');
 }
 
-// ---- the pin table, the one a wrong read makes dangerous --------------------
-// PINASSIGNMENTS splits one pin's six columns across alternating PINROW1 and
-// PINROW2 elements. Read naively that is two rows per pin, each half blank;
-// read positionally it slides a "Connection" into the "Signal type" column.
-// Either way a mechanic back-probes the wrong wire.
+// ---- the pin table ----
+// PINROW1/PINROW2 pairs merge into one row, columns read by name.
 {
   const body = doc(2000004537299).body;
   assert.strictEqual(body.kind, 'PINASSIGNMENTS', 'it is a pin document');
@@ -242,15 +200,13 @@ const tablesOf = (body) =>
   );
   ok('pin table head row is six columns');
 
-  // every row is six wide: a continuation that started its own row would be
-  // short, and a positional read would be short too
+  // every row is six wide
   for (const row of pins.rows) {
     assert.strictEqual(row.length, 6, `row ${row[0]} is six columns`);
   }
   ok('every pin row is six columns wide');
 
-  // the pins are 1..N with no repeats -- the PINROW2 merge proved, since a
-  // failed merge shows each pin number once and a blank row after it
+  // pins are 1..N with no repeats, so PINROW2 merged
   const numbers = pins.rows.slice(1).map((r) => r[0]);
   assert.ok(numbers.length > 4, 'there are pins to check');
   assert.strictEqual(
@@ -264,10 +220,7 @@ const tablesOf = (body) =>
   );
   ok('PINROW2 merged onto its PINROW1');
 
-  // and the columns line up. Pin 1 of the ABS/ASC unit is the front left
-  // wheel speed signal, and its CONNECTION is the sensor -- if the columns
-  // were taken positionally that sensor would land in "Signal type", which
-  // is the blank column the source omits.
+  // the columns line up
   const one = pins.rows.find((r) => r[0] === '1');
   assert.strictEqual(one[1], 'A', 'pin 1 is an output');
   assert.strictEqual(
@@ -283,16 +236,14 @@ const tablesOf = (body) =>
   );
   ok('pin columns are read by name, not by position');
 
-  // a pin with no type still holds its place rather than shifting its row
+  // a pin with no type keeps its place
   const unused = pins.rows.find((r) => r[2] === 'Not used');
   assert.ok(unused, 'the unused pin is listed');
   assert.strictEqual(unused[1], '', 'an unused pin has no type');
   ok('an unused pin keeps its columns');
 }
 
-// ---- the installation location's legend ------------------------------------
-// LEGENDTABLE is what turns "S119, X18093" into two named parts. Flattened to
-// prose it becomes an unreadable run of codes.
+// ---- installation location legend ----
 {
   const body = doc(2000004607508).body;
   assert.strictEqual(body.kind, 'INSTALLATIONLOCATION', 'it is a location');
@@ -304,11 +255,7 @@ const tablesOf = (body) =>
   }
   ok('the legend is a real two-column table');
 
-  // the figure is resolved INTO the repair manual's pooled picture id. The
-  // pool is that extract's and these documents reference it, so a block left
-  // holding "B060052.png" could never be drawn: the app addresses the pool by
-  // stream id. A name that does not resolve stays a string, which is how the
-  // renderer tells a real figure from one this build cannot show.
+  // a figure resolves to a stream id; an unknown name stays a string
   const pics = body.sections.flatMap((s) =>
     s.blocks.filter((b) => b.t === 'pic')
   );
@@ -317,10 +264,9 @@ const tablesOf = (body) =>
   ok('figures resolve to the pooled picture id');
 }
 
-// ---- the prose shapes ------------------------------------------------------
+// ---- the prose shapes ----
 {
-  // FUNCTIONALDESCRIPTION: intro, then chapters, then their subsections --
-  // each with the heading that tells a reader which system is being described
+  // FUNCTIONALDESCRIPTION: intro, chapters and subsections, with headings
   const fd = doc(2000004660759).body;
   assert.strictEqual(fd.kind, 'FUNCTIONALDESCRIPTION', 'it is a description');
   assert.strictEqual(
@@ -336,7 +282,7 @@ const tablesOf = (body) =>
   );
   ok('functional description keeps its chapter headings');
 
-  // inline markup must not truncate a sentence: itertext, not .text
+  // inline markup does not truncate a sentence
   const withEmphasis = textOf(fd).find((t) => t.includes('front passeng'));
   assert.ok(withEmphasis, 'the emphasised sentence survived');
   assert.ok(
@@ -345,7 +291,7 @@ const tablesOf = (body) =>
   );
   ok('inline markup does not truncate text');
 
-  // bullets stay bullets: the three-item dash list under the airbag switch
+  // bullets stay bullets
   const bullets = fd.sections.flatMap((s) =>
     s.blocks.filter((b) => b.t === 'bullet')
   );
@@ -365,8 +311,7 @@ const tablesOf = (body) =>
   );
   ok('help information keeps its subsection headings');
 
-  // SERVICEDOCUMENT: the title is the bulletin's subject, not the empty
-  // page HEADLINE the layout element carries
+  // SERVICEDOCUMENT: the title is the bulletin's subject
   const sit = doc(2000013169167).body;
   assert.strictEqual(sit.kind, 'SERVICEDOCUMENT', 'it is a service document');
   assert.strictEqual(
@@ -380,7 +325,7 @@ const tablesOf = (body) =>
   );
   ok('service document title and body');
 
-  // PLUGIMAGE is a picture and a caption; it must still round-trip
+  // PLUGIMAGE (picture and caption) round-trips
   const sta = doc(2000004402750).body;
   assert.strictEqual(sta.kind, 'PLUGIMAGE', 'it is a plug image');
   assert.ok(
@@ -390,10 +335,8 @@ const tablesOf = (body) =>
   ok('plug image round-trips');
 }
 
-// ---- the tree's counts -----------------------------------------------------
-// `n` is what a reader trusts when deciding whether to open a branch. It must
-// be own-documents plus everything below, at every level -- a node that
-// counted only its own would make a populated branch look empty.
+// ---- tree counts ----
+// `n` counts a node's documents plus everything below it.
 {
   const tree = fixture.trees['component-slice'];
 
@@ -412,14 +355,13 @@ const tablesOf = (body) =>
   check(tree);
   ok('n is the subtree document total at every level');
 
-  // the shape every node keeps, so a renderer never has to guess
+  // every node keeps the emitted shape
   const shape = (node) => {
     assert.strictEqual(typeof node.id, 'number', 'a node has a numeric id');
     assert.strictEqual(typeof node.label, 'string', 'a node has a label');
     assert.ok(Array.isArray(node.kids), 'a node has a kids array');
     assert.strictEqual(typeof node.n, 'number', 'a node has a count');
-    // `docs` is present only when there are some: an empty array on every
-    // leaf would be bytes shipped to say nothing
+    // `docs` is present only when non-empty
     if ('docs' in node) {
       assert.ok(node.docs.length > 0, `${node.label} docs is never empty`);
       for (const d of node.docs) {
@@ -433,19 +375,14 @@ const tablesOf = (body) =>
   shape(tree);
   ok('every node keeps the emitted shape');
 
-  // a branch whose only content is two levels down still reports it, which
-  // is the whole reason the count recurses
+  // a branch whose content is two levels down still counts it
   const deep = tree.kids.find((k) => k.label === 'Empty group');
   assert.strictEqual(deep.n, 1, 'a grouping node reports its grandchild');
   assert.strictEqual(deep.docs, undefined, 'and carries no documents itself');
   ok('a grouping node reports what is below it');
 }
 
-// ---- the branch decision ---------------------------------------------------
-// This is the one thing about the extract that is a claim about a CAR: which
-// platform branch E46's structures come from. It is decided by the branch's
-// own validity rule, never by matching its title, because no branch is
-// titled E46.
+// ---- branch decision by validity rule, not title ----
 {
   const b = fixture.branches;
   assert.strictEqual(b.chassis, 'E46', 'the fixture is E46');
@@ -464,9 +401,7 @@ const tablesOf = (body) =>
   );
   ok('function branch is BMW01 and Non-electrical diagnosis');
 
-  // every branch kept for E46 was DECIDED, not merely not-excluded. An
-  // `unsure` branch riding along beside a decoded one would mean the answer
-  // was widened by a rule nobody can read.
+  // every kept branch was decided by a decoded rule, none merely `unsure`
   for (const side of ['component', 'function']) {
     for (const branch of b[side]) {
       assert.strictEqual(branch.rule, 'decoded', `${branch.label} decoded`);
@@ -475,7 +410,7 @@ const tablesOf = (body) =>
   }
   ok('every kept branch was decided by a decoded rule');
 
-  // and no branch named for another chassis came along
+  // no branch named for another chassis
   const labels = [...b.component, ...b.function].map((x) => x.label);
   for (const wrong of ['E38', 'E39', 'PL2', 'PL6', 'MINI', 'Motorcycle']) {
     assert.ok(!labels.includes(wrong), `${wrong} is not an E46 branch`);
@@ -483,11 +418,7 @@ const tablesOf = (body) =>
   ok('no other platform branch leaked in');
 }
 
-// ---- the fault-pattern tree ------------------------------------------------
-// The one ISTA actually draws is ONE root over nine numbered groups. The
-// table it comes from holds four vocabularies at the same virtual parent, so
-// the failure this guards is not a crash either: reading the wrong root, or
-// reading none, emits thousands of flat roots that look like data.
+// ---- fault-pattern tree: one root over nine groups ----
 {
   const tree = fixture.trees['fault-pattern'];
 
@@ -495,7 +426,7 @@ const tablesOf = (body) =>
   assert.ok(Array.isArray(tree.kids), 'the root has children');
   ok('the tree has a single named root');
 
-  // the nine groups of the real tool, in order, with their numbers
+  // the real tool's nine groups, in order, with their numbers
   assert.deepStrictEqual(
     tree.kids.map((k) => k.label),
     [
@@ -513,14 +444,13 @@ const tablesOf = (body) =>
   );
   ok('the nine groups are the root’s children');
 
-  // the motorcycle groups carry three digits and belong to another vehicle:
-  // shipping them would put three more top-level branches on a car
+  // no three-digit motorcycle groups
   for (const k of tree.kids) {
     assert.ok(/^\d\d\s/.test(k.label), `${k.label} is a two-digit group`);
   }
   ok('no three-digit motorcycle group leaked in');
 
-  // and none of the other three vocabularies' roots came along
+  // none of the other three vocabularies' roots
   const labels = [];
   const collect = (n) => {
     labels.push(n.label);
@@ -536,7 +466,7 @@ const tablesOf = (body) =>
   }
   ok('no sibling vocabulary leaked in');
 
-  // the same count contract the structure trees keep
+  // the same count rule as the structure trees
   const recount = (node) =>
     (node.docs ? node.docs.length : 0) +
     node.kids.reduce((sum, k) => sum + recount(k), 0);
@@ -551,19 +481,15 @@ const tablesOf = (body) =>
   check(tree);
   ok('fault-pattern n is the subtree total at every level');
 
-  // a sane size: the tree is a short vocabulary, not the whole 5,354-row
-  // table, and not one root either
+  // a sane size: not the whole table, not one root
   const size = (n) => 1 + n.kids.reduce((a, k) => a + size(k), 0);
   const nodes = size(tree);
   assert.ok(nodes > 20 && nodes < 500, `${nodes} nodes is a tree, not a table`);
   ok('the tree is a tree-sized tree');
 }
 
-// ---- the validity gate -----------------------------------------------------
-// A symptom rarely carries a rule of its own -- 72 of the 84 do not -- so the
-// gate only works if a symptom with no rule INHERITS its parent's. Without
-// that inheritance every node would pass and the tree would not be about the
-// car at all; with it, the groups' rules scope everything filed beneath them.
+// ---- the validity gate ----
+// A symptom without a rule inherits its parent's.
 {
   const s = fixture.symptoms;
   assert.strictEqual(s.groups, 9, 'nine groups were walked');
@@ -573,24 +499,16 @@ const tablesOf = (body) =>
 
   assert.ok(s.norule > 0, 'most symptoms carry no rule of their own');
   assert.strictEqual(s.norule, 72, '72 of the 84 inherited a parent rule');
-  // the point of inheritance: had a missing rule meant "no rule", nothing
-  // would ever be excluded and kept would equal seen
+  // an inherited rule can still exclude
   assert.ok(s.kept < s.seen, 'an inherited rule can still exclude');
   ok('a symptom with no rule inherits its parent’s');
 
-  // the symptom walk gates its DOCUMENTS by their own rules too, which is
-  // where the transfer box row came in: the symptom "operating fluid
-  // leakage" is filed under a group every car has, and it is the document
-  // behind it that says which car it is for
+  // documents under symptoms are gated by their own rules too
   assert.ok(s.docDropped > 0, 'symptom documents were gated as well');
   ok('the fault-pattern tree gates its documents, not just its symptoms');
 }
 
-// ---- the body renders, and never as JSON -----------------------------------
-// The bug this replaces showed a reader the raw extract. What a document body
-// must become is the repair manual's own vocabulary -- its class names, its
-// picture pool -- so a diagnosis document and a repair instruction read the
-// same, and above all so a pin table stays a table.
+// ---- body rendering, never as JSON ----
 {
   const pins = doc(2000004537299).body;
   const html = ctx.istaDiagBodyHtml(pins);
@@ -599,8 +517,7 @@ const tablesOf = (body) =>
   assert.ok(!/\bsections\b"\s*:/.test(html), 'and no model key did either');
   ok('a body never renders as JSON');
 
-  // the pin table is a real table with its six columns intact: this is the
-  // document a wrong read sends someone to back-probe the wrong wire
+  // the pin table keeps its six columns
   assert.ok(html.includes('<table'), 'the pin table is a table');
   const headCells = (html.match(/<th>/g) || []).length;
   assert.strictEqual(headCells, 9, 'both head rows kept every column');
@@ -611,24 +528,21 @@ const tablesOf = (body) =>
   );
   ok('a pin table renders as a table with its heading');
 
-  // every row is padded to the table's width, so the column a reader counts
-  // across to is the column the source meant
+  // every row is padded to the table's width
   const rows = html.match(/<tr>[\s\S]*?<\/tr>/g) || [];
   const dataRows = rows.filter((r) => r.includes('<td>'));
   const widths = new Set(dataRows.map((r) => (r.match(/<td>/g) || []).length));
   assert.strictEqual(widths.size, 2, 'each of the two tables is rectangular');
   ok('table rows are rectangular');
 
-  // the class names are the repair manual's, so the two pages read alike
+  // the class names are the repair manual's
   assert.ok(html.includes('class="rp-sec"'), 'sections are repair sections');
   assert.ok(html.includes('class="rp-doc-h"'), 'and the title is its heading');
   ok('the body wears the repair manual’s classes');
 }
 
 {
-  // a figure resolves through the repair manual's pooled pictures: the
-  // extract turns the SRC into the pool's stream id, which is the only form
-  // repairPicUrl can address
+  // figures resolve through the repair manual's pictures
   const loc = doc(2000004607508).body;
   const pic = loc.sections.flatMap((s) => s.blocks).find((b) => b.t === 'pic');
   assert.strictEqual(typeof pic.s, 'number', 'a resolved figure is an id');
@@ -641,8 +555,7 @@ const tablesOf = (body) =>
   );
   ok('figures resolve through the repair manual’s pool');
 
-  // the legend's first row is DATA, not a heading: marked head:0 by the
-  // extractor, because drawing it as a heading would lose a real part
+  // the legend's first row is data (head:0), not a heading
   const legend = loc.sections
     .flatMap((s) => s.blocks)
     .find((b) => b.t === 'table');
@@ -653,8 +566,7 @@ const tablesOf = (body) =>
 }
 
 {
-  // a body that did not ship says so, rather than drawing an empty page that
-  // reads as a bug or, worse, as a document with nothing in it
+  // a missing body says so
   const none = ctx.istaDiagBodyHtml(null);
   assert.ok(none.includes('not in this build'), 'a missing body is reported');
   assert.ok(!none.includes('undefined'), 'and says nothing about its model');
@@ -663,7 +575,7 @@ const tablesOf = (body) =>
   );
   ok('a missing body is reported');
 
-  // titles and cell text come from BMW's data, and must never become markup
+  // titles and cell text from BMW's data are escaped, never markup
   const html = ctx.istaDiagBodyHtml({
     title: 'Plug <X1> "A"',
     sections: [
@@ -677,31 +589,19 @@ const tablesOf = (body) =>
   ok('titles, headings and cells are escaped');
 }
 
-// ---- the three-valued validity gate ----------------------------------------
-// The bug this guards listed a transfer box document for a rear-drive 325i
-// saloon. The rule was there all along and was simply never read: the extract
-// applied it to the platform branches and to the symptoms and to nothing else.
-//
-// The rule has THREE answers and only one of them drops. Getting that wrong in
-// the other direction is the worse bug: dropping on "undecided" would delete a
-// repair step because this build carries no equipment list, and it would do it
-// silently, which is how a technician ends up trusting an incomplete tree.
+// ---- three-valued gate: only a decided false drops ----
 {
   const g = fixture.gateCases;
   const carIds = new Set(g.carIds);
   const chassisIds = new Set(g.chassisIds);
   const gate = (rule, ids) => ctx.techDataRuleApplies(rule, ids);
 
-  // NO RULE -> keep. A document with no rule applies to every car, which is
-  // a real answer from the source, not a gap in it.
+  // no rule -> keep
   assert.strictEqual(gate(null, carIds), true, 'no rule keeps');
   assert.strictEqual(gate(undefined, carIds), true, 'an absent rule keeps');
   ok('no rule keeps the document');
 
-  // UNDECIDED -> keep. "Gearbox leakage" hangs on an ecuclique leaf, a fact
-  // about which control unit variant is installed that the extract does not
-  // carry -- so the rule cannot be decided, and the absence of a fact is not
-  // evidence the document does not apply.
+  // undecided -> keep (an ecuclique leaf the extract has no fact for)
   const undecided = g.undecided;
   assert.strictEqual(
     ctx.techDataRuleEval(undecided.rule, carIds),
@@ -711,9 +611,7 @@ const tablesOf = (body) =>
   assert.strictEqual(gate(undecided.rule, carIds), true, 'undecided keeps');
   ok('an undecidable rule keeps the document');
 
-  // FALSE -> drop, and this is the only thing that drops. The transfer box
-  // rule is Brand = BMW PKW AND Development code IN (E70, E71, F25) AND
-  // Power train = AWD, which a rear-drive 3 Series fails twice over.
+  // false -> drop: the transfer box rule fails a rear-drive car
   const tb = g.transferBox;
   assert.strictEqual(
     ctx.techDataRuleEval(tb.rule, carIds),
@@ -723,8 +621,7 @@ const tablesOf = (body) =>
   assert.strictEqual(gate(tb.rule, carIds), false, 'a decided false drops');
   ok('only a decided false drops the document');
 
-  // it is false at the CHASSIS width too, which is why the extract can drop
-  // it at build time rather than leaving it to every reader's browser
+  // false for the whole chassis, so dropped at build time
   assert.strictEqual(
     gate(tb.rule, chassisIds),
     false,
@@ -732,8 +629,7 @@ const tablesOf = (body) =>
   );
   ok('the transfer box document is excluded for E46 at build time');
 
-  // and something that SHOULD stay, stays: a decided true is a keep, so the
-  // gate is not simply dropping everything it is handed
+  // a decided true keeps
   const keeps = g.keeps;
   assert.strictEqual(
     ctx.techDataRuleEval(keeps.rule, carIds),
@@ -744,11 +640,8 @@ const tablesOf = (body) =>
   ok('a document that applies to the car is kept');
 }
 
-// ---- the gate, applied to a whole tree -------------------------------------
-// istaDiagGate is what narrows the chassis-wide extract to the actual car in
-// the browser. A node it excludes must take its subtree with it -- a child of
-// an excluded parent is excluded whatever its own rule says -- and `n` must be
-// recounted, or a branch would advertise documents the gate just removed.
+// ---- the gate over a whole tree ----
+// An excluded node drops its subtree; `n` is recounted.
 {
   const carIds = new Set(fixture.gateCases.carIds);
   const tb = fixture.gateCases.transferBox;
@@ -780,7 +673,7 @@ const tablesOf = (body) =>
             label: 'child of an excluded node',
             n: 2,
             kids: [],
-            // its OWN rule says keep, and it must go anyway
+            // its own rule says keep, but its parent is excluded
             docs: [
               { id: 9, title: 'a', type: 'FUB', rule: keeps.rule },
               { id: 10, title: 'b', type: 'FUB' },
@@ -804,14 +697,12 @@ const tablesOf = (body) =>
   );
   ok('the transfer box row is gone and the applicable one stays');
 
-  // `n` is what a reader trusts before opening a branch, so it follows the
-  // gate rather than describing the catalogue the gate just narrowed
+  // `n` follows the gate
   assert.strictEqual(out.n, 1, 'the root recounted its whole subtree');
   assert.strictEqual(out.kids[0].n, 1, 'and so did the branch');
   ok('n is recounted after gating');
 
-  // no car, no narrowing: a Garage entry with no VIN still sees the
-  // chassis-wide extract rather than an empty tree
+  // no characteristic ids: the whole extract
   assert.strictEqual(ctx.istaDiagGate(tree, null), tree, 'no ids, no change');
   assert.strictEqual(
     ctx.istaDiagGate(tree, new Set()).n,
@@ -820,33 +711,27 @@ const tablesOf = (body) =>
   );
   ok('a car with no characteristic ids sees the whole extract');
 
-  // and the gate never mutates what it was handed: the page keeps the loaded
-  // structure and re-gates it when the car changes
+  // the gate never mutates its input
   assert.strictEqual(tree.kids.length, 2, 'the source tree is untouched');
   assert.strictEqual(tree.n, 4, 'and still carries its own count');
   ok('gating does not mutate the loaded structure');
 }
 
-// ---- the gate's effect on the shipped E46 extract --------------------------
+// ---- the gate's effect on the shipped E46 extract ----
 {
   const g = fixture.gate;
   assert.ok(g, 'index.json reports the gate');
-  // it dropped real volume -- a gate that drops nothing is a gate that is
-  // not running, which is exactly the bug this replaces
+  // the gate dropped document links
   assert.ok(g.docDropped > 0, 'document links were dropped');
   assert.ok(g.nodeDropped > 0, 'and structure nodes were too');
   ok('the gate ran over documents and nodes alike');
 
-  // and it kept what it could not decide, in bulk: if `undecided` were
-  // folded into `dropped` the tree would be quietly missing thousands
+  // and kept the undecidable ones
   assert.ok(g.docUndecided > 0, 'undecidable documents were kept, not dropped');
   ok('undecided documents were kept');
 }
 
-// ---- the search index ------------------------------------------------------
-// The Text Search page's "Search in document" box was greyed out because the
-// only way to search bodies from a browser was to fetch thousands of files per
-// keystroke. The index is that answer precomputed: id -> lowercased plain text.
+// ---- search index: document id -> lowercased text ----
 {
   const si = fixture.searchIndex;
   assert.ok(si.documents > 0, 'the index has entries');
@@ -859,8 +744,7 @@ const tablesOf = (body) =>
   assert.ok(!text.includes('<'), 'and no markup survived into it');
   ok('an entry is lowercased, collapsed plain text');
 
-  // the words are really the document's: a substring test is what the page
-  // runs, so the text has to contain what a reader would search for
+  // the text contains what a reader would search for
   const body = doc(Number(id)).body;
   assert.ok(
     text.includes(String(body.title).toLowerCase()),
@@ -874,10 +758,7 @@ const tablesOf = (body) =>
   ok('the index really holds the document’s words');
 }
 
-// ---- document numbers ------------------------------------------------------
-// "Search for the document number" needs the code a workshop quotes, which is
-// XEP_INFOOBJECTS.DOCNUMBER -- not derived from the title, which would invent
-// a number for a document that has not got one.
+// ---- document numbers from DOCNUMBER, not the title ----
 {
   const withNum = [];
   const walk = (n) => {
@@ -893,11 +774,7 @@ const tablesOf = (body) =>
   ok('document rows carry the number a workshop quotes');
 }
 
-// ---- figures never render broken -------------------------------------------
-// A picture block whose name resolves to no stream id used to stay in the
-// data, and the page drew a broken-image icon for it -- which tells a reader
-// the app is broken rather than that ISTA holds a figure this build has not
-// got. The block is dropped instead, and the count is reported.
+// ---- unresolved figures are dropped and counted ----
 {
   for (const d of fixture.documents) {
     if (!d.body) continue;
@@ -922,8 +799,7 @@ const tablesOf = (body) =>
   );
   ok('the dropped-figure count is reported');
 
-  // and an unresolvable block never reaches the page even if one slipped
-  // through: the renderer draws nothing rather than an <img> with no source
+  // the renderer draws nothing for an unresolvable block
   const html = ctx.istaDiagBodyHtml({
     title: 'x',
     sections: [{ heading: '', blocks: [{ t: 'pic', s: 'B060052.png' }] }],
@@ -932,11 +808,7 @@ const tablesOf = (body) =>
   ok('the renderer refuses to draw an unresolved figure');
 }
 
-// ---- the SSP row -----------------------------------------------------------
-// 10,048 of E46's documents are SVG wiring diagrams with no text body. The
-// row must still LIST -- ISTA holds the diagram and a reader should see it
-// exists -- and must say what it is rather than falling through to the body
-// path, which is where the raw JSON used to appear.
+// ---- SSP rows list without a body ----
 {
   let asked = null;
   const src = ctx.istaDiagSource({ kids: [] }, (d) => {
@@ -951,12 +823,12 @@ const tablesOf = (body) =>
   assert.ok(!ssp.includes('{'), 'and it is not JSON');
   ok('an SSP row explains itself instead of rendering');
 
-  // every other type still goes to the body loader
+  // other types load their bodies
   assert.strictEqual(src.docHtml({ id: 2, type: 'PIB' }), 'BODY');
   assert.strictEqual(asked.id, 2, 'a text document still loads its body');
   ok('other types still load their bodies');
 
-  // and the row keeps listing, with its code, so the diagram is discoverable
+  // the row keeps listing with its code
   assert.strictEqual(src.rowType({ type: 'SSP' }), 'SSP');
   ok('an SSP still lists with its code');
 }

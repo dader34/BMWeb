@@ -1,94 +1,65 @@
 /**
- * @file Vehicle identity: reading ONE identity master completely -- its
- * record (FA or ZCS), its VIN and its stored odometer -- into the column the
- * screen shows for it.
- *
- * Fourth piece of screens/vehicle-identity/. ONE COLUMN PER IDENTITY MASTER,
- * read separately and never merged. The car stores its record twice (E46:
- * cluster and EWS), and the whole reason the dialog exists is to compare the
- * copies -- a swapped module shows up as two columns that disagree, which a
- * first-answer-wins page can never show.
+ * @file Vehicle identity: reads one identity master (FA or ZCS record, VIN,
+ * stored odometer) into its own column. Columns are never merged, so a
+ * swapped module shows as a disagreement.
  */
 
 /* exported viFamilyName, viReadColumn */
 
 /**
- * One entry of the source strip: which ECU answered, and how.
+ * One source-strip entry.
  * @typedef {object} ViSource
- * @property {string} sg - The family name shown (EWS, KMB) or the SGBD.
- * @property {boolean} ok - Whether the read succeeded.
+ * @property {string} sg - Family name or SGBD.
+ * @property {boolean} ok
  * @property {string} what - What was read, or why it failed.
  */
 
 /**
- * A job picked for a car-info role, and the result to read off it.
+ * A job and the result to read off it.
  * @typedef {object} ViInfoPick
- * @property {string} job - The job to run.
- * @property {string} result - The result that carries the role.
+ * @property {string} job
+ * @property {string} result
  */
 
 /**
- * One master's column: what it answered, before decoding.
+ * One master's column, before decoding.
  * @typedef {object} ViColumn
- * @property {ViIdentityModule} m - The master.
- * @property {ViReadKeys|null} keys - Its coding keys, on a ZCS answer.
- * @property {FaOrder|null} fa - Its parsed order, on an FA answer.
- * @property {string|null} faRaw - The order text as decoded.
- * @property {string|null} vin - Its VIN (full or production number).
- * @property {number|null} km - Its stored odometer, km.
- * @property {string} [title] - Column title (family name), set by the screen.
+ * @property {ViIdentityModule} m
+ * @property {ViReadKeys|null} keys - Coding keys (ZCS).
+ * @property {FaOrder|null} fa - Parsed order (FA).
+ * @property {string|null} faRaw - Order text.
+ * @property {string|null} vin - Full VIN or production number.
+ * @property {number|null} km - Stored odometer, km.
+ * @property {string} [title] - Column title.
  * @property {ViEtkDecode|null} [etk] - Parts-catalogue decode of the VIN.
- * @property {ViColumnInfo} [info] - What the column says about the car.
- * @property {string[]} [codes] - Its SA codes.
+ * @property {ViColumnInfo} [info]
+ * @property {string[]} [codes] - SA codes.
  */
 
-// Roles for the car-info results, matched against DECLARED result names --
-// same contract as VI_KEY_ROLE: the regex names the ROLE, never one spelling.
-// (kombi46 declares AIF_FG_NR, ews declares FG_NR; both are the VIN.)
-/** Result-name role of the VIN. */
+/** Result-name pattern for the VIN. */
 const VI_VIN_ROLE = /^(AIF_)?FG_?NR$|^FGSTNR/i;
-/**
- * The STORED odometer a cluster declares outright: the Gesamtwegstrecken-
- * zaehler out of its Anwenderinfofeld (AIF_GWSZ_LESEN on kombi39, kombi46,
- * ike). Exact name, so GWSZ_MINUS_OFFSET's derived value never stands in.
- */
+/** Result name of a cluster's stored odometer (exact match). */
 const VI_KM_STORED_ROLE = /^STAT_GWSZ_WERT$/i;
 
-/**
- * An odometer past this is a misread, not a mileage: an E46 cluster tops
- * out well under 2M km.
- */
+/** Odometer readings above this are misreads. */
 const VI_KM_MAX = 2000000;
-/** The all-FF sentinel a blank 3-byte odometer field reads as. */
+/** Blank 3-byte odometer field. */
 const VI_KM_BLANK = 0xffffff;
 
-/** Cluster EEPROM read: the odometer sits at word 0x28, four words read. */
 const VI_KMB_EEPROM_ARG = '0x28;4';
-/** The EEPROM job the cluster declares. */
 const VI_KMB_EEPROM_JOB = 'EEPROM_LESEN';
 
-/** The EWS KD block that carries the odometer. */
 const VI_EWS_KD_BLOCK = '0';
-/** The KD-block job the EWS declares. */
 const VI_EWS_KD_JOB = 'KD_DATEN_LESEN';
-/** Bytes of KD block 0 needed: the km field is bytes 2..4. */
+/** KD block 0 bytes needed; km is bytes 2..4. */
 const VI_EWS_KD_MIN_BYTES = 5;
 
 /**
- * The read job on this ECU declaring a result in `role`. Scanning is archive
- * reads only (each job's result table ships in the .ecu); the wire sees just
- * the one job that wins.
- *
- * Several jobs may declare the role: the E46 light module's service-interval
- * read (SIA_LESEN) returns FG_NR beside a dozen counters, and C_FG_LESEN
- * returns FG_NR alone. The job that EXISTS to answer the question is the one
- * declaring the fewest other results, so that is the one asked -- not the
- * first in declaration order, which is where SIA_LESEN happens to sit.
- * @param {string} sgbd - The SGBD.
- * @param {ViJob[]} jobs - Its declared jobs.
- * @param {RegExp} role - The result-name role wanted.
- * @returns {Promise<ViInfoPick|null>} The narrowest read declaring the
- *   role, or null.
+ * The read job declaring a result matching `role`, fewest other results first.
+ * @param {string} sgbd
+ * @param {ViJob[]} jobs
+ * @param {RegExp} role
+ * @returns {Promise<ViInfoPick|null>}
  */
 async function viPickInfoJob(sgbd, jobs, role) {
   let best = null;
@@ -106,16 +77,10 @@ async function viPickInfoJob(sgbd, jobs, role) {
 }
 
 /**
- * The SGFAM family a master belongs to, for the column title and the source
- * strip: EWS, KMB, LSZ -- the terse names NCS Expert's own dialog uses. The
- * bridge is the one that chose the coding SGBD (viSgShortNames), read back:
- * of the families the module's config names could be, the base name (KMB)
- * beats its "A" variant (AKMB, the same module's second coding role), and
- * between equals the family whose CABD is the SGBD that answered wins.
- * Absent is fine -- it is a nicety, and the config label stands in.
- * @param {Object<string, SgfamRow>|null} fam - The chassis family map.
- * @param {ViIdentityModule|null|undefined} m - The master.
- * @returns {string|null} The family short name, or null.
+ * The master's module family name (EWS, KMB), shortest name first.
+ * @param {Object<string, SgfamRow>|null} fam - Chassis family map.
+ * @param {ViIdentityModule|null|undefined} m
+ * @returns {string|null}
  */
 function viFamilyName(fam, m) {
   if (!fam || !m) return null;
@@ -132,12 +97,12 @@ function viFamilyName(fam, m) {
 }
 
 /**
- * Read the master's order into the column, noting the outcome on the strip.
+ * Read the master's order into the column.
  * @param {ViIdentityModule} m - A master with `fa`.
- * @param {ViColumn} col - The column being filled.
- * @param {ViSource[]} sources - The source strip.
- * @param {string} sg - The name to report under.
- * @returns {Promise<void>} Resolves once the column is updated.
+ * @param {ViColumn} col
+ * @param {ViSource[]} sources
+ * @param {string} sg - Name to report under.
+ * @returns {Promise<void>}
  */
 async function viReadOrderInto(m, col, sources, sg) {
   try {
@@ -160,12 +125,12 @@ async function viReadOrderInto(m, col, sources, sg) {
 }
 
 /**
- * Read the master's coding keys into the column, noting the outcome.
+ * Read the master's coding keys into the column.
  * @param {ViIdentityModule} m - A master with `zcs`.
- * @param {ViColumn} col - The column being filled.
- * @param {ViSource[]} sources - The source strip.
- * @param {string} sg - The name to report under.
- * @returns {Promise<void>} Resolves once the column is updated.
+ * @param {ViColumn} col
+ * @param {ViSource[]} sources
+ * @param {string} sg - Name to report under.
+ * @returns {Promise<void>}
  */
 async function viReadKeysInto(m, col, sources, sg) {
   try {
@@ -182,7 +147,7 @@ async function viReadKeysInto(m, col, sources, sg) {
             : `key region at byte ${k.offset}`,
       });
     } else {
-      // a reply whose keys do not check out is NOT shown as the car's
+      // invalid keys are not shown
       sources.push({
         sg,
         ok: false,
@@ -195,11 +160,10 @@ async function viReadKeysInto(m, col, sources, sg) {
 }
 
 /**
- * The VIN from the first of the module's SGBDs that declares one, read off
- * that module's own named result.
- * @param {string[]} sgbds - Coding SGBD first, then the diagnostic one.
+ * Read the VIN from the first SGBD that declares one.
+ * @param {string[]} sgbds - Coding SGBD first, then diagnostic.
  * @param {Map<string, ViJob[]>} jobsOf - Declared jobs per SGBD.
- * @returns {Promise<string|null>} The VIN body, or null when none answers.
+ * @returns {Promise<string|null>}
  */
 async function viReadVin(sgbds, jobsOf) {
   for (const sg of sgbds) {
@@ -212,35 +176,18 @@ async function viReadVin(sgbds, jobsOf) {
         : '';
       if (v) return viVinBody(v);
     } catch (e) {
-      /* try the next source; the row shows an em dash if none answers */
+      /* try the next */
     }
   }
   return null;
 }
 
 /**
- * Read ONE master completely: its record (FA or ZCS), its VIN, its odometer.
- *
- * ODOMETER. Prefer the STORED value each module keeps in non-volatile
- * memory, never a live CAN broadcast:
- *   - Cluster (KMB): EEPROM word 0x28, bytes 1..3 BE km. The named
- *     STAT_KILOMETERSTAND_WERT is the CAN-signal mileage, which reads stale
- *     and DIFFERENT every time with the engine off (it is not being
- *     broadcast) -- exactly the drifting 79k/82k/94k values that looked like
- *     a mismatch. The EEPROM copy is stable and matches the dash.
- *   - EWS: KD block 0, bytes 2..4 LE km.
- * Both verified on a 231,364 mi car: KMB 372,358 km, EWS 372,346 km -- they
- * agree, which is why the car shows no tamper dot.
- * STORED copies only. A module without one shows an em dash rather than
- * a stand-in: the light module's service-interval counter is kept in
- * 100 km steps, and the cluster's CAN mileage drifts with the engine off
- * -- neither is the odometer, and putting either in the row made the
- * copies look like they disagreed.
- * @param {ViIdentityModule} m - The master.
- * @param {ViSource[]} sources - The source strip to append to.
- * @param {(m: ViIdentityModule) => string|null} famName - Family name lookup.
- * @returns {Promise<ViColumn>} The column, fields null where nothing
- *   answered.
+ * Read one master's record, VIN and stored (never live) odometer.
+ * @param {ViIdentityModule} m
+ * @param {ViSource[]} sources
+ * @param {(m: ViIdentityModule) => string|null} famName
+ * @returns {Promise<ViColumn>} Fields null where nothing answered.
  */
 async function viReadColumn(m, sources, famName) {
   /** @type {ViColumn} */
@@ -248,8 +195,7 @@ async function viReadColumn(m, sources, famName) {
   const sg = famName(m) || m.sgbd;
   if (m.fa) await viReadOrderInto(m, col, sources, sg);
   if (m.zcs && !col.fa) await viReadKeysInto(m, col, sources, sg);
-  // VIN and odometer, from whatever job the module declares for them -- on
-  // its coding SGBD first, then on its diagnostic one.
+  // coding SGBD first, then diagnostic
   const sgbds = [m.sgbd];
   if (m.diagSgbd && m.diagSgbd !== m.sgbd) sgbds.push(m.diagSgbd);
   const jobsOf = new Map();
@@ -266,17 +212,10 @@ async function viReadColumn(m, sources, famName) {
 }
 
 /**
- * The stored (non-volatile) odometer for a module, or null. Cluster reads its
- * EEPROM; EWS reads its KD block. Both return km. See viReadColumn's note for
- * why the stored copy is preferred over any CAN-signal km.
- *
- * A cluster that DECLARES its stored odometer is asked for it by name. The
- * EEPROM word below was verified on an E46 cluster only; an E39 IKE also
- * answers EEPROM_LESEN, with a layout nobody has checked, so the declared
- * job goes first wherever one exists.
- * @param {string} sgbd - The SGBD.
- * @param {ViJob[]} jobs - Its declared jobs.
- * @returns {Promise<number|null>} Kilometres, or null.
+ * A module's stored odometer in km: named result, cluster EEPROM, or EWS KD block.
+ * @param {string} sgbd
+ * @param {ViJob[]} jobs
+ * @returns {Promise<number|null>}
  */
 async function viReadStoredOdometer(sgbd, jobs) {
   const has = (name) =>
@@ -290,7 +229,7 @@ async function viReadStoredOdometer(sgbd, jobs) {
         : NaN;
       if (Number.isFinite(v) && v > 0 && v < VI_KM_MAX) return v;
     } catch (e) {
-      /* fall through to the raw reads */
+      /* try the raw reads */
     }
   }
   if (has(VI_KMB_EEPROM_JOB)) {
@@ -305,11 +244,9 @@ async function viReadStoredOdometer(sgbd, jobs) {
 }
 
 /**
- * Cluster stored odometer: EEPROM word 0x28 (4 words read), the mileage is
- * bytes 1..3 big-endian km. Verified: 00 05 AE 86 ... -> 0x05AE86 = 372,358
- * km, matching the dash. Rejects a blank/implausible read.
- * @param {string} sgbd - The cluster SGBD.
- * @returns {Promise<number|null>} Kilometres, or null.
+ * Cluster stored odometer from EEPROM (big-endian km in bytes 1..3).
+ * @param {string} sgbd
+ * @returns {Promise<number|null>}
  */
 async function viReadKmbOdometer(sgbd) {
   try {
@@ -330,11 +267,9 @@ async function viReadKmbOdometer(sgbd) {
 }
 
 /**
- * Read KD block 0 from an EWS and decode the stored odometer (3-byte LE km at
- * offset 2).
- * @param {string} sgbd - The EWS SGBD.
- * @returns {Promise<number|null>} Kilometres, or null when the module has no
- *   such job, the block is blank, or the value is implausible.
+ * EWS stored odometer from KD block 0 (little-endian km at offset 2).
+ * @param {string} sgbd
+ * @returns {Promise<number|null>}
  */
 async function viReadEwsOdometer(sgbd) {
   let jobs;
@@ -343,22 +278,18 @@ async function viReadEwsOdometer(sgbd) {
   } catch (e) {
     return null;
   }
-  // viJobs returns [{ name }]; match on the declared job name.
   const hasKd =
     Array.isArray(jobs) && jobs.some((j) => j && j.name === VI_EWS_KD_JOB);
   if (!hasKd) return null;
   try {
-    // BLOCK 0. viRunValues drives the job the same way every other read here
-    // does; the block index is the job's single int argument.
     const values = await viRunValues(sgbd, VI_EWS_KD_JOB, VI_EWS_KD_BLOCK);
     const raw = values.has('KD_DATEN') ? values.get('KD_DATEN') : null;
     const bytes = viBytes(raw);
     if (!bytes || bytes.length < VI_EWS_KD_MIN_BYTES) return null;
-    // an all-FF (uninitialised) block carries no odometer
+    // all-FF block is blank
     if (bytes.slice(0, VI_EWS_KD_MIN_BYTES).every((b) => b === 0xff))
       return null;
     const km = bytes[2] | (bytes[3] << 8) | (bytes[4] << 16);
-    // a 3-byte field maxes at ~16.7M km; reject 0 and the all-FF sentinel
     if (km === 0 || km === VI_KM_BLANK) return null;
     return km;
   } catch (e) {

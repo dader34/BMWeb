@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BMW's <BR>CVT.000 -- which value every coding function takes for THIS car.
+"""BMW's <BR>CVT.000 -- which value every coding function takes for this car.
 
 The coding files (.C0x) say where a function lives in a module and what its
 values look like; they do not say which value a car should have. The CVT
@@ -21,15 +21,11 @@ file order under the file's own schema:
     FSW               W      FSWINDEX: a function the INDIVID group covers
 
 The indexes are the chassis's own keyword tables (SWTFSW/SWTPSW/SWTASW06 on
-the E46) -- the same numbering the coding files and SGET use. Functions and
-values are written out by NAME (the coding files' FSW and PSW keywords, which
-is how a module's read is keyed); the predicates keep their ids, which
-CodingSelect.aswIds speaks. Verified on
-E46CVT.000: group HandyTyp gives HANDY_TYP = nokia_3110 under NOKIA and
-typ_wird_ermittelt under SIEMENS_GSM; group feste_Daten_E46 gives 1262
-functions their value under S1 (the chassis keyword E46: always).
+the E46), as in the coding files and SGET. Functions and values are written
+by name (how a module's read is keyed); predicates keep their ids, which
+CodingSelect.aswIds uses.
 
-THE GROUPS ARE IN FILE ORDER and the INDIVID groups follow every GRUPPE.
+The groups are in file order and the INDIVID groups follow every GRUPPE.
 Which value wins when two rules both hold and name the same function is the
 evaluator's question (core/coding/cvt.js), not the decoder's: this keeps the
 rows exactly as the file orders them.
@@ -78,8 +74,8 @@ def parse_file(path):
     """One CVT file -> {'chassis', 'groups': [...], 'failed': n, 'unnamed': n}.
 
     Each group: {'name', 'kind': 'GRUPPE'|'INDIVID', 'rules': [{'expr',
-    'exprHex', 'refs', 'set': [[FSW, PSW], ...], 'fsw': [FSW, ...]}]}, the
-    functions and values by name ('#<id>' for an id the table lacks).
+    'exprHex', 'refs', 'set': [[FSW, PSW], ...], 'fsw': [FSW, ...]}]}; unknown
+    ids are named '#<id>'.
     """
     fsw_names = _keywords(path, 'FSW')
     psw_names = _keywords(path, 'PSW')
@@ -144,8 +140,7 @@ def corpus():
 
 
 def main():
-    """CLI entry: summarise the corpus, ``--check`` its invariants (exit 1 on
-    failure), or ``--write`` the JSON and JS outputs."""
+    """CLI entry: summarise, --check or --write the corpus."""
     ns = parse_args(__doc__,
                     flags={'--write': 'write data/ncs-cvt.json and the renderer JS',
                            '--check': 'verify the invariants; exit 1 on failure'})
@@ -158,7 +153,7 @@ def main():
         r = parse_file(f)
         ch = r['chassis']
         if ch in seen and len(seen[ch]['groups']) >= len(r['groups']):
-            continue                        # same chassis shipped twice: keep richer
+            continue                        # duplicate chassis: keep the larger
         seen[ch] = r
 
     tot_groups = tot_rules = tot_set = tot_fail = tot_unnamed = 0
@@ -186,13 +181,10 @@ def main():
             print('FAIL: no values parsed'); bad += 1
         if tot_fail > tot_rules * 0.01:
             print(f'FAIL: {tot_fail}/{tot_rules} rules unparsed (>1%)'); bad += 1
-        # BMW's keyword tables have holes the CVT still names (E46: value 32,
-        # which feste_Daten gives ANZAHL_NACHWISCHZYKLEN, is in no SWTPSW): a
-        # few per cent is the data; a misread would leave most unnamed
+        # the keyword tables have a few holes; a misread would leave most unnamed
         if tot_unnamed > tot_set * 0.08:
             print(f'FAIL: {tot_unnamed} ids not in the keyword tables (>8%)'); bad += 1
-        # the E46 anchor: HandyTyp names HANDY_TYP = nokia_3110 when the car
-        # has NOKIA (S2) and not SIEMENS_GSM (S3)
+        # known E46 rule: HANDY_TYP = nokia_3110 under S2,!S3
         e46 = seen.get('E46')
         if e46:
             handy = next((g for g in e46['groups'] if g['name'] == 'HandyTyp'), None)

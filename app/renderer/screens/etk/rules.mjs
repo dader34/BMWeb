@@ -1,36 +1,19 @@
 /**
- * @file The catalogue's own line filter: which rows of a diagram a given car
- * gets, the way the ETK program decides it (docs/etk-filter-rules.md,
- * tools/etk_rules.py is the same logic in Python and the oracle this was
- * checked against).
+ * @file Parts catalogue line filter: which rows of a diagram a car gets,
+ * matching the catalogue program (see docs/etk-filter-rules.md and
+ * tools/etk_rules.py).
  *
- * THE BUNDLE'S FIT LIST IS ONLY THE FIRST TEST. A diagram line is for a set
- * of model columns (the part's `fit`), AND for a steering side, a gearbox
- * and a window of build months, AND under an equipment rule: "B" might be
- * "with high-gloss shadow line", "D" "with headlight washers", "AR4" column
- * 4 of a decision table over three options. The catalogue evaluates those
- * rules in three-valued logic -- an option it cannot decide counts as true,
- * so an undecidable line is shown -- and once a rule IS decided, the
- * untagged fallback rows at that callout disappear, more specific rules
- * beat their over-rules, and the '--' rows hanging under a removed line go
- * with it. Then wiring-harness age rows, VIN changepoints, car-age rows and
- * PG rules.
- *
- * The data rides in the <CHASSIS>.rules.json.gz sidecar (tools/etk_import.py
- * --rules): per diagram the rules and one record per line, aligned to the
- * bundle's parts order and carrying the part number so the alignment is
- * proven before it is trusted (etkRulesMerge). The car is ETK_STATE plus
- * the garage's order codes and the reader's answers to the conditions the
- * catalogue would ask about (etkRulesCar).
+ * Equipment rules use three-valued logic; an undecidable option counts as
+ * true, so the line is shown.
  */
 
-/** The three truth values the catalogue's rules take. */
+/** Truth values: true, false, unknown. */
 const ETK_T = 'T';
 const ETK_F = 'F';
 const ETK_U = '?';
 
 /**
- * Bedingung.ODER: three-valued OR.
+ * Three-valued OR.
  * @param {string} a - T, F or ?
  * @param {string} b - T, F or ?
  * @returns {string}
@@ -42,7 +25,7 @@ export function etkOder(a, b) {
 }
 
 /**
- * Bedingung.UND: three-valued AND.
+ * Three-valued AND.
  * @param {string} a - T, F or ?
  * @param {string} b - T, F or ?
  * @returns {string}
@@ -54,9 +37,9 @@ export function etkUnd(a, b) {
 }
 
 /**
- * WebetkUtils.modifyDate on a YYYYMM month.
+ * Shift a YYYYMM month.
  * @param {number} ym - YYYYMM
- * @param {number} months - how many months to shift, may be negative
+ * @param {number} months - may be negative
  * @returns {number} YYYYMM
  */
 export function etkShiftMonth(ym, months) {
@@ -68,9 +51,8 @@ export function etkShiftMonth(ym, months) {
 }
 
 /**
- * YYYYMM as the catalogue prints it, MM/YYYY (lines.js has the same; this
- * file stands alone in node).
- * @param {number} ym - the month
+ * YYYYMM as MM/YYYY; this file also runs standalone in node.
+ * @param {number} ym
  * @returns {string}
  */
 function etkRuleMonth(ym) {
@@ -79,9 +61,8 @@ function etkRuleMonth(ym) {
 }
 
 /**
- * The 'T' group's boolean expression over option codes: !, &&, ||,
- * parentheses, codes. An unknown option reads as false.
- * @param {string} expr - the expression as the catalogue stores it
+ * Evaluate a boolean expression over option codes; unknown codes are false.
+ * @param {string} expr - uses !, &&, ||, parentheses
  * @param {Object<string, boolean>} env - code -> fitted
  * @returns {boolean}
  */
@@ -128,11 +109,9 @@ export function etkEvalBool(expr, env) {
 }
 
 /**
- * Element.setAusweisung(String): the car's answer for one option -- '0'
- * unknown, '1' fitted, '2' not fitted -- becomes T/F/? per rule column,
- * honouring the element's sign and the decision-table row.
+ * Turn the car's answer for one option into T/F/? per rule column.
  * @param {{vz: string, regel: string, ausw: string}} e - the element
- * @param {string} value - '0', '1' or '2'
+ * @param {string} value - '0' unknown, '1' fitted, '2' not fitted
  * @returns {void}
  */
 function etkElementSet(e, value) {
@@ -155,9 +134,9 @@ function etkElementSet(e, value) {
 }
 
 /**
- * One rule's verdict char at a column.
- * @param {{ausw: string}} x - an element or group
- * @param {number} i - the column
+ * Verdict char at a column.
+ * @param {{ausw: string}} x - element or group
+ * @param {number} i
  * @returns {string}
  */
 function etkAuswAt(x, i) {
@@ -168,9 +147,9 @@ function etkAuswAt(x, i) {
 
 /**
  * Write a verdict char at a column.
- * @param {{ausw: string}} x - an element or group
- * @param {string} c - the char
- * @param {number} i - the column
+ * @param {{ausw: string}} x
+ * @param {string} c
+ * @param {number} i
  * @returns {void}
  */
 function etkAuswSet(x, c, i) {
@@ -182,9 +161,9 @@ function etkAuswSet(x, c, i) {
 }
 
 /**
- * Obergruppe.auswertenIndex: fold the elements at one column.
- * @param {{vart: string, elems: object[], ausw: string}} og - the group
- * @param {number} i - the column
+ * Fold a group's elements at one column.
+ * @param {{vart: string, elems: object[], ausw: string}} og
+ * @param {number} i
  * @returns {boolean} every value known
  */
 function etkGroupIndex(og, i) {
@@ -204,8 +183,8 @@ function etkGroupIndex(og, i) {
 }
 
 /**
- * Obergruppe.auswerten.
- * @param {{vart: string, fzeile: string, elems: object[], ausw: string}} og - the group
+ * Evaluate one group.
+ * @param {{vart: string, fzeile: string, elems: object[], ausw: string}} og
  * @returns {boolean} every value known
  */
 function etkGroupEval(og) {
@@ -230,7 +209,7 @@ function etkGroupEval(og) {
   return false;
 }
 
-/** The catalogue's rewrite table for a rule's term, in its order. */
+/** Rewrite table for reducing a rule's term, in order. */
 const ETK_TERM_REWRITES = [
   ['T&T', 'T'],
   ['T&F', 'F'],
@@ -262,10 +241,9 @@ const ETK_TERM_REWRITES = [
 ];
 
 /**
- * Bedingung.auswertenIndex: substitute each group's verdict into the term
- * and reduce it.
+ * Substitute group verdicts into the rule's term and reduce it.
  * @param {{vz: string, term: string, ogs: object[], ausw: string}} bed - the rule
- * @param {number} i - the column
+ * @param {number} i
  * @returns {string} T or F
  */
 function etkRuleIndex(bed, i) {
@@ -277,7 +255,7 @@ function etkRuleIndex(bed, i) {
     for (const [src, dst] of ETK_TERM_REWRITES)
       term = term.split(src).join(dst);
     if (term.length === before) {
-      term = ETK_T; // "nicht auswertbar => wird auf T gesetzt"
+      term = ETK_T; // Not reducible: treat as true.
       break;
     }
   }
@@ -289,8 +267,7 @@ function etkRuleIndex(bed, i) {
 }
 
 /**
- * Bedingung.auswerten: which of the rule's keys hold for the car, and
- * whether each was fully decided (no unknown anywhere).
+ * Which of the rule's keys hold for the car, and whether each was fully decided.
  * @param {{k: string, vz: string, term: string, ogs: object[], ausw: string}} bed - the rule
  * @returns {Object<string, boolean>} rule key -> decided
  */
@@ -305,7 +282,7 @@ function etkRuleEval(bed) {
       } else if (bed.vz === '-' || etVz === '-') {
         bed.vz = '+';
         if (etVz === '-') bed.term = bed.term.slice(1);
-        // a negated decision table: swap the X and 0 columns
+        // Negated decision table: swap the X and 0 columns.
         og.fzeile = og.fzeile
           .split('')
           .filter((c) => c === 'X' || c === '0')
@@ -333,9 +310,8 @@ function etkRuleEval(bed) {
 }
 
 /**
- * CurrentBTE.ladenBedingungenFzg: the sidecar's rule record as the
- * evaluator's tree, decision-table rows generated the catalogue's way.
- * @param {{k: string, vz: string, t: string, og: Array}} r - a sidecar rule
+ * Build the evaluator's tree from a stored rule, with decision-table rows.
+ * @param {{k: string, vz: string, t: string, og: Array}} r
  * @returns {{k: string, vz: string, term: string, ausw: string, ogs: object[]}}
  */
 function etkRuleTree(r) {
@@ -386,10 +362,9 @@ function etkRuleTree(r) {
 }
 
 /**
- * Does an option code the car carries name this element? The garage's
- * order words come in several spellings: S760A, 760A, 760, $760.
- * @param {string} code - the element's code, S760A
- * @param {string} word - the car's word
+ * Whether a car's option code (S760A, 760A, 760, $760) names this element.
+ * @param {string} code - element code, e.g. S760A
+ * @param {string} word - car's code
  * @returns {boolean}
  */
 export function etkRulesCodeMatches(code, word) {
@@ -411,11 +386,10 @@ export function etkRulesCodeMatches(code, word) {
 }
 
 /**
- * The car's own codes as element values: every option element the order
- * names, valid at the build month (BMW reused the numbers).
- * @param {string[]} elemids - the elements the diagram's rules mention
- * @param {Object<string, Array>} el - the sidecar's element table
- * @param {{prod?: number|null, sa?: string[]}} car - the car
+ * Elements the car's option codes name, valid at its build month.
+ * @param {string[]} elemids
+ * @param {Object<string, Array>} el - element table
+ * @param {{prod?: number|null, sa?: string[]}} car
  * @returns {Object<string, string>} elemid -> '1'
  */
 function etkInterfaceValues(elemids, el, car) {
@@ -436,14 +410,11 @@ function etkInterfaceValues(elemids, el, car) {
 }
 
 /**
- * Bedingungsmenge.insertBedingungen: the value '0'/'1'/'2' of every element
- * for this car. The order's codes are '1'; when any are known, every other
- * non-retrofittable option is '2'; in an exclusive group a '1' forces the
- * siblings to '2'; everything else is '0' = unknown; the reader's answers
- * override.
- * @param {string[]} elemids - the elements the diagram's rules mention
- * @param {Object<string, Array>} el - the sidecar's element table
- * @param {{prod?: number|null, sa?: string[], answers?: Object<string, string>}} car - the car
+ * Each element's value for the car: '1' fitted, '2' not fitted, '0' unknown;
+ * user answers override.
+ * @param {string[]} elemids
+ * @param {Object<string, Array>} el - element table
+ * @param {{prod?: number|null, sa?: string[], answers?: Object<string, string>}} car
  * @returns {{values: Object<string, string>, iface: Object<string, string>}}
  */
 function etkConditionValues(elemids, el, car) {
@@ -479,12 +450,10 @@ function etkConditionValues(elemids, el, car) {
 }
 
 /**
- * The lines the catalogue loads for the car: one per bundle part that fits
- * the variant, in order, with the sidecar's line record, the callout number
- * the '--' rows inherit, and what is per-variant resolved.
- * @param {{parts: object[], rules: object}} d - the diagram with its sidecar record
- * @param {{variant: number|null}} car - the car
- * @returns {object[]|null} null when the sidecar does not line up
+ * The diagram's lines that fit the car's variant, with their rule data.
+ * @param {{parts: object[], rules: object}} d
+ * @param {{variant: number|null}} car
+ * @returns {object[]|null} null when the rules do not match the parts
  */
 function etkRuleLines(d, car) {
   const R = d.rules;
@@ -538,12 +507,11 @@ function etkRuleLines(d, car) {
 }
 
 /**
- * CurrentBTE.auswertenEinschraenkungFzg: steering, gearbox and build month
- * per line, last line up; a numbered line takes the '--' lines under it
- * that fail the same test.
- * @param {object[]} lines - the lines, edited in place
- * @param {{prod?: number|null, steer?: string|null, auto?: string|null, byVin?: boolean}} car - the car
- * @param {object[]} gone - removed lines collect here
+ * Remove lines by steering, gearbox and build month; a removed line takes
+ * its '--' lines that fail the same test.
+ * @param {object[]} lines - edited in place
+ * @param {{prod?: number|null, steer?: string|null, auto?: string|null, byVin?: boolean}} car
+ * @param {object[]} gone - collects removed lines
  * @returns {void}
  */
 function etkRestrict(lines, car, gone) {
@@ -602,12 +570,12 @@ function etkRestrict(lines, car, gone) {
 }
 
 /**
- * CurrentBTE.removeZeilenNichtRelevant and its passes.
- * @param {object[]} lines - the lines, edited in place
- * @param {Object<string, boolean>|null} relevant - rule key -> decided, for the keys that hold
+ * Remove lines whose equipment rules do not hold.
+ * @param {object[]} lines - edited in place
+ * @param {Object<string, boolean>|null} relevant - holding rule key -> decided
  * @param {Object<string, string[]>} ueber - rule -> its over-rules
- * @param {string|null} bed - the rule the whole diagram is under
- * @param {object[]} gone - removed lines collect here
+ * @param {string|null} bed - rule the whole diagram is under
+ * @param {object[]} gone - collects removed lines
  * @returns {void}
  */
 function etkApplyRules(lines, relevant, ueber, bed, gone) {
@@ -637,7 +605,7 @@ function etkApplyRules(lines, relevant, ueber, bed, gone) {
   const dropHanging = (i, why) => {
     while (i < lines.length && lines[i].callout === '--') drop(i, why);
   };
-  // ByBed: a tagged line whose rule did not hold
+  // A tagged line whose rule does not hold.
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
     if (ln.key != null && (!relevant || !(ln.key in relevant))) {
@@ -647,7 +615,7 @@ function etkApplyRules(lines, relevant, ueber, bed, gone) {
       i -= 1;
     }
   }
-  // OhneBed: a callout decided by a rule loses its untagged fallback lines
+  // A callout decided by a rule loses its untagged lines.
   if (relevant && Object.keys(relevant).length) {
     const decided = [];
     for (const ln of lines)
@@ -665,7 +633,7 @@ function etkApplyRules(lines, relevant, ueber, bed, gone) {
           i -= 1;
         }
   }
-  // ByUeberBed: a line yields to a same-group line under a decided over-rule
+  // A line yields to a same-group line under a decided over-rule.
   if (
     relevant &&
     Object.keys(relevant).length &&
@@ -701,7 +669,7 @@ function etkApplyRules(lines, relevant, ueber, bed, gone) {
       }
     }
   }
-  // checkZeilenByBlockNr: a block that lost a line loses its '--' lines
+  // A block that lost a line loses its '--' lines.
   for (const b of blocks)
     for (let i = 0; i < lines.length; i++)
       if (lines[i].b === b && lines[i].callout === '--') {
@@ -711,11 +679,11 @@ function etkApplyRules(lines, relevant, ueber, bed, gone) {
 }
 
 /**
- * Changepoint.auswertenChangepointDatum.
+ * Changepoint date test.
  * @param {string} art - FROM or TO
  * @param {number|null} datum - YYYYMMDD
- * @param {number} prod8 - the car's YYYYMMDD (day 00 when month-exact)
- * @returns {boolean} the line is still relevant
+ * @param {number} prod8 - car's YYYYMMDD, day 00 when month only
+ * @returns {boolean} line still relevant
  */
 function etkCpDate(art, datum, prod8) {
   if (!prod8 || datum == null) return true;
@@ -730,13 +698,13 @@ function etkCpDate(art, datum, prod8) {
 }
 
 /**
- * Changepoint.auswertenChangepointVin.
+ * Changepoint VIN test.
  * @param {string} art - FROM or TO
- * @param {string|null} vinCp - the changeover production number
+ * @param {string|null} vinCp - changeover production number
  * @param {number|null} vinProd - its month
- * @param {string|null} vinMin - the range start
- * @param {number} prod8 - the car's YYYYMMDD
- * @param {string} vin - the car's production number
+ * @param {string|null} vinMin - range start
+ * @param {number} prod8 - car's YYYYMMDD
+ * @param {string} vin - car's production number
  * @returns {boolean}
  */
 function etkCpVin(art, vinCp, vinProd, vinMin, prod8, vin) {
@@ -757,10 +725,10 @@ function etkCpVin(art, vinCp, vinProd, vinMin, prod8, vin) {
 }
 
 /**
- * Changepoint.auswertenChangePointKB: an age cut-off, months before today.
+ * Changepoint age test: a cut-off some months before today.
  * @param {string} art - FROM or TO
  * @param {number|null} alter - months
- * @param {number} prod8 - the car's YYYYMMDD
+ * @param {number} prod8 - car's YYYYMMDD
  * @returns {boolean}
  */
 function etkCpAge(art, alter, prod8) {
@@ -778,13 +746,12 @@ function etkCpAge(art, alter, prod8) {
 }
 
 /**
- * CurrentBTE.auswertenChangepoints: the diagram's own window first, then
- * each line's cut-ins for the car's type and plant. Needs a VIN; without a
- * plant only the diagram's own window applies, as in the catalogue.
- * @param {object[]} lines - the lines, edited in place
- * @param {Array<[string, number]>} bteCps - the diagram's changepoints
- * @param {{vin?: string|null, prod?: number|null, typ?: string|null, werk?: string|null}} car - the car
- * @param {object[]} gone - removed lines collect here
+ * Apply the diagram's changepoint window, then each line's changepoints for
+ * the car's type and plant. Needs a VIN.
+ * @param {object[]} lines - edited in place
+ * @param {Array<[string, number]>} bteCps - diagram changepoints
+ * @param {{vin?: string|null, prod?: number|null, typ?: string|null, werk?: string|null}} car
+ * @param {object[]} gone - collects removed lines
  * @returns {void}
  */
 function etkChangepoints(lines, bteCps, car, gone) {
@@ -851,19 +818,19 @@ function etkChangepoints(lines, bteCps, car, gone) {
 }
 
 /**
- * The evaluation of one diagram for one car.
+ * One diagram evaluated for one car.
  * @typedef {object} EtkRulesResult
- * @property {boolean} applies - the sidecar lined up and a variant is chosen
- * @property {Set<number>} keep - indices into diagram.parts that survive
- * @property {Array<{i: number, sachnr: string, callout: string, why: string}>} removed - the rest, with why
- * @property {Array<{k: string, verdict: 'decided'|'open'|'false'}>} rules - the rules that apply, with their verdict
- * @property {Array<{id: string, kind: string, code: string, name: string, value: string, fromOrder: boolean, saz: boolean}>} conds - the options the rules ask about, with the car's value
+ * @property {boolean} applies - rules matched and a variant is chosen
+ * @property {Set<number>} keep - surviving part indices
+ * @property {Array<{i: number, sachnr: string, callout: string, why: string}>} removed
+ * @property {Array<{k: string, verdict: 'decided'|'open'|'false'}>} rules
+ * @property {Array<{id: string, kind: string, code: string, name: string, value: string, fromOrder: boolean, saz: boolean}>} conds - options asked about, with the car's value
  */
 
 /**
- * CurrentBTE for one diagram and one car: the rows the catalogue shows.
- * @param {{btnr: string, parts: object[], rules?: object}} d - the diagram, with its sidecar record (etkRulesMerge)
- * @param {object} car - the car (etkRulesCar)
+ * The rows a diagram shows for a car.
+ * @param {{btnr: string, parts: object[], rules?: object}} d
+ * @param {object} car - from etkRulesCar
  * @returns {EtkRulesResult}
  */
 export function etkRulesEvaluate(d, car) {
@@ -880,9 +847,8 @@ export function etkRulesEvaluate(d, car) {
   if (!lines) return none;
   const el = R.el || {};
   const gone = [];
-  // 2. steering, gearbox, build month
   etkRestrict(lines, car, gone);
-  // 3. the equipment rules
+  // Equipment rules.
   const rules = (R.rules || [])
     .filter((r) => !r.fit || r.fit.includes(car.variant))
     .map(etkRuleTree);
@@ -910,7 +876,7 @@ export function etkRulesEvaluate(d, car) {
         ueber[k] = R.ueber[k];
     etkApplyRules(lines, relevant, ueber, R.bed || null, gone);
   }
-  // 4. wiring-harness age rows need a dealer VIN with a day-exact date
+  // Wiring-harness age rows need a day-exact build date.
   for (let i = 0; i < lines.length; i++)
     if (lines[i].alt) {
       lines[i].why = 'a wiring-harness age row (needs a day-exact build date)';
@@ -918,9 +884,8 @@ export function etkRulesEvaluate(d, car) {
       lines.splice(i, 1);
       i -= 1;
     }
-  // 5. changepoints
   etkChangepoints(lines, R.cp || [], car, gone);
-  // 6. car age
+  // Car age.
   if (car.prod) {
     const y = Math.floor(Number(car.prod) / 100);
     const m = Number(car.prod) % 100;
@@ -940,7 +905,7 @@ export function etkRulesEvaluate(d, car) {
       }
     }
   }
-  // 7. PG rules on '--' lines
+  // PG rules on '--' lines.
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
     if (ln.callout === '--' && ln.pg && (!relevant || !(ln.pg in relevant))) {
@@ -985,13 +950,10 @@ export function etkRulesEvaluate(d, car) {
 }
 
 /**
- * Put the sidecar's records onto the tree's diagrams, each proven to line
- * up with the bundle's parts (same count, same part number at every index)
- * before it is attached; a diagram whose record does not line up keeps the
- * plain filter.
- * @param {{maingroups?: object[], groups?: object[]}} tree - the bundle's tree
- * @param {{v?: number, el?: object, dg?: object}|null} sidecar - the parsed file
- * @returns {number} how many diagrams received records
+ * Attach rule records to diagrams whose parts match them index for index.
+ * @param {{maingroups?: object[], groups?: object[]}} tree
+ * @param {{v?: number, el?: object, dg?: object}|null} sidecar
+ * @returns {number} diagrams updated
  */
 export function etkRulesMerge(tree, sidecar) {
   const dg = sidecar && sidecar.dg;
@@ -1022,7 +984,7 @@ export function etkRulesMerge(tree, sidecar) {
 }
 
 /**
- * The car the filter judges by, from the catalogue state and the garage.
+ * The car the filter judges by.
  * @param {object} st - ETK_STATE
  * @returns {object}
  */
@@ -1043,8 +1005,7 @@ export function etkRulesCar(st) {
 }
 
 /**
- * A key that changes whenever the car the filter judges by changes, so an
- * evaluation can be cached per diagram.
+ * Cache key for the car the filter judges by.
  * @param {object} st - ETK_STATE
  * @returns {string}
  */

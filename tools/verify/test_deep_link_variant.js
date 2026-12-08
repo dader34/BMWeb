@@ -1,17 +1,6 @@
 #!/usr/bin/env node
-// A deep link may name a variant the car answered with, not a configured row.
-//
-//   #car/E46/me9k_ng4   -- the car answers as me9k_ng4; the E46 menu lists ME9_4N
-//
-// The variant's own record carries identifiedVariantOf, but that names the row
-// it was DISCOVERED under (the first on its address), and one bus address
-// hosts many modules: the E46's D_0012 carries nine (DDE30/40, D50M57, BMS46,
-// ME9_4N, MS420/430/450, MSS54M3). So among the rows on that address, the one
-// whose INPA script DECLARES the variant wins: ME9_4N.IPO lists
-// "ME9K_5,ME9K_6,ME9K42,ME9K_NG4". Opening a petrol ME9 on the DDE40 diesel
-// row would be wrong, and no SGBD name is compared but the one BMW wrote.
-//
-//   node tools/verify/test_deep_link_variant.js
+// A deep link naming a variant opens the row whose INPA script declares it,
+// not the first row on its address.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -32,8 +21,7 @@ const rows = (cfg.sections || []).flatMap((s) =>
   (s.ecus || []).map((e) => ({ ...e, _sec: s.name }))
 );
 
-// a row's INPA script, as /api/ecu/<sgbd>/ipoexec serves it (the tree's
-// folder is spelled as INPA spells the ECU: found by any case)
+// a row's INPA script, as /api/ecu/<sgbd>/ipoexec serves it
 const exec = (sgbd) => {
   const dir = T.ecuFolder('E46', sgbd);
   const p = dir && path.join(dir, 'ipoexec.json.gz');
@@ -74,10 +62,7 @@ function resolve(want, rec) {
       'utf8'
     )
   );
-  // The trap: me9k_ng4's named parent is whichever row the generator met
-  // first on address D_0012 -- DDE40 on disk, DME338DS in some builds --
-  // and D_0012 carries eight modules, so the name says nothing about which
-  // engine this is. Either way it must not open a diesel row.
+  // me9k_ng4's named parent is arbitrary on D_0012; it must not open a diesel row
   const onAddr = rows.filter(
     (e) =>
       String(e.group || '').toLowerCase() === String(rec.group).toLowerCase()
@@ -85,11 +70,7 @@ function resolve(want, rec) {
   assert.ok(onAddr.length > 1, 'the engine address really is shared');
   const hit = resolve('me9k_ng4', rec);
   assert.ok(hit, 'the link still resolves to a row');
-  // Its named parent is a real row on that address and NOT the ME9's: a
-  // diesel (DDE40 in one build of the tree, DDE30 in another -- which one is
-  // the generator's first-met, as said above, so the name is not pinned
-  // here; pinning DDE40 failed on every tree built from the published data).
-  // The script that declares it wins over that name.
+  // the script that declares the variant wins over the named parent
   const parent = String(rec.identifiedVariantOf).toUpperCase();
   assert.ok(
     onAddr.some((e) => String(e.code).toUpperCase() === parent),
@@ -113,7 +94,7 @@ function resolve(want, rec) {
   );
 }
 {
-  // GS20: the named parent IS a row, so it wins outright
+  // GS20: the named parent is a row, so it wins outright
   const rec = JSON.parse(
     fs.readFileSync(path.join(T.ecuFolder('E46', 'gs20'), 'ecu.json'), 'utf8')
   );

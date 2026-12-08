@@ -1,17 +1,9 @@
-// What the live tests share: a module script of the project's own (in
-// INPA's language, compiled by the app's compiler), a fake car behind the
-// engine client, and a scripted terminal. No BMW data anywhere: the script
-// is written here, and the car answers what the test says it answers.
+// Shared test fixtures: our own INPA scripts, a fake car and a scripted terminal. No BMW data.
 import type { ApiFn, EcuRecord, IpoExec, JobAnswer } from '../src/runtime.ts';
 import { loadRuntime } from '../src/runtime.ts';
 import type { Key, Terminal } from '../src/tui.ts';
 
-/**
- * A module script with everything the runtime's contracts touch: a key that
- * reads, a key that clears (a write), a submenu whose prologue energises an
- * actuator and whose Back releases it, a screen with a lamp and a gauge,
- * and an inpaexit that ends the session.
- */
+/** A module script: a read key, a write key, an actuator submenu, a screen and an inpaexit. */
 export const MODULE_SOURCE = `
 #include "PROBE.H"
 string g_sgbd = "MS450";
@@ -126,11 +118,7 @@ SCREEN s_status()
 }
 `;
 
-/**
- * A whole-vehicle script in the shape of INPA's: a fault-memory menu whose
- * read key asks two groups for their fault memories through a progress
- * window.
- */
+/** A whole-vehicle script that reads two groups' fault memories. */
 export const VEHICLE_SOURCE = `
 #include "PROBE.H"
 
@@ -175,7 +163,7 @@ SCREEN s_main()
 }
 `;
 
-/** The header both scripts include: the prototypes the compiler needs. */
+/** The header both scripts include. */
 export const HEADER = `extern setmenutitle(in: string title);
 extern INPAapiResultText(in: int set, in: string key, in: int row, in: int col);
 extern INPAapiResultAnalog(in: int set, in: string key, in: int row, in: int col, in: real min, in: real max, in: real lo, in: real hi, in: string fmt);
@@ -183,9 +171,9 @@ extern INPAapiResultDigital(in: int set, in: string key, in: int row, in: int co
 `;
 
 /**
- * Compile one of the sources through the app's compiler.
- * @param src - the source
- * @param name - the stem to report as the exec's ecu
+ * Compile a source with the app's compiler.
+ * @param src
+ * @param name - the exec's ecu stem
  * @returns the exec
  */
 export function compile(src: string, name: string): IpoExec {
@@ -214,13 +202,11 @@ export function sysSet(sgbd: string, job = 'X'): JobAnswer['system'] {
 }
 
 /**
- * A fake car behind the engine client: /api/ecu/<sgbd>/run/<job> answers
- * from `answers`, the static routes from `routes`, anything else throws.
- * Group names resolve as `groups` says, the way the shim resolves them.
+ * A fake car behind the engine client; unknown routes throw.
  * @param answers - what a job answers (or an Error to throw)
- * @param routes - static routes (paths without query) and their JSON
+ * @param routes - static routes and their JSON
  * @param groups - group name -> the variant that answers
- * @returns the client and the record of what was sent
+ * @returns the client and what was sent
  */
 export function fakeCar(
   answers: (
@@ -257,7 +243,7 @@ export function fakeCar(
   return { api, sent };
 }
 
-/** The car's own config row for the probe module, as a chassis config. */
+/** A chassis config with the probe module. */
 export const E46_CONFIG = {
   id: 'E46',
   sections: [
@@ -288,7 +274,7 @@ export function probeEcu(): EcuRecord {
   };
 }
 
-/** A scripted terminal: keys are pushed by the test, prompts answered from a queue. */
+/** A scripted terminal. */
 export interface FakeTerminal extends Terminal {
   out: string;
   prompts: string[];
@@ -298,9 +284,8 @@ export interface FakeTerminal extends Terminal {
 }
 
 /**
- * A terminal that records what was written, answers prompts from a queue,
- * and lets the test press keys.
- * @param answers - the answers prompts get, in order (null cancels)
+ * A terminal that records output, answers prompts from a queue, and takes key presses.
+ * @param answers - prompt answers in order (null cancels)
  * @returns the terminal
  */
 export function fakeTerminal(answers: (string | null)[] = []): FakeTerminal {
@@ -337,9 +322,9 @@ export function fakeTerminal(answers: (string | null)[] = []): FakeTerminal {
 
 /**
  * Wait until a condition holds, or fail.
- * @param cond - what to wait for
+ * @param cond
  * @param what - named in the failure
- * @param ms - how long at most
+ * @param ms - timeout
  */
 export async function waitFor(
   cond: () => boolean,

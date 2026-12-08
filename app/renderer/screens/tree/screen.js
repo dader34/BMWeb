@@ -1,15 +1,13 @@
-// Control unit tree: the app. ISTA's Vehicle information tab drawn from its
-// own topology data (screens/tree/data.js), the boxes coloured by the last
-// fault scan the Garage holds for the car, a click opening the module's
-// script. Pick a chassis; a saved car of that chassis supplies the status.
+// Control unit tree app: a chassis's bus map, boxes coloured by a fault scan
+// run here; clicking a box opens its module.
 
-/** the read running on the tree screen, so leaving it ends the read */
+/** The running scan, ended on leave. */
 let ecuTreeActiveScan = null;
-/** bumps per showEcuTreeChassis: an older render that resumes after an await stops */
+/** Render generation; stale renders stop after an await. */
 let ecuTreeGen = 0;
 
 /**
- * End a running tree scan, if any (leaving the screen, starting another).
+ * Stop the running tree scan, if any.
  * @returns {void}
  */
 function ecuTreeStopScan() {
@@ -20,7 +18,7 @@ function ecuTreeStopScan() {
 }
 
 /**
- * The Control unit tree app: pick a chassis.
+ * Show the chassis picker.
  * @returns {Promise<void>}
  */
 async function showEcuTree() {
@@ -31,7 +29,6 @@ async function showEcuTree() {
     { label: 'Apps', fn: showApps },
     { label: 'Control unit tree' },
   ]);
-  // the reader may leave while this screen loads (screenOwner)
   const _mine = screenOwner();
   sbLeft.textContent = 'select chassis';
   sbRight.textContent = '';
@@ -78,11 +75,9 @@ async function showEcuTree() {
 }
 
 /**
- * How many addresses the last fault scan of a saved car reached, for the
- * progress bar's estimate. The tree never colours itself from a stored
- * scan: what is on screen is only ever what this screen read.
- * @param {string|null} carId - the car
- * @returns {number} 0 when there is no stored scan
+ * Addresses the car's last stored fault scan reached, for the progress bar.
+ * @param {string|null} carId
+ * @returns {number} 0 when none
  */
 function ecuTreeLastScanSize(carId) {
   if (!carId || typeof garageScans !== 'function') return 0;
@@ -92,18 +87,12 @@ function ecuTreeLastScanSize(carId) {
 }
 
 /**
- * A box's sheet: what the read found on the module, and the way into it.
- *
- * A click lands here FIRST. The module view takes the bus the moment it
- * opens (its script identifies the module), so a glance at the codes must
- * not cost a read; the sheet shows the stored faults the scan already
- * holds, named through the fault tables, and the Open button is the step
- * into the module's own screens.
- * @param {string} car - the chassis id
- * @param {EcuTreeEcu} ecu - the box
- * @param {EcuTreeStatus|null} st - what the read said about it, if read
- * @param {{section: string, row: object}|null} hit - its config row, if any
- * @returns {Promise<void>} resolves once the sheet is filled
+ * Show a box's faults, with a button to open the module.
+ * @param {string} car - chassis id
+ * @param {EcuTreeEcu} ecu
+ * @param {EcuTreeStatus|null} st
+ * @param {{section: string, row: object}|null} hit - config row
+ * @returns {Promise<void>}
  */
 async function ecuTreeModuleSheet(car, ecu, st, hit) {
   if (typeof openModal !== 'function') return;
@@ -140,7 +129,7 @@ async function ecuTreeModuleSheet(car, ecu, st, hit) {
       showEcu(car, hit.section, hit.row);
   };
   if (!codes.length) return;
-  // the fault tables name the codes (large, loaded on demand)
+  // Fault names, loaded on demand.
   if (typeof loadFaultDb === 'function') await loadFaultDb().catch(() => {});
   if (!overlay.isConnected) return;
   const sgbd = st.module.sgbd;
@@ -165,20 +154,10 @@ async function ecuTreeModuleSheet(car, ecu, st, hit) {
 }
 
 /**
- * Put this tree in the URL: #apps/tree/<CHASSIS>[/<CAR>].
- *
- * SILENT INSIDE THE WORKSHOP SHELL. The shell wraps this screen, and the
- * route the reader followed is the shell's (#ista/information/tree/...), not
- * ours. Stamping ours over it does not just mislabel the address bar: the
- * service worker reloads the page once whenever it takes control (a fresh
- * install, and every update after), and that reload re-opens whatever the
- * hash says by then. With our route standing, the reload came back to a bare
- * tree with the shell gone.
- *
- * The test is "is the shell up", not "is it opening us": the car dropdown
- * re-stamps long after the open finished, and it must stay quiet too.
- * @param {string} car - the chassis id, already upper-cased
- * @param {{id: string}|null} picked - the Garage car the read is kept under
+ * Set the URL to #apps/tree/<CHASSIS>[/<CAR>], except inside the workshop
+ * shell, which owns the route.
+ * @param {string} car - upper-case chassis id
+ * @param {{id: string}|null} picked - Garage car
  * @returns {void}
  */
 function ecuTreeRouteStamp(car, picked) {
@@ -192,10 +171,10 @@ function ecuTreeRouteStamp(car, picked) {
 }
 
 /**
- * The tree for one chassis, coloured by one of its saved cars.
- * @param {string} chassis - the chassis id
- * @param {string|null} [carId] - a Garage car of that chassis the finished read is kept under
- * @param {{scan?: boolean}} [opts] - scan: start the whole-car read on arrival
+ * Show one chassis's tree.
+ * @param {string} chassis
+ * @param {string|null} [carId] - Garage car to save the read to
+ * @param {{scan?: boolean}} [opts] - scan: start the read on arrival
  * @returns {Promise<void>}
  */
 async function showEcuTreeChassis(chassis, carId, opts) {
@@ -214,7 +193,6 @@ async function showEcuTreeChassis(chassis, carId, opts) {
     { label: 'Control unit tree', fn: showEcuTree },
     { label: dispChassis(car) },
   ]);
-  // the reader may leave while this screen loads (screenOwner)
   const _mine = screenOwner();
   ecuTreeRouteStamp(car, picked);
   sbLeft.textContent = 'loading tree';
@@ -254,7 +232,7 @@ async function showEcuTreeChassis(chassis, carId, opts) {
       `failed to load ${dispChassis(car)}`
     ),
   ]);
-  if (gen !== ecuTreeGen) return; // another render took the screen meanwhile
+  if (gen !== ecuTreeGen) return;
   if (!tree) {
     canvas.innerHTML = `<div class="empty">ISTA has no control unit tree for ${esc(dispChassis(car))}.</div>`;
     sbLeft.textContent = 'no tree';
@@ -263,8 +241,7 @@ async function showEcuTreeChassis(chassis, carId, opts) {
   const layout = ecuTreeLayout(tree);
   legendSlot.innerHTML = ecuTreeLegendHtml(layout);
 
-  // where the finished read is filed: a saved car of this chassis, or
-  // nowhere; the app's own dropdown, like every other picker
+  // Where the read is saved.
   const carOptions = [
     { val: '', label: 'Nowhere (not kept)' },
     ...cars.map((c) => ({
@@ -295,9 +272,9 @@ async function showEcuTreeChassis(chassis, carId, opts) {
 
   /** @type {Map<string, EcuTreeStatus>} */
   let status = new Map();
-  /** the read in progress, when one is: its reads so far, and its line */
+  /** The read in progress. */
   let live = null;
-  /** the read this screen finished, if one did: the only history it shows */
+  /** The read finished on this screen; the only one shown. */
   let done = null;
   const paint = () => {
     const report = live ? live.report : done ? done.report : null;
@@ -312,8 +289,7 @@ async function showEcuTreeChassis(chassis, carId, opts) {
         ? `${done.stopped ? 'stopped' : 'read'} ${done.at.toLocaleTimeString()}: ${counts}${done.kept ? `, kept under ${done.kept}` : done.unkept ? ', not kept (no Garage car picked)' : ''}`
         : 'press Fault scan to read the car';
     wrap.classList.toggle('tree-live', !!live);
-    // how far the read is: reads so far over what the last scan of this car
-    // reached, else over the addresses the tree lists
+    // Progress against the last scan's size, else the tree's groups.
     progress.hidden = !live;
     if (live) {
       const expected =
@@ -330,11 +306,7 @@ async function showEcuTreeChassis(chassis, carId, opts) {
     sbRight.textContent = tree.series !== car ? `ISTA tree ${tree.series}` : '';
     canvas.querySelectorAll('.tree-box').forEach((g) => {
       const open = () => {
-        // THE WORKSHOP SKIN SELECTS, IT DOES NOT OPEN. There a click picks
-        // the control unit and the window is a separate, deliberate press of
-        // Call up ECU functions, so this sheet -- which is this app's own
-        // way in -- would be a second answer to the same click. It stays for
-        // the tree app on its own page, where it is the only way in.
+        // The workshop skin handles clicks itself.
         if (typeof istaSkinOn === 'function' && istaSkinOn()) return;
         const key = g.getAttribute('data-key');
         const box = layout.boxes.find((b) => ecuTreeKey(b.ecu) === key);
@@ -354,9 +326,7 @@ async function showEcuTreeChassis(chassis, carId, opts) {
   };
   paint();
 
-  // ISTA's "Start vehicle test": INPA's whole-car fault read, run right
-  // here. The boxes colour in as modules answer; the finished read is kept
-  // against the picked car like one run from the Garage.
+  // Fault scan: the whole-car read, saved to the picked car.
   const shipped =
     typeof vehicleScriptShipped === 'function' &&
     (await vehicleScriptShipped(car).catch(() => false));
@@ -434,6 +404,5 @@ async function showEcuTreeChassis(chassis, carId, opts) {
   }
   if (!_mine()) return;
   setActions(acts);
-  // ISTA's "Start vehicle test" lands here with the read already running
   if (opts && opts.scan && shipped) run();
 }

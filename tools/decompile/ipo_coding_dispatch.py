@@ -1,36 +1,26 @@
 #!/usr/bin/env python3
 """Derive a coding dispatcher (A_<cabd>.IPO) into a JSON program the runtime
-can execute -- piece 2 of 3 (see the coding-dispatch-derived-json memory).
+can execute.
 
-The A_ dispatcher IS the coding logic NCS Expert runs host-side: which SGBD
-jobs fire, in what order, with what args, and the BinBuf packet the wire
-write is built from. Rather than re-run its bytecode live (needs a full IPO
-VM + 87 host callbacks wired to the bus), we walk it ONCE here and emit the
-call sequence per jobname, with every string arg resolved from the pool. The
-runtime (piece 3) then replays that sequence, implementing only the ~36 CDH
-callbacks a write actually drives.
+The A_ dispatcher is the coding logic NCS Expert runs host-side: which SGBD
+jobs fire, in what order, with what arguments, and the BinBuf packet the
+write is built from. It is walked once here into the call sequence per
+jobname, string arguments resolved from the pool; the runtime replays it,
+implementing only the CDH callbacks a write drives.
 
-    python3 ipo_coding_dispatch.py A_KMB46            # human dump
-    python3 ipo_coding_dispatch.py A_KMB46 --json     # the derived program
-    python3 ipo_coding_dispatch.py --corpus           # pool-decode coverage
+    python3 tools/decompile/ipo_coding_dispatch.py A_KMB46            # human dump
+    python3 tools/decompile/ipo_coding_dispatch.py A_KMB46 --json     # the derived program
+    python3 tools/decompile/ipo_coding_dispatch.py --corpus           # pool-decode coverage
 
-WHAT IT EMITS. For each cabimain jobname (SG_CODIEREN, TEILBEREICH_CODIEREN,
-FGNR_SCHREIBEN, ZCS_SCHREIBEN, ...) the ordered list of CDH callback calls
-reached from that jobname's handler, each with its resolved literal args and
-the source pc. Control flow (if/while) is recorded as guards on calls, not
-executed -- the runtime evaluates them against live results. A call whose
-args are computed (not literals) is emitted with arg slots marked dynamic,
-for the runtime to fill from the stack model.
+For each jobname (SG_CODIEREN, ZCS_SCHREIBEN, ...): the ordered CDH calls
+reached from its handler, with literal arguments and source pc. Control flow
+is recorded as guards for the runtime to evaluate; computed arguments are
+marked dynamic.
 
-THE POOL. A_ dispatchers have no screen-style constant pool; ipo_disasm's
-find_pool returns None for them. Their literals live after `\x12Constant
-Data\x0a` as a typed record stream: `\x04<str>\x0a` string, `\x02<u16>`
-int/ref, `\x01<byte>` byte, and lone `\x0a` as a separator (NOT a slot). The
-import32 signature table (a run of `\x02<u16>` right after the `\x04<include>`
-name) precedes the pool proper and is skipped. `const n` (the `01 01 <u16>`
-push) indexes the resulting flat slot list. Validated: A_KMB46 resolves
-C_S_AUFTRAG/C_CHECKSUM/C_S_LESEN/IDENT at the pc's where the write engine
-calls them; the parser reaches EOF on every E46 dispatcher.
+The A_ pool (no screen-style pool: find_pool returns None) is a typed record
+stream after `\x12Constant Data\x0a`: `\x04<str>\x0a` string, `\x02<u16>`
+int/ref, `\x01<byte>` byte, a lone `\x0a` separator (not a slot). `const n`
+indexes the resulting flat slot list.
 """
 import glob
 import glob
@@ -50,9 +40,7 @@ import ipo_disasm as D                                            # noqa: E402
 # ---- the A_-dialect constant pool ------------------------------------------
 
 def a_pool(data):
-    """The flat const-slot list for an A_ dispatcher, or None if not the
-    A_ dialect. Slot k is what `const n=k` pushes. Entries are (tag, value):
-    ('s', str) | ('i', int) | ('b', int)."""
+    """The A_ dispatcher's const slots as ('s'|'i'|'b', value), or None if not that dialect."""
     j = data.find(b"\x12Constant Data\x0a")
     if j < 0:
         return None
@@ -66,10 +54,7 @@ def a_pool(data):
     if p < len(data) and data[p] == 0x00:
         p += 1
     p += 2                                    # u16 declared count (not relied on)
-    # Every record from here is a const slot -- INCLUDING the \x04 include name
-    # and the \x02 import32 signature entries. `const n` (01 01 <u16>) indexes
-    # this whole stream; skipping the include/imports shifts every high index
-    # (A_KMB46 references const 449 = "JOBNAME", which only lands with them in).
+    # every record from here is a const slot, include name and imports too
     pool = []
     while p < len(data):
         t = data[p]
@@ -95,14 +80,12 @@ def a_pool(data):
 
 # ---- walking a proc into a linear call sequence ----------------------------
 
-# The host callbacks a coding WRITE cares about; other calls (UI, worklist
-# no-ops) are recorded but flagged so the derive stays honest about coverage.
+# callbacks a coding write uses; other calls are recorded but not flagged
 _WRITE = ipo_cdh.WRITE_CALLBACKS
 
 
 def _resolve_args(recent, arity):
-    """Best-effort literal args for a call: the last `arity` pushed consts.
-    A non-literal (computed) slot is None, meaning 'runtime fills this'."""
+    """The last `arity` pushed values, None where computed at runtime."""
     if arity <= 0:
         return []
     take = recent[-arity:] if len(recent) >= arity else ([None] *
@@ -122,13 +105,8 @@ def walk_proc(data, pool, decls, name, cdh_names):
             ps if ps is not None else ce)
         toks, unk, ln = D.walk(data, lo, hi, pool, cdh_names)
         calls = []
-        # A call's args are the last `arity` VALUE pushes (const/var) that
-        # precede it, in push order. Control-flow tokens (stmt/jfalse/jump/ret/
-        # binop/frame) don't produce a stack value, so they don't shift the arg
-        # window -- but they DO end the current expression, so a binop consumes
-        # the two values under it. We model a simple value stack: const/var push
-        # a slot, a binop pops 2 pushes 1, and a call pops its arity.
-        stack = []                            # each item: literal value or None
+        # value stack: const/var push, binop pops 2 pushes 1, call pops its arity
+        stack = []                            # literal value or None
         for t in toks:
             op = t["op"]
             if op == "const":
@@ -136,7 +114,6 @@ def walk_proc(data, pool, decls, name, cdh_names):
             elif op == "var":
                 stack.append(None)            # computed
             elif op == "binop":
-                # pops 2, pushes 1 computed result
                 if len(stack) >= 2:
                     del stack[-2:]
                 elif stack:
@@ -150,7 +127,7 @@ def walk_proc(data, pool, decls, name, cdh_names):
                     ([None] * max(0, arity - len(stack)) + stack[:])
                 if arity:
                     del stack[-arity:]
-                # the callback pushes its own result value (out params aside)
+                # the callback's result
                 stack.append(None)
                 calls.append({
                     "pc": t.get("at"),
@@ -163,12 +140,12 @@ def walk_proc(data, pool, decls, name, cdh_names):
             elif op == "calluser":
                 calls.append({"pc": t.get("at"), "calluser": t["n"], "args": []})
                 stack.append(None)
-            # stmt/jfalse/jump/ret/frame/decl/store: no value effect we model
+            # other tokens leave the stack alone
         return calls, unk, ln
     return None, 0, 0
 
 
-# The jobnames cabimain routes; the runtime dispatches by these.
+# the jobnames cabimain routes
 _JOBNAMES = [
     "SG_CODIEREN", "TEILBEREICH_CODIEREN", "FGNR_SCHREIBEN",
     "ZCS_SCHREIBEN", "ZCS_LOESCHEN", "FA_WRITE", "JOB_ERMITTELN",
@@ -189,7 +166,7 @@ def derive(ecu):
     cdh_names = {op: row[0] for op, row in ipo_cdh.CDH_SLOTS.items()}
     procnames = [d[2] for d in decls]
     out = {"ecu": ecu, "procs": {}}
-    # Cod is the write engine; cabimain the router; the *Lesen procs are reads.
+    # cabimain routes, Cod writes, *Lesen read
     for want in ("cabimain", "Cod", "CILesen", "Lesen", "NettoDat",
                  "FgnrLesen", "ZcsLesen"):
         if want not in procnames:
@@ -203,8 +180,7 @@ def derive(ecu):
 
 
 def main():
-    """CLI entry: dump one dispatcher (``--json`` for the program), or
-    measure pool-decode coverage over every A_*.IPO with ``--corpus``.
+    """Dump one dispatcher, or measure pool-decode coverage with ``--corpus``.
 
     Returns:
         The process exit code.

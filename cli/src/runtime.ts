@@ -1,23 +1,7 @@
 /**
- * @file Loading the app's own scripts into Node.
- *
- * The renderer ships as plain browser scripts sharing one global scope, each
- * ending with a `module.exports = {...}` block for node. This mirrors
- * tools/verify/lib/load_classic.js: the files are concatenated in
- * index.html order and evaluated in ONE node:vm context, so a later file
- * reads the earlier ones' top-level names exactly as the page does, and the
- * union of every file's exports is the API. The copies live in runtime/
- * (scripts/sync-runtime.mjs puts them there), so the tarball needs nothing
- * from the repo.
- *
- * What is loaded is the whole stack the module view runs on: the transport
- * shim (framing, the exchange, the Web Serial bus, the fetch shim that
- * answers /api/* from the chassis archives), the BEST2 job VM, the .IPO VM
- * and the program driver over it, the .IPO reader and compiler, and the
- * garage and search modules. A fresh context, not the process's own global,
- * so the CLI's globals stay its own and the scripts' names never leak into
- * it. The cost is that host objects the scripts touch have to be handed
- * in; each one below says which script wants it and why.
+ * @file Loads the app's browser scripts into one node:vm context, in load
+ * order; the merged `module.exports` is the API. The host globals they need
+ * are supplied below.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -27,12 +11,12 @@ import { createContext, runInContext } from 'node:vm';
 import RUNTIME_FILES from './runtime-files.json' with { type: 'json' };
 import { siteFetch } from './site.ts';
 
-/** Where the copied renderer files live: beside dist/, one level up. */
+/** The copied renderer files. */
 export const RUNTIME_DIR = fileURLToPath(
   new URL('../runtime/', import.meta.url)
 );
 
-/** One token of a decoded proc, as the walker emits it (see walk.js). */
+/** One token of a decoded proc. */
 export interface IpoToken {
   op: string;
   n?: number;
@@ -48,7 +32,7 @@ export interface IpoToken {
   sc?: number;
 }
 
-/** A decoded or compiled script: the shape the app's runtime runs. */
+/** A decoded or compiled script. */
 export interface IpoExec {
   ecu: string;
   procs: Record<string, IpoToken[]>;
@@ -60,7 +44,7 @@ export interface IpoExec {
   bytes?: number;
 }
 
-/** A menu key, as script-scan.js's ipoMenuItems reports it. */
+/** A menu key, from ipoMenuItems. */
 export interface IpoMenuItem {
   nr: number;
   label: string;
@@ -108,7 +92,7 @@ export interface SearchEntry {
   a?: string;
 }
 
-/** The search index as the exporter writes it. */
+/** The search index. */
 export interface SearchIndex {
   v: number;
   modules: SearchModule[];
@@ -136,7 +120,7 @@ export interface SearchResult {
   shown: number;
 }
 
-/** One stored fault, as FS_LESEN reports it (only the fields the CLI reads). */
+/** One stored fault (the fields the CLI reads). */
 export interface FaultCode {
   F_HEX_CODE?: string | number[];
   F_ORT_NR?: string | number;
@@ -184,7 +168,7 @@ export interface ReportSummary {
   silent: number;
 }
 
-/** A stored scan, the diff's unit of comparison. */
+/** A stored scan. */
 export interface GarageScan {
   kind?: string;
   at?: string;
@@ -227,7 +211,7 @@ export interface JobAnswer {
   system: ResultSet;
 }
 
-/** A painted cell of the program's grid (IpoProgram.cellOf). */
+/** A painted cell of the program's grid. */
 export interface IpoCell {
   row: number;
   lrow: number;
@@ -246,7 +230,7 @@ export interface IpoCell {
   } | null;
 }
 
-/** A pending action the driven VM hands back (suspensions.js). */
+/** A pending action the VM hands back. */
 export interface IpoStep {
   kind: string;
   name?: string;
@@ -261,7 +245,7 @@ export interface IpoStep {
   filter?: string;
 }
 
-/** One job the body put on the wire (protocol.js IpoWireRead). */
+/** One job sent on the wire. */
 export interface IpoWireRead {
   target: string;
   variant?: string;
@@ -271,13 +255,13 @@ export interface IpoWireRead {
   error?: string;
 }
 
-/** What ipoProtocolReport folds a body's reads into. */
+/** What ipoProtocolReport returns. */
 export interface ProtocolReport extends Report {
   kind: 'faults' | 'ident';
   showText: boolean;
 }
 
-/** The module record the program drives (ecu.js EcuRecord). */
+/** The module record the program drives. */
 export interface EcuRecord {
   sgbd: string;
   label: string;
@@ -294,14 +278,14 @@ export interface EcuRecord {
   [key: string]: unknown;
 }
 
-/** The context a run is driven in (program.js IpoRunContext). */
+/** The context a run is driven in. */
 export interface IpoRunContext {
   label: string;
   scope: string;
   preConfirmed?: boolean;
 }
 
-/** The running program (program.js IpoProgram), as the UI sees it. */
+/** The running program, as the UI sees it. */
 export interface IpoProgramLike {
   ecu: EcuRecord;
   exec: IpoExec;
@@ -334,7 +318,7 @@ export interface IpoProgramLike {
   close(): void;
 }
 
-/** The UI adapter the program drives (program.js IpoUi). */
+/** The UI adapter the program drives. */
 export interface IpoUi {
   sleep(ms: number): Promise<void>;
   loadExec(sgbd: string): Promise<IpoExec | null>;
@@ -386,7 +370,7 @@ export interface IpoUi {
     step: IpoStep,
     guards: Set<number>
   ): Promise<'tick' | 'press' | 'stop'>;
-  /** BMWeb's own picker (the home script): the host's list, one chosen */
+  /** the home script's picker */
   pickHome?(p: IpoProgramLike, step: HomePickStep): Promise<string | null>;
   userbox(
     p: IpoProgramLike,
@@ -397,7 +381,7 @@ export interface IpoUi {
   left(p: IpoProgramLike): void;
 }
 
-/** A bmweb_pick suspension (suspensions.js): what to list, scoped to what. */
+/** A home-script pick request. */
 export interface HomePickStep extends IpoStep {
   kind: 'pick';
   what: 'chassis' | 'module' | 'vehicle' | string;
@@ -411,7 +395,7 @@ export interface HomeOption {
   meta?: string;
 }
 
-/** What the host offers the home script's picks (home.js IpoHomeHost). */
+/** What the host offers the home script's picks. */
 export interface HomeHost {
   chassis(): Promise<HomeOption[]>;
   modules(chassis: string): Promise<HomeOption[]>;
@@ -435,10 +419,10 @@ export interface Bus {
   inited: boolean | null;
 }
 
-/** The app functions the CLI calls, typed at the seam. */
+/** The app functions the CLI calls. */
 export interface Runtime {
   ipofDecodeExec(data: Uint8Array, stem: string): IpoExec;
-  /** The inverse: an exec back to real .IPO container bytes. */
+  /** Encode an exec back to .IPO bytes. */
   ipofEncode(
     exec: IpoExec,
     opts?: { verHi?: number; verLo?: number; magic?: string }
@@ -483,17 +467,17 @@ export interface Runtime {
     exec: IpoExec
   ): Promise<EcuRecord | null>;
   webResolveVariant(group: string): Promise<string | null>;
-  /** ISTA's control unit tree for a chassis (screens/tree/data.js). */
+  /** ISTA's control unit tree for a chassis. */
   ecuTreeForChassis(chassis: string): Promise<{
     series?: string;
     mainSgbd?: string;
     ecus: { name: string; addr: number; groups: string[]; bus: string }[];
   } | null>;
-  /** the groups only the INPA script reaches (scan-extras.json). */
+  /** groups only the INPA script reaches */
   ecuTreeScanExtras(
     chassis: string
   ): Promise<{ group: string; label: string }[]>;
-  /** the tree-driven whole-car scan (screens/tree/treescan.js). */
+  /** the tree-driven whole-car scan */
   ecuTreeWalkTargets(
     chassis: string,
     deps?: Record<string, unknown>
@@ -519,9 +503,9 @@ export interface Runtime {
   } | null;
   withBusLock<T>(fn: () => Promise<T> | T): Promise<T>;
   webBus: Bus;
-  /** the home script's SGBD name ('bmweb_home'); no BMW file has it */
+  /** the home script's SGBD name */
   IPO_HOME_SGBD: string;
-  /** the host the home script's status line and the browser's picker read */
+  /** the home script's host object */
   IPO_HOME_HOST: HomeHost;
   ipoHomeSource(): { ips: string; h: string };
   ipoHomeExec(): IpoExec;
@@ -553,35 +537,29 @@ export interface Runtime {
   garageFaultKeys(code: FaultCode): string[];
 }
 
-/** The app's engine client: a route in, its JSON out (core/api.js). */
+/** The app's engine client: a route in, its JSON out. */
 export type ApiFn = (path: string, opts?: RequestInit) => Promise<unknown>;
 
-/** The loaded runtime, once per process: a second load would redeclare. */
+/** The loaded runtime; load once per process. */
 let loaded: Runtime | null = null;
 
-/** The context's global object, once loaded (navigator.serial is set on it). */
+/** The context's global object. */
 let sandboxRef: Record<string, unknown> | null = null;
 
-/**
- * What `api()` does inside the runtime. The default goes through the
- * context's own fetch, which the shim has wrapped: /api/ecu/<sgbd>/run/<job>
- * runs the job in the VM over the bus, /api/ecu/<sgbd>/ipoexec comes out
- * of the chassis archive. A test swaps in a fake car.
- */
+/** Override for the runtime's `api()` (tests); null uses the shim's fetch. */
 let apiImpl: ApiFn | null = null;
 
 /**
- * Replace (or restore) the engine client the runtime's `api()` calls.
- * @param fn - the client, or null for the shim's fetch
+ * Replace or restore the runtime's `api()` client.
+ * @param fn - null for the shim's fetch
  */
 export function setApiImpl(fn: ApiFn | null): void {
   apiImpl = fn;
 }
 
 /**
- * The context's global object: where navigator.serial goes once a port is
- * chosen, and where the shim-wrapped fetch lives.
- * @returns the sandbox
+ * The context's global object.
+ * @returns
  */
 export function runtimeGlobals(): Record<string, unknown> {
   loadRuntime();
@@ -589,10 +567,8 @@ export function runtimeGlobals(): Record<string, unknown> {
 }
 
 /**
- * The console the app's scripts write to. Quiet unless BMWEB_VERBOSE is
- * set; then everything goes to stderr, a table as its inspected rows, so
- * a command's stdout stays what the command printed.
- * @returns a console-shaped object
+ * The scripts' console: silent unless BMWEB_VERBOSE, then to stderr.
+ * @returns
  */
 function runtimeConsole(): Record<string, (...a: unknown[]) => void> {
   const on = !!process.env.BMWEB_VERBOSE;
@@ -625,35 +601,18 @@ function runtimeConsole(): Record<string, (...a: unknown[]) => void> {
 }
 
 /**
- * The host globals the scripts reach for, and why each is here.
- *
- * Only what a listed file touches at load time or on the paths the CLI
- * uses; a script's DOM half (render functions, buttons) is never called.
- * @returns the sandbox the context is built from
+ * The host globals the scripts use.
+ * @returns the sandbox
  */
 function hostGlobals(): Record<string, unknown> {
   const noop = (): void => {};
   const sandbox: Record<string, unknown> = {
-    // the app's scripts talk to the browser console: the bus dumps its wire
-    // trace after an IFH error (console.table in a collapsed group), the
-    // variant resolver notes every probe's verdict, the bus reports the
-    // cable. In a terminal those are noise between a command's own lines
-    // (a scan's table had the trace printed through it), so they go to
-    // stderr only when BMWEB_VERBOSE is set, and never to stdout
     console: runtimeConsole(),
-    // timers.js's bmwSleep falls back to setTimeout where there is no
-    // Worker; program.js schedules screen cycles and drains key presses
-    // through setTimeout; activations.js defers a session end a microtask
     setTimeout,
     clearTimeout,
     setInterval,
     clearInterval,
     queueMicrotask,
-    // share.js: TextEncoder/TextDecoder, Blob, Response and the two
-    // compression streams encode and decode the link payload; btoa/atob do
-    // the base64url. api-router.js builds Responses and reads query strings;
-    // data-fetch.js decodes archive members. All are Node 18+ globals,
-    // handed into the fresh realm.
     TextEncoder,
     TextDecoder,
     Blob,
@@ -665,57 +624,37 @@ function hostGlobals(): Record<string, unknown> {
     DecompressionStream,
     btoa,
     atob,
-    // WHAT THE APP READS ITS DATA THROUGH. install.js takes window.fetch as
-    // the real fetch and wraps it with the shim; every site-relative path
-    // the shim then asks for is served from the hosted site through the
-    // disk cache (site.ts), never from a local vendor tree.
+    // site paths come from the hosted site via the disk cache
     fetch: siteFetch,
-    // web-serial-bus.js asks navigator.serial for the port; the CLI fills
-    // this in with the Node port once one is chosen (live.ts)
+    // set to the Node port once chosen
     navigator: { serial: undefined },
-    // activations.js registers a pagehide hook at load; the bus announces
-    // cable events; neither has a page here
     addEventListener: noop,
     removeEventListener: noop,
     dispatchEvent: noop,
-    // ui.js writes the key caption into the document's style at render
-    // time and the harness stubs getElementById; neither draws anything
+    // nothing is drawn
     document: {
       getElementById: () => null,
       documentElement: { style: { setProperty: noop, removeProperty: noop } },
     },
-    // the status bar the runtime writes to
     sbLeft: { textContent: '' },
     sbRight: { textContent: '' },
-    // HTML escaping, identity here: no DOM receives the text
+    // no HTML here, so no escaping
     esc: (s: unknown): string => String(s == null ? '' : s),
-    // the F-key bar; the CLI's own UI adapter renders keys itself
     setActions: noop,
-    // translate.js and translate-sets.js gate on the language setting
     lang: (): string => 'en',
-    // the fault dictionaries the fed results are translated through: the
-    // large generated ones are not in this package, so results stay as the
-    // module sent them (the app behaves the same in a build without them)
+    // the fault dictionaries are not shipped
     BMW_ENV_TEXT: {},
     BMW_FAULT_PHRASES: {},
     BMW_FAULT_DB: {},
     scopedFaultDb: (): null => null,
-    // a chassis id's display name (core/ui.js); the id is fine here
     dispChassis: (id: unknown): string => String(id || ''),
-    // store.js persists through Settings and wire-policy.js reads the
-    // confirmActuators preference; the CLI stores nothing and confirms
-    // every actuator drive, so a read-only stand-in returning the default
-    // is exact
+    // defaults only: the CLI stores nothing and confirms every actuator drive
     Settings: {
       get: (_k: string, d: unknown) => d,
       set: noop,
     },
-    // open.js's searchOpenHit assigns location.hash; api-router.js derives
-    // WEB_BASE from the pathname (empty: paths hang off the site root)
     location: { hash: '', href: '', pathname: '/', search: '' },
-    // the engine client (core/api.js): a route in, its JSON out, the
-    // server's `error` field as the thrown message. Routed through apiImpl
-    // so a test can put a fake car behind the very same call.
+    // throws the server's `error` text
     api: async (path: string, opts?: RequestInit): Promise<unknown> => {
       if (apiImpl) return apiImpl(path, opts);
       const f = sandbox.fetch as typeof fetch;
@@ -726,8 +665,7 @@ function hostGlobals(): Record<string, unknown> {
       }
       return res.json();
     },
-    // the result-set projection (core/api.js): the engine's synthetic
-    // system set dropped when it leads
+    // drops a leading system set
     dataSets: (sets: ResultSet[] | null | undefined): ResultSet[] => {
       const list = sets || [];
       const s = list[0];
@@ -745,11 +683,8 @@ function hostGlobals(): Record<string, unknown> {
 }
 
 /**
- * Load the app's scripts into a fresh context and return their exports.
- *
- * Each file assigns `module.exports = {...}`; a collector merges them so the
- * result is the union, the same way load_classic.js does it.
- * @returns the runtime API
+ * Load the app's scripts into a fresh context and return their merged exports.
+ * @returns
  */
 export function loadRuntime(): Runtime {
   if (loaded) return loaded;
@@ -765,8 +700,7 @@ export function loadRuntime(): Runtime {
   };
   const context = createContext(sandbox);
   for (const rel of RUNTIME_FILES) {
-    // the home script's source and include travel in the same list so the
-    // sync copies them; they are read by the app's compiler, not evaluated
+    // non-JS files are compiler input
     if (!rel.endsWith('.js')) continue;
     const file = join(RUNTIME_DIR, rel);
     let code: string;
@@ -779,9 +713,6 @@ export function loadRuntime(): Runtime {
     }
     runInContext(code, context, { filename: rel });
   }
-  // top-level names the CLI reads that no file's module.exports carries:
-  // protocol.js's ident captions, the bus and its lock (bus.js publishes
-  // them on window), the resolver, the tick period
   for (const name of LIFTED_GLOBALS) {
     collected[name] = runInContext(
       `typeof ${name} === 'undefined' ? undefined : ${name}`,
@@ -803,10 +734,8 @@ const LIFTED_GLOBALS = [
   'webResolveVariantLast',
   'isWriteJob',
   'ipoProtocolReport',
-  // home.js's host object: the status builtin reads it by name, so the
-  // CLI hangs its own status on it rather than on the VM
   'IPO_HOME_HOST',
 ];
 
-/** The files the runtime is made of, for the loader test. */
+/** The runtime's files. */
 export const RUNTIME_FILE_LIST: readonly string[] = RUNTIME_FILES;

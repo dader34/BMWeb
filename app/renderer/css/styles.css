@@ -1,10 +1,9 @@
-/* instrument-cluster theme: graphite panels, amber/red accents, mono readouts */
+/* Base app styles and the default instrument-cluster theme. */
 
 @import url('https://fonts.googleapis.com/css2?family=Bahnschrift&family=Archivo:wght@500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap');
 
 :root {
-  /* the app's roundel, re-rendered in the theme's colours by settings.js
-     (updateFavicon); every spinner is this logo turning */
+  /* App logo; recoloured per theme by updateFavicon, also used as the spinner */
   --app-logo: url('data:image/svg+xml,%3Csvg%20width%3D%22100%22%20height%3D%22100%22%20viewBox%3D%220%200%20100%20100%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%20%3Ccircle%20cx%3D%2250%22%20cy%3D%2250%22%20r%3D%2248%22%20fill%3D%22%2311161c%22%20stroke%3D%22%239aa6b2%22%20stroke-width%3D%223%22%2F%3E%20%3CclipPath%20id%3D%22disc%22%3E%3Ccircle%20cx%3D%2250%22%20cy%3D%2250%22%20r%3D%2231%22%2F%3E%3C%2FclipPath%3E%20%3Cg%20clip-path%3D%22url%28%23disc%29%22%3E%20%3Crect%20x%3D%2219%22%20y%3D%2219%22%20width%3D%2231%22%20height%3D%2231%22%20fill%3D%22%23eef2f5%22%2F%3E%20%3Crect%20x%3D%2250%22%20y%3D%2250%22%20width%3D%2231%22%20height%3D%2231%22%20fill%3D%22%23eef2f5%22%2F%3E%20%3Crect%20x%3D%2250%22%20y%3D%2219%22%20width%3D%2231%22%20height%3D%2231%22%20fill%3D%22%23ff9e2c%22%2F%3E%20%3Crect%20x%3D%2219%22%20y%3D%2250%22%20width%3D%2231%22%20height%3D%2231%22%20fill%3D%22%23ff9e2c%22%2F%3E%20%3C%2Fg%3E%20%3Ccircle%20cx%3D%2250%22%20cy%3D%2250%22%20r%3D%2231%22%20fill%3D%22none%22%20stroke%3D%22%230a0d11%22%20stroke-width%3D%222%22%2F%3E%20%3C%2Fsvg%3E');
   --bg: #0a0d11;
   --panel: #11161c;
@@ -15,9 +14,7 @@
   --ink: #e7edf2;
   --ink-dim: #8d9aa6;
   --ink-faint: #5b6772;
-  /* the two names the scrollbar and hover rules use: aliases, so every
-     theme's own line and ink carry into them (undefined, a scrollbar fell
-     back to the browser's white one) */
+  /* Aliases used by scrollbar and hover rules */
   --line-hover: var(--line-bright);
   --dim: var(--ink-faint);
   --amber: #ff9e2c; /* caution */
@@ -28,7 +25,7 @@
     44,
     0.16
   ); /* accent-tinted fill (active rows, focus rings) */
-  --amber-ink: #11161c; /* text ON a solid --amber fill (themes override) */
+  --amber-ink: #11161c; /* text on a solid --amber fill */
   --red: #ff4242; /* FAIL */
   --green: #38e08a; /* OK */
   --cyan: #4fd2ff; /* live data */
@@ -44,8 +41,7 @@
   /* gauge: amber fill on dark track */
   --gauge-track: #0c1218;
   --gauge-fill: var(--amber);
-  /* the two zones analogout declares: the good band, and the rest of the
-     scale. INPA paints these green and red on every bar that carries them. */
+  /* gauge zones: in range, out of range */
   --gauge-ok: #1f7a4d;
   --gauge-warn: #7a2020;
   --gauge-mark: #05080b;
@@ -57,11 +53,7 @@
   --logo-inner-border: #0a0d11;
 }
 
-/* RADIOS AND CHECKBOXES, DRAWN BY THE APP. The browser's own controls
-   came out blue and glossy on every skin; these are the app's: a ring or a
-   rounded square on the panel colour, amber when set, the same on every
-   screen that uses a native input (remote-session access, component
-   pickers, tuning toggles, the parts identifier). Theme sheets may override. */
+/* App-drawn radios and checkboxes, amber when set; themes may override. */
 input[type='radio'],
 input[type='checkbox'] {
   -webkit-appearance: none;
@@ -148,12 +140,7 @@ body {
   overflow: hidden;
 }
 
-/* TEXT IS COPYABLE EVERYWHERE. Values, fault texts, part numbers and
-   telegrams are the product; a diagnostic tool whose readings cannot be
-   copied into a forum post is half a tool. Only CONTROLS suppress
-   selection, so clicking a key or dragging a slider never starts a
-   highlight. (The old rule was user-select:none on body for the kiosk
-   feel, with per-screen re-enables that never covered enough.) */
+/* Text is selectable everywhere; only controls suppress selection. */
 button,
 summary,
 .theme-card {
@@ -180,12 +167,7 @@ summary,
 .topbar {
   height: 56px;
   display: grid;
-  /* [brand | breadcrumbs | right]: the breadcrumbs take the slack and the
-     right group stays right. THE PHONE BLOCKS BELOW SET NO COLUMNS OF THEIR
-     OWN: this shape was html.no-chrome .topbar until 2026-11 (the class every
-     host but the retired macOS shell carried), and as that it out-ranked
-     their column rules, which therefore never applied and were removed with
-     the class. */
+  /* [brand | breadcrumbs | right]; also used on phones */
   grid-template-columns: auto 1fr auto;
   align-items: center;
   gap: 18px;
@@ -204,8 +186,7 @@ summary,
   height: 22px;
   display: block;
 }
-/* the bolt B on its tile, in the theme's four logo colours (the roles the
-   roundel's ring, disc and quadrants had): ground, border, accent, white */
+/* Logo tile in the theme's logo colours */
 .brand-logo .logo-tile {
   fill: var(--logo-bg);
   stroke: var(--logo-border);
@@ -224,8 +205,7 @@ summary,
   line-height: 1;
 }
 
-/* boot splash. covers the window until the sidecar answers, then fades out.
-   logo reuses the theme logo vars so it tracks the selected skin. */
+/* Boot splash; covers the window until the backend answers. */
 .splash {
   position: fixed;
   inset: 0;
@@ -260,8 +240,7 @@ summary,
   filter: drop-shadow(0 14px 30px rgba(0, 0, 0, 0.55));
   animation: splash-pop 0.6s cubic-bezier(0.2, 0.9, 0.25, 1.1) both;
 }
-/* the bolt B on its tile, in the theme's four logo colours (the roles the
-   roundel's ring, disc and quadrants had): ground, border, accent, white */
+/* Logo tile in the theme's logo colours */
 .splash-logo .logo-tile {
   fill: var(--logo-bg);
   stroke: var(--logo-border);
@@ -388,9 +367,7 @@ summary,
   align-items: center;
   gap: 10px;
 }
-/* Back, for touch. Hidden by default: on a desktop Esc and the F-key bar
-   already cover it, and a second back control would just be clutter. The
-   mobile breakpoint reveals it. */
+/* Back button; hidden on desktop, shown by the mobile breakpoint. */
 .nav-back {
   display: none;
   cursor: pointer;
@@ -414,7 +391,7 @@ summary,
   font-size: 22px;
   margin-top: -2px;
 }
-/* the word is hidden on the narrow mobile bar (glyph only); shown on desktop */
+/* glyph only on mobile */
 .nav-back .nav-back-label {
   display: none;
 }
@@ -424,12 +401,7 @@ summary,
 .nav-back:active {
   background: var(--raised);
 }
-/* On the apps-section screens (ETK parts, etc.) the F-key bar is hidden and the
-   screen has no toolbar of its own, so surface a clearly labelled Back button
-   in the topbar on desktop. NOT on wds-nofkeys: the WDS viewer already carries
-   its own Back in its toolbar, so a topbar one would double up. It is a grid
-   child; grid items stretch by default, so pin it to content width and the
-   start of its cell (otherwise it spans the whole auto column). */
+/* Apps screens have no F-key bar, so show a labelled Back in the topbar. */
 body.apps-section .nav-back:not([hidden]) {
   display: inline-flex;
   width: auto;
@@ -438,19 +410,11 @@ body.apps-section .nav-back:not([hidden]) {
 body.apps-section .nav-back .nav-back-label {
   display: inline;
 }
-/* Revealing nav-back adds a 4th visible cell to the topbar, which lays out 3
-   columns [brand | breadcrumbs | right], so the extra child wrapped and
-   shoved the breadcrumbs off the right edge.
-   When Back is showing, restore the 4-column shape [back | brand | crumbs | right]
-   so the breadcrumbs keep the 1fr slack and topbar-right stays pinned right.
-   Only while Back really shows: the home screen is in the Apps section with
-   no Back, and four columns over three cells put the right group on the 1fr
-   column, flush left. */
+/* Four columns only while Back shows: [back | brand | crumbs | right] */
 body.apps-section .topbar:has(.nav-back:not([hidden])) {
   grid-template-columns: auto auto 1fr auto;
 }
-/* the top-right nav action mirrors nav-back: desktop hides it (the F-key bar
-   carries the action there); the mobile block shows it. */
+/* Top-right action; mobile only */
 .nav-action {
   display: none;
   cursor: pointer;
@@ -473,8 +437,7 @@ body.apps-section .topbar:has(.nav-back:not([hidden])) {
 .nav-action[hidden] {
   display: none !important;
 }
-/* the mobile Functions (ƒ) button: hidden on desktop, where the F-key bar
-   already shows every action; the mobile block reveals it */
+/* Functions (ƒ) button; mobile only */
 .nav-fn {
   display: none;
   cursor: pointer;
@@ -511,9 +474,7 @@ body.apps-section .topbar:has(.nav-back:not([hidden])) {
   padding: 2px 6px;
   flex: none;
 }
-/* Topbar buttons carry a word on the desktop and a glyph on a phone: the
-   two labels together are 148px of a 320px bar, which is what pushed
-   Flashing and Settings off the edge entirely. */
+/* Topbar buttons: word on desktop, glyph on a phone */
 .btn-icon {
   display: none;
   font-size: 15px;
@@ -543,9 +504,7 @@ body.apps-section .topbar:has(.nav-back:not([hidden])) {
   color: var(--red);
   border-color: var(--red);
 }
-/* the screen layout switch: Classic (INPA-style) | Modern, a segmented pair
-   drawn like the bar's buttons. Phones are always modern (inpaMode), so it
-   is not offered there. */
+/* Classic | Modern layout switch; not shown on phones */
 .layout-toggle {
   display: inline-flex;
   border: 1px solid var(--line);
@@ -586,8 +545,7 @@ body.fb-screen-on .layout-toggle {
 }
 
 /* settings */
-/* wide enough for the widest row: the offline copy carries a picker, a
-   checkbox and a button side by side */
+/* wide enough for the widest row */
 .settings-list {
   display: grid;
   gap: 12px;
@@ -640,9 +598,7 @@ body.fb-screen-on .layout-toggle {
 .combo.open .combo-btn {
   border-color: var(--amber);
 }
-/* the stagger entrance (fill: forwards) leaves every row a permanent stacking
-   context, so the pop's z-index only counts inside its own row and later
-   sibling rows paint over it — lift the row that owns the open combo */
+/* Lift the row with the open combo above later rows */
 .setting-row:has(.combo.open) {
   position: relative;
   z-index: 60;
@@ -662,9 +618,7 @@ body.fb-screen-on .layout-toggle {
 .setting-row.disabled {
   opacity: 0.45;
 }
-/* a row with more than one control keeps them together in the single control
-   column (the grid's 3rd track), stacked and right-aligned, so a second
-   button never wraps under the description */
+/* several controls stack in the control column */
 .setting-row .setting-btns {
   display: flex;
   flex-direction: column;
@@ -706,8 +660,7 @@ body.fb-screen-on .layout-toggle {
   color: #1a1206;
 }
 
-/* connection light, styled like the Battery/Ignition circles: outline when
-   inactive, filled white when active (cable connected). */
+/* Connection light: outline when idle, filled when the cable is connected */
 .led {
   width: 10px;
   height: 10px;
@@ -884,10 +837,7 @@ body.fb-screen-on .layout-toggle {
 .chassis-card:hover::before {
   opacity: 1;
 }
-/* color explicitly rather than by inheritance: the wiring picker builds these
-   cards as <button>, and a button does not inherit the page's text colour --
-   it starts from the browser's own black, which on this background is
-   invisible. The vehicle picker's <div> cards were fine and hid the bug. */
+/* Explicit colour: buttons do not inherit text colour */
 .chassis-card {
   color: var(--ink);
   font-family: inherit;
@@ -918,15 +868,12 @@ body.fb-screen-on .layout-toggle {
   transform: none;
 }
 
-/* Apps hub: the ported-app cards reuse .lookup-entry, re-stacked into
-   tiles -- icon, then title and tag, the description, the arrow at the foot --
-   on a grid that fills the row; the greyed-out state for an app whose data
-   isn't in the build is the hub's own */
+/* Apps hub: app tiles on a grid */
 .apps-list {
   display: grid;
   gap: 12px;
 }
-/* the tiles are a desktop shape; the mobile breakpoint keeps its grouped list */
+/* tiles on desktop only */
 @media (min-width: 761px) {
   .apps-list {
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -954,9 +901,7 @@ body.fb-screen-on .layout-toggle {
   background: linear-gradient(180deg, var(--panel-2), var(--panel));
   overflow: hidden;
 }
-/* module cards, read like the ECU's housing label: designation stamp on top,
-   application name, part number footer. the left edge carries a connector
-   pin-header (three ticks) that lights amber on hover. */
+/* Module cards: name on top, part number below */
 .ecu-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
@@ -1493,9 +1438,7 @@ body.fb-screen-on .layout-toggle {
   gap: 18px;
   margin-top: 8px;
 }
-/* system rail: flat rows, an amber edge marks the active system. the key
-   number mirrors the F-key bar; the count is how many module variants the
-   system carries. token-driven, so every skin inherits it. */
+/* System list: amber edge marks the active system */
 .split-nav {
   display: flex;
   flex-direction: column;
@@ -1685,7 +1628,7 @@ body.fb-screen-on .layout-toggle {
   word-break: break-word;
 }
 
-/* STATUS_X readback after activating (the value INPA shows, e.g. fan 98 %) */
+/* status readback after activating */
 @keyframes actpulse {
   0%,
   100% {
@@ -1696,15 +1639,13 @@ body.fb-screen-on .layout-toggle {
   }
 }
 
-/* INPA action menus: an actuator's softkey row, each key sending the exact
-   value decoded from the .IPO */
+/* INPA action menus */
 .act-menu-title {
   font-size: 17px;
   font-weight: 700;
   margin: 4px 0 2px;
 }
-/* INPA's own subtitle: these pages are I/O STATUS screens you can also drive
-   from, so the readouts run live whether or not a key is pressed */
+/* action menu subtitle */
 .act-menu-sub {
   font-size: 11.5px;
   color: var(--ink-faint);
@@ -1739,9 +1680,7 @@ body.fb-screen-on .layout-toggle {
   word-break: break-all;
 }
 
-/* Identity: the ID-data card. Long cards (18 ID fields, the CBS read) run past
-   the F-key bar; the .view scrolls them, so the card itself stays a plain grid
-   rather than nesting a second scrollbar. */
+/* ID-data card; the view scrolls it, not the card */
 .ident-card {
   display: grid;
   gap: 1px;
@@ -1749,10 +1688,7 @@ body.fb-screen-on .layout-toggle {
   margin-top: 4px;
 }
 
-/* INPA mode draws the card as its own screen does: one monospace line per
-   field with the colons in a column ('BMWTeilenummer          :  0000000').
-   Not a restyle of the modern grid — the label column is fixed-width so the
-   colons align, which is the whole look. */
+/* INPA mode: one monospace line per field, colons aligned */
 .ident-line {
   display: grid;
   grid-template-columns: 25ch 1ch 1fr;
@@ -1795,10 +1731,8 @@ body.fb-screen-on .layout-toggle {
   color: var(--ink);
 }
 
-/* Coding editor: one row per named coding value. The label reads as English,
-   the SGBD's own result name sits beside it in mono (that name is what you
-   check against a coding table), then the value as a toggle or a number. */
-/* ---- CODING HUB: Features / Expert tabs --------------------------------- */
+/* Coding editor: label, SGBD name, then the value */
+/* ---- Coding hub tabs ---- */
 .coding-tabs {
   display: inline-flex;
   gap: 2px;
@@ -1834,7 +1768,7 @@ html[data-theme='inpa'] .coding-tab.active {
   min-width: 0;
 }
 
-/* Expert nested tree (desktop, BimmerUtility-style) */
+/* Expert nested tree (desktop) */
 .coding-tree-wrap {
   display: flex;
   flex-direction: column;
@@ -1923,10 +1857,7 @@ html[data-theme='inpa'] .coding-tab.active {
   gap: 8px;
   padding: 2px 14px 12px 40px;
 }
-/* value chips: ONE size for selectable options and static references --
-   halfway between the old big buttons (6px 12px, inherited text) and the
-   old small chips (3px 8px, 12px), so a mixed row doesn't read as two
-   different controls */
+/* value chips: one size for options and static values */
 .tree-val {
   display: inline-flex;
   align-items: baseline;
@@ -1953,9 +1884,7 @@ html[data-theme='inpa'] .coding-tab.active {
   gap: 8px;
   padding: 2px 14px 12px 40px;
 }
-/* treeValues renders .tree-opts INSIDE .tree-vals, which already carries the
-   same 40px indent -- unpadded here, or options start 40px right of the
-   static chips beside them */
+/* already indented by .tree-vals */
 .tree-vals > .tree-opts {
   padding: 0;
 }
@@ -1996,8 +1925,7 @@ html[data-theme='inpa'] .coding-tab.active {
   padding: 1px 5px;
 }
 
-/* a function whose value was not read from the car, or is none of BMW's
-   listed values: said in words above its options */
+/* note for an unread or unlisted value */
 .tree-unread {
   margin: 0 0 6px;
   font-size: 12px;
@@ -2034,7 +1962,7 @@ html[data-theme='inpa'] .coding-tab.active {
   color: var(--amber);
 }
 
-/* ---- CODING SCAN (up-front read of the whole car) ----------------------- */
+/* ---- Coding scan ---- */
 .coding-scan {
   max-width: 480px;
   margin: 40px auto;
@@ -2062,8 +1990,7 @@ html[data-theme='inpa'] .coding-tab.active {
   font-size: 12px;
   color: var(--ink-faint);
 }
-/* the identify phase has no module count yet: an indeterminate sweep until
-   scanCoding takes over with a real done/total width */
+/* indeterminate bar until the module count is known */
 .coding-scan-bar.coding-scan-indef span {
   width: 35%;
   animation: coding-indef 1.1s ease-in-out infinite;
@@ -2077,7 +2004,7 @@ html[data-theme='inpa'] .coding-tab.active {
   }
 }
 
-/* ---- CODING REVIEW DIALOG (staged changes) ------------------------------ */
+/* ---- Coding review dialog ---- */
 .cod-rev-list {
   display: grid;
   gap: 8px;
@@ -2120,7 +2047,7 @@ html[data-theme='inpa'] .coding-tab.active {
   color: var(--ink-dim);
 }
 
-/* ---- CURATED FEATURE-TOGGLE CODING (the friendly tier) ------------------ */
+/* ---- Feature toggles ---- */
 .cur-menu {
   max-width: 720px;
 }
@@ -2174,7 +2101,7 @@ html[data-theme='inpa'] .coding-tab.active {
   font-size: 15px;
   line-height: 1.3;
 }
-/* an iOS-style switch: green when on, dimmed when the car's value is unknown */
+/* switch: green when on */
 .cur-toggle {
   flex: 0 0 auto;
   position: relative;
@@ -2191,10 +2118,7 @@ html[data-theme='inpa'] .coding-tab.active {
   background: #34c759;
   border-color: #34c759;
 }
-/* UNKNOWN IS NOT OFF. A feature the car did not answer for used to draw as a
-   dimmed version of the off pill -- indistinguishable at a glance from a real
-   "this is switched off", which is the worst thing this screen can say. Hollow
-   it out and drop the knob so it reads as "no answer" instead. */
+/* Unknown value: hollow, no knob, so it never looks like off */
 .cur-toggle.unknown {
   opacity: 1;
   background: transparent;
@@ -2229,7 +2153,6 @@ html[data-theme='inpa'] .coding-tab.active {
 .cur-toggle.on .cur-knob {
   transform: translateX(18px);
 }
-/* the "Features" entry in the Script-selection coding list, set apart */
 
 .cod-list {
   display: grid;
@@ -2252,8 +2175,7 @@ html[data-theme='inpa'] .coding-tab.active {
   font-size: 13px;
   color: var(--ink);
 }
-/* BMW's own list of permitted values, where its comment is an enumeration
-   rather than a description ("E31,E32,E34,E36") */
+/* list of permitted values */
 .cod-hint {
   font-family: var(--mono);
   font-size: 10.5px;
@@ -2267,14 +2189,12 @@ html[data-theme='inpa'] .coding-tab.active {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* a staged row is marked, so an edited value never looks like a read one */
+/* mark edited rows */
 .cod-row.staged {
   border-left-color: var(--amber, #d79921);
 }
 
-/* Nav voice languages: three slots, each a label above its own picker.
-   Stacked rather than inline because the option text is long ("English UK,
-   female · 0x81") and a row of label-then-select ran the three together. */
+/* Nav voice languages: three stacked label + picker slots */
 .nav-pickers {
   display: flex;
   flex-wrap: wrap;
@@ -2297,9 +2217,7 @@ html[data-theme='inpa'] .coding-tab.active {
   margin-top: 4px;
 }
 
-/* the DATEN reference's toolbar: chassis and coding-index pickers plus a
-   search, because a module can describe nine chassis and thirty-three
-   indices and cycling those one keypress at a time does not scale */
+/* coding data reference toolbar: chassis, index, search */
 .dat-bar {
   display: flex;
   align-items: center;
@@ -2335,8 +2253,7 @@ html[data-theme='inpa'] .coding-tab.active {
   margin: 0;
 }
 
-/* the DATEN reference: an address column wide enough for block/word/mask,
-   and the value list BMW ships for each function */
+/* coding data reference rows: name, address, values */
 .dat-row {
   grid-template-columns: 1fr 240px 1fr;
 }
@@ -2374,14 +2291,11 @@ html[data-theme='inpa'] .coding-tab.active {
 .cod-note-dim {
   color: var(--ink-faint);
 }
-/* ident-write form: clickable field rows, each with caption, current value,
-   its legal range, and an edit affordance; plus the argument that would send */
 .cod-note-staged {
   color: var(--amber, #d79921);
   font-weight: 600;
 }
-/* the standing statement that nothing is sent — never styled as a warning
-   about a risk taken, because no write leaves the app */
+/* "nothing is sent" note; not a warning */
 .cod-blocked {
   font-size: 12px;
   line-height: 1.5;
@@ -2390,7 +2304,6 @@ html[data-theme='inpa'] .coding-tab.active {
   padding-left: 10px;
 }
 
-/* INPA mode: same rows in the terminal's own monospace, no zebra */
 
 @media (max-width: 900px) {
   .cod-row {
@@ -2401,23 +2314,14 @@ html[data-theme='inpa'] .coding-tab.active {
   }
 }
 
-/* INPA prints its softkeys as a plain list, same shape as the Hauptmenue —
-   the footer bar is what actually fires them, so these are just readable rows */
 
-/* INPA's bar has two rows and Shift swaps between them; mark the shifted one
-   so it is obvious which half is showing */
+/* mark the Shift row of the key bar */
 .fkeys.shifted .fkey {
   border-color: var(--amber-soft);
 }
 .fkeys.shifted .fkey-num {
   color: var(--amber);
 }
-/* the live output readout INPA prints under the keys, one row per driven output
-   ("Status Vanoseinlassventil  33 %") */
-/* the driven outputs, drawn as bars like INPA's "Status Vanoseinlassventil".
-   No padding override here: the cells must match the Status screens' gauges. */
-/* the driven-output cells live inside the measurement grid so they page with
-   everything else — no separate block, no rule, no stray border */
 .group-tile.danger {
   border-color: rgba(255, 66, 66, 0.45);
 }
@@ -2435,12 +2339,6 @@ html[data-theme='inpa'] .coding-tab.active {
     opacity: 0.35;
   }
 }
-/* min-width:0 is load-bearing, not tidiness. A grid/flex item's default
-   min-width is auto, i.e. "never shrink below my content", so a long
-   nowrap label (MSD80's "MISFIRE MONITORING: TEST NOT SUPPORTED BY THIS
-   MODULE = 0, SUPPORTED = 1") widened its own track and ran off the panel
-   instead of ellipsing. The ellipsis below only engages once the box is
-   allowed to be narrower than its text. */
 @keyframes vflash {
   0% {
     color: #fff;
@@ -2454,34 +2352,23 @@ html[data-theme='inpa'] .coding-tab.active {
 .gauge {
   margin-top: 4px;
 }
-/* INPA draws its zones in flat saturated green and red on white */
+/* INPA theme gauge zones */
 html[data-theme='inpa'] {
   --gauge-ok: #00d000;
   --gauge-warn: #ff0000;
   --gauge-mark: #000;
 }
-/* bar and value share a row; the scale ends sit under the bar. The bar takes a
-   share of the column rather than all of it, so the value stays beside its bar
-   instead of drifting to the far edge on a wide screen (INPA does the same). */
+/* bar and value on one row, scale ends below */
 .gauge {
   display: flex;
   align-items: flex-start;
   gap: 12px;
 }
 
-/* INPA never scrolls a status screen — it pages. The action-menu page nests
-   its readout inside .act-menu; keep it inside the viewport so the pager
-   arrow, not a scrollbar, moves you through the values.
-   Bound the readout's height too: suppressing the scrollbar alone just clips
-   the last row, since cells keep arriving after the pager has measured.
-   Scoped to menus that actually page: the read-only card screens (ID-data, AIF,
-   CBS) are plain lists with no pager, and clipping them just hides their last
-   rows with no way to reach them. */
+/* Paged action menus fit the viewport instead of scrolling. */
 .view:has(.act-menu #act-gauges) {
   overflow-y: hidden;
 }
-/* bound by the viewport, not the parent: .results-panel is an auto-height grid,
-   so a percentage max-height there resolves against nothing */
 .act-menu {
   display: flex;
   flex-direction: column;
@@ -2493,7 +2380,7 @@ html[data-theme='inpa'] {
   overflow: hidden;
 }
 
-/* arrow-key paging pulses the arrow so the keyboard action is visible */
+/* pulse the pager arrow on arrow-key paging */
 @keyframes pagerflash {
   from {
     transform: scale(1.35);
@@ -2503,7 +2390,6 @@ html[data-theme='inpa'] {
   }
 }
 
-/* non-numeric: hide bar, center text */
 
 /* confirmation modal */
 .modal-overlay {
@@ -2622,13 +2508,11 @@ html[data-theme='inpa'] {
 .modal-body .muted {
   color: var(--ink-dim);
 }
-/* ---- the feedback prompt (core/feedback.js): a question, three answers ----
-   The dialog is the app's own modal; these are the form's parts. */
+/* ---- Feedback prompt (core/feedback.js) ---- */
 .modal.fbk {
   width: min(500px, 92vw);
 }
-/* the form's first question is a heading of its own: more air under the
-   title than a paragraph needs */
+/* more space under the title before the first question */
 .fbk .modal-title:has(+ .fbk-q) {
   margin-bottom: 18px;
 }
@@ -2642,7 +2526,7 @@ html[data-theme='inpa'] {
   color: var(--ink);
   margin-bottom: 8px;
 }
-/* the three answers share the width, so no one of them reads as the default */
+/* answers share the width equally */
 .fbk-seg {
   display: flex;
 }
@@ -2679,7 +2563,7 @@ html[data-theme='inpa'] {
   outline-offset: 2px;
   border-radius: 3px;
 }
-/* what the stars lit so far say, beside them */
+/* rating label beside the stars */
 .fbk-rate-word {
   margin-left: 10px;
   font-family: var(--mono);
@@ -2715,8 +2599,7 @@ html[data-theme='inpa'] {
   color: var(--ink-faint);
 }
 /* multi-field job-argument dialog (built from the _ARGUMENTS schema) */
-/* scroll the field list, not the whole modal, so many-arg jobs (e.g. AIF_SCHREIBEN
-   with 9 fields) stay on screen with the title and Run/Cancel fixed */
+/* the field list scrolls; title and buttons stay */
 .arg-fields {
   margin-bottom: 18px;
   max-height: 52vh;
@@ -2828,11 +2711,7 @@ select.modal-input {
   }
 }
 
-/* SKELETON PLACEHOLDERS. While a screen's list is fetched, it shows rows of
-   the right shape with a shimmer sweeping across them, so the layout is
-   present the moment you arrive and the real rows swap in without a jump --
-   instead of a blank pane and a spinner. Reused by the section, module and
-   ECU-menu loads. */
+/* Shimmering placeholder rows while a list loads. */
 .skeleton {
   --sk-base: var(--panel);
   --sk-hi: var(--panel-2);
@@ -2890,12 +2769,8 @@ select.modal-input {
 }
 
 /* INPA-style function-key bar */
-/* INPA'S BAR, IN EVERY SKIN. Ten fixed slots F1..F10, drawn whether or not a
-   key is bound -- the empty ones are the point, because they show at a glance
-   that F4 does nothing on this screen. The F-number is printed on its own row
-   ABOVE the button rather than inside it, "Select menu" is centred over the
-   row, and the RUNNING block sits at the far left. This is layout, so it lives
-   here; themes.css only recolours it. */
+/* Ten fixed slots F1..F10, bound or not, numbers above the keys. Layout only;
+   themes.css recolours it. */
 .fkeybar {
   position: absolute;
   bottom: 0;
@@ -2910,7 +2785,7 @@ select.modal-input {
   background: linear-gradient(180deg, #0e141a, #090d11);
   border-top: 1px solid var(--line);
 }
-/* the mobile bottom bar is a phone-only element; the media query shows it */
+/* mobile bottom bar; phones only */
 .mobile-tabbar {
   display: none;
 }
@@ -2924,8 +2799,7 @@ select.modal-input {
   padding-top: 15px;
 }
 .fkeys::before {
-  /* the running script's menu title (setmenutitle) sits over the keys,
-     where INPA shows it; "Select menu" when no script is up */
+  /* the script's menu title over the keys */
   content: var(--fkeys-caption, 'Select menu');
   position: absolute;
   top: 0;
@@ -2938,7 +2812,7 @@ select.modal-input {
   color: var(--ink-dim);
   line-height: 15px;
 }
-/* the two rows share one grid, so each number sits exactly over its own key */
+/* one grid, so each number sits over its key */
 .fkey-nums,
 .fkey-btns {
   display: grid;
@@ -2947,9 +2821,7 @@ select.modal-input {
   min-width: 0;
   padding: 0 6px;
 }
-/* A PRINTED LABEL, NOT A KEY. The chip treatment every skin puts on .fkey-num
-   is undone in themes.css -- that sheet loads last, and the theme rules it has
-   to beat tie with anything writable here. */
+/* Key number as a plain label; theme chip styling is undone in themes.css. */
 .fkey-nums .fkey-num {
   color: var(--ink-faint);
   font-family: var(--display);
@@ -2972,7 +2844,7 @@ select.modal-input {
   text-overflow: ellipsis;
   min-width: 0;
 }
-/* an unbound slot: present, inert, and visibly empty */
+/* unbound slot */
 .fkey-btns .fkey.empty,
 .fkey-btns .fkey.empty:hover {
   cursor: default;
@@ -2981,8 +2853,7 @@ select.modal-input {
   box-shadow: none;
   transform: none;
 }
-/* INPA's green state block. Chrome from the original, not information the app
-   produces, so only the INPA skin draws it -- themes.css turns it on. */
+/* green state block; shown only by the INPA theme */
 .fkeybar-run {
   display: none;
   position: absolute;
@@ -3047,7 +2918,7 @@ select.modal-input {
 .fkey.back .fkey-num {
   color: var(--cyan);
 }
-/* the page you are already on, for softkeys that select rather than act */
+/* the current page's key */
 .fkey.active {
   border-color: var(--green);
 }
@@ -3069,17 +2940,12 @@ select.modal-input {
   }
 }
 
-/* HIDDEN, NOT REMOVED. INPA's bar is ten keys edge to edge with no status
-   column, and this one was crowding F10. The element stays in the DOM because
-   ~150 call sites across the screens write to sbLeft/sbRight as they work;
-   dropping it would mean touching every one of them for no visible gain, and
-   the writes are harmless no-ops while it is not displayed. */
+/* Hidden but kept: many screens still write to sbLeft/sbRight. */
 .fkeybar-status {
   display: none;
 }
 
-/* first-run tutorial: spotlight ring + coach-mark tip (tour-overlay rides the
-   modal-overlay class so the global action keys stand down while it's up) */
+/* first-run tour: spotlight ring and tip */
 .tour-overlay {
   background: transparent !important;
   backdrop-filter: none !important;
@@ -3171,7 +3037,7 @@ select.modal-input {
   color: var(--amber);
 }
 
-/* reference documents: a small type badge on each leaf, a doc count on folders */
+/* reference documents: type badge, folder count */
 .docs-badge {
   font-family: var(--mono);
   font-size: 9px;
@@ -3201,9 +3067,7 @@ select.modal-input {
 .sys-wiring .nav-count {
   color: var(--amber);
 }
-/* the Apps hub and its ported screens are point-and-click; the F-key bar
-   (only ever "Back", already in the breadcrumb) is dead chrome, so drop it
-   on desktop too and give the view the height back. Mirrors wds-nofkeys. */
+/* no F-key bar on Apps screens */
 body.apps-section .fkeybar {
   display: none;
 }
@@ -3211,16 +3075,10 @@ body.apps-section .view {
   inset: 56px 0 0 0;
 }
 
-/* ---- print ----------------------------------------------------------------
-   Printing is handled entirely by core/print.js: it renders a self-contained,
-   theme-agnostic .print-root document and its @media print rule hides the live
-   app (body > *:not(#pr-root)). No per-screen print CSS lives here, so a theme
-   or layout change can never leak onto paper. Screens build their print content
-   via printDoc({...}) rather than relying on the on-screen DOM being print-safe. */
+/* ---- print ---- */
+/* Screen printing is done by core/print.js (printDoc). */
 
-/* Tooltips that appear at once. The browser's own take about a second and a
-   half, which is long enough to give up on; these use the same title text so
-   nothing is duplicated and the native one still serves as a fallback. */
+/* Instant tooltips from the title text. */
 [data-tip] {
   position: relative;
 }
@@ -3251,7 +3109,7 @@ body.apps-section .view {
 [data-tip]:focus-visible::after {
   opacity: 1;
 }
-/* a tip that would run off the left or right edge anchors to that edge */
+/* anchor to the edge it would run off */
 [data-tip].tip-left::after {
   left: 0;
   transform: none;
@@ -3261,38 +3119,19 @@ body.apps-section .view {
   right: 0;
   transform: none;
 }
-/* below the control instead, for anything on the top row */
+/* below, for the top row */
 [data-tip].tip-below::after {
   bottom: auto;
   top: calc(100% + 7px);
 }
 
-/* ============================================================ mobile
-   A PHONE IS A REAL TARGET NOW. The single-file export runs on iOS and
-   Android next to the car, over the adapter's own WebSocket, with no
-   laptop -- so the layout has to survive 390px, not just tolerate it.
-
-   Three things break at that width, and only three: the topbar's four
-   columns, the fixed chrome insets that leave no room for content, and
-   the F-key bar's ten columns. The content grids already use
-   auto-fill/minmax and reflow on their own.
-
-   Touch, not mouse: hover states mean nothing, and anything tappable
-   wants ~44px of height (Apple's HIG figure, and about right for a
-   thumb in a cold garage). */
+/* ---- mobile ---- */
+/* Phone layout down to 320px; tap targets about 44px high. */
 @media (max-width: 760px) {
-  /* SAFE AREAS FIRST. black-translucent status bar means the page renders
-     UNDER the notch/Dynamic Island and the home indicator; without env()
-     insets the topbar hides behind the clock and the bottom bar sits under
-     the home bar -- which is exactly what makes it read as a cramped web
-     page rather than an app. Named as vars so every fixed edge can reuse
-     them, with a fallback for browsers that report 0 (no notch). */
+  /* Safe-area insets for the notch and home indicator */
   :root {
     --safe-top: env(safe-area-inset-top, 0px);
-    /* CLAMPED. On some installed-PWA configs (black-translucent status bar +
-       viewport-fit=cover) iOS reports a bottom inset far larger than the real
-       ~34pt home-indicator height, which left a big dead band under the tab
-       bar. The indicator is never taller than 34pt, so cap it. */
+    /* capped: iOS can report a bottom inset larger than the real one */
     --safe-bottom: min(env(safe-area-inset-bottom, 0px), 34px);
     --safe-left: env(safe-area-inset-left, 0px);
     --safe-right: env(safe-area-inset-right, 0px);
@@ -3300,8 +3139,7 @@ body.apps-section .view {
     --fkey-h: 58px;
   }
 
-  /* The chrome eats a phone screen. Give the content its room back, and
-     inset it past the notch corners so cards never touch the screen edge. */
+  /* content inset past the bars and notch */
   .view {
     inset: calc(var(--safe-top) + var(--bar-h)) var(--safe-right)
       calc(var(--safe-bottom) + var(--fkey-h)) var(--safe-left);
@@ -3309,11 +3147,7 @@ body.apps-section .view {
     scroll-padding-bottom: 24px;
   }
 
-  /* TOPBAR: four items do not fit beside the logo at 390px -- Settings fell
-     off the right edge entirely. Let the status cluster scroll instead of
-     overflowing, and shrink the pieces that are decoration. The bar grows to
-     cover the status-bar area and pads its content down past the notch, the
-     way a native nav bar does. */
+  /* Topbar: covers the status-bar area; the status cluster scrolls */
   .topbar {
     height: calc(50px + var(--safe-top));
     padding: var(--safe-top) calc(6px + var(--safe-right)) 0
@@ -3321,32 +3155,22 @@ body.apps-section .view {
     gap: 6px;
     align-items: center;
   }
-  /* THE ARROW COSTS A COLUMN, so something has to give it back. The word
-     "BMWeb" beside the logo is the least useful thing in the bar on a
-     phone -- the logo already says which app this is -- and dropping it
-     when the arrow appears keeps the status cluster from being squeezed. */
+  /* drop the app name while Back shows */
   .topbar:has(.nav-back:not([hidden])) .brand-name {
     display: none;
   }
   .breadcrumbs {
     display: none;
   } /* "/ Vehicles" crumb */
-  /* The back arrow: a phone has no Esc key, and the F10 slot is off the
-     right end of a scrolling F-key strip. Fires the screen's own `back`
-     action, so it inherits whatever each screen already does. */
+  /* Back arrow; runs the screen's own back action */
   .nav-back {
     display: flex;
   }
-  /* glyph-only on the narrow bar: the word costs room the phone doesn't have,
-     and the ‹ chevron reads as Back on its own (overrides the desktop label
-     reveal on apps-section/wds-nofkeys screens). */
+  /* glyph only */
   .nav-back .nav-back-label {
     display: none !important;
   }
-  /* MIN-WIDTH:0 IS THE WHOLE FIX. A grid child defaults to min-width:auto,
-     which refuses to shrink below its content -- so the status cluster
-     overflowed the bar and clipped FLASHING/SETTINGS instead of scrolling.
-     Both the track and the item need it. */
+  /* min-width: 0 on track and item lets the status cluster scroll */
   .topbar {
     min-width: 0;
   }
@@ -3366,11 +3190,7 @@ body.apps-section .view {
   .topbar-right > * {
     flex: 0 0 auto;
   }
-  /* THE BAR HOLDS FOUR THINGS AND HAS ROOM FOR TWO. Measured at 320px:
-     status 97px + two buttons at 74px each = 373px in a
-     199px track, so Flashing and Settings sat off the end of a scroll
-     nobody would find. Cut every label down to the glyph that carries it. */
-  /* the connection LED is the signal; the text is a desktop luxury */
+  /* Glyphs only, so the bar fits at 320px */
   .status #link-text {
     display: none;
   }
@@ -3398,9 +3218,7 @@ body.apps-section .view {
     letter-spacing: -0.01em;
   }
 
-  /* Header breathing room: an app title sits well below the nav bar with
-     air around it, not jammed against the chrome the way a dense web page
-     packs it. */
+  /* space around the screen title */
   .screen-head {
     margin-bottom: 20px;
     margin-top: 4px;
@@ -3420,9 +3238,7 @@ body.apps-section .view {
     margin-bottom: 8px;
   }
 
-  /* BOTTOM BAR AS A NATIVE TAB BAR. The F-key strip is the app's bottom
-     chrome on a phone; it must clear the home indicator and float above it
-     with a translucent, blurred backing rather than butting into it. */
+  /* F-key bar clears the home indicator, blurred backing */
   .fkeybar {
     height: calc(var(--fkey-h) + var(--safe-bottom));
     padding-bottom: var(--safe-bottom);
@@ -3434,7 +3250,7 @@ body.apps-section .view {
     border-top: 1px solid var(--line);
   }
 
-  /* MODERN TOUCH-FRIENDLY 2-COLUMN CHASSIS GRID */
+  /* two-column chassis grid */
   .chassis-grid {
     grid-template-columns: repeat(2, 1fr);
     gap: 12px;
@@ -3473,7 +3289,7 @@ body.apps-section .view {
   .chassis-arrow {
     display: none;
   } /* hover-only affordance */
-  /* MODERN TOUCH-FRIENDLY 2-COLUMN GROUP/JOB GRID */
+  /* two-column group grid */
   .group-grid {
     grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
     gap: 10px;
@@ -3506,14 +3322,7 @@ body.apps-section .view {
     display: none;
   }
 
-  /* HIDE THE BOTTOM F-KEY BAR WHEREVER THE ACTIONS ARE ALREADY ON SCREEN.
-     The bar is INPA's desktop softkey strip; on a phone it duplicates the
-     tappable cards below it (the vehicle picker's F-keys ARE the chassis
-     cards; a section's F-keys ARE its system tabs) and only steals the
-     bottom third of the screen -- which is the whole "crammed" feeling.
-     So the bar shows ONLY on screens where it is the sole way to act
-     (INPA menus, the ident/coding forms, results panels). Card-grid
-     screens get the full height and navigate by tapping. */
+  /* Hide the F-key bar where the cards already offer every action */
   body:has(.chassis-grid) .fkeybar,
   body:has(.split) .fkeybar,
   body:has(.group-grid) .fkeybar,
@@ -3522,9 +3331,7 @@ body.apps-section .view {
   body:has(.coding-panel) .fkeybar {
     display: none !important;
   }
-  /* card/list screens: view stops at the persistent bottom bar (58pt), the
-     only bottom chrome there. The iOS block below sets the same value; this
-     !important keeps it winning over the desktop base inset. */
+  /* view stops at the 58pt bottom bar */
   body:has(.chassis-grid) .view,
   body:has(.split) .view,
   body:has(.group-grid) .view,
@@ -3539,17 +3346,11 @@ body.apps-section .view {
   .fkeys::before {
     display: none;
   } /* "Select menu" caption */
-  /* the ETK app is touch-driven (icon grid, tree); the F-key bar is wasted
-     space on a phone, so drop it and give the view the bottom height back --
-     but keep the safe-area + topbar top offset (a hardcoded top rode the
-     heading up under the back chevron). Mirrors the wds-nofkeys inset. */
+  /* no F-key bar on Apps screens */
   body.apps-section .fkeybar {
     display: none;
   }
-  /* The F-key bar is gone, but the persistent 58pt .mobile-tabbar still floats
-     over the bottom edge. Stop the scroll view ABOVE it (not just past the
-     safe-area) so the last card -- "Tuning" -- clears the bar and the list can
-     actually scroll to it, the same clearance every other card screen uses. */
+  /* view stops above the bottom tab bar */
   body.apps-section .view {
     inset: calc(var(--safe-top) + var(--bar-h)) var(--safe-right)
       calc(58px + var(--safe-bottom)) var(--safe-left);
@@ -3599,7 +3400,7 @@ body.apps-section .view {
     display: none;
   }
 
-  /* THE SPLIT VIEW: HORIZONTAL SCROLLING PILL TABS + 2-COLUMN MODULES */
+  /* split view: scrolling tabs, two-column modules */
   .split {
     grid-template-columns: 1fr;
     gap: 8px;
@@ -3685,10 +3486,7 @@ body.apps-section .view {
     color: var(--ink-faint);
   }
 
-  /* SETTINGS. Fifteen rows at ~140px each is 2,700px of scrolling on a
-     320px screen, so the stacking is right but the padding is not. Tighten
-     everything and let the description wrap to the full width instead of
-     being clamped at 46ch. */
+  /* Settings: tighter rows, full-width descriptions */
   .setting-row {
     flex-direction: column;
     align-items: stretch;
@@ -3711,18 +3509,8 @@ body.apps-section .view {
     width: 100%;
     min-width: 0;
   }
-  /* NO HORIZONTAL PAN ON SETTINGS. Two things fought the narrow viewport.
-     (1) The real culprit: the offline-dataset anchors carry long title= text
-     ("The whole app offline: every chassis, parts, wiring…") which tipify turns
-     into a [data-tip]::after tooltip. That pseudo is white-space:nowrap and
-     ~415px wide, and it lives in layout (opacity:0, not display:none) centred
-     over its row -- so it spills past the right edge and drags the whole .view
-     into a 61px horizontal pan (title clipped to "ettings"). The edge-anchoring
-     .tip-left/.tip-right classes only attach on pointerenter, which never fires
-     on a touch screen, so nothing reins it in. Cap it to the viewport and let
-     it wrap. (2) Belt-and-braces: let the bundle widgets shrink/wrap too, so no
-     desktop minimum (the 260px .offline-bundles floor, non-wrapping names, the
-     nowrap wiring opt-out) can force the grid wider than the phone. */
+  /* No sideways scroll: cap hidden tooltips to the viewport and let wide
+     widgets wrap. */
   [data-tip]::after {
     max-width: min(78vw, 300px);
     white-space: normal;
@@ -3731,9 +3519,7 @@ body.apps-section .view {
   .seg {
     width: 100%;
   }
-  /* A long label ("Original (EDIABAS)") outruns half of a ~320px row; without
-     this it hard-clips at the segment edge. Ellipsis degrades it gracefully at
-     the narrowest widths while staying invisible at 390px, where it still fits. */
+  /* long labels ellipsize */
   .seg-btn {
     flex: 1 1 0;
     min-width: 0;
@@ -3745,14 +3531,7 @@ body.apps-section .view {
     padding: 12px 0 20px;
   }
 
-  /* CODING / ADAPTION VALUE LIST. Each function header is a label plus an
-     address meta ("blk 0 · byte 1 · mask 0xff"). On desktop they share one row
-     (name left, meta right). On a phone a long single-token name -- a raw
-     EDIABAS keyword (SCHEIBENINTENSIVREINIGUNG, VERRIEGELN_AUT_AB_X_KM/H) or an
-     untranslated word -- cannot wrap, so it spills out of its shrunk column
-     and paints straight over the grey meta: the two overlap. Stack the meta
-     UNDER the label and let long tokens break, so name and meta occupy their
-     own rows and never collide, both fully readable. */
+  /* Coding list: address under the name; long names break */
   .tree-fn-h,
   .tree-mod-h {
     display: grid;
@@ -3775,7 +3554,7 @@ body.apps-section .view {
   .tree-meta {
     grid-area: meta;
   }
-  /* the topbar arrow is the back control now; a second one is clutter */
+  /* the topbar arrow is the back control */
   #wds-back {
     display: none;
   }
@@ -3788,8 +3567,7 @@ body.apps-section .view {
     display: none;
   }
 
-  /* Wide content scrolls inside itself. A horizontally scrolling BODY is
-     the one thing that makes a layout feel broken. */
+  /* wide content scrolls inside itself, never the page */
   .results-panel {
     overflow-x: auto;
   }
@@ -3805,8 +3583,7 @@ body.apps-section .view {
   }
 }
 
-/* Hover belongs to a mouse. On a touch screen these stick after a tap,
-   leaving a trail of highlighted rows behind the user. */
+/* no hover highlight on touch screens */
 @media (hover: none) {
   .fkey:hover {
     border-color: var(--line);
@@ -3818,21 +3595,12 @@ body.apps-section .view {
   }
 }
 
-/* ============================================================================
-   iOS-NATIVE MOBILE PASS
-   Below 760px BMWeb always runs the modern renderer (inpaMode() is forced off
-   in app.js). This block reshapes that renderer into the grammar of an Apple
-   system app -- large-title navigation, a lit instrument-cluster status
-   element, grouped inset lists, and the SF type ramp -- so the phone screen
-   reads as a native BMW app rather than a dark card website. Appended last so
-   it wins on specificity ties without !important gymnastics.
-   ========================================================================= */
+/* ---- iOS-style mobile layout ---- */
+/* Large titles, grouped lists and a bottom bar below 760px. Keep it after the
+   mobile block so it wins ties. */
 @media (max-width: 760px) {
   :root {
-    /* The iOS layout DERIVES from the active theme's own tokens rather than
-       hardcoding a dark palette -- otherwise every non-default skin showed
-       permanent black on mobile. Each --ios-* falls back to the default only
-       when the theme leaves a token undefined. */
+    /* derived from the active theme's tokens */
     --ios-bg: var(--bg);
     --ios-surface: var(--panel);
     --ios-surface-2: var(--panel-2);
@@ -3842,12 +3610,7 @@ body.apps-section .view {
     --ios-faint: var(--ink-faint);
     --ios-amber: var(--amber);
     --nav-h: 44px;
-    /* The bars sit ABOVE the content and must read as their own surface --
-       a near-transparent wash of --bg vanished against a dark list, which is
-       what made the (correctly sized) bottom bar look like empty void. Use the
-       elevated panel colour at high opacity so the bar is visibly a bar, with
-       the blur still softening what scrolls behind it. Falls back to the solid
-       panel where color-mix is unsupported. */
+    /* bars: near-opaque panel colour */
     --ios-bar-bg: color-mix(in srgb, var(--panel-2) 92%, transparent);
   }
   @supports not (background: color-mix(in srgb, red, blue)) {
@@ -3856,11 +3619,7 @@ body.apps-section .view {
     }
   }
 
-  /* SF is the system face on iOS; naming it explicitly makes the ramp read as
-     native rather than inheriting the app's Bahnschrift display face. The
-     background is left to the base `html, body` rule (theme --bg + gradient),
-     so every skin keeps its own -- overriding it here is what painted the
-     non-default themes permanent black. */
+  /* system font; background stays the theme's */
   body {
     font-family:
       -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui,
@@ -3868,10 +3627,8 @@ body.apps-section .view {
     -webkit-font-smoothing: antialiased;
   }
 
-  /* ---- NAV BAR ----------------------------------------------------------
-     44pt translucent bar: back chevron | collapsing title | status cluster.
-     The big title lives in the scroll area and its collapsed form appears
-     here once scrolled past (JS toggles body.nav-collapsed). */
+  /* ---- nav bar ---- */
+  /* back | title (shown once body.nav-collapsed) | actions */
   .topbar {
     height: calc(var(--nav-h) + var(--safe-top));
     padding: var(--safe-top) calc(12px + var(--safe-right)) 0
@@ -3882,11 +3639,7 @@ body.apps-section .view {
     -webkit-backdrop-filter: saturate(1.6) blur(22px);
     border-bottom: 0.5px solid var(--ios-hair);
   }
-  /* NAV BAR CONTENT, iOS pattern. At the top of a screen the large title
-     below carries the identity, so the bar stays quiet: just the logo on the
-     left and the status cluster on the right. Once the large title scrolls
-     away, the bar's centre fills in with the compact title -- the standard
-     large-title collapse. */
+  /* logo left; the compact title appears once the large one scrolls away */
   .brand {
     grid-column: 1;
     justify-self: start;
@@ -3899,9 +3652,7 @@ body.apps-section .view {
     transition: opacity 0.2s;
     flex: 0 0 auto;
   }
-  /* the wordmark rides beside the logo as the app's identity -- a bare logo
-     read as an afterthought. Hidden only once the large title collapses in,
-     when that centred title carries the identity instead. */
+  /* app name beside the logo */
   .brand-name {
     display: block;
     font-size: 21px;
@@ -3912,7 +3663,7 @@ body.apps-section .view {
   body.nav-collapsed .brand-logo {
     opacity: 0;
   }
-  /* collapsed: the wordmark yields to the current screen's title, centred */
+  /* collapsed: the screen's title, centred */
   body.nav-collapsed .brand-name {
     position: absolute;
     left: 50%;
@@ -3942,7 +3693,7 @@ body.apps-section .view {
     display: none;
   }
 
-  /* back chevron: iOS blue-equivalent is our amber here, big tap target */
+  /* back chevron, amber, large tap target */
   .nav-back {
     display: flex;
     grid-column: 1;
@@ -3957,21 +3708,15 @@ body.apps-section .view {
     align-items: center;
     padding: 0 4px;
   }
-  /* On a sub-screen the back chevron owns column 1, so the brand logo must
-     step out of it -- otherwise the two stack and the logo lands on top of
-     the large title. iOS shows either the back button OR the root logo,
-     never both; the centred title carries identity here. */
+  /* back or logo, never both */
   .topbar:has(.nav-back:not([hidden])) .brand {
     display: none;
   }
-  /* the nav bar is now just back-chevron + centred title. The status cluster
-     and Settings moved to the bottom bar (car · voltage · gear), so the top
-     bar stays quiet the way an iOS large-title screen does. */
+  /* status and Settings live in the bottom bar */
   .topbar-right {
     display: none;
   }
-  /* a screen's Re-read (etc.) sits top-right, mirroring the back chevron,
-     styled as an iOS text button */
+  /* screen action (e.g. Re-read) as a top-right text button */
   .nav-action:not([hidden]) {
     display: inline-flex;
     grid-column: 3;
@@ -3988,8 +3733,7 @@ body.apps-section .view {
     background: none;
     opacity: 0.6;
   }
-  /* the ƒ button sits at the topbar's right edge; a visible nav-action slides
-     left to make room (both live in grid column 3) */
+  /* ƒ button at the right edge, beside the nav action */
   .nav-fn:not([hidden]) {
     display: inline-flex;
     align-items: center;
@@ -4014,21 +3758,9 @@ body.apps-section .view {
     margin-right: 44px;
   }
 
-  /* ---- BOTTOM BAR: car · battery voltage · gear -------------------------
-     The app's persistent chrome, replacing INPA's F-key strip. Car returns to
-     the vehicle list; the centre shows live battery voltage (green when the
-     car answers); the gear opens Settings. The battery/ign/cable nodes are
-     relocated into .mtab-status (app.js), so their updaters keep running. */
-  /* iOS PWA safe-area pattern (per WebKit guidance): the bar is a fixed 58pt
-     content row, and the home-indicator inset is added ONLY as padding-bottom
-     -- never folded into the height. box-sizing:content-box makes `height`
-     mean the 58pt row exactly, so `height` stays the content and padding-bottom
-     stacks below it against the true screen edge. This is what stops the
-     doubled dead band that appears in standalone mode (where safe-bottom is a
-     real value) but not in a browser tab (where it is ~0).
-     env() is read INLINE here rather than via the --safe-bottom var, because a
-     custom property carrying an env() can resolve to 0 inside some standalone
-     WebViews; the direct env() with a 0 fallback is the reliable form. */
+  /* ---- bottom bar: car, status, settings ---- */
+  /* 58pt row plus the home-indicator inset as padding; env() read directly,
+     as a custom property can resolve to 0 in some WebViews. */
   .mobile-tabbar {
     box-sizing: content-box;
     display: flex;
@@ -4045,16 +3777,13 @@ body.apps-section .view {
     background: var(--ios-bar-bg);
     backdrop-filter: saturate(1.6) blur(22px);
     -webkit-backdrop-filter: saturate(1.6) blur(22px);
-    /* a clear edge so the bar reads as a distinct surface over the list, not
-       an extension of the dark background */
+    /* visible top edge */
     border-top: 0.5px solid var(--ios-hair);
     box-shadow:
       0 -0.5px 0 rgba(255, 255, 255, 0.04),
       0 -8px 20px rgba(0, 0, 0, 0.28);
   }
-  /* The content row is centred in the 58pt height, which sits ABOVE the
-     home-indicator inset -- so the icons hug the top of the visible bar. Shift
-     them down by half the inset to centre them in the WHOLE visible bar. */
+  /* shift down half the inset to centre in the visible bar */
   .mobile-tabbar > * {
     display: flex;
     align-items: center;
@@ -4082,10 +3811,7 @@ body.apps-section .view {
     color: var(--ios-text);
     display: block;
   }
-  /* the centre status: three labelled readouts (BATTERY / IGNITION / LINK).
-     Every column is a fixed two-row grid -- caption on top, indicator on a
-     shared bottom baseline -- so a number, a lamp and a lamp all line up
-     across the three regardless of their differing content. */
+  /* battery / ignition / link: caption over indicator, aligned */
   .mtab-status {
     flex: 1;
     display: flex;
@@ -4094,8 +3820,7 @@ body.apps-section .view {
     gap: 22px;
     min-width: 0;
   }
-  /* the cable lamp: always vertically centred in an 18px band so the
-     baselines match */
+  /* cable lamp centred in an 18px band */
   .mtab-status .status {
     display: grid;
     grid-template-rows: 12px 18px;
@@ -4128,17 +3853,12 @@ body.apps-section .view {
   .mobile-tabbar {
     display: flex;
   }
-  /* The F-key strip is gone on a phone entirely: the topbar's ƒ button lists
-     every screen action (base + shift rows) in a sheet, so the strip that
-     used to survive on INPA menu/form screens is redundant bottom chrome. */
+  /* no F-key bar on phones; the ƒ sheet lists the actions */
   .fkeybar {
     display: none !important;
   }
 
-  /* Empty/error states (No adapter connected, ...) read as an inset card in
-     the mobile design language -- same surface/radius as the grouped lists --
-     not as loose text floating in a dark panel, and not as the desktop's
-     dashed dialog scaled down. */
+  /* empty/error states as an inset card */
   .empty {
     border: 0.5px solid var(--ios-hair);
     background: var(--ios-surface);
@@ -4159,24 +3879,22 @@ body.apps-section .view {
     color: var(--ios-dim);
     max-width: 36ch;
   }
-  /* the fix hint carries inline 12px/faint from errorBlock(); phone-legible.
-     :not(.empty-big) -- the title ALSO has an inline style (its accent color) */
+  /* larger hint text; overrides errorBlock's inline style, not the title */
   .empty > div[style]:not(.empty-big) {
     font-size: 13.5px !important;
     line-height: 1.5;
   }
 
-  /* ---- CONTENT AREA -----------------------------------------------------*/
+  /* ---- content area ---- */
   .view {
     inset: calc(var(--nav-h) + var(--safe-top)) 0
       calc(58px + var(--safe-bottom)) 0;
     padding: 8px calc(20px + var(--safe-left)) 12px
       calc(20px + var(--safe-right));
-    /* transparent: let the themed body (its --bg + gradient) show through
-       rather than flattening it to one flat panel colour */
+    /* let the themed background show */
     background: transparent;
   }
-  /* the last list in a screen should not trail a big gap before the tab bar */
+  /* no gap after the last list */
   .chassis-grid,
   .split-nav,
   .ecu-grid {
@@ -4186,18 +3904,15 @@ body.apps-section .view {
     margin-bottom: 0;
   }
 
-  /* ---- LARGE TITLE ------------------------------------------------------
-     34pt bold title that scrolls with the content, iOS large-title style.
-     The eyebrow is dropped -- iOS large titles carry no kicker label. */
+  /* ---- large title ---- */
+  /* scrolls with the content; no eyebrow label */
   .screen-head {
     margin: 8px 0 18px;
   }
   .eyebrow {
     display: none;
   }
-  /* iOS large title: bold but not so large it eats the screen on a narrow
-     phone. Balanced so a two-word title ("Control units") sits on one line
-     and a three-word one wraps to at most two. */
+  /* sized so a two-word title fits one line */
   .title {
     font-size: 30px;
     font-weight: 800;
@@ -4215,7 +3930,7 @@ body.apps-section .view {
     max-width: 40ch;
   }
 
-  /* ---- FILTER CHIPS (iOS pill row) --------------------------------------*/
+  /* ---- filter chips ---- */
   .chassis-filter-row {
     gap: 8px;
     margin: 0 -20px 18px;
@@ -4236,11 +3951,8 @@ body.apps-section .view {
     color: #1a1206;
   }
 
-  /* ---- CHASSIS LIST (iOS grouped VStack, drills down like Settings) ------
-     Not a card grid. One inset rounded container, a row per chassis with the
-     code as the row title, its model line as secondary text, and a chevron --
-     tapping pushes to that chassis's systems, which are another list, and so
-     on down. This is the navigation grammar for the whole app. */
+  /* ---- chassis list ---- */
+  /* one grouped list, a row per chassis with a chevron */
   .chassis-grid {
     display: block;
     margin-bottom: 24px;
@@ -4249,17 +3961,10 @@ body.apps-section .view {
     background: var(--ios-surface);
     border: 0.5px solid var(--ios-hair);
   }
-  /* Row = title over subtitle (VStack), chevron trailing -- the iOS list
-     cell. Code is the title, model line the subtitle beneath it, so nothing
-     wraps sideways and every row is the same tidy height regardless of how
-     long the model name is. */
+  /* row: code over model line, chevron trailing */
   .chassis-card {
     position: relative;
-    /* width:100% is load-bearing: the diagnostics list builds rows as <div>
-       (block, fills the container) but the WIRING list builds them as
-       <button> (shrinks to content). Without this the wiring rows spanned
-       only half the width. text-align:left keeps a button's centred text
-       left where a div's already is. */
+    /* some lists build rows as buttons */
     width: 100%;
     text-align: left;
     display: grid;
@@ -4306,7 +4011,7 @@ body.apps-section .view {
     color: var(--ios-dim);
     text-transform: none;
   }
-  /* the → becomes an iOS disclosure chevron, centred over both rows */
+  /* arrow as a disclosure chevron */
   .chassis-arrow {
     display: block;
     grid-column: 2;
@@ -4321,16 +4026,13 @@ body.apps-section .view {
     font-weight: 600;
     line-height: 1;
   }
-  /* the Apps hub reuses the grouped-list rows; the tweaks below apply in both
-     the mobile grouped list and the desktop stacked buttons */
+  /* Apps hub rows */
   .apps-list .app-entry.app-absent {
     opacity: 0.5;
   }
 
-  /* ---- SYSTEMS + MODULES AS STACKED LISTS (the drill-down continues) -----
-     A chassis pushes to its systems, a system to its modules -- same grammar
-     the whole way down. The desktop two-pane split becomes two stacked
-     grouped lists: pick a system, its modules appear below it as a list. */
+  /* ---- systems and modules ---- */
+  /* the two-pane split becomes two stacked lists */
   .split {
     display: block;
     margin-top: 0;
@@ -4404,11 +4106,7 @@ body.apps-section .view {
     background: var(--ios-surface);
     border: 0.5px solid var(--ios-hair);
   }
-  /* Module row = name over code (VStack) + trailing chevron, like the
-     reference's Control-units list. The .prg part number is developer
-     metadata, not something an owner reads, so it is dropped on mobile --
-     that also stops it squeezing the name into a word-per-line wrap. A
-     trailing chevron (added via ::after) signals the row pushes deeper. */
+  /* module row: name over code, chevron; no .prg name */
   .ecu-card {
     position: relative;
     display: grid;
@@ -4464,8 +4162,7 @@ body.apps-section .view {
     display: none;
   }
 
-  /* skeletons wear the list surface on mobile so they match the rows they
-     stand in for */
+  /* placeholders match the list rows */
   .skeleton {
     --sk-base: var(--ios-surface);
     --sk-hi: var(--ios-surface-2);
@@ -4498,8 +4195,7 @@ body.apps-section .view {
   }
 }
 
-/* FA/ZCS module filter notice: says what the car's equipment codes hid, and
-   offers the way back. Never let a module vanish without an explanation. */
+/* notice for modules hidden by the car's equipment codes */
 .cod-fa-note {
   margin: 8px 0 4px;
   padding: 8px 12px;
@@ -4523,8 +4219,7 @@ body.apps-section .view {
   color: var(--ink);
 }
 
-/* Coding block header: BMW's name for a region of the netto, heading the run
-   of fields that live in it. Turns a flat list of 83 into labelled sections. */
+/* coding block header over its fields */
 .tree-blk-h {
   display: flex;
   align-items: baseline;
@@ -4569,7 +4264,6 @@ body.apps-section .view {
   margin-right: 6px;
 }
 
-/* guided procedure runner: state chip, running log, the machine's own key */
 
 .vi-opt-kw {
   color: var(--ink-dim);
@@ -4578,16 +4272,13 @@ body.apps-section .view {
   font-family: var(--mono, ui-monospace, monospace);
 }
 
-/* INPA-mode picker: the shared act-key-row grid is "76px 1fr auto 14px", whose
-   last track is sized for a return arrow. A picker's fourth cell is the BITS
-   description, so it needs a real column of its own. */
+/* INPA-mode component picker */
 #ir-pick-list {
   max-width: 900px;
 }
 
-/* ============================================================ remote
-   The helper's whole window wears a red frame: these jobs touch someone
-   else's car, and that must never be ambiguous. */
+/* ---- remote ---- */
+/* Red frame on the helper's window: its jobs run on someone else's car. */
 body.remote-helper {
   box-shadow: inset 0 0 0 3px #d63b3b;
 }
@@ -4657,8 +4348,7 @@ body.remote-helper::after {
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
   padding: 14px;
   font-size: 13px;
-  /* hug the content; the log (below) is the only part that scrolls. Capped to
-     the viewport so a long log can never push the box off the top edge. */
+  /* fits content, capped to the viewport; only the log scrolls */
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -4701,8 +4391,7 @@ body.remote-helper::after {
 .owner-console .oc-state.oc-live {
   color: #4bbf73;
 }
-/* the log hugs its content up to a cap and is the ONLY scrolling part; it does
-   not flex-grow, so an empty log leaves no gap and the rows above stay tight */
+/* the log scrolls and does not grow */
 .owner-console .oc-log {
   flex: 0 1 auto;
   max-height: 160px;
@@ -4715,16 +4404,14 @@ body.remote-helper::after {
   border-top: 1px solid var(--line);
   padding-top: 8px;
 }
-/* every row is content-sized; nothing grows to fill and spread the layout */
+/* rows are content-sized */
 .owner-console .oc-head,
 .owner-console .oc-code,
 .owner-console .oc-state {
   flex: 0 0 auto;
 }
 
-/* full-screen remote overlays: helper waiting to be admitted, owner admitting
-   a helper or approving a write. Blocking and centred so the decision (or the
-   wait) has the whole screen. */
+/* full-screen remote prompts: waiting, admit, approve a write */
 .remote-overlay {
   position: fixed;
   inset: 0;
@@ -4845,8 +4532,7 @@ body.remote-helper::after {
   flex: none;
 }
 
-/* owner console, collapsed: a pill with the code and the live state, so the
-   share dialog stops covering the F-keys and readouts it sits on top of */
+/* owner console, collapsed to a pill */
 .owner-console .oc-btns {
   display: flex;
   gap: 6px;
@@ -4887,7 +4573,7 @@ body.remote-helper::after {
   display: flex;
 }
 
-/* ---- live .IPO runtime (screens/ipo-runtime.js) ---------------------------- */
+/* ---- INPA script screens (screens/ipo-runtime.js) ---- */
 .ipo-view {
   display: flex;
   flex-direction: column;
@@ -4897,8 +4583,7 @@ body.remote-helper::after {
   overflow-x: hidden;
   max-width: 100%;
 }
-/* INPA mode: the text rows exactly as the script placed them -- one
-   monospace grid, no panel, no colouring beyond the page's ink */
+/* INPA mode: the script's text rows on a plain monospace grid */
 .ipo-inpa .ipo-screen {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 13px;
@@ -4938,8 +4623,7 @@ body.remote-helper::after {
   text-overflow: ellipsis;
 }
 
-/* the protocol view shows one side at a time: the rows' own display rule
-   would otherwise outrank the hidden attribute */
+/* honour hidden over the display rule */
 .ipo-protocol-report .quick-rows[hidden],
 .ipo-protocol-report .ipo-protocol[hidden] {
   display: none;
@@ -4954,8 +4638,7 @@ body.remote-helper::after {
   background: var(--panel, rgba(127, 127, 127, 0.1));
 }
 
-/* viewopen: the file a script wrote and asked INPA to show (a whole-vehicle
-   fault protocol), in the screen's place */
+/* a file the script asked to show, e.g. a fault report */
 .ipo-protocol {
   margin: 0;
   padding: 12px 14px;
@@ -4977,17 +4660,14 @@ body.remote-helper::after {
   gap: 10px;
   align-items: center;
 }
-/* `display: flex` outranks the hidden attribute's UA rule: a park's control
-   stayed on screen after the machine had moved on */
+/* honour hidden over display: flex */
 .ipo-machine[hidden] {
   display: none;
 }
 .ipo-machine-state {
   font-family: ui-monospace, Menlo, monospace;
 }
-/* a long component list (LSZ: 37 in/outputs) scrolls inside the dialog,
-   and says so: an inset box, an always-visible scrollbar, a fade at the
-   bottom edge and a count under it */
+/* long component list scrolls in an inset box with a count */
 .ipo-pick {
   display: flex;
   flex-direction: column;
@@ -5051,7 +4731,7 @@ body.remote-helper::after {
   color: var(--ink-faint, #888);
   font-size: 12px;
 }
-/* modern skin: one row per LINE block of the running screen, in a panel */
+/* modern layout: one row per screen line, in a panel */
 .ipo-view:not(.ipo-inpa) .ipo-screen {
   font-family: inherit;
   white-space: normal;
@@ -5108,8 +4788,7 @@ body.remote-helper::after {
   color: var(--ink-faint, #888);
   font-size: 12px;
 }
-/* a note is one flowing line: as a grid item list its pieces would each
-   take a cell and wrap ("Rework program" / ":" / the value on three rows) */
+/* a note flows as one line */
 .ipo-line.ipo-line-note {
   display: block;
   color: var(--ink-faint, #888);
@@ -5133,8 +4812,7 @@ body.remote-helper::after {
 .ipo-lamp.off {
   opacity: 0.7;
 }
-/* INPA's instrument cells: the lamp (digitalout) and the bar (analogout),
-   drawn the same on the text grid and in the modern rows */
+/* lamp and bar cells, same in both layouts */
 .ipo-lamp-cell {
   display: inline-flex;
   align-items: center;
@@ -5215,10 +4893,8 @@ body.remote-helper::after {
   padding: 0;
 }
 
-/* ---- Data logging (screens/logging/) --------------------------------------
-   A selection panel beside a grid of charts. Every colour is a token, so the
-   screen follows the skin; the canvases read the same tokens at draw time
-   (logChartColors) because a canvas cannot inherit a custom property. */
+/* ---- Data logging (screens/logging/) ---- */
+/* Canvases read these colour tokens via logChartColors. */
 .log-wrap {
   display: flex;
   gap: 14px;
@@ -5250,7 +4926,7 @@ body.remote-helper::after {
   flex: 1 1 0;
   padding: 6px 10px;
 }
-/* the engine control unit whose Comfort list is up: beside the chassis */
+/* current engine module, beside the chassis */
 .log-ecu {
   display: inline-flex;
   align-items: center;
@@ -5296,7 +4972,7 @@ body.remote-helper::after {
   border-radius: 8px;
   background: var(--panel);
   padding: 4px;
-  /* the same thin themed scrollbar the ETK and wiring trees draw */
+  /* thin themed scrollbar */
   scrollbar-width: thin;
   scrollbar-color: var(--line-hover) transparent;
 }
@@ -5441,7 +5117,7 @@ body.remote-helper::after {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* the count never wraps: the job name is what gives way */
+/* count never wraps */
 .log-sum-n {
   flex: none;
   white-space: nowrap;
@@ -5482,7 +5158,7 @@ body.remote-helper::after {
   color: var(--amber-ink);
   border-color: var(--amber);
 }
-/* the charts: as many across as fit, each wide enough to read a trace on */
+/* charts: as many across as fit */
 .log-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -5498,7 +5174,7 @@ body.remote-helper::after {
   flex-direction: column;
   gap: 4px;
 }
-/* the card's own way out of the rotation, so the tree need not be reopened */
+/* remove-chart button */
 .log-chart-del {
   position: absolute;
   top: 6px;
@@ -5562,7 +5238,7 @@ body.remote-helper::after {
   display: block;
   cursor: crosshair;
 }
-/* one column on a phone: two charts side by side are unreadable at that width */
+/* one column on a phone */
 @media (max-width: 760px) {
   .log-wrap {
     flex-direction: column;
@@ -5577,13 +5253,7 @@ body.remote-helper::after {
   }
 }
 
-/* PRINTING A SCREEN THAT BUILT NO SHEET. Screens with a Print action hand
-   core/print.js a document (body.pr-active) and the rules there take the
-   page over. Everything else -- a bare Cmd+P on the vehicle list, an app hub
-   page -- printed the live page as-is: the fixed viewport clipped it to one
-   sheet, the narrow paper width put the app into its phone layout (back
-   arrow, key sheet), and the theme's dark ground went to paper. Release
-   the viewport, drop the chrome, and print black on white. */
+/* Plain browser print (no body.pr-active): drop the chrome, black on white. */
 @media print {
   html,
   body:not(.pr-active) {
@@ -5616,8 +5286,7 @@ body.remote-helper::after {
     text-shadow: none !important;
     box-shadow: none !important;
   }
-  /* a lamp's state is its fill, which browsers drop with page backgrounds;
-     force it, and the bars' bands, onto the paper */
+  /* force lamp and bar fills onto paper */
   body:not(.pr-active) .ipo-dot {
     border-color: #14181d !important;
     background: #fff !important;
@@ -5634,11 +5303,7 @@ body.remote-helper::after {
   }
 }
 
-/* Job search (screens/search/): the Apps-hub app over every INPA key and
-   screen in the corpus. The search box, count line and screen head are the
-   fault lookup's own (css/lookup.css) so the two reference apps read alike;
-   only the result rows below are this app's, because what they show -- a key
-   number, the jobs it sends -- has no counterpart there. */
+/* Job search result rows (screens/search/); the rest is css/lookup.css. */
 .job-search-results {
   display: flex;
   flex-direction: column;
@@ -5712,8 +5377,7 @@ body.remote-helper::after {
   border-color: var(--amber);
   background: var(--panel-2);
 }
-/* Fixed width so the labels line up down the list whether the row is a key
-   (F4, Shift+F4) or a screen (no key of its own). */
+/* fixed width so labels line up */
 .search-row-key {
   flex: 0 0 44px;
   font-family: var(--mono);
@@ -5752,8 +5416,7 @@ body.remote-helper::after {
   font-size: 10px;
   color: var(--ink-faint);
 }
-/* A key that writes to the module. The row still opens -- it lands on the
-   screen with the key unpressed -- so the tag is a warning, not a block. */
+/* tag for a key that writes to the module */
 .search-tag {
   margin-left: 8px;
   padding: 1px 5px;
@@ -5771,9 +5434,7 @@ body.remote-helper::after {
   color: var(--ink-faint);
 }
 
-/* ---- Script runner ------------------------------------------------------ */
-/* The drop zone is .empty's dashed box, which already reads as "put something
-   here"; only the drag state and the pointer are new. */
+/* ---- Script runner ---- */
 .sr-card {
   max-width: 1040px;
 }
@@ -5801,8 +5462,7 @@ body.remote-helper::after {
 .sr-drop .btn {
   margin-top: 4px;
 }
-/* once a script is in, the zone is a one-line bar: the name, the hint, and
-   the Choose button; the big invitation is gone */
+/* loaded: the drop zone becomes a one-line bar */
 .sr-drop.sr-loaded {
   display: flex;
   flex-direction: row;
@@ -5838,7 +5498,7 @@ body.remote-helper::after {
   margin-top: 0;
   flex: none;
 }
-/* the Run card: where the jobs go on the left, the button on the right */
+/* Run card: target left, button right */
 .sr-run-row {
   display: flex;
   align-items: center;
@@ -5851,11 +5511,11 @@ body.remote-helper::after {
 .sr-run-row .btn {
   flex: none;
 }
-/* a compile failure is the one card the eye should land on first */
+/* compile failure */
 .result-card.sr-bad {
   border-left-color: var(--red);
 }
-/* the modern layout: a drop card, then the report beside the Run card */
+/* modern layout: drop card, then report beside the Run card */
 .sr-modern {
   display: flex;
   flex-direction: column;
@@ -5923,7 +5583,7 @@ body.remote-helper::after {
   border: 1px solid var(--line-bright);
   border-radius: 4px;
 }
-/* loaded: the invitation gives way to the file's name */
+/* loaded: shows the file's name */
 .sr-mdrop.sr-loaded {
   padding: 12px 16px;
 }
@@ -6068,7 +5728,7 @@ body.remote-helper::after {
 :root .sr-win .result-card.sr-bad {
   border-color: #c00000 !important;
 }
-/* the card's heading as a group box caption, cut into the frame */
+/* card heading as a group box caption */
 :root .sr-win .result-head {
   position: absolute;
   top: -8px;
@@ -6143,7 +5803,7 @@ body.remote-helper::after {
   top: auto;
   bottom: 100%;
 }
-/* the list's filter box: a plain white edit field, not the modern bar */
+/* filter box as a plain white field */
 :root .js-win .lkd-search {
   margin: 2px;
   width: calc(100% - 4px);
@@ -6188,7 +5848,7 @@ body.remote-helper::after {
   color: #fff !important;
   background: var(--t32-sel) !important;
 }
-/* while the pointer is in the list the highlight follows it, as a listbox */
+/* highlight follows the pointer */
 :root .js-win .lkd-list:hover .lkd-item.active:not(:hover) {
   color: #000 !important;
   background: #fff !important;
@@ -6200,7 +5860,7 @@ body.remote-helper::after {
     sans-serif;
   color: #000;
 }
-/* the results pane: a sunken white list, scrolled inside the window */
+/* results: a sunken white list */
 :root .js-win .job-search-results {
   min-height: 220px;
   max-height: min(62vh, 640px);
@@ -6274,8 +5934,7 @@ body.remote-helper::after {
 :root .js-win .search-row:is(:hover, :focus-visible) * {
   color: #fff !important;
 }
-/* a job-name badge keeps its own grey face on the selected row, so its text
-   stays black: white on that face cannot be read */
+/* job badges keep black text on the selected row */
 :root .js-win .search-row:is(:hover, :focus-visible) .search-row-jobs code {
   color: #000 !important;
 }
@@ -6309,14 +5968,8 @@ body.remote-helper::after {
   border-top: 1px solid var(--t32-hi);
 }
 
-/* ---- Flashing/Tuning (screens/flashing/) --------------------------------------
-   Laid out like the BMWeb Flasher app: a rail of pages down the left, the
-   control unit and Identify across the top, the log beside the actions, the
-   Custom Options button pinned under them, the status line and progress bar
-   along the bottom. */
-/* The Flasher's window: it fills the view edge to edge and never scrolls the
-   page -- the log, the history table and the options sheet scroll their own
-   contents. Mirrors .view:has(.wiring-split). */
+/* ---- Flashing/Tuning (screens/flashing/) ---- */
+/* Fills the view; only its inner panes scroll. */
 .view:has(.fb) {
   overflow: hidden !important;
   padding: 0;
@@ -6347,8 +6000,7 @@ body.remote-helper::after {
   font-size: 18px;
   cursor: pointer;
 }
-/* the rail's drawn icons (screens/flashing/screen.js): one 24 px line
-   drawing per page, in the button's own colour in every skin */
+/* page rail icons */
 .fb-rail-ico {
   display: block;
   width: 20px;
@@ -6361,7 +6013,7 @@ body.remote-helper::after {
   stroke-linejoin: round;
   pointer-events: none;
 }
-/* the tabs skin names its tabs in words: no drawing there */
+/* no icons in the tabs skin */
 :root .fb.fb-skin-tabs .fb-rail-ico {
   display: none;
 }
@@ -6378,8 +6030,7 @@ body.remote-helper::after {
   border-color: var(--amber);
   background: var(--panel);
 }
-/* a rail entry named in small letters rather than drawn: two stacked words
-   split by a hairline, in the button's own colour */
+/* rail entry as two stacked words */
 .fb-rail-word {
   display: inline-flex;
   flex-direction: column;
@@ -6403,8 +6054,7 @@ body.remote-helper::after {
   min-height: 0;
   height: 100%;
 }
-/* the screen hides pages, module panels and the options sheet with the
-   hidden attribute; the display rules below would otherwise outrank it */
+/* honour hidden over the display rules below */
 .fb [hidden] {
   display: none !important;
 }
@@ -6453,13 +6103,11 @@ body.remote-helper::after {
   gap: 12px;
   overflow-y: auto;
 }
-/* the Fault codes page: its bar in a section, the fault list filling the
-   rest (the wrap scrolls, as the History page's does) */
+/* Fault codes page */
 #fb-page-faults .fb-table-wrap {
   margin-top: 0;
 }
-/* the buttons in a row as the History page's, the read's outcome after
-   them; the two options on a line of their own under it */
+/* read result after the buttons */
 .fb-faults-status {
   margin-left: 6px;
   font-family: var(--mono);
@@ -6475,8 +6123,7 @@ body.remote-helper::after {
   gap: 22px;
   flex-wrap: wrap;
 }
-/* the table is the tuning editor's fault window's (css/tuning.css,
-   .tn-faults-table); only the freeze-frame line under a row is this page's */
+/* table styles come from css/tuning.css */
 .fb-faults-table td.mono {
   white-space: nowrap;
 }
@@ -7167,9 +6814,9 @@ body.remote-helper::after {
 }
 .log-replay-x-label {
   flex: none;
-  width: 52px; /* the widest label (COLOUR): the controls line up down the side */
+  width: 52px; /* label width so the controls line up */
 }
-/* the dropdown has a width of its own elsewhere: here it takes the row */
+/* dropdown fills the row */
 .log-replay-x {
   flex: 1 1 0;
   min-width: 0 !important;
@@ -7244,7 +6891,7 @@ body.remote-helper::after {
   font-size: 10px;
   color: var(--amber);
 }
-/* where the value sits between the lowest and highest it reached */
+/* value between its min and max */
 .log-replay-meter {
   grid-column: 3 / -1;
   height: 2px;
@@ -7290,8 +6937,7 @@ body.remote-helper::after {
     monospace;
   color: var(--ink-faint);
 }
-/* the grid: the tuning page's table, sized to its content, the run's path
-   on a canvas over it */
+/* map table with the run's path on a canvas over it */
 .log-tracer-table {
   position: relative;
   table-layout: fixed;
@@ -7342,8 +6988,7 @@ body.remote-helper::after {
   color: var(--ink-faint);
   border-bottom: 1px solid var(--line);
 }
-/* the viewer's scrolling parts get the app's thin themed bars, not the
-   browser's white ones */
+/* thin themed scrollbars */
 .log-replay-raw,
 .log-replay-legend {
   scrollbar-width: thin;
@@ -7453,7 +7098,7 @@ body.remote-helper::after {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* the plot, with the box of values that follows the pointer */
+/* plot with a pointer-following value box */
 .log-replay-plot {
   position: relative;
   flex: 1;
@@ -7568,8 +7213,7 @@ body.remote-helper::after {
 .fb-table tr:hover td {
   background: var(--raised);
 }
-/* the selected row: one tinted band with a single amber bar at its left
-   edge, not a bar down the side of every cell */
+/* selected row: tinted, amber bar at the left */
 .fb-table tr.active td {
   background: rgba(244, 211, 94, 0.09);
 }
@@ -7580,7 +7224,7 @@ body.remote-helper::after {
 .fb-table tr.active .fb-details {
   color: var(--ink);
 }
-/* a row's own remove button: there when the row is pointed at or selected */
+/* row remove button, on hover or select */
 .fb-row-x {
   width: 34px;
   padding: 0 6px !important;
@@ -7631,9 +7275,7 @@ body.remote-helper::after {
   flex-wrap: wrap;
 }
 @media (max-width: 760px) {
-  /* A phone: the module's actions come first, as buttons a thumb can hit;
-     the log takes whatever height is left and reads at a phone's size;
-     clear sits above the log rather than over its first line. */
+  /* phone: actions first, the log takes the rest */
   .fb {
     grid-template-columns: 54px minmax(0, 1fr);
   }
@@ -7872,12 +7514,7 @@ body.remote-helper::after {
     overflow: visible;
   }
 }
-/* ---- Service functions (screens/service/) --------------------------------
-   The task catalogue: each row is a named service function, what it does to
-   the car, what to check first, and where INPA keeps it on the chosen
-   vehicle. Rows are cards rather than list lines because a task carries
-   several lines of prose that a one-line row cannot hold, and the
-   preconditions are the part a workshop actually reads. */
+/* ---- Service functions (screens/service/) ---- */
 .service-body {
   display: grid;
   gap: 14px;
@@ -7917,14 +7554,13 @@ body.remote-helper::after {
   border-radius: 4px;
   background: var(--panel);
 }
-/* a task this car does not carry: still listed, so "it is not here" is an
-   answer the screen gives rather than a gap the reader has to notice */
+/* task not on this car, still listed */
 .service-row-absent {
   opacity: 0.55;
   background: transparent;
   border-style: dashed;
 }
-/* the row a deep link named, so a sent procedure is findable on arrival */
+/* row named by a deep link */
 .service-row-target {
   border-color: var(--amber);
 }
@@ -7963,8 +7599,7 @@ body.remote-helper::after {
   text-transform: uppercase;
   color: var(--ink-faint);
 }
-/* where the function lives: the module, its script, the key, and the button
-   that opens it there */
+/* module, script, key and Open button */
 .service-row-where {
   display: flex;
   align-items: center;
@@ -8011,8 +7646,7 @@ body.remote-helper::after {
 .service-run {
   flex: none;
 }
-/* the other modules that answer the same task on this car (several engines
-   on one chassis, say) */
+/* other modules offering the same task */
 .service-row-alts {
   display: flex;
   align-items: center;
@@ -8034,8 +7668,7 @@ body.remote-helper::after {
   border-color: var(--amber);
   color: var(--ink);
 }
-/* Mobile: the key facts stack rather than wrap into ragged columns, and the
-   open button spans so it is a comfortable touch target. */
+/* mobile: facts stack, full-width Open button */
 @media (max-width: 640px) {
   .service-row-where {
     align-items: stretch;
@@ -8084,16 +7717,8 @@ body.remote-helper::after {
   display: none;
 }
 
-/* ===========================================================================
-   WORKSHOP REFERENCE DOCUMENTS (screens/techdata/), inside the ISTA shell's
-   Workshop tab: a category tree beside a Type / Title table, a search, and
-   the hit list.
-
-   Token-driven like the shell around it. The tables are the point of the
-   screen -- a torque figure has to be findable and readable at a glance --
-   so they get the contrast and the monospace, and everything else stays out
-   of the way.
-   =========================================================================== */
+/* ---- Workshop reference documents (screens/techdata/) ---- */
+/* Category tree beside a table, plus search. */
 
 .td-wrap {
   display: flex;
@@ -8109,7 +7734,7 @@ body.remote-helper::after {
   color: var(--ink-dim);
 }
 
-/* ---- the sub-section bar ------------------------------------------------- */
+/* ---- sub-section bar ---- */
 .td-bar {
   display: flex;
   align-items: center;
@@ -8157,7 +7782,7 @@ body.remote-helper::after {
   white-space: nowrap;
 }
 
-/* ---- the two-pane browser ------------------------------------------------ */
+/* ---- two-pane browser ---- */
 .td-split {
   display: grid;
   grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
@@ -8249,8 +7874,8 @@ body.remote-helper::after {
   color: var(--ink-dim);
 }
 
-/* ---- the tables ---------------------------------------------------------- */
-/* wide content scrolls inside its own box, never the page */
+/* ---- tables ---- */
+/* wide tables scroll in their own box */
 .td-table-wrap {
   overflow-x: auto;
   border: 1px solid var(--line);
@@ -8303,7 +7928,7 @@ body.remote-helper::after {
   font-size: 11px;
   color: var(--ink-faint);
 }
-/* the torque figure is what the page exists for: give it the weight */
+/* torque figure stands out */
 .td-torque {
   white-space: nowrap;
   font-weight: 600;
@@ -8315,7 +7940,7 @@ body.remote-helper::after {
   font-weight: 600;
 }
 
-/* ---- the opened document ------------------------------------------------- */
+/* ---- opened document ---- */
 .td-doc {
   display: flex;
   flex-direction: column;
@@ -8384,8 +8009,7 @@ body.remote-helper::after {
   color: var(--ink-dim);
   vertical-align: 1px;
 }
-/* a document whose validity could not be read is SHOWN, and says so: losing
-   a torque figure is worse than showing one that needs checking */
+/* note on a document whose validity is unknown */
 .td-unsure {
   padding: 8px 11px;
   border-left: 2px solid var(--amber-soft);
@@ -8409,7 +8033,7 @@ body.remote-helper::after {
   text-align: center;
 }
 
-/* ---- search and empties -------------------------------------------------- */
+/* ---- search and empty states ---- */
 .td-q {
   width: min(460px, 100%);
   padding: 7px 11px;
@@ -8439,7 +8063,7 @@ body.remote-helper::after {
 }
 
 @media (max-width: 760px) {
-  /* the tree stops being a sidebar and becomes the row above the table */
+  /* tree above the table */
   .td-split {
     grid-template-columns: 1fr;
   }
@@ -8459,7 +8083,7 @@ body.remote-helper::after {
   font-size: 13px;
 }
 
-/* a tree box's sheet: the read's findings, then the way into the module */
+/* control unit tree: module sheet */
 .modal.tree-sheet {
   width: min(720px, 94vw);
 }
@@ -8490,19 +8114,8 @@ body.remote-helper::after {
   }
 }
 
-/* The BMWeb cursor (Settings > BMWeb cursor): the app's own mark as the
-   mouse pointer, redrawn by applyCursor() whenever the skin changes so it
-   always matches the favicon.
-
-   THE STYLESHEET ALREADY DECLARES `cursor` 120 TIMES (97 of them
-   `pointer`), and every one of those is more specific than a value
-   inherited from the root -- so an inherit-only rule showed the logo on
-   bare background and the system arrow everywhere else, which looked like
-   it was flickering on and off. Instead the pointer-ish values are
-   replaced wholesale under the toggle class, with `!important` to beat the
-   existing declarations wherever they sit. Only the cursors that carry
-   real meaning are left alone: a text caret, a resize/drag grip, the
-   loupe's zoom, and not-allowed on a disabled control. */
+/* App-logo mouse pointer (Settings), drawn by applyCursor(). Overrides every
+   cursor with !important except text, resize, zoom and not-allowed. */
 .bmweb-cursor,
 .bmweb-cursor *:not(:disabled):not([disabled]) {
   cursor: var(--app-cursor) !important;
@@ -8526,14 +8139,8 @@ body.remote-helper::after {
   cursor: inherit;
 }
 
-/* A key legend the script printed into its own screen ("< F4 >  Read fault
-   memory") is clickable, and reads like the vehicle screen's F-key rows:
-   the same quiet wash under the pointer. The legend is the key AND its
-   label, so the words light with the number and either fires the key. A
-   row carrying two legends keeps them separate -- only the half under the
-   pointer lights, so which one a click would send is never in doubt. The
-   row's TEXT is untouched: the script's columns stay exactly where it put
-   them, only the affordance is added. */
+/* Clickable key legends printed by the script ("< F4 > Read fault memory");
+   only the legend under the pointer lights. */
 .ipo-key {
   font: inherit;
   color: inherit;
@@ -8561,9 +8168,7 @@ html[data-theme='inpa'] .ipo-key:hover {
   outline-offset: 1px;
 }
 
-/* The Apps hub under the INPA-style layout: a launcher in Web32's window,
-   group boxes of raised buttons the way WinKFP and NCS Expert laid out their
-   process buttons, and a sunken status line that reads out the focused app. */
+/* Apps hub, classic layout: group boxes of raised buttons, a status line */
 .apps-win {
   max-width: 980px;
   margin-top: 8px;
@@ -8600,7 +8205,7 @@ html[data-theme='inpa'] .ipo-key:hover {
   background: var(--t32-face);
   border: 0;
   border-radius: 0;
-  /* the Windows 3D button: light top-left, dark bottom-right, two deep */
+  /* Windows 3D button edge */
   box-shadow:
     inset -1px -1px 0 var(--t32-dk),
     inset 1px 1px 0 var(--t32-hi),
@@ -8648,8 +8253,7 @@ html[data-theme='inpa'] .ipo-key:hover {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-/* the colour pictures (apps.js, APP_ICONS_RETRO): their own fills, one
-   screen pixel a unit, no smoothing */
+/* pixel-art icons (APP_ICONS_RETRO), no smoothing */
 .apps-win-icon svg.apps-ico-retro {
   width: 24px;
   height: 24px;
@@ -8697,11 +8301,7 @@ html[data-theme='inpa'] .ipo-key:hover {
   }
 }
 
-/* Flashing/Tuning & Logging under the INPA-style layout: the whole app as a
-   classic Windows tool. Every page draws with the theme's tokens, so a
-   Windows palette scoped here carries into all of them (the tuning editor
-   and the logger included); the rules after it add the period chrome --
-   title bar, raised buttons, sunken panes, the block progress bar. */
+/* Flashing app, classic skin: a Windows palette plus period chrome. */
 .fb.fb-classic,
 body.fb-classic-on .modal-overlay {
   --face: #f0f0f0;
@@ -8757,7 +8357,7 @@ body.fb-classic-on .modal-overlay {
   color: #fff;
   background: linear-gradient(#5b5b5b, #3a3a3a);
 }
-/* the rail: a vertical toolbar, the page's name under each icon */
+/* rail: vertical toolbar, name under each icon */
 :root :is(.fb.fb-classic, body.fb-classic-on .modal-overlay) .fb-rail {
   gap: 2px;
   padding: 6px 4px;
@@ -8788,7 +8388,7 @@ body.fb-classic-on .modal-overlay {
   text-align: center;
 }
 :root :is(.fb.fb-classic, body.fb-classic-on .modal-overlay) .fb-rail-word {
-  /* the stacked words are its name already: no caption under them */
+  /* word entries need no caption */
   justify-content: center;
   min-height: 40px;
   font-size: 9.5px;
@@ -8878,9 +8478,7 @@ body.fb-classic-on .modal-overlay {
 :root :is(.fb.fb-classic, body.fb-classic-on .modal-overlay) .btn {
   padding: 6px 12px;
 }
-/* the dropdown's open list: black rows, the chosen one white on navy */
-/* the open list itself (not just the rows): a Win95 listbox -- square, a flat
-   sunken border, a hard 1px shadow, no rounded corners and no soft blur */
+/* open dropdown list as a Win95 listbox */
 :root :is(.fb.fb-classic, body.fb-classic-on .modal-overlay) .lkd-pop {
   background: #fff !important;
   border: 1px solid #000 !important;
@@ -8908,9 +8506,7 @@ body.fb-classic-on .modal-overlay {
   color: #fff !important;
   background: #000080;
 }
-/* the closed control: a Win95 combo box -- a sunken white field with the
-   raised arrow button set into its right edge, the button pressing in while
-   the list is down */
+/* closed dropdown as a Win95 combo box */
 :root :is(.fb.fb-classic, body.fb-classic-on .modal-overlay) .lkd-btn {
   position: relative;
   font:
@@ -8988,7 +8584,7 @@ body.fb-classic-on .modal-overlay {
 :root :is(.fb.fb-classic, body.fb-classic-on .modal-overlay) .lkd-list {
   padding: 0;
 }
-/* listbox rows: tight, no dividers, the highlight follows the pointer */
+/* listbox rows; highlight follows the pointer */
 :root :is(.fb.fb-classic, body.fb-classic-on .modal-overlay) .lkd-item {
   min-height: 0;
   padding: 2px 4px;
@@ -9052,7 +8648,7 @@ body.fb-classic-on .modal-overlay {
   text-shadow: 1px 1px 0 var(--hi);
   opacity: 1;
 }
-/* sections as Windows group boxes, their label a caption, not a code */
+/* sections as Windows group boxes */
 :root :is(.fb.fb-classic, body.fb-classic-on .modal-overlay) .fb-section {
   background: transparent;
   border: 1px solid var(--sh);
@@ -9079,7 +8675,7 @@ body.fb-classic-on .modal-overlay {
   border-color: var(--sh);
   background: #fff;
 }
-/* the status bar: a sunken line, and the block progress bar Windows drew */
+/* sunken status bar, block progress bar */
 :root :is(.fb.fb-classic, body.fb-classic-on .modal-overlay) .fb-statusbar {
   gap: 4px;
   padding: 4px 6px 5px;
@@ -9131,16 +8727,14 @@ body.fb-classic-on .modal-overlay {
   color: #fff;
   background: #000080;
 }
-/* the accent fills that carried dark text for the orange accent: white
-   on the classic navy */
+/* white text on navy accent fills */
 :root :is(.fb.fb-classic, body.fb-classic-on .modal-overlay) .seg-btn.active,
 :root
   :is(.fb.fb-classic, body.fb-classic-on .modal-overlay)
   .coding-tab.active {
   color: #fff !important;
 }
-/* checkboxes and radios as Windows drew them: a white sunken box, a black
-   tick or dot */
+/* Windows checkboxes and radios */
 :root
   :is(.fb.fb-classic, body.fb-classic-on .modal-overlay)
   input[type='checkbox'],
@@ -9170,7 +8764,7 @@ body.fb-classic-on .modal-overlay {
   input[type='radio']:checked::after {
   background: #000 !important;
 }
-/* dialogs and the session log: a Windows dialog, its title in the bar */
+/* dialogs and session log as Windows dialogs */
 body.fb-classic-on .modal-overlay .modal,
 body.fb-classic-on .modal-overlay .fb-logview {
   color: #000;
@@ -9201,8 +8795,7 @@ body.fb-classic-on
   :is(.fb-logview-title, .fb-logview-when) {
   color: #fff;
 }
-/* the session log in the classic skin: the dialog's greys, black ink, a
-   single muted red for what failed -- no neon on white */
+/* session log: greys, muted red for failures */
 body.fb-classic-on .modal-overlay .fb-logview {
   --lv-ok: #9a9fa6;
   --lv-bad: #a3271f;
@@ -9241,13 +8834,9 @@ body.fb-classic-on .modal-overlay .fb-logview-filter .seg-btn {
   border-radius: 0;
 }
 
-/* Flashing app skins (Settings > Skin): two more Windows looks, chosen in
-   place of the Classic/Modern switch's. Like the classic skin, each scopes a
-   palette over the app (and its dialogs) and adds its own chrome on top.
-   "tabs": a small light Windows 10 tool -- the pages as tabs across the top,
-   flat grey buttons, a white log, a solid red progress bar.
-   "rail": a light window with a dark icon rail down the left, flat buttons,
-   a proportional log and a tall lime progress bar over the status line. */
+/* Flashing app skins (Settings > Skin):
+   - tabs: light Windows 10 look, pages as tabs across the top.
+   - rail: light window with a dark icon rail on the left. */
 .fb.fb-skin-tabs,
 body.fb-skin-tabs-on .modal-overlay,
 .fb.fb-skin-rail,
@@ -9304,12 +8893,10 @@ body.fb-skin-rail-on .modal-overlay {
   --skin-rail-hi: #3a4258;
   accent-color: #3b6fd4;
 }
-/* a window of its own size in the middle of the view, the way WebKFP sits,
-   the same on every page but the tuning editor's and the logger's: they
-   want the room, so there it opens out to the whole view */
+/* centred fixed-size window; the tuning and logging pages take the whole view */
 .fb.fb-skin-tabs,
 .fb.fb-skin-rail {
-  /* a set width: left to its content, a page could narrow it */
+  /* fixed width so pages cannot narrow it */
   width: min(780px, 100%);
   height: min(620px, calc(100% - 48px));
   margin: 24px auto;
@@ -9323,7 +8910,7 @@ body.fb-skin-rail-on .modal-overlay {
   margin: 0;
 }
 
-/* the title bar: white, the caption buttons drawn as text */
+/* white title bar, text caption buttons */
 :root :is(.fb.fb-skin-tabs, .fb.fb-skin-rail) .fb-titlebar {
   grid-column: 1 / -1;
   display: flex;
@@ -9495,7 +9082,7 @@ body.fb-skin-rail-on .modal-overlay .btn:hover {
   font-size: 13px;
   line-height: 30px;
 }
-/* the module box, the ECU box and Identify one height, so the bar lines up */
+/* one height for the top bar's controls */
 :root
   :is(.fb.fb-skin-tabs, .fb.fb-skin-rail)
   .fb-topbar
@@ -9506,9 +9093,7 @@ body.fb-skin-rail-on .modal-overlay .btn:hover {
   padding-top: 0;
   padding-bottom: 0;
 }
-/* the open list, per light skin. Tabs is the flatter Fluent look: square, a
-   hard grey border, a crisp drop shadow. Rail is softer: a hairline border
-   and a gentler shadow, matching its lighter chrome. */
+/* open dropdown list per light skin */
 :root :is(.fb.fb-skin-tabs, body.fb-skin-tabs-on .modal-overlay) .lkd-pop {
   background: #fff !important;
   border: 1px solid #7a7a7a !important;
@@ -9526,17 +9111,14 @@ body.fb-skin-rail-on .modal-overlay .btn:hover {
 :root :is(.fb.fb-skin-tabs, .fb.fb-skin-rail) .lkd-item,
 :root :is(.fb.fb-skin-tabs, .fb.fb-skin-rail) .lkd-item .lkd-item-label {
   color: #000 !important;
-  /* match the skin's button face, not the base mono */
+  /* skin's button font */
   font-family: 'Segoe UI', Tahoma, sans-serif;
 }
 :root :is(.fb.fb-skin-tabs, .fb.fb-skin-rail) .lkd-item {
   box-shadow: none !important;
 }
 
-/* ---- tabs: the Windows 10 combo box. A grey-bordered white field that
-   darkens on hover and goes accent blue while down; a thin chevron that does
-   not spin; the list hangs flush under it, rows highlight pale blue under the
-   pointer and the chosen one is solid accent. ---- */
+/* ---- tabs: Windows 10 combo box ---- */
 :root :is(.fb.fb-skin-tabs, body.fb-skin-tabs-on .modal-overlay) .lkd-btn {
   font-size: 12px;
   transition: none;
@@ -9595,10 +9177,7 @@ body.fb-skin-rail-on .modal-overlay .btn:hover {
   background: var(--skin-accent);
 }
 
-/* ---- rail: the softer, lighter look. A rounded hairline field with an
-   accent focus ring while open; the list floats a few pixels below as a
-   rounded card; rows are rounded pills, hover a cool grey, the chosen one a
-   pale accent tint in accent ink with a check mark rather than a solid bar. */
+/* ---- rail: rounded combo box ---- */
 :root :is(.fb.fb-skin-rail, body.fb-skin-rail-on .modal-overlay) .lkd-btn {
   border-radius: 4px !important;
   font-size: 12.5px;
@@ -9795,8 +9374,7 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
   border-bottom-color: #fff;
 }
 :root .fb.fb-skin-tabs .fb-main {
-  /* the grid row sizes it: a 100% height plus this margin ran it off the
-     window's foot */
+  /* height from the grid row */
   height: auto;
   margin: 0 10px 10px;
   background: #fff;
@@ -9817,13 +9395,12 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
 :root .fb.fb-skin-tabs .fb-custom {
   border-top: 0;
 }
-/* the status line beside the bar, a tall solid red bar */
+/* status line beside a tall red bar */
 :root .fb.fb-skin-tabs .fb-statusbar {
   flex-direction: row;
   align-items: center;
   gap: 14px;
-  /* out past the tab panel's sides and foot: the line sits on the window's
-     own face under the panel, the way such a tool's status row did */
+  /* extends past the tab panel onto the window face */
   margin: 10px -11px -11px;
   padding: 8px 21px 10px;
   background: #f0f0f0;
@@ -9833,8 +9410,7 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
 :root .fb.fb-skin-tabs .fb-status {
   display: none;
 }
-/* the time the operation has run over the cable's state, the cable green
-   when connected */
+/* elapsed time over cable state, green when connected */
 .fb-status-pair {
   display: none;
 }
@@ -9982,7 +9558,7 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
   z-index: 1000;
 }
 
-/* BMWeb Coding (NCS Expert recreation) — its own panels over the wkfp window chrome. */
+/* Coding app (NCS Expert style) panels */
 .ncs-win {
   width: 700px;
   max-width: 100%;
@@ -10162,10 +9738,7 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
   flex: 0 0 auto;
 }
 
-/* BMWeb Coding in the modern layout: NCS Expert's flow (the same keys, menu,
-   dialogs and actions, ncs.js) drawn as a BMWeb screen. The dialogs are the
-   WinKFP ones the flow opens inside the window; here they take the app's
-   theme instead of the Windows grey. */
+/* Coding app, modern layout, in the app's theme */
 .ncs-modern {
   position: relative;
   display: flex;
@@ -10345,9 +9918,8 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
     grid-template-columns: 1fr;
   }
 }
-/* ---- BMWeb Coding's own arrangement of the modern skin (.ncsm-coding):
-   the steps as three bars that fill as the flow goes, the car and the keys
-   in a side column, the messages as the page's main pane beside them ---- */
+/* ---- Coding app layout (.ncsm-coding) ---- */
+/* step bars on top, car and keys in a side column, messages beside */
 .ncsm-coding {
   gap: 18px;
 }
@@ -10415,7 +9987,7 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
 .ncsm-coding .ncsm-label {
   color: var(--ink-faint);
 }
-/* the car: a quiet list, a dash where nothing is known yet */
+/* car facts; a dash when unknown */
 .ncsm-coding .ncsm-car {
   grid-template-columns: 78px minmax(0, 1fr);
   gap: 0;
@@ -10443,7 +10015,7 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
 .ncsm-coding .ncsm-nrcl:has(#ncs-nrcl:empty) {
   display: none;
 }
-/* the keys: one a row, its F-key at the right; the way out apart, below */
+/* keys: one per row, exit apart below */
 .ncsm-coding .ncsm-actions {
   grid-template-columns: 1fr;
   gap: 6px;
@@ -10473,7 +10045,7 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
 .ncsm-coding .ncsm-key-out:not(:disabled):hover {
   color: var(--ink);
 }
-/* the messages: the main pane, as tall as the side column */
+/* messages pane */
 .ncsm-coding .ncsm-msgcard {
   min-height: 340px;
 }
@@ -10553,7 +10125,7 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
   color: var(--ink-faint);
 }
 
-/* the programming log (AIF) editor, a bench page of the flasher's rail */
+/* AIF programming record editor page */
 #fb-page-aif {
   gap: 8px;
 }
@@ -10680,7 +10252,7 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
   padding: 4px 0;
 }
 
-/* ---- the cable picker under the status chip (app.js showCablePicker) ---- */
+/* ---- cable picker (showCablePicker) ---- */
 .cable-picker {
   position: fixed;
   z-index: 10000;
@@ -10775,9 +10347,8 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
   }
 }
 
-/* ---- the modern home (screens/apps.js appsHome): a launcher. One slim
-   header with the search box, then the tools as rows in one panel per
-   section, all on one screen ---------------------------------------------- */
+/* ---- modern home (appsHome) ---- */
+/* search header, then a panel of tool rows per section */
 .apps-list.home {
   display: block;
   max-width: 1240px;
@@ -10830,9 +10401,7 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
   stroke-width: 2;
   stroke-linecap: round;
 }
-/* the themes give every text input a border and a focus ring of their own,
-   !important and three classes deep (themes.css); this one sits inside the
-   search box, which has both, so the selector here is deliberately heavier */
+/* heavier selector to beat the themes' input border and focus ring */
 html .apps-list.home .home-search input[type],
 html .apps-list.home .home-search input[type]:focus,
 html .apps-list.home .home-search input[type]:focus-visible {
@@ -11024,10 +10593,7 @@ html .apps-list.home .home-search input[type]:focus-visible {
   }
 }
 
-/* ---- the flashing app's dropdowns in its modern skin: a native select is
-   white on the dark panels unless a theme happens to restyle it (Brackets
-   did; Instrument does not). The classic skin has its own rule and the two
-   light skins keep the native control. ---------------------------------- */
+/* ---- flashing app selects, modern skin ---- */
 .fb:not(.fb-classic):not(.fb-skin-tabs):not(.fb-skin-rail) select {
   appearance: none;
   -webkit-appearance: none;
@@ -11065,8 +10631,7 @@ html .apps-list.home .home-search input[type]:focus-visible {
   background: var(--panel);
 }
 
-/* ---- navigation locked while a flash runs (core/nav-lock.js): the line
-   that says why Back did nothing ---- */
+/* ---- navigation lock notice during a flash (core/nav-lock.js) ---- */
 .nav-lock-notice {
   position: fixed;
   top: 64px;

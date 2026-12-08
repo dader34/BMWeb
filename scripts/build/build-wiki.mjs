@@ -1,30 +1,10 @@
 #!/usr/bin/env node
-// Builds the BMWeb wiki: scripts/wiki/pages/<slug>.html -> app/site/wiki/<slug>.html,
-// plus one page per category and the search index.
+// Builds the wiki: scripts/wiki/pages/<slug>.html -> app/site/wiki/, plus
+// category pages and the search index. The output is committed.
 //
-// A page source is an HTML fragment: a comment header, then <section id="..">
-// blocks, each opened by an <h2>. Header keys (one per line, `info`, `cat` and
-// `see` may repeat):
-//
-//   <!--
-//   title: Siemens MS45.1 DME       page title
-//   nav: MS45.1 DME                 shorter name for the sidebar and links
-//   group: units                    sidebar group: units or topics
-//   lead: One or two sentences.     the paragraph above the contents box
-//   infobox: MS45.1                 infobox caption
-//   info: CPU = Motorola MPC555     an infobox row (HTML allowed in the value)
-//   cat: Engine computers           a category
-//   see: diagnostics                a See also link to another page's slug
-//   toc: no                         no contents box (the main page)
-//   -->
-//
-// The build adds the sidebar, tabs, contents box (numbered from the h2 and h3
-// headings; h3 get ids if they have none), the See also list, the category
-// bar, and puts each bare <table> in a scrolling wrapper as a wikitable. The
-// logo is taken from docs.html so the wiki follows the site's branding.
-//
-// The output is committed beside the rest of app/site, which the web build
-// copies as-is. Run after editing a page:
+// A page is a comment header of `key: value` lines (title, nav, group, lead,
+// infobox, toc; info "Key = Value", cat and see may repeat), then
+// <section id=".."><h2> blocks.
 //
 //   node scripts/build/build-wiki.mjs
 
@@ -36,12 +16,12 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SRC = join(ROOT, 'scripts', 'wiki', 'pages');
 const OUT = join(ROOT, 'app', 'site', 'wiki');
 
-// Every page, in sidebar order. `index` is the main page.
+// Pages in sidebar order; `index` is the main page.
 const PAGES = [
   'index',
   'ms45',
   'ms43',
-  // 'smg2' is written but held back for now (scripts/wiki/pages/smg2.html).
+  // 'smg2' is held back.
   'gs20',
   'diagnostics',
   'coding',
@@ -104,7 +84,7 @@ function parse(src, file) {
   return { meta, body: src.slice(m[0].length).trim() };
 }
 
-// Give every h3 an id (section id + its own slug) and collect the outline.
+// Give every h3 an id and collect the outline.
 function outline(body) {
   const secs = [];
   let current = null;
@@ -354,7 +334,7 @@ ${list}
   });
 }
 
-// One entry per page and per section, with a snippet to show under the hit.
+// One entry per page and per section, with a snippet.
 function searchIndex() {
   const out = [];
   for (const p of pages) {

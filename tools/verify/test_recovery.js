@@ -1,18 +1,6 @@
 #!/usr/bin/env node
-// The MS45.1 recovery's host (app/renderer/screens/flashing/recovery.js):
-// the parts with no car and no network in them.
-//
-// WHAT THIS PROVES
-//   1. The verdict on an identification: only an MS45.1 whose loader reports
-//      anything but normal operation, or that sits in a flasher, is offered
-//      the recovery; a DME that is fine, silent or another type is not.
-//   2. The files: the DME's own assembly number is followed through the ZB
-//      history to the newest one the table still lists, and that row's
-//      program and data files are the ones taken -- and when any link is
-//      missing the recovery refuses rather than guess.
-//   3. The progress bar is drawn the same width at every percentage.
-//
-// Run: node tools/verify/test_recovery.js
+// Checks MS45.1 recovery is offered only to a DME that needs it, picks the
+// newest listed files, and refuses a missing link. No car or network.
 const assert = require('assert');
 global.kfpDaten = require('../../app/renderer/core/kfp/daten.js');
 const r = require('../../app/renderer/screens/flashing/recovery.js');
@@ -104,8 +92,7 @@ const NAMES = [
 ];
 
 ok('no assembly number: the newest the folder holds, newest first', () => {
-  // only rows nothing has replaced, with both files there: 7545150 and
-  // 7551615 were replaced, 7559999 has no files
+  // only unreplaced rows with both files present
   assert.deepStrictEqual(r.fbRecoveryNewest(TABLE, HISTORY, NAMES), [
     { zb: '7561533', program: '7561382A.0PA', data: 'P7561533.0DA' },
   ]);
@@ -118,8 +105,7 @@ ok('no assembly number: the newest the folder holds, newest first', () => {
 });
 
 ok('the newest program and data for an assembly number', () => {
-  // followed through the history to the newest the table lists (7599999 is
-  // named by the history and is not in the table: not taken)
+  // followed to the newest row the table lists
   assert.deepStrictEqual(r.fbRecoveryPick('7545150', TABLE, HISTORY, NAMES), {
     zb: '7561533',
     program: '7561382A.0PA',

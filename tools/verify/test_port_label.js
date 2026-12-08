@@ -1,9 +1,5 @@
 #!/usr/bin/env node
-// The cable chip and the no-echo error must say what a port IS when it is
-// not a K+DCAN cable. A tester spent four days on "no echo from the cable
-// (is it connected to the car?)" with a port the chip called "serial": the
-// browser reported no USB ids for it, which means a Bluetooth adapter or a
-// virtual port, neither of which has a K line to echo on.
+// Checks the cable chip and no-echo error name non-K+DCAN ports correctly.
 const assert = require('assert');
 const vm = require('vm');
 const fs = require('fs');
@@ -17,8 +13,7 @@ const R = path.join(
   'core',
   'webshim'
 );
-// only the transport base and the Web Serial bus: the class bodies are what
-// is under test, and loading the whole shim would want a browser's fetch
+// load only the transport base and the Web Serial bus
 const src = ['transport-base.js', 'web-serial-bus.js']
   .map((f) => fs.readFileSync(path.join(R, f), 'utf8'))
   .join('\n');

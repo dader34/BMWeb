@@ -1,22 +1,18 @@
 /**
- * @file Grouping vehicles.json's series codes the way ETK's Vehicle
- * Identification does: marketing series ("5'", "X3", "MINI") derived from
- * each chassis's model names, and a stable ordering within and across them.
+ * @file Groups chassis codes into marketing series ("5'", "X3", "MINI"),
+ * derived from their model names, in display order.
  */
 
 /**
- * Chassis codes bucketed by marketing series, in display order.
  * @typedef {object} EtkSeriesGroups
- * @property {string[]} order - series names in ETK's display order
- * @property {Record<string, string[]>} groups - series name -> sorted chassis codes
+ * @property {string[]} order - series in display order
+ * @property {Record<string, string[]>} groups - series -> sorted chassis codes
  */
 
-/** Era rank of the leading letter of a car chassis code (E46 < F30 < G20...). */
+/** Era rank of a chassis code's first letter. */
 const ETK_ERA_RANK = { E: 0, F: 1, G: 2, I: 3, U: 4 };
 
-// Chassis whose model prefix is ambiguous, or which predate the numbering
-// scheme, so their series can't be derived from the model names.
-/** Hard overrides: chassis code -> marketing series. */
+/** Chassis whose series cannot come from model names. */
 const ETK_SERIES_HARD = {
   E52: 'Z',
   E26: 'M',
@@ -26,41 +22,33 @@ const ETK_SERIES_HARD = {
   E9: 'Classic',
 };
 
-/** Display order of the series buckets (index = rank). */
+/** Named series in display order. */
 const ETK_SERIES_ORDER = ['Z', 'M', 'i', 'MINI', 'Moto'];
 
-/** Bucket rank for numbered series ("5'") and X series, which sort before the named ones. */
+/** Numbered and X series sort before named ones. */
 const ETK_SERIES_RANK_NUMBER = 0;
 const ETK_SERIES_RANK_X = 1;
-/** Named buckets start after number and X series. */
 const ETK_SERIES_RANK_NAMED = 2;
 
-// vehicles.json keys are BMW's internal ETK series codes. Most are the
-// familiar chassis E-numbers (E46, F30, G20), but a tail of them are raw
-// internal codes for motorcycles (K/R bikes), the classic '02 range and a few
-// oddments (114, 2471, R56, MOSP...). Alphabetical sort buries the cars the
-// user is actually after under those codes, so we bucket by kind: modern cars
-// first (E/F/G/I/U + digits), then Minis (R5x/F5x/F6x), then everything else.
 /**
- * Sort key for one series code: [kind, era, number, code].
- * @param {string} code - a vehicles.json series code
+ * Sort key for a chassis code: cars, then Minis, then the rest.
+ * @param {string} code
  * @returns {[number, number, number, string]}
  */
 function seriesRank(code) {
   if (/^[EFGIU]\d/.test(code)) {
-    // BMW car chassis: E46, F30, G20...
     const era = ETK_ERA_RANK[code[0]];
     const num = parseInt(code.slice(1), 10) || 0;
     return [0, era, num, code];
   }
   if (/^(R5|F5|F6)/.test(code)) return [1, 0, 0, code]; // MINI
-  return [2, 0, 0, code]; // bikes / classics / internal codes
+  return [2, 0, 0, code];
 }
 
 /**
- * Series codes sorted cars-first, then Minis, then everything else.
- * @param {string[]} codes - series codes
- * @returns {string[]} a new sorted array
+ * Chassis codes sorted cars first, then Minis, then the rest.
+ * @param {string[]} codes
+ * @returns {string[]} new array
  */
 function seriesSort(codes) {
   return codes.slice().sort((a, b) => {
@@ -75,9 +63,8 @@ function seriesSort(codes) {
 }
 
 /**
- * Is this model name a motorcycle? R-/K-/C-prefixed engine names, or the
- * F/G three-digit bikes.
- * @param {string} model - a model name from vehicles.json
+ * Whether a model name is a motorcycle.
+ * @param {string} model
  * @returns {boolean}
  */
 function etkIsBikeModel(model) {
@@ -86,36 +73,29 @@ function etkIsBikeModel(model) {
 }
 
 /**
- * The marketing-series key a model name votes for: X3 -> "X3", Z4 -> "Z",
- * M3 -> "M", 525i -> "5'", or null when it says nothing.
- * @param {string} model - a model name from vehicles.json
+ * Series a model name suggests: X3 -> "X3", Z4 -> "Z", M3 -> "M", 525i -> "5'".
+ * @param {string} model
  * @returns {string|null}
  */
 function etkModelSeriesKey(model) {
   const t = model.trim();
-  const x = t.match(/^(X\d)/); // X3, X5
+  const x = t.match(/^(X\d)/);
   if (x) return x[1];
-  if (/^Z\d/.test(t)) return 'Z'; // Z3, Z4 -> one "Z" series
-  if (/^M(\d)\b/.test(t)) return 'M'; // M3, M5
-  if (/^\d/.test(t)) return t[0] + "'"; // 5xx -> 5'
+  if (/^Z\d/.test(t)) return 'Z';
+  if (/^M(\d)\b/.test(t)) return 'M';
+  if (/^\d/.test(t)) return t[0] + "'";
   return null;
 }
 
-// ETK's Vehicle Identification lists a top-level marketing series ("5'", "X3",
-// "MINI"...) which expands to the chassis under it (E60, E61, F10, F18...).
-// The internal series codes in vehicles.json don't carry that grouping, so we
-// derive it from each chassis's model names: the dominant model prefix names
-// the series (5xx -> 5', X3 xx -> X3, "R 1200" -> Moto). This mirrors what a
-// user sees on the dealer terminal without needing a hand-kept 296-row table.
 /**
- * The marketing series one chassis belongs to.
- * @param {string} code - the chassis / series code
- * @param {Iterable<string>} models - every model name under that chassis
- * @returns {string} the series name ("5'", "X3", "Z", "M", "i", "MINI", "Moto", "Classic", "Other")
+ * A chassis's series, by the most common model prefix.
+ * @param {string} code
+ * @param {Iterable<string>} models
+ * @returns {string} e.g. "5'", "X3", "MINI", "Moto", "Other"
  */
 function chassisSeries(code, models) {
   if (ETK_SERIES_HARD[code]) return ETK_SERIES_HARD[code];
-  if (/^I\d/.test(code)) return 'i'; // i3 / i8
+  if (/^I\d/.test(code)) return 'i';
   if (/^(R5|R13|R56|R57|R58|R59|F5|F6)/.test(code)) return 'MINI';
   const list = [...models];
   const bike = list.filter(etkIsBikeModel).length;
@@ -135,11 +115,9 @@ function chassisSeries(code, models) {
   return best || 'Other';
 }
 
-// order the marketing-series buckets the way ETK does: number series, then X,
-// then Z, M, i, MINI, motorcycles, classics/other.
 /**
- * Sort key for a series bucket: [bucket rank, number within the bucket].
- * @param {string} s - a series name
+ * Sort key for a series: numbered, X, then named, then the rest.
+ * @param {string} s
  * @returns {[number, number]}
  */
 function seriesGroupRank(s) {
@@ -151,9 +129,8 @@ function seriesGroupRank(s) {
 }
 
 /**
- * Group every chassis in the vehicle tree by marketing series, each bucket
- * sorted, buckets in ETK's display order.
- * @param {EtkVehicleTree} veh - the loaded vehicles.json
+ * Group every chassis by series, sorted.
+ * @param {EtkVehicleTree} veh
  * @returns {EtkSeriesGroups}
  */
 export function groupBySeries(veh) {

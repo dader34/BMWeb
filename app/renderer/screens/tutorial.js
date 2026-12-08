@@ -1,51 +1,41 @@
 /**
- * @file First-run tutorial: a one-time offer dialog, and a coach-mark tour
- * that spotlights the app's real controls and walks into a real module along
- * the way. Re-runnable any time from Settings.
+ * @file First-run tutorial: a one-time offer, then a tour over the app's
+ * real controls. Replayable from Settings.
  *
- * The tour root carries the modal-overlay class so the global action-key
- * handler (core.js) stands down while it's up; the tour owns Esc/arrows.
- * Steps may live on different screens: each declares `screen`, and the tour
- * navigates (home = vehicle picker, module = a real ECU opened offline)
- * whenever the step's screen differs from the current one.
- *
- * The step selectors below name controls of OTHER screens (the link LED, the
- * chassis grid, the F-key bar, the hub cards...): renaming any of those
- * breaks the tour silently, because a missing target is simply skipped.
+ * - Step selectors name other screens' controls; a missing target is skipped.
  */
 
 /* exported maybeOfferTutorial, startTutorial, runTour */
 
 /**
- * One coach-mark step.
+ * One tour step.
  * @typedef {object} TourStep
- * @property {'home'|'module'|'apps'} screen - the screen the target lives on (see TOUR_SCREENS)
- * @property {string} sel - CSS selector of the control to spotlight; a missing target skips the step
- * @property {string} title - tip heading
- * @property {string} body - tip text
+ * @property {'home'|'module'|'apps'} screen - screen the target is on
+ * @property {string} sel - CSS selector to spotlight
+ * @property {string} title
+ * @property {string} body
  */
 
-/** Padding of the spotlight ring around its target, in px. */
+/** Spotlight ring padding, px. */
 const TOUR_RING_PAD = 8;
 
-/** Minimum gap between the tip and the viewport edge, in px. */
+/** Tip margin from the viewport edge, px. */
 const TOUR_VIEWPORT_MARGIN = 12;
 
-/** How long the overlay's fade-out runs before it is removed, in ms. */
+/** Fade-out time, ms. */
 const TOUR_FADE_MS = 160;
 
-/** The demo module's chassis: the E46 renders fully offline. */
+/** Demo module chassis; renders offline. */
 const TOUR_MODULE_CHASSIS = 'E46';
 
-/** The config's own section key for the engine group (not its translated display name; see autoscan.js). */
+/** Config section key for the engine group. */
 const TOUR_MODULE_SECTION = 'ROOT_MOTOR';
 
-/** The demo module's SGBD: the engine ECU (menu, layouts, fault screen all work offline). */
+/** Demo module SGBD (engine ECU). */
 const TOUR_MODULE_SGBD_RE = /ms45/i;
 
 /**
- * Open the tour's demo module. Falls back to the first module of the first
- * section when the expected one is missing.
+ * Open the demo module, else the first module of the first section.
  * @returns {Promise<void>}
  */
 async function openTourModule() {
@@ -58,21 +48,17 @@ async function openTourModule() {
 }
 
 /**
- * How the tour reaches each screen a step can live on.
+ * How to reach each step's screen.
  * @type {Record<TourStep['screen'], () => Promise<void>|void>}
  */
 const TOUR_SCREENS = {
   home: () => showChassis(),
   module: () => openTourModule(),
-  // the guided Apps tour lives on the Apps hub; each step spotlights a card
   apps: () => showApps(),
 };
 
 /**
- * The optional extended tour: a guided walk of the Apps hub. Only the apps
- * that actually shipped in this build render a card (apps.js greys the
- * rest), so each step guards on its card being present -- a missing target
- * is skipped by the tour driver, exactly like the classic/modern step split.
+ * Optional tour of the Apps hub.
  * @returns {TourStep[]}
  */
 function appsTourSteps() {
@@ -146,8 +132,7 @@ function appsTourSteps() {
 }
 
 /**
- * The base tour. Built at start time so it matches the active layout mode
- * (classic F-key list vs modern cards).
+ * Base tour steps for the current layout mode.
  * @returns {TourStep[]}
  */
 function tourSteps() {
@@ -230,16 +215,13 @@ function tourSteps() {
 }
 
 /**
- * Did the user arrive on a deep link (a shared #apps/... route or a ?dtc=
- * fault link)? Then they came to view one specific thing -- the tour would
- * be noise. Bare '#' / '#apps' don't count; only an actual sub-destination
- * does.
+ * Whether the page opened on a deep link (#apps/... or ?dtc=).
  * @returns {boolean}
  */
 function bootedIntoDeepLink() {
   try {
     const h = (location.hash || '').replace(/^#\/?/, '').replace(/\/$/, '');
-    if (h && h !== 'apps' && /^apps\//.test(h)) return true; // #apps/<something>
+    if (h && h !== 'apps' && /^apps\//.test(h)) return true;
     if (new URLSearchParams(location.search).get('dtc')) return true;
     return false;
   } catch (e) {
@@ -248,15 +230,12 @@ function bootedIntoDeepLink() {
 }
 
 /**
- * One-time offer on first boot. Whatever the answer, never ask again
- * (re-runnable from Settings). Easily dismissed: Esc / Not now / backdrop.
+ * Offer the tour once, on first start.
  * @returns {Promise<void>}
  */
 async function maybeOfferTutorial() {
   if (Settings.get('tutorialSeen', 'no') === 'yes') return;
-  // A first-timer who followed a deep link is here for that one page, not a
-  // tour. Skip the offer WITHOUT marking it seen, so a later normal visit
-  // (landing on the home screen) still gets the tour.
+  // deep link: skip without marking it seen
   if (bootedIntoDeepLink()) return;
   Settings.set('tutorialSeen', 'yes');
   const go = await confirmDialog({
@@ -271,27 +250,18 @@ async function maybeOfferTutorial() {
 }
 
 /**
- * Spotlight tour over the live UI. Esc/Skip ends it; left/right arrows and
- * the buttons navigate (crossing screens when the step calls for it); the
- * ring and tip track their target on window resize. Ends back on the vehicle
- * screen (or stays on the Apps hub when the apps walk ran).
- * @param {{ full?: boolean }} [opts] - full: replay base + apps walk without the offer in between
+ * Run the tutorial tour.
+ * @param {{ full?: boolean }} [opts] - full: base and apps tour, no offer between
  * @returns {Promise<void>}
  */
 async function startTutorial(opts) {
   opts = opts || {};
-  // the base tour, or (when replayed with {full:true}) base + the apps walk
   const steps = opts.full ? tourSteps().concat(appsTourSteps()) : tourSteps();
-  const baseLen = tourSteps().length; // where the base tour ends / apps begin
-  let offeredMore = opts.full; // don't re-offer once the apps tour is on
+  const baseLen = tourSteps().length;
+  let offeredMore = opts.full;
   await runTour(steps, {
     screens: TOUR_SCREENS,
-    /**
-     * At the end of the BASE tour, offer the extended Apps walk before
-     * finishing: "See more" appends the apps steps and continues, "I'll
-     * explore" ends. Once the apps tour is running (offeredMore), Next just
-     * advances/ends.
-     */
+    /** At the end of the base tour, offer the Apps tour. */
     beforeNext: async (i) => {
       if (offeredMore || i !== baseLen - 1) return null;
       offeredMore = true;
@@ -309,12 +279,9 @@ async function startTutorial(opts) {
       });
       return more ? appsTourSteps() : false;
     },
-    // "Next" still points forward at the base-tour boundary (there's the
-    // apps offer beyond it); only the true final step reads "Done"
+    // the base tour's last step reads "Next" while the apps offer is pending
     isFinish: (i, n) => i === n - 1 && (offeredMore || i !== baseLen - 1),
-    // Don't strand the user mid-demo. If the apps tour ran, leave them on
-    // the Apps hub (they just explored it); otherwise return to the vehicle
-    // screen.
+    // end on the Apps hub or the vehicle screen
     onEnd: (screen) => {
       if (screen === 'apps') return;
       if (screen !== 'home') {
@@ -327,8 +294,7 @@ async function startTutorial(opts) {
 }
 
 /**
- * The step's target when it is drawn (a hidden control has no box: a step
- * on it would ring the top-left corner), else null.
+ * The selector's element if it is visible, else null.
  * @param {string} sel
  * @returns {Element|null}
  */
@@ -340,8 +306,7 @@ function tourVisible(sel) {
 }
 
 /**
- * Wait for a selector to appear (a screen that builds itself asynchronously),
- * up to `ms`; resolves with the element or null.
+ * Wait up to `ms` for a selector to become visible.
  * @param {string} sel
  * @param {number} ms
  * @returns {Promise<Element|null>}
@@ -359,20 +324,18 @@ function tourWaitFor(sel, ms) {
 }
 
 /**
- * The coach-mark driver: spotlight tour over the live UI. Esc/Skip ends it;
- * left/right arrows and the buttons navigate (crossing screens when the step
- * calls for it); the ring and tip track their target on window resize.
- * @param {TourStep[]} initial - the steps; a step whose target is missing is skipped
+ * Run a spotlight tour over the live UI.
+ * @param {TourStep[]} initial
  * @param {object} opts
- * @param {Record<string, () => Promise<void>|void>} opts.screens - how each step's screen is reached
- * @param {(i: number) => Promise<TourStep[]|false|null>} [opts.beforeNext] - at step i's Next:
- *   steps to append and continue with, false to end, null to just advance
- * @param {(i: number, n: number) => boolean} [opts.isFinish] - whether step i of n is the last
- * @param {(screen: string|null) => void} [opts.onEnd] - where to leave the user
+ * @param {Record<string, () => Promise<void>|void>} opts.screens - how each screen is reached
+ * @param {(i: number) => Promise<TourStep[]|false|null>} [opts.beforeNext] - steps to
+ *   append, false to end, null to advance
+ * @param {(i: number, n: number) => boolean} [opts.isFinish] - whether step i is the last
+ * @param {(screen: string|null) => void} [opts.onEnd]
  * @returns {Promise<void>}
  */
 async function runTour(initial, opts) {
-  if (document.querySelector('.tour-overlay')) return; // one tour at a time
+  if (document.querySelector('.tour-overlay')) return;
   let steps = initial.slice();
   const screens = opts.screens;
   let currentScreen = null;
@@ -403,8 +366,7 @@ async function runTour(initial, opts) {
   const nextBtn = overlay.querySelector('.tour-next');
   let i = 0;
 
-  // dots track the current step count -- the apps tour can grow `steps` mid-run
-  /** Redraw the progress dots for the current step. */
+  /** Redraw the progress dots. */
   function renderDots() {
     if (dots.children.length !== steps.length) {
       dots.innerHTML = steps
@@ -417,10 +379,9 @@ async function runTour(initial, opts) {
   }
 
   /**
-   * Enter step n, navigating between screens when the step lives elsewhere.
-   * A step whose target is missing in this mode/screen is skipped in `dir`.
-   * @param {number} n - the step to enter
-   * @param {number} [dir] - which way to keep moving when a target is missing
+   * Show step n, skipping steps with no target in direction `dir`.
+   * @param {number} n
+   * @param {number} [dir]
    */
   async function show(n, dir = 1) {
     if (navigating) return;
@@ -431,9 +392,9 @@ async function runTour(initial, opts) {
         try {
           await screens[step.screen]();
           currentScreen = step.screen;
-          await tourWaitFor(step.sel, 1500); // a page that builds itself async
+          await tourWaitFor(step.sel, 1500);
         } catch {
-          /* screen unavailable: skip past this step */
+          /* screen unavailable: skip */
         }
         navigating = false;
       }
@@ -442,12 +403,12 @@ async function runTour(initial, opts) {
         place();
         return;
       }
-      n += dir; // target missing (or hidden) in this mode/screen: keep moving
+      n += dir;
     }
     end();
   }
 
-  /** Put the ring around the current step's target and the tip beside it. */
+  /** Place the ring and tip for the current step. */
   function place() {
     const step = steps[i];
     const el = tourVisible(step.sel);
@@ -471,7 +432,7 @@ async function runTour(initial, opts) {
       : i === steps.length - 1;
     nextBtn.textContent = atFinish ? 'Done' : 'Next';
 
-    // tip below the target when there's room, else above; clamped to viewport
+    // tip below the target if it fits, else above
     const margin = TOUR_VIEWPORT_MARGIN;
     tip.style.visibility = 'hidden';
     requestAnimationFrame(() => {
@@ -488,7 +449,7 @@ async function runTour(initial, opts) {
     });
   }
 
-  /** Tear the tour down and land the user somewhere sensible. */
+  /** Close the tour. */
   function end() {
     window.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', onResize);
@@ -497,22 +458,22 @@ async function runTour(initial, opts) {
     if (opts.onEnd) opts.onEnd(currentScreen);
   }
 
-  /** Advance: the caller may append steps or end the tour at this point. */
+  /** Go to the next step. */
   async function next() {
     if (opts.beforeNext) {
-      overlay.classList.remove('show'); // hide the spotlight for a dialog
-      // stand our capturing key handler down so a dialog owns Enter/Esc
+      overlay.classList.remove('show');
+      // let a dialog own Enter and Esc
       window.removeEventListener('keydown', onKey, true);
       const more = await opts.beforeNext(i);
       if (more === false) {
-        end(); // end() won't double-remove the listener
+        end();
         return;
       }
-      window.addEventListener('keydown', onKey, true); // resume tour key control
+      window.addEventListener('keydown', onKey, true);
       overlay.classList.add('show');
       if (more && more.length) {
         const at = steps.length;
-        steps = steps.concat(more); // extend the tour in place
+        steps = steps.concat(more);
         show(at, 1);
         return;
       }
@@ -526,8 +487,8 @@ async function runTour(initial, opts) {
   const onResize = () => place();
 
   /**
-   * The tour owns Esc / Enter / arrows while it is up.
-   * @param {KeyboardEvent} e - the key event
+   * Handle Esc, Enter and arrows.
+   * @param {KeyboardEvent} e
    */
   function onKey(e) {
     if (e.key === 'Escape') {

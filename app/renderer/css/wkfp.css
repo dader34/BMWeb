@@ -1,7 +1,6 @@
-/* The wkfp screen's rules, moved out of styles.css; linked after it. */
+/* WebKFP screen styles; load after styles.css. */
 
-/* WebKFP's programming, followed around BMWeb: the app's own look, since
-   it sits on every other screen while a module is being programmed */
+/* programming badge shown on other screens */
 .wkfp-badge {
   position: fixed;
   right: 16px;
@@ -19,8 +18,7 @@
 .wkfp-badge:hover {
   color: var(--amber);
 }
-/* WebKFP: WinKFP 5.3's window -- a classic Windows dialog in its own grey,
-   whatever the app's theme, because it is drawn to look like the tool. */
+/* WinKFP-style classic Windows window, independent of the theme */
 .wkfp-win {
   --wk-face: #f0f0f0;
   --wk-hi: #ffffff;
@@ -41,13 +39,11 @@
     sans-serif;
   border: 1px solid var(--wk-dk);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
-  /* its text copies like the rest of the app's; the bars and buttons do not */
-  /* the app's dark scheme and amber accent stop at the window's edge */
+  /* the app's dark scheme stops at the window's edge */
   color-scheme: light;
   accent-color: #0078d7;
 }
-/* classic Windows check boxes and option buttons, drawn rather than left
-   to the browser so no theme reaches them */
+/* hand-drawn classic check boxes and option buttons */
 .wkfp-win input[type='checkbox'],
 .wkfp-win input[type='radio'] {
   appearance: none;
@@ -720,9 +716,7 @@
   height: 30px;
   padding: 0 8px;
 }
-/* the pickers' list rows: the theme's accent for the chosen one, not the
-   browser's pale system blue (a gradient is what Chrome lets a listbox's
-   selected option take) */
+/* theme accent for the selected option (Chrome accepts only a gradient) */
 .ncs-modern .wkfp-dlg select option {
   padding: 3px 8px;
   color: var(--ink);

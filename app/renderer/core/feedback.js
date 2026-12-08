@@ -1,47 +1,29 @@
 /**
- * @file The feedback prompt. On a visit to the Tuning page the user is asked,
- * once, whether they have a moment; if they do, three questions: whether
- * they have used BMWeb before, what they rate it, and what they would like
- * added or changed. The answers go to the beta collector (core/journal.js,
- * tools/beta/worker.js) as a report of kind 'feedback'.
+ * @file Feedback prompt shown in the Flashing/Tuning app; answers go to the
+ * beta collector as a 'feedback' report.
  *
- * WHAT IS SENT is the answers and what says which build they are about: the
- * app version, the browser, the window size, the skin and the anonymous
- * tester id every report carries. Not the session journal and not the wire
- * trace a bug report holds -- an opinion needs no telegrams -- and nothing
- * about the car.
- *
- * WHEN IT ASKS. Not again once answered. Declined ("Not now", Esc, a click
- * outside), it asks once more, no sooner than FEEDBACK_RETRY_MS later, and
- * then never. Never in an offline copy (no collector to send to), never
- * when beta reports are switched off in Settings, never while a flash holds
- * the bus, and never on top of another dialog: that visit is simply not the
- * one.
- *
- * `?feedback` on the page's address asks regardless of what was answered
- * before (`?feedback=form` and `?feedback=thanks` open on that step), for
- * looking at it; what is sent from there is real.
+ * - Send only the answers and build facts, never the journal, wire trace or car data.
+ * - Ask at most twice, never after an answer, offline, during a flash or over another dialog.
+ * - `?feedback` (or `=form`, `=thanks`) forces it; what it sends is real.
  */
 
 /* exported feedbackMaybeAsk */
 
-/** The Settings key the prompt's history is kept under ({asks, last, done}). */
+/** Settings key for the prompt's history. */
 const FEEDBACK_KEY = 'feedback';
-/** The Settings key an answer that could not be sent waits under. */
+/** Settings key for an answer not yet sent. */
 const FEEDBACK_PENDING_KEY = 'feedbackPending';
-/** How many times the prompt is shown to someone who never answers. */
 const FEEDBACK_ASK_LIMIT = 2;
-/** How long after a declined prompt the next one may come. */
+/** Wait after a declined prompt. */
 const FEEDBACK_RETRY_MS = 14 * 24 * 60 * 60 * 1000;
-/** How long the page is left alone before the prompt comes up. */
+/** Delay before the prompt appears. */
 const FEEDBACK_DELAY_MS = 1500;
-/** The longest "what would you like" kept (the field stops there too). */
 const FEEDBACK_TEXT_MAX = 2000;
-/** How long the thank-you stays before the dialog closes itself. */
+/** How long the thank-you stays up. */
 const FEEDBACK_THANKS_MS = 2600;
 
 /**
- * The answers to "have you used BMWeb before?", as stored and as shown.
+ * Answers to "have you used BMWeb before?".
  * @type {Array<{id: string, label: string}>}
  */
 const FEEDBACK_USED = [
@@ -53,23 +35,22 @@ const FEEDBACK_USED = [
 /**
  * The prompt's history on this browser.
  * @typedef {Object} FeedbackState
- * @property {number} asks - How many times the prompt has been shown.
- * @property {number} last - When it was last shown (ms since epoch), 0 if never.
- * @property {boolean} done - Whether the questions were answered.
+ * @property {number} asks - Times shown.
+ * @property {number} last - Last shown (ms), 0 if never.
+ * @property {boolean} done - Answered.
  */
 
 /**
  * What the user answered.
  * @typedef {Object} FeedbackAnswers
- * @property {string|null} used - One of FEEDBACK_USED's ids, or null.
- * @property {number|null} rating - 1 to 5, or null.
- * @property {string} wants - What they would like added or changed.
+ * @property {string|null} used - A FEEDBACK_USED id.
+ * @property {number|null} rating - 1 to 5.
+ * @property {string} wants - What to add or change.
  */
 
 /**
- * A stored history made whole: anything missing or malformed reads as "never
- * asked".
- * @param {any} raw - What Settings holds.
+ * Normalise a stored history; anything malformed reads as never asked.
+ * @param {any} raw
  * @returns {FeedbackState}
  */
 function feedbackState(raw) {
@@ -83,10 +64,10 @@ function feedbackState(raw) {
 
 /**
  * Whether the prompt may come up now.
- * @param {FeedbackState} state - The history.
- * @param {number} now - The time (ms since epoch).
+ * @param {FeedbackState} state
+ * @param {number} now - ms since epoch.
  * @param {{offline: boolean, reports: boolean, endpoint: boolean, busy: boolean}} env -
- *   An offline copy; beta reports on; a collector to send to; a flash holding the bus.
+ *   busy: a flash holds the bus.
  * @returns {boolean}
  */
 function feedbackDue(state, now, env) {
@@ -96,10 +77,8 @@ function feedbackDue(state, now, env) {
 }
 
 /**
- * The answers as given, made safe to keep: an unknown choice or an
- * out-of-range rating is no answer, the text is trimmed, VINs in it masked,
- * and cut at FEEDBACK_TEXT_MAX.
- * @param {Partial<FeedbackAnswers>} a - What the form holds.
+ * Clean the form's answers: drop invalid choices, trim, mask VINs, cap length.
+ * @param {Partial<FeedbackAnswers>} a
  * @returns {FeedbackAnswers}
  */
 function feedbackAnswers(a) {
@@ -115,7 +94,7 @@ function feedbackAnswers(a) {
 }
 
 /**
- * Whether there is anything to send: at least one of the three answered.
+ * Whether at least one question is answered.
  * @param {FeedbackAnswers} a
  * @returns {boolean}
  */
@@ -124,10 +103,9 @@ function feedbackHasAnswer(a) {
 }
 
 /**
- * The report the collector gets. `desc` says it in one line, for a reader
- * going through reports of every kind.
- * @param {Partial<FeedbackAnswers>} given - The form's answers.
- * @param {string} where - The page it was asked on ('tuning').
+ * Build the report sent to the collector.
+ * @param {Partial<FeedbackAnswers>} given
+ * @param {string} where - Page asked on ('flashing', 'tuning', ...).
  * @returns {object}
  */
 function feedbackReport(given, where) {
@@ -163,14 +141,11 @@ function feedbackReport(given, where) {
   };
 }
 
-/** The prompt's timer while it waits for the page to settle. */
 let _feedbackTimer = null;
-/** Whether the dialog is up. */
 let _feedbackOpen = false;
 
 /**
- * The step `?feedback` on the address asks for: 'ask', 'form' or 'thanks';
- * null when the address does not ask.
+ * The step forced by `?feedback`: 'ask', 'form', 'thanks' or null.
  * @returns {string|null}
  */
 function feedbackForced() {
@@ -182,7 +157,7 @@ function feedbackForced() {
 }
 
 /**
- * Send what an earlier visit could not, quietly; kept until it goes.
+ * Send an answer left over from an earlier visit.
  * @returns {Promise<void>}
  */
 async function feedbackFlushPending() {
@@ -196,10 +171,9 @@ async function feedbackFlushPending() {
 }
 
 /**
- * A visit to a page that asks for feedback: bring the prompt up after a
- * moment, if it is due and the user is still there with nothing else open.
- * @param {string} where - The page ('tuning').
- * @param {() => boolean} [stillThere] - Whether that page still shows.
+ * Show the prompt after a short delay if it is due.
+ * @param {string} where - Page ('flashing', 'tuning', ...).
+ * @param {() => boolean} [stillThere] - Whether the user is still on the page.
  * @returns {void}
  */
 function feedbackMaybeAsk(where, stillThere) {
@@ -224,8 +198,7 @@ function feedbackMaybeAsk(where, stillThere) {
   if (!due()) return;
   _feedbackTimer = setTimeout(() => {
     _feedbackTimer = null;
-    // asked again, here: a flash may have begun, the user may have left, or
-    // something else may be asking a question of its own
+    // Recheck: a flash, navigation or another dialog may have started.
     if (!due() || (stillThere && !stillThere())) return;
     if (document.querySelector('.modal-overlay')) return;
     feedbackOpen(where, forced || 'ask');
@@ -233,9 +206,9 @@ function feedbackMaybeAsk(where, stillThere) {
 }
 
 /**
- * The dialog: the question, the form, the thanks.
- * @param {string} where - The page it was asked on.
- * @param {string} step - The step to open on ('ask', 'form', 'thanks').
+ * Open the feedback dialog.
+ * @param {string} where - Page asked on.
+ * @param {string} step - 'ask', 'form' or 'thanks'.
  * @returns {void}
  */
 function feedbackOpen(where, step) {
@@ -342,7 +315,7 @@ function feedbackOpen(where, step) {
     };
     box.querySelectorAll('[data-used]').forEach((b) => {
       b.onclick = () => {
-        // a second click on the chosen one takes the answer back
+        // Clicking the chosen one clears it.
         answers.used = answers.used === b.dataset.used ? null : b.dataset.used;
         paint();
       };
@@ -369,8 +342,7 @@ function feedbackOpen(where, step) {
       send.textContent = 'Sending…';
       const report = feedbackReport(answers, where);
       const r = await Journal.send(report);
-      // answered, whatever the network did: it is not asked again, and what
-      // could not go now goes on a later visit
+      // Mark answered either way; an unsent report is retried next visit.
       Settings.set(FEEDBACK_KEY, {
         ...feedbackState(Settings.get(FEEDBACK_KEY, null)),
         done: true,

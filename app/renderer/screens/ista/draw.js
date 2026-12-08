@@ -1,11 +1,9 @@
-/**
- * @file ISTA shell: drawing its pages, the operations, and the entry point showIsta.
- */
+/** @file ISTA shell: draws its pages and operations; entry point showIsta. */
 
 /* exported istaRedraw, istaPaintStates, showIsta */
 
 /**
- * Draw one of the shell's own pages, in the face the setting asks for.
+ * Draw one of the shell's pages in the chosen skin.
  * @param {IstaSub|IstaSub3} s - the leaf
  * @param {HTMLElement} host - where to draw
  * @returns {Promise<void>}
@@ -45,7 +43,7 @@ async function istaDrawPage(s, host) {
     return;
   }
 
-  // ---- Operations / Finished ------------------------------------------------
+  // ---- Operations / Finished ----
   if (s.page === 'finished') {
     if (
       real &&
@@ -72,21 +70,18 @@ async function istaDrawPage(s, host) {
     return;
   }
 
-  // ---- Troubleshooting / Fault memory ---------------------------------------
+  // ---- Troubleshooting / Fault memory ----
   if (s.page === 'fault-memory') {
     let picked = null;
-    // the rows name faults through the English fault texts, which load
-    // lazily: the report views wait for them, and so must this table, or
-    // it draws the raw German F_ORT_TEXT until something else loads them
+    // Load English fault texts first.
     if (typeof loadFaultDb === 'function') {
       try {
         await loadFaultDb();
       } catch (e) {
-        /* the texts are optional: the raw name still shows */
+        /* optional */
       }
     }
-    // the tool's own layout, where the setting asks for it and the build
-    // ships the template; otherwise the hand-built page below
+    // ISTA's own layout if available, else the hand-built page.
     if (
       real &&
       istaXamlOn('fault-memory') &&
@@ -118,8 +113,7 @@ async function istaDrawPage(s, host) {
     const bar = (rows) =>
       istaBottomBar('fault-memory', {
         'show-code': picked ? () => istaFaultDialog(picked) : null,
-        // the clear is the app's own per-module one, behind its own confirm:
-        // ISTA deletes the memory of the module the picked fault came from
+        // Clears the picked fault's module, after a confirm.
         'delete-faults': picked ? () => istaClearPicked(picked, draw) : null,
         'filter-faults':
           picked && rows.length
@@ -140,15 +134,7 @@ async function istaDrawPage(s, host) {
               draw();
             }
           : null,
-        // CALCULATE TEST PLAN, on the fault the technician picked. The tool
-        // resolves the procedures BMW links to that fault, puts them in the
-        // plan, and lands on the plan so the next press is Display.
-        //
-        // IT REPLACES THE PLAN, it does not add to it. The button calculates
-        // the plan for ONE picked fault, and the tool's frames show the Test
-        // plan counting up from 0/0 as that calculation's rows arrive. When
-        // this appended instead, rows from every fault ever calculated piled
-        // up behind the one asked for -- a single code landed on 59 rows.
+        // Replace the test plan with the picked fault's procedures.
         'calc-plan': picked
           ? async () => {
               const rows = await istaCalcPlan(picked, car, chassis);
@@ -165,7 +151,7 @@ async function istaDrawPage(s, host) {
     return;
   }
 
-  // ---- Troubleshooting / SAE fault code input -------------------------------
+  // ---- Troubleshooting / SAE fault code input ----
   if (s.page === 'sae') {
     if (
       real &&
@@ -187,8 +173,6 @@ async function istaDrawPage(s, host) {
               })
           : null,
       });
-    // the car's own modules, so a code is read against the tables that can
-    // actually tell its families apart
     const saeSlots = await istaLoadSlots(chassis, car);
     if (!host.isConnected) return;
     istaPageSae(host, {
@@ -214,9 +198,8 @@ async function istaDrawPage(s, host) {
     return;
   }
 
-  // ---- Text Search, in the three places the tool has it ----------------------
-  // The tool's own search over every document (text-search.js). A build
-  // with no search index for the chassis falls through to the pages below.
+  // ---- Text Search ----
+  // Falls through to the pages below without a search index.
   const textSearch =
     s.page === 'diag-search'
       ? 'default'
@@ -238,7 +221,7 @@ async function istaDrawPage(s, host) {
     if (!host.isConnected) return;
   }
 
-  // ---- Vehicle management / Service functions -------------------------------
+  // ---- Vehicle management / Service functions ----
   if (s.page === 'service-tree') {
     istaRealStatus({ items: [{ k: 'Hits:', v: '0 / 0' }] });
     istaBottomBar('service-functions', {});
@@ -247,10 +230,7 @@ async function istaDrawPage(s, host) {
       typeof serviceIndexLoad === 'function' ? serviceIndexLoad() : null
     );
     if (!host.isConnected) return;
-    // THE TOOL'S OWN SERVICE FUNCTION TREE where the build ships it
-    // (info-tree.js): the service function root, its test modules under
-    // each node, Add to test plan, and Display running the module. Without
-    // it the app's own index of service functions stands in.
+    // ISTA's own service tree if shipped, else the app's index.
     const trees =
       real && istaXamlOn('browse')
         ? await istaProbe(() => istaInfoTreeLoad(chassis))
@@ -282,7 +262,7 @@ async function istaDrawPage(s, host) {
     return;
   }
 
-  // ---- Troubleshooting / the diagnosis structures ---------------------------
+  // ---- Troubleshooting / the diagnosis structures ----
   if (s.page === 'diag') {
     istaRealStatus({ items: [{ k: 'Hits:', v: '0 / 0' }] });
     istaBottomBar(
@@ -305,10 +285,7 @@ async function istaDrawPage(s, host) {
       (await istaXamlFaultPattern(host, { car, chassis, data }))
     )
       return;
-    // THE TREE IS THE TOOL'S OWN where the build ships it (info-tree.js):
-    // the same roots, with the tool's hidden nodes, titles, order and
-    // per-car rules. The older extract's tree stands in without it; the
-    // document bodies are that extract's either way.
+    // ISTA's own tree if shipped, else the extract's tree.
     const which = {
       'function-structure': 'function',
       'component-structure': 'component',
@@ -330,12 +307,10 @@ async function istaDrawPage(s, host) {
     if (!host.isConnected) return;
     istaBrowse(host, src, `diag-${s.id}`, {
       emptyTitle: s.label,
-      // Add to test plan is the function structure's, not the component
-      // structure's (ModuleExecutionOrigin.HitListFunctionStructure)
+      // Only the function structure offers Add to test plan.
       shell: {
         car,
         chassis,
-        // the tool's default document types, as on every structure page
         types: ISTA_INFO_TYPES.default,
         plan: s.id === 'function-structure',
       },
@@ -343,7 +318,7 @@ async function istaDrawPage(s, host) {
     return;
   }
 
-  // ---- Troubleshooting / Text Search ----------------------------------------
+  // ---- Troubleshooting / Text Search ----
   if (s.page === 'diag-search') {
     istaRealStatus({ items: [{ k: 'Hits:', v: '0 / 0' }] });
     istaBottomBar('diag-search', {});
@@ -387,8 +362,6 @@ async function istaDrawPage(s, host) {
         });
       },
       onOpen: (hit) => istaOpenDiagDoc(chassis, hit.doc),
-      // fetched once, on the first tick of "Search in document": searching
-      // the bodies themselves would cost megabytes a keystroke
       loadBodies: () => istaDiagBodies(chassis),
     });
     istaBottomBar('diag-search', {
@@ -397,7 +370,7 @@ async function istaDrawPage(s, host) {
     return;
   }
 
-  // ---- Service plan ---------------------------------------------------------
+  // ---- Service plan ----
   if (s.page === 'plan') {
     let picked = null;
     const plan = s.id === 'test-plan';
@@ -420,8 +393,6 @@ async function istaDrawPage(s, host) {
       if (!host.isConnected) return;
       const flat = istaPageServicePlan(host, {
         groups,
-        // the plan's own columns: the State glyph and the sortable Priority
-        // the frames carry, which the hit list has nothing to put in
         state: plan,
         sortable: plan,
         desc: !!istaState.planDesc,
@@ -460,7 +431,7 @@ async function istaDrawPage(s, host) {
       });
       bar();
     };
-    // a plan row opens the MODULE; a hit-list row has only its document
+    // A plan row opens its test module; a hit-list row only its document.
     const open = (r) =>
       plan ? istaOpenPlanRow(r, car, chassis, draw) : istaOpenPlanDoc(r);
     const bar = () =>
@@ -472,17 +443,9 @@ async function istaDrawPage(s, host) {
     return;
   }
 
-  // ---- Vehicle information / Control unit tree ------------------------------
+  // ---- Vehicle information / Control unit tree ----
   if (s.page === 'tree') {
-    // THE BUS MAP IS THE APP'S OWN DRAWING and it is the right one; what
-    // does not belong inside the workshop chrome is the screen's heading,
-    // its car picker and its Fault scan button, which the skin hides. It is
-    // opened through istaOpen like any other wrapped screen, because that is
-    // the path that holds the router's teardown off while it renders and
-    // puts the shell's identity back afterwards.
-    // THE TOOL'S OWN TREE, where the build ships its layout: the units in
-    // the table's cells, the bus lines the tool draws, its colours. The
-    // app's own bus map below is what draws without it.
+    // ISTA's own tree if shipped, else the app's bus map.
     if (
       real &&
       istaXamlOn('tree') &&
@@ -535,7 +498,7 @@ async function istaDrawPage(s, host) {
     return;
   }
 
-  // ---- Vehicle information / Control unit list ------------------------------
+  // ---- Vehicle information / Control unit list ----
   if (s.page === 'unit-list') {
     let picked = null;
     if (
@@ -555,7 +518,6 @@ async function istaDrawPage(s, host) {
           })
         : istaBottomBar('unit-list', {
             'vehicle-test': () => istaOpenVehicleTest(),
-            // the window is about ONE control unit, so it needs one picked
             'ecu-functions': picked
               ? () => istaOpenEcuWindow(picked, null, chassis)
               : null,
@@ -589,12 +551,10 @@ async function istaDrawPage(s, host) {
     return;
   }
 
-  // ---- Operations / New / Basic Features ------------------------------------
+  // ---- Operations / New / Basic Features ----
   if (s.page === 'basic') {
     istaRealStatus({ items: [] });
     istaBottomBar('basic', {});
-    // the gate is the CHARACTERISTIC TREE, not the parts catalogue: this
-    // page is built from ISTA's own basic features and never touches a VIN
     const ok = await istaProbe(() =>
       typeof istaBasicPresent === 'function' ? istaBasicPresent() : false
     );
@@ -611,8 +571,7 @@ async function istaDrawPage(s, host) {
       onChange: (n, row) => {
         istaRealStatus({ items: [{ k: 'Hits:', v: `${n} / ${n}` }] });
         istaBottomBar('basic', {
-          // exactly ONE vehicle is the bar for opening: a set of choices
-          // that still describes six cars has not identified one
+          // Open only once exactly one vehicle matches.
           'open-operation': n === 1 && row ? () => istaOpenBasic(row) : null,
         });
       },
@@ -623,17 +582,14 @@ async function istaDrawPage(s, host) {
   if (s.page === 'readout') {
     if (real && istaXamlOn('readout') && (await istaXamlReadout(host))) return;
     istaRealStatus(real ? { items: [] } : null);
-    // BOTH IDENTIFICATION BUTTONS READ THE CAR, so both need a cable. With
-    // none connected they grey rather than offering a read that can only
-    // fail: the page above already says to connect the interface, and a live
-    // button beside that instruction contradicts it.
+    // Both buttons read the car, so they need a cable.
     const armReadout = (cable) =>
       istaBottomBar('readout', {
         cancel: () => istaGo('operations', 'new', 'vin'),
         'ident-only': cable
           ? () => istaGo('information', 'details', null)
           : null,
-        // Complete identification IS the vehicle test: it reads the car
+        // Complete identification is the vehicle test.
         'ident-full': cable ? () => istaOpenVehicleTest() : null,
       });
     if (real) armReadout(false);
@@ -655,9 +611,8 @@ async function istaDrawPage(s, host) {
     return istaPageActive(host, car, chassis);
   }
 
-  // ---- the tool's own trees: Product structure and the Workshop tabs --------
-  // One mechanism, three trees (info-tree.js). A build that ships no trees
-  // for the chassis falls through to the app's own pages below.
+  // ---- ISTA's own trees: Product structure and the Workshop tabs ----
+  // Falls through to the app's pages without trees for the chassis.
   const infoTree =
     s.page === 'infotree'
       ? { tree: s.tree, types: s.types }
@@ -680,7 +635,6 @@ async function istaDrawPage(s, host) {
     }
   }
   if (s.page === 'infotree') {
-    // no trees for this chassis: the app's reference page stands in
     if (!real) return showTechData(host, car, chassis);
     istaRealStatus({ items: [{ k: 'Filter:', v: 'Default' }] });
     await showTechData(host, car, chassis);
@@ -690,10 +644,6 @@ async function istaDrawPage(s, host) {
   }
 
   if (s.page === 'repair') {
-    // The repair manual draws its own page; what the shell owns is the
-    // frame around it and WHICH VIEW it is on, which is the level-3 tab the
-    // reader pressed. Its two views are keyed by those same tab ids, so
-    // nothing has to be translated across the seam.
     if (real) {
       istaRealStatus({ items: [{ k: 'Hits:', v: '0 / 0' }] });
       istaBottomBar('product-structure', {});
@@ -722,8 +672,7 @@ async function istaDrawPage(s, host) {
       'info-search': () =>
         istaGo('management', 'troubleshooting', 'text-search'),
     });
-    // the grid draws from the catalogue decode at once, then fills in what a
-    // read finds; nothing is read unless the user asked for it elsewhere
+    // Nothing is read from the car here.
     istaRealDetails(host, car, istaState.etk, {});
     return;
   }
@@ -745,18 +694,10 @@ async function istaDrawPage(s, host) {
     });
     if (!host.isConnected) return;
     const codes = (got && got.codes) || [];
-    // THE ORDER'S CODES STAY WITH THE CAR. A validity rule's SA leaves are
-    // decided from them, and the read costs a cable, so what came back is
-    // kept on the Garage record for every later visit
+    // Save the codes on the car for later rule checks.
     if (car && codes.length && typeof garageUpdateCar === 'function')
       garageUpdateCar(car.id, { sa: istaOrderWords(got) });
     const date = car && car.prod ? Number(String(car.prod).padEnd(8, '0')) : 0;
-    // THE NAME LIVES ON VehicleIdentity, NOT AS A BARE GLOBAL. sa-names.js
-    // assigns saName onto the VehicleIdentity namespace only, so a guard of
-    // `typeof saName === 'function'` was ALWAYS false and returned '' --
-    // every SA came out as a bare number, and the earlier fix to the
-    // argument order (saName(code, date), not (chassis, code, date)) never
-    // ran at all. The identity screen calls it the same way this does now.
     const names =
       typeof VehicleIdentity === 'object' &&
       VehicleIdentity &&
@@ -772,9 +713,7 @@ async function istaDrawPage(s, host) {
     istaRealStatus({ items: [{ k: 'Filter:', v: 'Default' }] });
     await showTechData(host, car, chassis);
     if (!host.isConnected) return;
-    // the app's page draws its own section tabs and a Show all checkbox; the
-    // skin hides those (the level-3 strip is the sections, and Show all is a
-    // filter) and this is the button that still reaches the checkbox
+    // Reaches the Show all checkbox the skin hides.
     istaBottomBar('techdata', {
       filters: () => istaTechDataFilter(host),
     });
@@ -783,7 +722,7 @@ async function istaDrawPage(s, host) {
 }
 
 /**
- * The modern face's VIN page: the Garage picker as a plain list.
+ * The modern skin's VIN page.
  * @param {HTMLElement} host - where to draw
  * @returns {void}
  */
@@ -797,12 +736,7 @@ function istaPageVinModern(host) {
 }
 
 /**
- * Open a vehicle and go to its details: the VIN page's Open operation.
- *
- * A row that was picked is already a saved car. A VIN that was typed is
- * looked up in the Garage first (so the same car is not saved twice) and
- * only then decoded and added -- the decode is a catalogue lookup, so this
- * costs the car nothing and works with no cable at all.
+ * Open a vehicle by Garage pick or typed VIN, then show its details.
  * @param {object|null} car - the picked GarageCar, or null
  * @param {string} vin - what was in the box
  * @returns {Promise<void>}
@@ -840,20 +774,7 @@ async function istaOpenOperation(car, vin) {
 }
 
 /**
- * The ISTA shell.
- * @param {string} [tab] - the tab to open
- * @param {string|null} [sub] - the sub-tab on it
- * @param {string|null} [sub3] - the level-3 tab on that
- * @param {string|null} [carId] - a car id from the route
- * @returns {Promise<void>}
- */
-/**
- * Draw the page the shell is already on again.
- *
- * The vehicle test uses this to colour the control units in as they answer,
- * so the read happens on the screen it was started from instead of a page
- * of its own. It is deliberately a re-render of the CURRENT route, not a
- * navigation: nothing about where the technician is changes.
+ * Redraw the current page in place.
  * @returns {Promise<void>}
  */
 function istaRedraw() {
@@ -862,12 +783,6 @@ function istaRedraw() {
 
 /**
  * Recolour the control units in place, without rebuilding the page.
- *
- * REDRAWING THE WHOLE SHELL ON EVERY ANSWER IS A FLASHING SCREEN. showIsta
- * rebuilds the chrome, the crumbs, the tab strips and the tree's canvas, so
- * calling it per module made the page blink about once a second and threw
- * away the drawing each time. The read only ever changes two things -- each
- * box's state class and the status line -- so those are all that is touched.
  * @param {object[]} slots - the slots as they stand now
  * @returns {void}
  */
@@ -887,24 +802,18 @@ function istaPaintStates(slots) {
       ) || null
     );
   };
-  // the bus map's boxes
   host.querySelectorAll('.tree-box').forEach((el) => {
     const slot = find(el.getAttribute('data-key') || '');
     const state = (slot && slot.state) || 'unread';
     for (const c of ['ok', 'faults', 'silent', 'unread'])
       el.classList.toggle(`tree-${c}`, c === state);
   });
-  // the bus map's own progress bar, which the screen already ships: how far
-  // the read has got, against the addresses this chassis's tree lists
   const bar = host.querySelector('.tree-progress');
   if (bar) {
     const live = istaTestLive();
     bar.hidden = !live;
     if (live) {
-      // COUNT WHAT THE RUNNING PASS HAS HEARD. Counting slots that have left
-      // 'unread' leaves the bar frozen for the whole identification pass,
-      // because identification deliberately leaves them unread: it proves a
-      // module is there without asking its fault memory.
+      // Count answers from the running pass; identification leaves slots 'unread'.
       const r = live.phase === 'faults' ? live.faults : live.ident;
       const done =
         ((r && r.modules) || []).length + ((r && r.silent) || []).length;
@@ -916,10 +825,7 @@ function istaPaintStates(slots) {
         (live.phase === 'faults' ? 'fault memories' : 'identification');
     }
   }
-  // the control unit list's state dots
-  // EACH ROW NAMES ITS SLOT. The list is drawn sorted by state, and a read
-  // changes states, so re-sorting here and zipping by index painted the
-  // first answer's dot onto whichever row now sat at its old position
+  // Match list rows by slot, not index: the sort order changes as states do.
   const rows = host.querySelectorAll('.irunits tbody tr');
   if (rows.length) {
     const byId = new Map((slots || []).map((s) => [String(s.id || ''), s]));
@@ -935,6 +841,14 @@ function istaPaintStates(slots) {
   }
 }
 
+/**
+ * Show the ISTA shell.
+ * @param {string} [tab] - the tab to open
+ * @param {string|null} [sub] - the sub-tab on it
+ * @param {string|null} [sub3] - the level-3 tab on that
+ * @param {string|null} [carId] - a car id from the route
+ * @returns {Promise<void>}
+ */
 async function showIsta(tab, sub, sub3, carId) {
   if (typeof cancelSweep === 'function') cancelSweep();
   if (!istaState.car && !istaState.chassis) istaRestoreCar(carId);
@@ -951,8 +865,7 @@ async function showIsta(tab, sub, sub3, carId) {
       : first3;
 
   lastScreen = () => showIsta(istaState.tab, istaState.sub, istaState.sub3);
-  // the shell drawing itself is not the user leaving it: hold the flag over
-  // setCrumbs so the router's teardown check sees the shell's own render
+  // Keep the router from tearing the shell down during setCrumbs.
   istaOpeningSet(true);
   try {
     setCrumbs([
@@ -963,7 +876,7 @@ async function showIsta(tab, sub, sub3, carId) {
   } finally {
     istaOpeningSet(false);
   }
-  istaChromeShow(); // after setCrumbs: it clears the body classes
+  istaChromeShow(); // After setCrumbs, which clears the body classes.
   istaPaintChrome();
   istaRouteStamp();
   sbLeft.textContent = 'workshop';
@@ -981,8 +894,6 @@ async function showIsta(tab, sub, sub3, carId) {
     keyLabel: 'Esc',
     label: 'Back',
     kind: 'back',
-    // out to the home screen, where Workshop was opened from; not to the
-    // vehicle picker, which is another app (Diagnostics)
     fn: () => {
       istaChromeHide();
       if (typeof showApps === 'function') showApps();
@@ -992,8 +903,6 @@ async function showIsta(tab, sub, sub3, carId) {
 
   const s = istaLeaf(istaState.tab, istaState.sub, istaState.sub3);
   if (!s) {
-    // an empty tab (Favourites before anything is pinned) is not a broken
-    // sub-tab: it says what to do rather than erroring about a missing row
     view.innerHTML = '';
     setActions([printAction, homeAction]);
     if (real) {
@@ -1019,11 +928,8 @@ async function showIsta(tab, sub, sub3, carId) {
     setActions([printAction, homeAction]);
     if (real) {
       istaRealStatus({ items: [] });
-      // a greyed tab still shows the row of buttons its page would carry,
-      // all refused: the control is visible and does nothing, which says
-      // more than an empty bar
+      // A greyed tab shows its buttons disabled, and its layout if it has one.
       istaBottomBar(s.id);
-      // the greyed tabs that have a layout of their own get it drawn
       const shape = ISTA_GREY_SHAPES[s.id] || null;
       istaPageGrey(view, s.label, state.why, shape);
     } else {
@@ -1035,7 +941,6 @@ async function showIsta(tab, sub, sub3, carId) {
     return;
   }
 
-  // a page the shell draws itself
   if (s.page) {
     view.innerHTML = '';
     setActions([printAction, homeAction]);
@@ -1045,16 +950,11 @@ async function showIsta(tab, sub, sub3, carId) {
     return;
   }
 
-  // a screen the app already has
   await istaOpen(s);
 }
 
 /**
- * The layouts the greyed tabs draw under their reason.
- *
- * Each one is the real tool's own layout for that page, so the tab reads as
- * the tab it is rather than as an error. The reason itself comes from the
- * model, not from here.
+ * Layouts greyed tabs draw under their reason.
  * @type {Object<string, object>}
  */
 const ISTA_GREY_SHAPES = {
@@ -1089,10 +989,10 @@ const ISTA_GREY_SHAPES = {
   'fault-pattern': { cols: ['Hits', 'Search terms'] },
 };
 
-// ---- the shell's own home (modern face only) -------------------------------
+// ---- modern skin home ----
 
 /**
- * The modern face's home: every tab as a card, and every sub-tab under it.
+ * The modern skin's home: one card per tab, listing its sub-tabs.
  * @param {HTMLElement} host - where to draw
  * @param {string} [onlyTab] - draw just this tab's card
  * @returns {Promise<void>}
@@ -1136,8 +1036,6 @@ async function istaHome(host, onlyTab) {
     }
     for (const s of subs) {
       const owner = s._tab || t.id;
-      // a sub-tab with a strip under it is a group: its first leaf is what
-      // the row would open, so that is what it reports on
       const leaf = s.subs3 ? istaFirstSub3(owner, s.id) || s : s;
       const state = await istaSubReady(leaf);
       const row = document.createElement('button');

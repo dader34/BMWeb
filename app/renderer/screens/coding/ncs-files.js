@@ -1,21 +1,15 @@
 /**
- * @file NCS Expert's files and profile, and the FSW_PSW format — the pure
- * helpers behind the NCS screen (ncs.js). Kept apart so the screen is only
- * the window and its flow.
- *
- * NCS reads a module's coding as FSW_PSW.TRC: one function (FSW) per line
- * with its parameter (PSW) indented beneath. The expert copies that to
- * FSW_PSW.MAN, edits it, and codes the module (SG_CODIEREN) with the MAN laid
- * over what the module holds.
+ * @file NCS Expert work files, profile, and the FSW_PSW format (function
+ * flush left, parameter indented on the next line).
  */
 
 /* exported ncsProfile, ncsSaveProfile, ncsFiles, ncsSaveFiles, ncsParamName,
    ncsParamHex, ncsTraceText, ncsParseMan, ncsManEdits, ncsDownload,
    NCS_PROFILES, NCS_JOBS_KNOWN */
 
-/** Where the profile (NCS's .PFL) is kept. */
+/** Storage key for the profile. */
 const NCS_PROFILE_STORE = 'bmweb.ncs.profile';
-/** Where the work files (FSW_PSW.MAN/.TRC, NETTODAT.TRC, ERROR.LOG) are kept. */
+/** Storage key for the work files. */
 const NCS_FILES_STORE = 'bmweb.ncs.files';
 /** ERROR.LOG lines kept. */
 const NCS_LOG_KEEP = 2000;
@@ -69,7 +63,7 @@ function ncsProfile() {
 }
 
 /**
- * @param {object} p - the profile.
+ * @param {object} p
  * @returns {void}
  */
 function ncsSaveProfile(p) {
@@ -94,7 +88,7 @@ function ncsFiles() {
 }
 
 /**
- * @param {object} f - the work files.
+ * @param {object} f
  * @returns {void}
  */
 function ncsSaveFiles(f) {
@@ -107,10 +101,9 @@ function ncsSaveFiles(f) {
 }
 
 /**
- * A parameter's name for a function's bytes, as NCS writes it: the DATEN
- * name, or wert_<hex> when no parameter holds those bytes.
- * @param {{values?: Array<[string, string]>}} f - the function.
- * @param {string|null} hex - its bytes (fieldHex form).
+ * The parameter name for a function's bytes, or wert_<hex> if none.
+ * @param {{values?: Array<[string, string]>}} f
+ * @param {string|null} hex - fieldHex form
  * @returns {string|null}
  */
 function ncsParamName(f, hex) {
@@ -123,10 +116,9 @@ function ncsParamName(f, hex) {
 
 /**
  * A parameter name back to the function's bytes.
- * @param {{values?: Array<[string, string]>}} f - the function.
- * @param {string} name - a PSW name, or wert_<hex>.
- * @returns {string|null} the bytes, or null when the function has no such
- *   parameter.
+ * @param {{values?: Array<[string, string]>}} f
+ * @param {string} name - PSW name or wert_<hex>
+ * @returns {string|null}
  */
 function ncsParamHex(f, name) {
   const n = String(name).trim().toLowerCase();
@@ -137,11 +129,9 @@ function ncsParamHex(f, name) {
 }
 
 /**
- * FSW_PSW.TRC for a module: every function with the parameter it holds, in
- * NCS's layout (the function flush left, its parameter on the next line after
- * a tab). Functions the read did not reach are left out, as NCS does.
- * @param {object[]} fns - the module's functions.
- * @param {object|null} image - its coding image.
+ * FSW_PSW.TRC for a module; unread functions are left out.
+ * @param {object[]} fns
+ * @param {object|null} image - coding image
  * @returns {{text: string, count: number}}
  */
 function ncsTraceText(fns, image) {
@@ -149,9 +139,7 @@ function ncsTraceText(fns, image) {
   let count = 0;
   for (const f of fns) {
     if (!(f.values || []).length) continue;
-    // Manufacturer/reserved data (service counters, build stamps) reads but is
-    // not coding data, so it is not offered for a change — NCS shows it, but a
-    // write refuses it; left out of the MAN so the trace is all editable.
+    // skip manufacturer and reserved data
     if (fns.codingLocked && fns.codingLocked.has(f.name)) continue;
     const name = ncsParamName(
       f,
@@ -165,9 +153,8 @@ function ncsTraceText(fns, image) {
 }
 
 /**
- * FSW_PSW.MAN parsed: function -> parameter. A line flush left names a
- * function, an indented one its parameter; ';' and '//' start comments.
- * @param {string} text - the file.
+ * Parse FSW_PSW.MAN into function -> parameter pairs.
+ * @param {string} text
  * @returns {Array<[string, string]>}
  */
 function ncsParseMan(text) {
@@ -186,11 +173,10 @@ function ncsParseMan(text) {
 }
 
 /**
- * What FSW_PSW.MAN changes in a module: the edits for the write path, a row
- * per change for the confirmation, and what it names that the module has not.
- * @param {object[]} fns - the module's functions.
- * @param {object|null} image - what it holds.
- * @param {string} man - the file.
+ * What FSW_PSW.MAN changes in a module.
+ * @param {object[]} fns
+ * @param {object|null} image - what it holds
+ * @param {string} man
  * @returns {{edits: object[], changes: object[], unknown: string[], same: string[]}}
  */
 function ncsManEdits(fns, image, man) {
@@ -218,8 +204,7 @@ function ncsManEdits(fns, image, man) {
     }
     const cur = value(f);
     if (cur != null && String(cur).toLowerCase() === hex) {
-      // a parameter can share its data with another name: picking it
-      // changes nothing in the module
+      // another name for the same bytes changes nothing
       const held = ncsParamName(f, cur);
       same.push(
         held && String(held).toLowerCase() !== String(psw).toLowerCase()
@@ -239,9 +224,9 @@ function ncsManEdits(fns, image, man) {
 }
 
 /**
- * Save a text as a file, the browser's way.
- * @param {string} name - the file name.
- * @param {string} text - its contents.
+ * Download text as a file.
+ * @param {string} name
+ * @param {string} text
  * @returns {void}
  */
 function ncsDownload(name, text) {

@@ -1,30 +1,15 @@
 /**
- * @file Argument helpers every builtin shares: picking a builtin's arguments
- * off the call stack by type, and writing its answer through the
- * out-parameter (a procref) the script pushed for it.
+ * @file Helpers every builtin shares: picking arguments off the call stack
+ * by type, and writing the answer through the out-parameter.
  */
 
 /**
- * A builtin implementation. `item` is the menu ITEM being executed (offline
- * lifts attribute jobs and dialogs to it), null when none.
+ * A builtin; `item` is the menu item being run, or null.
  * @typedef {(vm: IpoVm, stack: IpoValue[], item: (IpoItem|null)) => void} IpoBuiltin
  */
 
 /**
- * The name a `call` token dispatches on: its decoded name, else
- * `builtin_<hex>` from its number (the unnamed builtins the corpus proved
- * the shape of are mapped by that form).
- * @param {IpoToken} t - the call token
- * @returns {string}
- */
-/**
- * Builtins the disassembler leaves numbered, named by their Inpa.h
- * prototype: each number's call shape across the corpus (argument count,
- * out-references, literal types, the procs that call it) fits exactly one
- * prototype. delay is the wait every activation screen paces itself with;
- * clearrect and ftextclear blank screen areas; callstatemachine and
- * returnstatemachine run a sub-machine; inputtext and inputnum are user
- * prompts; the rest are the factory line's interfaces (PLC, order files).
+ * Names for builtins the disassembler leaves numbered.
  * @type {Object<string, string>}
  */
 const IPO_BUILTIN_CANON = {
@@ -45,6 +30,11 @@ const IPO_BUILTIN_CANON = {
   builtin_a1: 'setitemrepeat',
 };
 
+/**
+ * The builtin name a `call` token dispatches on.
+ * @param {IpoToken} t
+ * @returns {string}
+ */
 function ipoBuiltinName(t) {
   const raw = t.name || `builtin_${t.n.toString(16).padStart(2, '0')}`;
   return IPO_BUILTIN_CANON[raw] || raw;
@@ -52,7 +42,7 @@ function ipoBuiltinName(t) {
 
 /**
  * The result key of the first argument that carries one.
- * @param {IpoValue[]} stack - the call's arguments
+ * @param {IpoValue[]} stack
  * @returns {string|null}
  */
 function keyed(stack) {
@@ -62,7 +52,7 @@ function keyed(stack) {
 
 /**
  * The destination a builtin writes through: the first procref, or null.
- * @param {IpoValue[]} stack - the call's arguments
+ * @param {IpoValue[]} stack
  * @returns {IpoRef|null}
  */
 function outRef(stack) {
@@ -71,15 +61,13 @@ function outRef(stack) {
 }
 
 /**
- * Write a builtin's answer through its out-parameter. With a key the value is
- * boxed as bound text and the destination slot is bound to that key. An
- * offline non-answer ('' or null) must not overwrite a preset presence flag
- * (a global holding `true`).
- * @param {IpoVm} vm - the running VM
- * @param {IpoValue[]} stack - the call's arguments (the first ref is the destination)
- * @param {IpoValue} val - the answer
- * @param {string|null} [key] - the result key the answer came from
- * @returns {number|null} the destination slot, or null when there was none
+ * Write a builtin's answer through its out-parameter, bound to `key` when
+ * given. An empty answer never overwrites a global preset to `true`.
+ * @param {IpoVm} vm
+ * @param {IpoValue[]} stack
+ * @param {IpoValue} val
+ * @param {string|null} [key] - result key the answer came from
+ * @returns {number|null} destination slot
  */
 function storeOut(vm, stack, val, key) {
   const dest = outRef(stack);
@@ -102,7 +90,7 @@ function storeOut(vm, stack, val, key) {
 
 /**
  * The first plain string argument, or null.
- * @param {IpoValue[]} stack - the call's arguments
+ * @param {IpoValue[]} stack
  * @returns {string|null}
  */
 function firstStr(stack) {
@@ -111,8 +99,17 @@ function firstStr(stack) {
 }
 
 /**
+ * Every argument that isn't an out-reference, in order.
+ * @param {IpoValue[]} stack
+ * @returns {IpoValue[]}
+ */
+function valueArgs(stack) {
+  return stack.filter((x) => !isRef(x));
+}
+
+/**
  * Every plain string argument, in order.
- * @param {IpoValue[]} stack - the call's arguments
+ * @param {IpoValue[]} stack
  * @returns {string[]}
  */
 function allStrs(stack) {
@@ -121,7 +118,7 @@ function allStrs(stack) {
 
 /**
  * Every plain integer argument, in order (booleans excluded).
- * @param {IpoValue[]} stack - the call's arguments
+ * @param {IpoValue[]} stack
  * @returns {number[]}
  */
 function allInts(stack) {
@@ -129,10 +126,8 @@ function allInts(stack) {
 }
 
 /**
- * The first string-like argument (a plain string or a bound value), or
- * undefined. Python's builtins test isinstance(x, str), which _Bound (a str
- * subclass) passes, so a job result written through INPAapiResult* counts.
- * @param {IpoValue[]} stack - the call's arguments
+ * The first string-like argument (plain or bound), or undefined.
+ * @param {IpoValue[]} stack
  * @returns {string|IpoBound|undefined}
  */
 function firstText(stack) {
@@ -140,9 +135,8 @@ function firstText(stack) {
 }
 
 /**
- * The first number-like argument as a number: an unboxed number or a boxed
- * float, else the first string-like argument parsed (0 when unparseable).
- * @param {IpoValue[]} stack - the call's arguments
+ * The first numeric argument, else the first text argument parsed (0 if not a number).
+ * @param {IpoValue[]} stack
  * @returns {number}
  */
 function firstNumberArg(stack) {
@@ -153,9 +147,8 @@ function firstNumberArg(stack) {
 }
 
 /**
- * A result key without its display suffix: STAT_X_WERT, STAT_X_EINH and
- * STAT_X_TEXT all belong to STAT_X.
- * @param {string} key - result key
+ * A result key without its display suffix (STAT_X_WERT -> STAT_X).
+ * @param {string} key
  * @returns {string}
  */
 function baseKey(key) {
@@ -173,6 +166,7 @@ if (typeof module !== 'undefined' && module.exports) {
     outRef,
     storeOut,
     firstStr,
+    valueArgs,
     allStrs,
     allInts,
     firstText,

@@ -1,11 +1,6 @@
 /**
- * @file The trace editor: what NCS Dummy does beside NCS Expert. A module's
- * FSW_PSW.TRC -- the one Read ECU just wrote, or one loaded from disk (real
- * NCS's included) -- as a table: each function in English (NCS Dummy's
- * community translations, BMW_DATEN_I18N, word by word where there is none),
- * the parameter it holds, and every parameter BMW's DATEN allows for it.
- * What is changed becomes FSW_PSW.MAN, which Execute job (SG_CODIEREN) codes
- * the module from -- the same write path, backup and read-back as ever.
+ * @file Trace editor: shows a module's FSW_PSW.TRC as a table of functions,
+ * current parameters and allowed parameters; changes become FSW_PSW.MAN.
  */
 
 /* exported ncsDummyRows, ncsDummyMan, ncsDummyVariant, ncsBindDummy */
@@ -14,7 +9,7 @@
 
 /**
  * An English label, or '' when it would only repeat the keyword.
- * @param {string} name - a DATEN keyword (function or parameter).
+ * @param {string} name - DATEN keyword
  * @returns {string}
  */
 function ncsDummyLabel(name) {
@@ -26,12 +21,10 @@ function ncsDummyLabel(name) {
 }
 
 /**
- * The table: one row per function the trace names that the description
- * knows, in the description's order, with what the trace says it holds.
- * @param {object[]} fns - the module's functions (moduleFunctions).
- * @param {string} trc - FSW_PSW.TRC.
- * @returns {{rows: object[], unknown: string[]}} the rows, and the trace's
- *   functions the description does not have.
+ * One row per known function in the trace, in description order.
+ * @param {object[]} fns - from moduleFunctions
+ * @param {string} trc - FSW_PSW.TRC
+ * @returns {{rows: object[], unknown: string[]}} unknown = trace functions not described
  */
 function ncsDummyRows(fns, trc) {
   const held = new Map();
@@ -50,8 +43,7 @@ function ncsDummyRows(fns, trc) {
       hex: String(hex).toLowerCase(),
       label: ncsDummyLabel(String(name)),
     }));
-    // a value no parameter is named for (wert_<hex>) is still an option:
-    // it is what the module holds
+    // an unnamed held value (wert_<hex>) is still an option
     if (!options.some((o) => o.name.toLowerCase() === psw.toLowerCase())) {
       const hex = ncsParamHex(f, psw);
       options.push({ name: psw, hex: hex || '', label: '' });
@@ -70,10 +62,9 @@ function ncsDummyRows(fns, trc) {
 }
 
 /**
- * FSW_PSW.MAN for the picks: only the functions whose parameter changed, as
- * NCS takes it (the function flush left, its parameter after a tab).
- * @param {object[]} rows - from ncsDummyRows.
- * @param {Map<string, string>} picks - function -> picked parameter.
+ * FSW_PSW.MAN for the changed picks.
+ * @param {object[]} rows - from ncsDummyRows
+ * @param {Map<string, string>} picks - function -> parameter
  * @returns {{text: string, count: number}}
  */
 function ncsDummyMan(rows, picks) {
@@ -93,11 +84,10 @@ function ncsDummyMan(rows, picks) {
 }
 
 /**
- * Which of a module's coding files a trace was made with: the one that knows
- * most of its functions. Ties go to the newest (last-listed) file.
- * @param {object} daten - the module's DATEN entry (datenFor).
- * @param {string} chassis - chassis id.
- * @param {string} trc - FSW_PSW.TRC.
+ * The coding file that knows most of a trace's functions; ties go to the last.
+ * @param {object} daten - from datenFor
+ * @param {string} chassis
+ * @param {string} trc - FSW_PSW.TRC
  * @returns {{key: string, ci: number|null, hits: number}|null}
  */
 function ncsDummyVariant(daten, chassis, trc) {
@@ -126,9 +116,9 @@ function ncsDummyVariant(daten, chassis, trc) {
 }
 
 /**
- * The trace editor's action, bound to the NCS window.
- * @param {object} ctx - the render context (ncs.js).
- * @param {object} actions - the window's other actions (dialogs, codeEcu).
+ * Bind the trace editor action to the NCS window.
+ * @param {object} ctx - render context
+ * @param {object} actions - the window's other actions
  * @returns {{traceEditor: () => Promise<void>}}
  */
 function ncsBindDummy(ctx, actions) {
@@ -149,8 +139,7 @@ function ncsBindDummy(ctx, actions) {
   }
 
   /**
-   * The module and its functions for a trace from disk: the module picked,
-   * the coding file found from the trace's own function names.
+   * The module and functions for a trace loaded from disk.
    */
   async function describeImported(trc) {
     let chassis = state.chassis;
@@ -161,7 +150,6 @@ function ncsBindDummy(ctx, actions) {
     }
     let mod = state.mod;
     if (!mod) {
-      // NCS's ECU list, as Choose ECU shows it
       const slots = await ncsSlots(chassis);
       mod = await actions.choose(
         'Choose ECU',
@@ -173,8 +161,7 @@ function ncsBindDummy(ctx, actions) {
       );
       if (!mod) return null;
     }
-    // the slot's coding files under NCS's names; the one that knows most of
-    // the trace's functions is the one it was made with
+    // pick the coding file that knows most of the trace
     const daten = await ncsDatenFile(chassis);
     let best = null;
     for (const name of mod.files || []) {
@@ -260,7 +247,7 @@ function ncsBindDummy(ctx, actions) {
   }
 
   /**
-   * The table in its own window over NCS's.
+   * The editor table in its own window.
    * @returns {Promise<{button: string, man: {text: string, count: number}}|null>}
    */
   function editorWindow(desc, rows, unknown, origin, canCode) {

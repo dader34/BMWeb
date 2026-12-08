@@ -3,30 +3,16 @@
 
     tools/wds_import.py --wds /Volumes/.../WDS\\ BMW/release/us [--chassis E46]
 
-WDS (Wiring Diagram System) is BMW's own wiring documentation: the tool the
-dealer used to trace a circuit. It ships as a frameset around a Java tree
-applet, but the DATA under that is clean:
+WDS (Wiring Diagram System) is BMW's dealer wiring documentation. Its data:
 
     <chassis>/tree/<chassis>_wds_us_files.xml   folders + leaves, per car
     svg/sp/SP0000014320.svgz                    a schematic (gzipped SVG)
     zinfo/<id>.htm                              a functional description
 
-Both stores are SHARED across chassis, and a car references ~5,000 of them.
-So the import is: read one car's tree, resolve what it references, and pack
-those documents with the tree into one .wiring archive per car -- the same
-shape as the .chassis archives the renderer already unzips (fflate), and the
-same size class (3 to 18 MB).
-
-WHY THE DIAGRAMS STAY SVG. A .svgz is literally gzip'd SVG, so the browser
-draws it natively: vector at any zoom, real text, no tiles and no viewer
-library. They are stored still-compressed inside the archive (they are
-already small) and inflated in the renderer, which is exactly what the
-chassis archives do with job code.
-
-WHAT IS DROPPED. WDS's own HTML wrappers, its applet, and its stylesheets:
-the renderer draws the tree and the document itself. Descriptions are
-reduced to their <body> (titles, paragraphs, tables) since the rest is
-frame plumbing.
+The stores are shared across chassis; each car's tree and the documents it
+references are packed into one .wiring archive. Diagrams stay SVG (drawn
+natively), stored still gzipped and inflated in the renderer. WDS's HTML
+wrappers, applet and stylesheets are dropped; descriptions keep their body.
 """
 
 import argparse
@@ -36,9 +22,7 @@ import re
 import sys
 import zipfile
 
-# WDS splits or merges some cars relative to the app's chassis ids, and a few
-# of its folders are stubs pointing at another car ("E90 Data is taken from
-# E87"). Map app id -> the WDS directories that carry its data.
+# app chassis id -> WDS directories holding its data
 CHASSIS_MAP = {
     'E38': ['e38new', 'e38old'],
     'E39': ['e39new', 'e39old'],
@@ -53,11 +37,11 @@ CHASSIS_MAP = {
     'E85': ['e85', 'e52'],
     'E87': ['e87'],
     'E89': ['e89', 'e87'],
-    'E90': ['e90', 'e87'],   # e90/tree holds only a readme naming E87
+    'E90': ['e90', 'e87'],   # e90 is a stub pointing at E87
     'F01': ['f01'],
 }
 
-# leaf image= codes are WDS's own document taxonomy
+# leaf image= code -> document kind
 DOC_KIND = {
     '11': 'schematic',
     '13': 'location',
@@ -77,12 +61,7 @@ FOLDER_RE = re.compile(r'<folder\s+name="(?P<name>[^"]*)"[^>]*>')
 
 
 def doc_id(link):
-    """The document a leaf link points at, or None.
-
-    Two shapes appear:
-      ../svg/sp/wrapper.htm?file=SP0000014320.htm  -> SP0000014320 (schematic)
-      ../zinfo/SCT0100FB1214_CAN.htm               -> that id (description)
-    """
+    """The document id a leaf link points at, or None."""
     if not link:
         return None
     m = re.search(r'file=([A-Za-z0-9_.-]+?)\.htm', link)
@@ -97,9 +76,7 @@ def doc_id(link):
 def parse_tree(path):
     """WDS tree XML -> nested {name, kind, doc, children}.
 
-    Hand-rolled rather than an XML parser: these files carry the odd
-    unescaped & and stray entity, and a strict parse dies on documents that
-    are otherwise perfectly readable.
+    Regex-based, since the files are not well-formed XML.
     """
     src = open(path, encoding='utf-8', errors='replace').read()
     root = {'name': '', 'children': []}
@@ -138,36 +115,23 @@ def collect_docs(node, out):
 
 
 def clean_description(html, images=None, unsafe=None):
-    """Keep the document, drop the frame plumbing.
-
-    WDS descriptions are XHTML pages with BMW's stylesheet and a script
-    block; the app supplies its own chrome, so only the body matters.
-
-    Component locations are mostly PICTURES -- "wheel hub front left" is a
-    caption under a photo of the wheel hub -- so the images they reference
-    are collected into `images` for packing, and their src rewritten to the
-    archive's own layout.
-    """
+    """Keep only a description's body; collect its images and point them at img/."""
     m = re.search(r'<body[^>]*>(.*?)</body>', html, re.S | re.I)
     body = m.group(1) if m else html
     body = re.sub(r'<script.*?</script>', '', body, flags=re.S | re.I)
     body = re.sub(r'<link[^>]*>', '', body, flags=re.I)
-    # WDS links between documents keep working: rewrite to the app's scheme
+    # rewrite links between WDS documents to the app's scheme
     body = re.sub(r'href="[^"]*?(?:file=)?([A-Za-z0-9_.-]+)\.htm[^"]*"',
                   r'href="#wds/\1"', body, flags=re.I)
 
-    # ../../zi_images/B030024C.png -> img/B030024C.png, and remember the name
     def take(m):
-        """Rewrite one image src to `img/<name>`, recording it; a name that
-        could escape the output directory is left untouched and flagged."""
+        """Rewrite one image src to `img/<name>`; flag unsafe names."""
         name = m.group(1)
-        # The name becomes a zip entry AND (with --images-out) a filesystem
-        # write path, so a crafted "../..."-style src would escape the output
-        # directory. Real WDS names are bare files; reject anything else.
+        # accept only a bare file name so it cannot escape the output directory
         if '/' in name or '\\' in name or '..' in name:
             if unsafe is not None:
                 unsafe.add(name)
-            return m.group(0)           # leave the src untouched, pack nothing
+            return m.group(0)
         if images is not None:
             images.add(name)
         return f'src="img/{name}"'
@@ -181,15 +145,14 @@ def build(wds_root, app_chassis, wds_dirs, out_dir, quiet=False,
 
     Args:
         wds_root: The WDS release directory.
-        app_chassis: The app's chassis id (the archive name).
-        wds_dirs: The WDS per-chassis folders that make up this car.
-        out_dir: Where the archive goes.
-        quiet: Suppress the per-chassis summary line.
-        images_out: Write images here as loose files instead of into the
-            archive (see ``--images-out``).
+        app_chassis: App chassis id.
+        wds_dirs: WDS folders for this car.
+        out_dir: Output directory.
+        quiet: No summary line.
+        images_out: Write images here as loose files instead.
 
     Returns:
-        The archive path, or None when the release has no tree for it.
+        The archive path, or None without a tree.
     """
     trees = []
     for d in wds_dirs:
@@ -198,14 +161,12 @@ def build(wds_root, app_chassis, wds_dirs, out_dir, quiet=False,
             continue
         xmls = [f for f in os.listdir(tdir) if f.endswith('_files.xml')]
         if not xmls:
-            continue  # a stub dir (e90 holds only a readme)
+            continue  # stub dir
         trees.append((d, os.path.join(tdir, xmls[0])))
     if not trees:
         return None
 
-    # One car, possibly several WDS trees (E39 splits new/old). Keep them as
-    # named top-level folders rather than merging: BMW's split is by
-    # production period and the diagrams genuinely differ.
+    # several trees (by production period) become named top-level folders
     root = {'name': app_chassis, 'children': []}
     for d, xml in trees:
         sub = parse_tree(xml)
@@ -230,7 +191,7 @@ def build(wds_root, app_chassis, wds_dirs, out_dir, quiet=False,
             svgz = os.path.join(wds_root, 'svg', 'sp', f'{did}.svgz')
             zinfo = os.path.join(wds_root, 'zinfo', f'{did}.htm')
             if os.path.exists(svgz):
-                # already gzip: store as-is, the renderer inflates it
+                # already gzipped; store as-is
                 with open(svgz, 'rb') as fh:
                     z.writestr(f'svg/{did}.svgz', fh.read(), zipfile.ZIP_STORED)
                 kinds['svg'] = kinds.get('svg', 0) + 1
@@ -241,27 +202,17 @@ def build(wds_root, app_chassis, wds_dirs, out_dir, quiet=False,
             else:
                 missing += 1
 
-        # The pictures those documents point at. A component location is
-        # mostly its photo, so without these the page is a caption and a
-        # broken-image box. Stored, not deflated: PNG is already compressed.
-        #
-        # images_out sends them OUTSIDE the archive instead, deduplicated
-        # across chassis: the hosted build cannot carry 878 MB of them (a
-        # GitHub Pages site may hold 1 GB) so it fetches them at runtime and
-        # caches what it has seen. The app and offline copies keep them in
-        # here, where nothing needs a network at all.
+        # referenced images: stored in the archive, or loose in images_out
         img_dir = os.path.join(wds_root, 'zi_images')
         for name in sorted(images):
             src = os.path.join(img_dir, name)
             if not os.path.exists(src):
                 continue
             if images_out is not None:
-                # a folder per two-character prefix, lower-cased: the
-                # renderer asks for them this way, and 11,549 files do not
-                # fit in one folder where they are hosted
+                # folder per lower-cased two-character prefix
                 dst = os.path.join(images_out, name[:2].lower(), name)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
-                if not os.path.exists(dst):     # shared: write each one once
+                if not os.path.exists(dst):
                     with open(src, 'rb') as fh, open(dst, 'wb') as out:
                         out.write(fh.read())
             else:
@@ -282,7 +233,7 @@ def build(wds_root, app_chassis, wds_dirs, out_dir, quiet=False,
 
 
 def main():
-    """CLI entry: build the .wiring archive for one or every mapped chassis."""
+    """Build the .wiring archive for one or every mapped chassis."""
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--wds', required=True,

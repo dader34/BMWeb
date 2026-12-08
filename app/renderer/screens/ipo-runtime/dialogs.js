@@ -1,7 +1,6 @@
 /**
- * @file The app's dialogs for INPA's own: the togglelist component picker,
- * the Select line picker, and the parked state machine's Continue/Stop
- * control. (The input prompts are irAskInput in screens/module/ir.js.)
+ * @file Dialogs standing in for INPA's: the component picker (togglelist),
+ * the Select line picker, the state machine's Continue/Stop control, and save-as.
  */
 
 /* exported ipoSaveFilePick, ipoSaveFileWrite */
@@ -10,15 +9,10 @@
 const IPO_PICK_LONG = 12;
 
 /**
- * INPA's togglelist lists the ACTIVE screen's LINE declarations: the name is
- * the LINE's label, the argument its key string (SHD46's s_steuern_digital:
- * "Switch Sunroof Open" / SSHDA ...). With MultipleSelectFlag set (LSZ's
- * in/output selection) it is a tick list and the script gets every picked
- * key, ";"-joined, as one argument; with ArgNumFlag set it gets the lines'
- * numbers instead of their keys.
- * @param {IpoProgram} p - the program (its exec and current screen)
- * @param {IpoStep} step - the toggle suspension
- * @returns {Promise<IpoPick|null>} {ort, ein}, or null when cancelled
+ * INPA's togglelist: pick from the screen's lines; multiple picks are ";"-joined.
+ * @param {IpoProgram} p
+ * @param {IpoStep} step - The toggle suspension.
+ * @returns {Promise<IpoPick|null>} {ort, ein}, or null when cancelled.
  */
 async function ipoPickComponent(p, step) {
   const multiple = !!(step && step.multiple);
@@ -35,8 +29,7 @@ async function ipoPickComponent(p, step) {
     return null;
   }
   return new Promise((resolveRaw) => {
-    // closing the modal fires onClose, which used to resolve null BEFORE
-    // the pick resolved: every pick read as cancelled
+    // Resolve once only.
     let settled = false;
     const resolve = (v) => {
       if (settled) return;
@@ -86,12 +79,11 @@ async function ipoPickComponent(p, step) {
 }
 
 /**
- * INPA's Select: tick the logical lines to keep on screen.
- * @param {string[]} names - the screen's named logical lines
- * @param {boolean} multiple - a tick list rather than one choice
- * @param {Set<string>|null} current - the lines currently kept
- * @returns {Promise<string[]|null>} the names to keep ([] = show all), or
- *   null when cancelled
+ * INPA's Select: tick the lines to keep on screen.
+ * @param {string[]} names
+ * @param {boolean} multiple
+ * @param {Set<string>|null} current - Lines currently kept.
+ * @returns {Promise<string[]|null>} [] shows all; null when cancelled.
  */
 function ipoPickLines(names, multiple, current, hints) {
   const where = (hints || []).length
@@ -150,13 +142,10 @@ function ipoPickLines(names, multiple, current, hints) {
 }
 
 /**
- * A %STATE park: show the state's name with a Continue key when the parked
- * segment tests a keypress flag, and a Stop key; tick on after
- * IPO_TICK_MS on both the page clock and the worker clock (a hidden tab's
- * setTimeout is throttled).
- * @param {HTMLElement|null} machineEl - the machine strip (none: tick at once)
- * @param {IpoStep} step - the yield suspension
- * @param {Set<number>} guards - the keypress flags the segment tests
+ * Shows a waiting state with Continue and Stop, and ticks on after IPO_TICK_MS.
+ * @param {HTMLElement|null} machineEl - None: tick at once.
+ * @param {IpoStep} step - The yield suspension.
+ * @param {Set<number>} guards - Keypress flags the state tests; shows Continue.
  * @returns {Promise<'tick'|'press'|'stop'>}
  */
 function ipoMachineTick(machineEl, step, guards) {
@@ -175,11 +164,11 @@ function ipoMachineTick(machineEl, step, guards) {
       if (settled) return;
       settled = true;
       clearTimeout(t);
-      // the park is over either way; the next park draws its own control
       machineEl.hidden = true;
       resolve(v);
     };
     const t = setTimeout(() => done('tick'), IPO_TICK_MS);
+    // Hidden tabs throttle setTimeout; the worker clock keeps time.
     if (typeof bmwSleep === 'function')
       bmwSleep(IPO_TICK_MS).then(() => done('tick'));
     const c = machineEl.querySelector('.ipo-continue');
@@ -191,16 +180,14 @@ function ipoMachineTick(machineEl, step, guards) {
   });
 }
 
-/** what the save-as dialog suggests: the module's protocol as text */
+/** Suggested save-as file name. */
 const IPO_SAVE_SUGGESTED = 'fault-memory.txt';
 
 /**
- * INPA's save-as dialog. Chrome and Edge open the platform's own picker
- * (File System Access); elsewhere a name is asked for and the file is
- * downloaded when the script has written it.
- * @param {object} p - the running program
- * @param {{filter: string}} step - the 'file' suspension
- * @returns {Promise<{name: string, handle?: object}|null>} null = cancelled
+ * INPA's save-as: the system file picker where available, else a name for a download.
+ * @param {object} p
+ * @param {{filter: string}} step - The 'file' suspension.
+ * @returns {Promise<{name: string, handle?: object}|null>} null when cancelled.
  */
 async function ipoSaveFilePick(p, step) {
   const suggested = IPO_SAVE_SUGGESTED;
@@ -212,7 +199,7 @@ async function ipoSaveFilePick(p, step) {
       });
       return { name: handle.name, handle };
     } catch (e) {
-      return null; // AbortError: the user cancelled
+      return null; // Cancelled.
     }
   }
   const name = await inputDialog({
@@ -227,9 +214,9 @@ async function ipoSaveFilePick(p, step) {
 }
 
 /**
- * Write the lines the script produced to what the picker chose.
- * @param {{name: string, handle?: object}} picked - the dialog's answer
- * @param {string[]} lines - the file's lines
+ * Writes the script's lines to the chosen file or a download.
+ * @param {{name: string, handle?: object}} picked
+ * @param {string[]} lines
  * @returns {Promise<void>}
  */
 async function ipoSaveFileWrite(picked, lines) {

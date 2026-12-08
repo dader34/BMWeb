@@ -1,13 +1,5 @@
 #!/usr/bin/env node
-// The no-install trigger's wire client (core/flash/trigger.js) against the
-// EMU PROOF's exact bytes: the staged image (descriptor, entry branch, dead
-// gap), the two-stage receiver, the upload frame, the staging telegrams'
-// framing, and the fire sequence's request/reply contract (the refused
-// 31 02 write enable included). The two-stage chain is proven on the
-// emulator with the real login on loaders A, B and C (2026-11-05); this
-// proves the client emits exactly that chain.  No hardware.
-//
-//   node tools/verify/test_trigger.js
+// Checks the no-install trigger's wire bytes and fire sequence match the emulator's reference.
 if (typeof global.window === 'undefined') global.window = {};
 const { triggerWire } = require('../../app/renderer/core/flash/trigger.js');
 const {
@@ -28,12 +20,12 @@ const check = (what, ok, detail) => {
   } else console.log(`  ok    ${what}`);
 };
 
-// ---- the body out of the bootstrap blob ------------------------------------
+// ---- fast-flash body ----
 const body = triggerWire.triggerBodyFromBlob(fastFlasherBlob);
-check('body from blob: 8752 B (v28)', body.length === 8752, `${body.length} B`);
+check('body from blob: 8544 B (v29)', body.length === 8544, `${body.length} B`);
 check('body from blob: whole words', body.length % 4 === 0);
 check(
-  'body from blob: starts with the flasher prologue (r2 = the SRAM base, v28)',
+  'body from blob: starts with the flasher prologue (r2 = the SRAM base, v29)',
   hex(body.slice(0, 8)) === '3c40003f6042dc30',
   hex(body.slice(0, 8))
 );
@@ -41,16 +33,14 @@ check(
 const sha1 = (b) =>
   require('crypto').createHash('sha1').update(Buffer.from(b)).digest('hex');
 
-// The reference values come from ms45-emu (tools/build/trigger_receiver.py
-// + the descriptor the two-stage emu proof staged), which passed the real
-// login chain on loaders A, B and C on 2026-11-05.
+// reference hashes from the emulator
 check(
   'body: byte-identical to the emu proof body',
-  sha1(body) === 'd925b966ce3a7a94bfc446fe9582cc6ad1206008',
+  sha1(body) === '71ea8fde683260ed4c1ad17397100999a84a6ad4',
   sha1(body)
 );
 
-// ---- the image --------------------------------------------------------------
+// ---- image ----
 const image = triggerWire.triggerImage(body);
 check(
   'image: 180 B (descriptor 0x70 + entry branch + 0x40 gap)',
@@ -76,8 +66,7 @@ check(
   'image: the MTOS tag closes the descriptor',
   String.fromCharCode(...image.img.slice(0x66, 0x70)) === '004457MTOS'
 );
-// the part number follows the DME: the MTOS gate matches it against the
-// DME's own, so an MS45.0 (0044560) must stage 004456, not 004457
+// the part number must match the DME's own
 const img450 = triggerWire.triggerImage(body, '0044560').img;
 check(
   'image: the part number follows the DME (MS45.0 -> 004456)',
@@ -106,7 +95,7 @@ check(
   sha1(image.img) === '3c6138268150bd3f475bfe403f416230a1f97bf7'
 );
 
-// ---- the receiver -----------------------------------------------------------
+// ---- receiver ----
 check('receiver: 82 words, 328 B', image.stub.length === 328);
 check(
   'receiver: byte-identical to trigger_receiver.py',
@@ -121,17 +110,17 @@ check(
   T.SRAM_BASE + body.length <= T.STUB_AT
 );
 
-// ---- the upload -------------------------------------------------------------
+// ---- upload ----
 const up = triggerWire.triggerUploadFrame(body);
 check(
-  'upload: A5 5A, length 0x2230, body, sum (8758 B)',
-  hex(up.slice(0, 4)) === 'a55a2230' &&
-    up.length === 8758 &&
+  'upload: A5 5A, length 0x2160, body, sum (8550 B)',
+  hex(up.slice(0, 4)) === 'a55a2160' &&
+    up.length === 8550 &&
     hex(up.slice(4, 4 + body.length)) === hex(body)
 );
-check('upload: the sum of the emu proof body', hex(up.slice(-2)) === '8f2b');
+check('upload: the sum of the emu proof body', hex(up.slice(-2)) === '6ec1');
 
-// ---- the telegrams ----------------------------------------------------------
+// ---- telegrams ----
 check(
   'region: the SGBD encoding of the write enable (0x3F9800, 0x80)',
   JSON.stringify(triggerWire.triggerRegion(T.ENABLE_AT, T.ENABLE_LEN)) ===
@@ -160,7 +149,7 @@ check(
     hex(tgs[2].slice(0, 4)) === '3d3fbb99'
 );
 
-// ---- the fire sequence against a mock line ----------------------------------
+// ---- fire sequence ----
 const sent = [];
 let tg_i = 0;
 const sender = async (data) => {
@@ -176,7 +165,7 @@ const sender = async (data) => {
       h === '31023f980000000080',
       h
     );
-    return [0x7f, 0x31, 0x22]; // refused: the write enable, nothing erased
+    return [0x7f, 0x31, 0x22]; // refused, nothing erased
   }
   if (data[0] === 0x3d) {
     const want = tgs[tg_i];
@@ -222,7 +211,7 @@ const progressed = [];
     progressed.length === 3 && progressed[2][0] === 3 && progressed[2][1] === 3
   );
 
-  // the refused-marker gate: nothing at all goes out
+  // a locked DME: nothing goes out
   let refused = null;
   try {
     await triggerWire.triggerFire(async () => null, body, {
@@ -237,7 +226,7 @@ const progressed = [];
     refused && refused.message
   );
 
-  // anything but 7F 31 22 to the write enable stops the chain before staging
+  // any write-enable reply but 7F 31 22 stops before staging
   for (const [what, reply] of [
     ['an accepted erase (71 02 01)', [0x71, 0x02, 0x01]],
     ['a different NRC (7F 31 12)', [0x7f, 0x31, 0x12]],

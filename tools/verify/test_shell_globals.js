@@ -1,12 +1,6 @@
 #!/usr/bin/env node
-// The ES-module screens reach the classic scripts through
-// screens/*/shell.mjs, which reads each name off globalThis when called. A
-// top-level `function` lands there by itself; a top-level `const`/`let` does
-// not (and the prod minifier renames it), so each one the shells read must be
-// put there by name (`globalThis.X = X;`). Prod's Wiring & Documents broke on
-// exactly this (`c.esc is not a function`).
-//
-// Run: node tools/verify/test_shell_globals.js
+// Checks every top-level const/let the module shells read off globalThis is
+// assigned there by name.
 const fs = require('fs');
 const path = require('path');
 const root = path.join(__dirname, '../../app/renderer');

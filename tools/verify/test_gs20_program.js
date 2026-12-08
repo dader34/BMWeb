@@ -1,30 +1,5 @@
 #!/usr/bin/env node
-// The GS20 beyond its calibration (app/renderer/core/flash/gs20-program.js): the
-// program checksum, the AIF record, the no-upshift patch, BMW's .0DA / .0PA
-// decoder, the program writer's erase/write/commit sequence and the subcode-8
-// full reader, exercised offline against a simulated module at the frame
-// level.
-//
-// WHAT THIS PROVES
-//   1. The AIF record is bit-exact: it reproduces the factory entry a real
-//      7544721 transmission holds at 0x08F000, and what BMW's own
-//      AIF_SCHREIBEN emitted for a known argument set.
-//   2. The program checksum is CRC-16/ARC over the two descriptor-table
-//      ranges: the shipped read-patch image verifies, a flip inside a range is
-//      caught, a flip in the gap is not.
-//   3. The no-upshift patch recognises the layout, applies it, and refuses
-//      anything else.
-//   4. The .0DA decoder handles the type-04/02 bases and BMW's type-0x10
-//      records, and refuses a bad checksum, an unknown type or a hole.
-//   5. The program writer erases exactly the four sectors (each must answer
-//      sub-status 1), writes blank-skipping chunks that never straddle a
-//      sector, commits on sub-status 1, and a refused erase leaves nothing
-//      erased. The full reader probes before it reads and names stock
-//      firmware's B0.
-//   6. writeAifRecord finds the first free slot after the base the info block
-//      names, checks the slot's flash status, and writes 46 bytes there.
-//
-// Run: node tools/verify/test_gs20_program.js
+// Checks the GS20 program side against a simulated module: AIF record, checksum, patch, file decoder, writer and reader.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -57,7 +32,7 @@ const ok = (m) => {
 const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
 
 (async () => {
-  // ── 1. the AIF record ────────────────────────────────────────────────────────
+  // ── 1. AIF record ──
   console.log('\nAIF record');
   const FACTORY = [
     0x20, 0x2c, 0xa3, 0x9f, 0x0c, 0x31, 0x01, 0x15, 0x48, 0x02, 0x00, 0x10,
@@ -133,7 +108,7 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
   assert.strictEqual(P.gs20Aif.number('abc'), 0);
   ok('a 7-char VIN is refused; free slots, part numbers and number parsing');
 
-  // ── 2. the program checksum ─────────────────────────────────────────────────
+  // ── 2. program checksum ──
   console.log('\nprogram checksum');
   const patchPath = path.join(
     __dirname,
@@ -179,7 +154,7 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
     'shipped image verifies (0x4CB5); release 90, tail 90C0, patch present; ranges and gap; corrected copy'
   );
 
-  // ── 3. no auto upshift ──────────────────────────────────────────────────────
+  // ── 3. no auto upshift ──
   console.log('\nno auto upshift');
   const cal = new Uint8Array(G.GS20_CAL_LENGTH);
   for (let i = 0; i < cal.length; i++) cal[i] = (i * 3) & 0xff;
@@ -207,7 +182,7 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
   assert.ok(!P.gs20NoUpshift.isApplicable(new Uint8Array(100)));
   ok('layout recognised, patch applied to a copy, other layouts refused');
 
-  // ── 4. BMW .0DA / .0PA ─────────────────────────────────────────────────────
+  // ── 4. BMW .0DA / .0PA ──
   console.log('\nDaten file');
   function hexRecord(address, type, data) {
     const bytes = [
@@ -299,7 +274,7 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
     'a bad record checksum, an unknown type and a hole are refused; names and the trailer'
   );
 
-  // ── 5. a simulated transmission at the frame level ─────────────────────────
+  // ── 5. simulated transmission ──
   console.log('\nprogram writer');
   function makeModule(opts = {}) {
     const flash = new Uint8Array(0x80000).fill(0xff); // 0x080000..0x0FFFFF
@@ -331,7 +306,7 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
         );
       if (cmd === 0x0d)
         return m.info ? m.info : frame(0xa0, new Array(0x49).fill(0));
-      if (cmd === 0x0a) return frame(0xa0, [0]); // checksum check: holds
+      if (cmd === 0x0a) return frame(0xa0, [0]); // checksum ok
       if (cmd === 0x90) {
         if (payload.length === 5 && payload[1] === 0x42)
           return frame(0xa0, [0]); // already open
@@ -381,7 +356,7 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
         const n = payload[5];
         m.writes.push([addr, n]);
         for (let i = 0; i < n; i++) flash[addr - 0x80000 + i] &= payload[6 + i];
-        // the next address and the count programmed, as the module answers
+        // answers the next address and the count
         const next = addr + n;
         return frame(0xa0, [
           sub,
@@ -400,7 +375,7 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
   {
     const m = makeModule();
     const program = Uint8Array.from(patch);
-    program[0x3fecc] = 0; // a stale checksum, to be corrected on the way
+    program[0x3fecc] = 0; // stale checksum
     program[0x3fecd] = 0;
     const stages = [];
     const w = new P.Gs20ProgramWriter(m.wire, { note: (t) => stages.push(t) });
@@ -445,9 +420,7 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
     );
   }
   {
-    // program + calibration as one operation: the calibration lands in the
-    // same session after the program, the session is opened once (the second
-    // open the calibration writer asks for is answered by the fake as taken)
+    // program and calibration in one session
     const m = makeModule();
     const calImage = new Uint8Array(G.GS20_CAL_LENGTH);
     for (let i = 0; i < calImage.length; i++) calImage[i] = (i * 7 + 3) & 0xff;
@@ -525,7 +498,7 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
   {
     const m = makeModule();
     m.flash.set([0xfa, 0x0a, 0x00, 0x1e, 0xfa, 0, 0, 0], 0);
-    // subcode 8 is served from the same flash for the simulation
+    // serve subcode 8 reads from the same flash
     const base = m.wire._exchange;
     m.wire._exchange = async (out, comm) => {
       const p = out.slice(2);

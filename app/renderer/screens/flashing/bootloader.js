@@ -1,38 +1,18 @@
-// Flashing/Tuning: the fast flash bootloader (core/flash/bl.js) as the app
-// meets it on a DME -- whether a ring of ours answers, the check of the boot
-// region Identify runs once one was found, and taking it off again.
+// Fast flash bootloader on a DME: detection, boot area health check and
+// removal ("Restore stock bootloader"). The app never installs one.
 //
-// The app no longer installs, repairs or rewrites a bootloader: the
-// one-click fast flasher (dme-oneclick.js) works on a stock DME without a
-// ring staying behind. What is left here serves a DME that still carries
-// one from an earlier build.
-//
-// "Restore stock bootloader" (the Fast flasher page's button, wired in
-// dme-oneclick.js): one confirmation and up to two sessions, both on the
-// ring (a held line never gets past the ring to a resident body, and the
-// ring's own body may not write the 8 KB sector):
-//   1. on the ring: the ring swapped for its installer variant (bl.
-//      toInstaller). Skipped when the DME already carries it;
-//   2. on the installer ring: both words stock, the ring blanked
-//      (bl.restore). Program, tune and MPC are not touched, and no file
-//      needs loading.
+// - Restore swaps in the installer variant first, then puts the boot area
+//   back to stock; program, tune and MPC stay.
+// - Check the battery and keep power steady before any boot area write.
 /* exported fbBlRingReachable, fbBlHealthRead, fbBlHasInstallerRing, fbBlRestoreWhyNot, fbBlRestore */
 
-/** Whether Identify found a ring of ours that a session can reach: the
- * current layout (the old one, stamp at 0x17080, has no park window and a
- * body that cannot write the 8 KB sector: it goes the long way). */
+/** Whether the found bootloader uses the current layout, which a session can reach. */
 function fbBlRingReachable() {
   const have = fbState.dme.bootLoader;
   return !!(have && have.stampAt === bl.STAMP_AT);
 }
 
-/**
- * Identify's check of the boot region, on its KWP session, once a ring was
- * found: the two loader words, the park call, the boot CRC word, the CMF
- * driver's entries (as the body resolves them -- MPC writes depend on it)
- * and the DME's own reset record. A dozen small reads. The verdict lands in
- * d.bootLoader.health and one line in the log.
- */
+/** Check the boot area's health into d.bootLoader.health and log it. */
 async function fbBlHealthRead() {
   const d = fbState.dme;
   if (!d.bootLoader || !fbDmeIsMs451()) return;
@@ -76,12 +56,12 @@ async function fbBlHealthRead() {
     if (!sig || bl.DRV_SIG.some((w, i) => bytes.be32(sig, 4 * i) !== w))
       continue;
     const code = site + bl.DRV_CODE;
-    // the wrappers (0x148..0x4A0), then each named entry's first halfword
+    // Read the wrappers, then each entry's first halfword.
     const wr = await rd(code + 0x148, 0x4a0 - 0x148);
     if (!wr) break;
     const buf = new Uint8Array(0x1c00);
     buf.set(wr, 0x148);
-    const pre = bl.driverEntries(buf); // bounds and shape first
+    const pre = bl.driverEntries(buf);
     if (pre.why && !/prologue/.test(pre.why)) {
       h.driver = { found: true, ok: false, why: pre.why };
       break;
@@ -99,19 +79,14 @@ async function fbBlHealthRead() {
   fbLog(bl.healthText(d.bootLoader.health));
 }
 
+/** Lowest battery voltage, as the DME reads it, for a boot area write. */
+const FB_BL_MIN_VOLTS = 11.5;
+
 /**
- * The battery before a boot-region write: the DME's own reading
- * (STATUS_UBATT). Below FB_BL_MIN_VOLTS the write is refused -- a brown-out
- * between an erase and its verify is the one failure nothing recovers from.
- * The DME reads a few tenths under the battery terminals (its wiring and
- * input protection: 12.3 V at the battery read just under 12.0 on the car),
- * so the floor sits well below a healthy resting battery. A reading that
- * cannot be had is logged and lets the write go on.
+ * Refuse a boot area write below FB_BL_MIN_VOLTS; an unread voltage passes.
  * @param {string} title
  * @returns {Promise<boolean>}
  */
-const FB_BL_MIN_VOLTS = 11.5;
-
 async function fbBlBatteryOk(title) {
   let volts = null;
   try {
@@ -136,7 +111,7 @@ async function fbBlBatteryOk(title) {
   return false;
 }
 
-/** Whether the DME carries the installer ring (restore stage 1 done). */
+/** Whether the DME has the installer bootloader. */
 function fbBlHasInstallerRing() {
   const have = fbState.dme.bootLoader;
   return !!(have && have.flags & bl.INSTALLER_FLAG);
@@ -147,18 +122,17 @@ function fbBlRestoreWhyNot() {
   const d = fbState.dme;
   if (!d.identified) return 'Identify the DME first.';
   if (!d.bootLoader) return 'The fast flash bootloader is not on this DME.';
-  // the restore recognises this build's ring byte for byte: another one
-  // is put right first (one session), then it comes off like any other
+  // Only this build's bootloader can be restored.
   if (!fbBlRingReachable() || !bl.isOurs(d.bootLoader))
     return 'This DME carries an older bootloader, which Restore cannot take off.';
   return null;
 }
 
-/** What every bootloader write says before it starts. */
+/** Warning shown before every bootloader write. */
 const FB_BL_POWER_WARNING =
   'Keep the ignition on, a charger connected and the cable plugged in. Losing power mid-write can leave the DME unbootable.';
 
-/** Restore stock bootloader: BL swapped for the installer ring if needed, then the boot region put back to stock, one confirmation. */
+/** Restore the stock bootloader, after one confirmation. */
 async function fbBlRestore() {
   const d = fbState.dme;
   const why = fbBlRestoreWhyNot();
@@ -178,8 +152,7 @@ async function fbBlRestore() {
     return;
   }
   if (!(await fbBlBatteryOk('Restore stock bootloader'))) return;
-  // each session ends with the flasher's RESET; Identify then reads the
-  // stamp again (flags 7 after stage 1, none after stage 2)
+  // Each session ends in a reset; Identify then rereads the stamp.
   const session = (title, operation, push, after) =>
     fbDmeFastFlash({
       title,

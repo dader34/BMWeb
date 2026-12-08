@@ -1,28 +1,12 @@
-// Workspace: two to four of the app's screens side by side, on ONE cable.
-//
-// Each pane is a frame of BMWeb itself at a route, so anything goes in any
-// pane -- the tune editor live, data logging, a module's fault memory,
-// Web32 -- and nothing in those screens changes: every screen still owns
-// the one #view of its own document. The cable is this page's: a pane
-// adopts its shell's bus and lock (core/webshim/bus.js, busShell), so the
-// panes' jobs take their turn on the one K-line, and a flash from a pane
-// holds the cable for all of them as it would for the shell's own screens.
-//
-// Layouts are presets (left/right, top/bottom, one wide + two, 2 x 2).
-// A pane is narrower than the app's compact-layout breakpoints (up to
-// 900 px), so each frame gets a desktop-sized viewport (the "scale" width)
-// and is scaled down to fit its pane: a pane is the desktop app, smaller,
-// not the phone layout. What a pane shows is picked from a tile grid over
-// the pane (the same tiles as Home); a pane can float over the grid as a
-// window of its own (dragged by its header, resized from its corner) and
-// dock back. The pane's frame never moves in the DOM -- moving an iframe
-// reloads it -- only its styling changes. Which app is in which pane, the
-// layout and the scale width are remembered.
+// Workspace: two to four of the app's screens side by side on one cable.
+// Each pane is an iframe of the app at a route; panes share this page's bus
+// lock, so a flash in one pane holds the cable for all.
+// Never move a frame in the DOM: that reloads it.
 /* exported showWorkspace */
 
 const WS_STORE = 'bmweb.workspace';
 
-/** The presets: the grid's tracks, how many panes, and where each sits. */
+/** Layout presets: grid tracks, pane count and pane areas. */
 const WS_LAYOUTS = {
   'two-lr': {
     label: 'Left / right',
@@ -58,7 +42,7 @@ const WS_LAYOUTS = {
   },
 };
 
-/** What a pane can open: a route (core/router.js), as a tile. */
+/** The routes a pane can open. */
 const WS_APPS = [
   {
     route: 'apps/tuning',
@@ -122,7 +106,7 @@ const WS_APPS = [
   },
 ];
 
-/** The frame's viewport width in CSS px (0 = the pane's own, unscaled). */
+/** Frame viewport widths in CSS px (0 = unscaled). */
 const WS_SCALES = [
   [1000, 'Compact (1000 px)'],
   [1200, 'Desktop (1200 px)'],
@@ -143,8 +127,7 @@ function wsLoad() {
     if (s && WS_LAYOUTS[s.layout] && Array.isArray(s.routes))
       return {
         layout: s.layout,
-        // a saved pick the picker no longer offers falls back to the
-        // pane's default, instead of coming back under its raw route
+        // Unknown saved routes fall back to the default.
         routes: WS_DEFAULT.routes.map((d, i) => {
           const r = String(s.routes[i] || '');
           return WS_APPS.some((a) => a.route === r) ? r : d;
@@ -154,7 +137,7 @@ function wsLoad() {
           : WS_DEFAULT.scale,
       };
   } catch {
-    /* no storage, or an older shape: the default stands */
+    /* use the default */
   }
   return {
     layout: WS_DEFAULT.layout,
@@ -168,15 +151,12 @@ function wsSave(state) {
   try {
     localStorage.setItem(WS_STORE, JSON.stringify(state));
   } catch {
-    /* nothing to persist to */
+    /* no storage */
   }
 }
 
 /**
- * A pane's URL: this same page, marked as pane N (install.js reads the
- * mark for body.pane), at the route. The page's own file name, not a fixed
- * one: the hosted site serves the app as app.html, and its index.html is
- * the landing page.
+ * A pane's URL: this page with ?pane=N, at the route.
  * @param {number} i @param {string} route @returns {string}
  */
 function wsPaneUrl(i, route) {
@@ -206,8 +186,7 @@ function showWorkspace() {
   ]);
   document.body.classList.add('apps-section');
   sbLeft.textContent = 'workspace';
-  // the shell's Back arrow and Esc: an open picker closes first, then the
-  // page gives way to Apps (the panes' own Back buttons are their own)
+  // Esc closes an open picker first, then goes back to Apps.
   setActions([
     {
       key: 'Escape',
@@ -245,7 +224,7 @@ function showWorkspace() {
   /** @type {HTMLElement[]} */
   const panes = [];
 
-  // ---- the frame, laid out at the scale width and shrunk to its box ----
+  // ---- frame scaling ----
   function fit(i) {
     const f = frames[i];
     const box = boxes[i];
@@ -270,7 +249,7 @@ function showWorkspace() {
   const ro =
     typeof ResizeObserver !== 'undefined' ? new ResizeObserver(fitAll) : null;
 
-  // ---- the picker: the tiles over a pane ----------------------------------
+  // ---- picker ----
   const tilesHtml = (i) =>
     WS_APPS.map(
       (a) =>
@@ -304,8 +283,7 @@ function showWorkspace() {
     state.routes[i] = route;
     wsSave(state);
     setName(i);
-    // the pane's own router follows its hash: no reload, the pane's
-    // bus (the shell's) stays as it is
+    // Change the hash only, so the pane does not reload.
     try {
       frames[i].contentWindow.location.hash = '#' + route;
     } catch {
@@ -313,16 +291,12 @@ function showWorkspace() {
     }
   }
 
-  // ---- floating: the pane as a window over the grid -----------------------
+  // ---- floating panes ----
   function float(i, on) {
     const pane = panes[i];
     if (on) {
       const r = pane.getBoundingClientRect();
-      // fixed to the window, so a pane can be dragged over the app's own
-      // top bar, right up to the top of the window
       pane.classList.add('ws-float');
-      // a grid child with a grid-area is placed relative to that CELL once
-      // it is positioned: a floating pane has none
       pane.style.gridArea = '';
       pane.style.left = `${Math.round(r.left)}px`;
       pane.style.top = `${Math.round(r.top)}px`;
@@ -345,8 +319,7 @@ function showWorkspace() {
       : 'Float this pane as a window over the grid';
     requestAnimationFrame(fitAll);
   }
-  // the floating panes keep z-indexes 100..103 in their stacking order:
-  // over the page and its top bar, under the app's dialogs (9000+)
+  // Floating panes stack at z-index 100+, under the app's dialogs.
   const raise = (i) => {
     const order = panes
       .filter((p) => p && p.classList.contains('ws-float') && p !== panes[i])
@@ -367,7 +340,7 @@ function showWorkspace() {
     const r0 = pane.getBoundingClientRect();
     const x0 = e.clientX - r0.left;
     const y0 = e.clientY - r0.top;
-    // the frames would swallow the pointer mid-drag
+    // stop the frames swallowing the pointer mid-drag
     grid.classList.add('ws-dragging');
     const move = (ev) => {
       pane.style.left = `${Math.max(0, ev.clientX - x0)}px`;
@@ -382,7 +355,7 @@ function showWorkspace() {
     window.addEventListener('pointerup', up);
   }
 
-  // ---- the panes --------------------------------------------------------------
+  // ---- panes ----
   const paneHtml = (i) => `
       <div class="ws-pane-head">
         <span class="ws-pane-no">${i + 1}</span>
@@ -413,7 +386,7 @@ function showWorkspace() {
     pane.onpointerdown = () => {
       if (pane.classList.contains('ws-float')) raise(i);
     };
-    if (ro) ro.observe(pane); // a resize from the corner refits the frame
+    if (ro) ro.observe(pane);
   }
 
   function apply() {
@@ -429,8 +402,6 @@ function showWorkspace() {
         const f = document.createElement('iframe');
         f.className = 'ws-frame';
         f.title = `pane ${i + 1}`;
-        // the pane never asks for the port itself (the shell holds it),
-        // but a pane that does should be allowed to, not refused silently
         f.setAttribute('allow', 'serial');
         f.src = wsPaneUrl(i, state.routes[i] || '');
         frames[i] = f;
@@ -443,15 +414,12 @@ function showWorkspace() {
         wire(pane, i);
         setName(i);
       }
-      // panes past the layout's count keep their frame (and its screen's
-      // state) but are hidden, so switching 2 x 2 -> left/right -> 2 x 2
-      // brings the same apps back
+      // Hide extra panes rather than remove them, keeping their state.
       pane.hidden = i >= L.n;
       if (!pane.classList.contains('ws-float'))
         pane.style.gridArea = i < L.n ? L.areas[i] : '';
     }
     wsSave(state);
-    // the boxes have their new sizes once the grid has laid out
     requestAnimationFrame(fitAll);
   }
 

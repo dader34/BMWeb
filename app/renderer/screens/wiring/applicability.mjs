@@ -1,41 +1,6 @@
 /**
- * @file Wiring applicability: match diagrams and documents to a decoded VIN
- * using BMW's OWN validity rules.
- *
- * Every WDS wiring schematic (an "SP" doc) carries a validity rule in ISTA's
- * DiagDocDb, and ISTA reaches the schematic through its diagnosis tree,
- * whose nodes carry rules of their own. tools/wiring/build_applicability.py
- * decodes both with ISTA's rule grammar (tools/ista/validity_rules.py) into
- * data/wiring-applicability.json.gz:
- *
- *     { "version": 2,
- *       "roots": { "chassis": 53088651, "engine": 53363595, "body": 53046411 },
- *       "rules": { "<object id>": <tree>, ... },
- *       "sp": { "SP0000014320": { "r": "<own rule>", "p": [["<ancestor>", ...]],
- *                                 "c": ["E46"], "u": 1 }, ... } }
- *
- * THE RULE IS A TREE, NOT A BAG OF IDS. The earlier index scanned the blob
- * for any chassis, engine or body id it recognised, which has no AND, OR or
- * NOT: "not M54" shipped as M54-only, and 378 E46 diagrams were another
- * car's. The tree is evaluated here the way the tool's engine would, three-
- * valued (techDataRuleEval): true shows, false hides, and a leaf the car has
- * no fact for is undecided and keeps the diagram.
- *
- * THE CAR'S FACTS come from the decoded VIN: a full VIN's type key names the
- * whole build (every characteristic root), and a production number names
- * the chassis, engine and body by name, so only those three roots are
- * decided and a leaf about anything else stays open. The build date decides
- * the DATE leaves.
- *
- * Match rule against a decoded VIN {vin?, chassis, motor, body, prod}:
- *   off      -> the composed rule is false for the car
- *   match    -> it is true
- *   neutral  -> it is undecidable, the doc has no rule, or the index is not
- *               loaded yet (nothing is hidden until it is)
- *
- * ISTA reference documents (.docs archives) embed a rule per document: the
- * current importer ships {r: tree}; older bundles carry {e, b} name lists,
- * which matchRule still scores the old way until they are rebuilt.
+ * @file Wiring applicability: matches diagrams and documents to a decoded VIN
+ * using BMW's validity rules, as 'match', 'off' or 'neutral' (undecidable).
  */
 
 import {
@@ -52,15 +17,14 @@ import {
 } from './shell.mjs';
 
 /**
- * One applicability record as the index ships it.
+ * One applicability record.
  * @typedef {Object} WiringApplicabilityRec
- * @property {string} [r] - the document's own rule id (into `rules`), or an
- *   inline tree on an embedded document rule
- * @property {string[][]} [p] - paths of gated ancestors, rule ids
- * @property {string[]} [c] - chassis the composed rule holds for
- * @property {number} [u] - 1 when the rule did not decode (kept, unsure)
- * @property {string[]} [e] - LEGACY embedded shape: engine codes
- * @property {string[]} [b] - LEGACY embedded shape: body codes
+ * @property {string} [r] - own rule id, or an inline tree
+ * @property {string[][]} [p] - ancestor rule-id paths
+ * @property {string[]} [c] - chassis
+ * @property {number} [u] - 1 when the rule did not decode
+ * @property {string[]} [e] - engine codes (older shape)
+ * @property {string[]} [b] - body codes (older shape)
  */
 
 /**
@@ -71,7 +35,7 @@ import {
 export const wiringApplicability = (function () {
   'use strict';
 
-  /** @type {object|null} the index as shipped */
+  /** @type {object|null} */
   let INDEX = null;
   /** @type {Promise<object>|null} */
   let loading = null;
@@ -79,22 +43,22 @@ export const wiringApplicability = (function () {
   let TYPEKEYS = null;
   /** @type {object|null} characteristic id -> name */
   let NAMES = null;
-  /** @type {object|null} the tables the vehicle leaves consult */
+  /** @type {object|null} tables the rule leaves consult */
   let AUX = null;
   /** @type {Map<number, Map<string, Set<number>>>|null} root -> name -> ids */
   let BY_NAME = null;
-  /** @type {Map<string, object>} composed trees, per SP id */
+  /** @type {Map<string, object>} composed trees per SP id */
   const COMPOSED = new Map();
-  /** @type {{key: string, keys: object}|null} the last car's facts */
+  /** @type {{key: string, keys: object}|null} last car's facts */
   let CAR = null;
 
   const EMPTY_INDEX = () => ({ version: 2, roots: {}, rules: {}, sp: {} });
-  /** the characteristic root that names the product type (P car, M motorcycle) */
+  /** Product type root (P car, M motorcycle). */
   const R_PRODART = 53073547;
 
   /**
-   * One dataset file, through the app's mirror walker.
-   * @param {string} rel - path under the dataset root
+   * Fetch a dataset file from the mirrors.
+   * @param {string} rel
    * @returns {Promise<object|null>}
    */
   async function fetchJson(rel) {
@@ -103,9 +67,8 @@ export const wiringApplicability = (function () {
   }
 
   /**
-   * Load the index and the characteristic tables once. Any failure yields an
-   * empty index so the screen shows everything rather than nothing.
-   * @param {object|null} [hit] - the decoded VIN to prepare facts for
+   * Load the index and tables once; on failure the index is empty.
+   * @param {object|null} [hit] - Decoded VIN to prepare facts for.
    * @returns {Promise<object>}
    */
   async function loadIndex(hit) {
@@ -148,15 +111,14 @@ export const wiringApplicability = (function () {
   }
 
   /**
-   * Upper-case a code for comparison; null and undefined become ''.
-   * @param {unknown} s - any code value
+   * Upper-case; null becomes ''.
+   * @param {unknown} s
    * @returns {string}
    */
   const up = (s) => String(s == null ? '' : s).toUpperCase();
 
   /**
-   * ISTA body codes (LIM/COU/TOU/CAB/COM/ROA/SAV...) vs the vin-index body
-   * codes decodeVin returns (Lim/Cou/Cab/Roa/SAV/CM...).
+   * VIN-index body code -> ISTA body code.
    * @type {Object<string, string>}
    */
   const BODY_TO_ISTA = {
@@ -178,15 +140,14 @@ export const wiringApplicability = (function () {
   };
 
   /**
-   * Translate a vin-index body code into ISTA's; unknown codes pass through
-   * upper-cased.
-   * @param {string} b - body code as decodeVin returns it
+   * ISTA body code; unknown codes pass through upper-cased.
+   * @param {string} b
    * @returns {string}
    */
   const istaBody = (b) => BODY_TO_ISTA[up(b)] || up(b);
 
   /**
-   * root -> name -> ids, from the type-key table, built once.
+   * root -> name -> ids, built once.
    * @returns {Map<number, Map<string, Set<number>>>}
    */
   function byName() {
@@ -210,11 +171,10 @@ export const wiringApplicability = (function () {
   }
 
   /**
-   * The car's characteristic ids and the roots they cover, from the decoded
-   * VIN. A full VIN's type key is the whole build; a production number gives
-   * the chassis, engine and body by name and nothing else is decided.
+   * The car's characteristic ids and facts. A full VIN gives the whole build;
+   * otherwise only chassis, engine and body.
    * @param {{vin?: string, chassis?: string, motor?: string, body?: string,
-   *   prod?: string} | null} hit - the decoded VIN
+   *   prod?: string} | null} hit - Decoded VIN.
    * @returns {{ids: Set<number>, facts: object}|null}
    */
   function keysFor(hit) {
@@ -253,10 +213,7 @@ export const wiringApplicability = (function () {
         for (const v of got) ids.add(v);
       }
     }
-    // THE DECODED VIN IS A VEHICLE THE TOOL WOULD CALL VIN-identified
-    // (level 3) or, from a production number alone, type-key identified
-    // (level 1): no order read, no modules read. The leaves answer for that
-    // state the way the tool's evaluator does.
+    // identification level: 3 from a full VIN, 1 otherwise
     const facts =
       typeof techDataCarFacts === 'function'
         ? techDataCarFacts({ prod: hit.prod })
@@ -278,8 +235,8 @@ export const wiringApplicability = (function () {
   }
 
   /**
-   * The composed tree for one indexed document: own AND a gated path.
-   * @param {string} spId - the SP doc id
+   * A document's composed rule tree, cached.
+   * @param {string} spId
    * @returns {object|null}
    */
   function composed(spId) {
@@ -291,9 +248,9 @@ export const wiringApplicability = (function () {
   }
 
   /**
-   * Compose a record's own rule and its paths into one tree.
-   * @param {WiringApplicabilityRec} rec - the record
-   * @param {Object<string, object>} rules - the rule table
+   * Compose a record's own rule and ancestor paths into one tree.
+   * @param {WiringApplicabilityRec} rec
+   * @param {Object<string, object>} rules
    * @returns {object|null}
    */
   function composeRec(rec, rules) {
@@ -305,9 +262,9 @@ export const wiringApplicability = (function () {
   }
 
   /**
-   * Score one composed tree against the car.
-   * @param {object|null} tree - the composed rule
-   * @param {object|null} keys - from keysFor
+   * Score a rule tree against the car.
+   * @param {object|null} tree
+   * @param {object|null} keys - From keysFor.
    * @returns {WiringVinMatch}
    */
   function score(tree, keys) {
@@ -318,11 +275,9 @@ export const wiringApplicability = (function () {
   }
 
   /**
-   * Score one applicability record against a decoded VIN. A record carrying
-   * a rule tree ({r}) is evaluated; a legacy embedded record ({e, b} name
-   * lists, from bundles built before the grammar) is scored by name.
-   * @param {WiringApplicabilityRec | null | undefined} rec - the rule
-   * @param {{chassis?: string, motor?: string, body?: string} | null} hit - the decoded VIN
+   * Score a record against a decoded VIN: by rule tree, else by name lists.
+   * @param {WiringApplicabilityRec | null | undefined} rec
+   * @param {{chassis?: string, motor?: string, body?: string} | null} hit
    * @returns {WiringVinMatch}
    */
   function matchRule(rec, hit) {
@@ -350,10 +305,9 @@ export const wiringApplicability = (function () {
   }
 
   /**
-   * Match one SP doc against a decoded VIN. Needs the index preloaded;
-   * returns 'neutral' if the doc isn't indexed or nothing is decidable.
-   * @param {string} spId - the SP doc id the tree carries (leaf.doc)
-   * @param {object | null} hit - the decoded VIN
+   * Match a schematic against a decoded VIN; needs the index loaded.
+   * @param {string} spId
+   * @param {object | null} hit
    * @returns {WiringVinMatch}
    */
   function matchDoc(spId, hit) {
@@ -367,7 +321,6 @@ export const wiringApplicability = (function () {
     matchRule: matchRule,
     ready: () => !!INDEX,
     istaBody: istaBody,
-    // the car's characteristic ids and facts, for tests and the docs screen
     keys: keysFor,
   };
   window.istaBodyOf = istaBody;

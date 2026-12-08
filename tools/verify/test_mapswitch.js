@@ -1,27 +1,8 @@
 #!/usr/bin/env node
-// The map switch builder (app/renderer/core/flash/mapswitch.js), ported from the
-// macOS flasher's MapSwitch.cs whose two-map build runs on the car, and
-// extended to several maps stored as the blocks that differ.
+// Checks the map switch builder: reference builds by SHA-256, gates, build,
+// recognition and layouts.
 //
-// WHAT THIS PROVES
-//   1. On the stock donor pair (when on disk) the generation 3 builds -- DSC
-//      x4, DSC x2, pedals, gear lever -- are still byte-identical to what ran
-//      on the car, pinned by SHA-256, so a car carrying one stays recognised
-//      and the code that recognises it has not drifted. The generation 4
-//      builds are pinned as first built.
-//   2. On a synthetic stock-like pair, always: the gates (program version,
-//      free area, stock instructions, matching pair), the build, recognition
-//      of what was built (installed / current / state on car), a rebuild that
-//      changes nothing, a trigger change that replaces the code, and the
-//      rules for the maps.
-//   3. The block layout: every map holds the r2 blocks in place in a window
-//      of its own, a changed block is stored with its neighbours and the
-//      table sends only the right ones there, maps read back whole from the
-//      tables, an earlier build is replaced, and a map that cannot fit is
-//      refused with the room that is left.
-//
-// Run: node tools/verify/test_mapswitch.js
-//      MS45_DIR=/path/to/e46bins/MS45-DME node tools/verify/test_mapswitch.js
+// Run: MS45_DIR=/path/to/e46bins/MS45-DME node tools/verify/test_mapswitch.js
 const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -181,9 +162,8 @@ function syntheticPair() {
   LOOKUPS.forEach((e, i) => w32(mpc, e, STOCK[i]));
   w32(mpc, 0xf4fc, 0x898dd7c6); // the 17th lookup
   w32(mpc, 0x4b6c4, 0xb06dc4d8);
-  // a stretch of code reading single values of the calibration, the ways
-  // the program does: through r2, through r2 + 0x10000, through an absolute
-  // base; the site scan must find them all (and only them)
+  // calibration reads via r2, r2 + 0x10000 and an absolute base; the scan
+  // must find exactly these
   const code = [
     0x7c0802a6, // mflr r0
     0xa1620a4c, // lhz r11, 0xA4C(r2)      -> 0x8A3C  (2 bytes)
@@ -206,8 +186,7 @@ function syntheticPair() {
   );
   // the pair-match numbers: flash 0x60310 - mpc 0x100 == 500
   mpc.set(Buffer.from('0000001000'), 0x100);
-  // the accesses to the calibration's upper half, addis rX, r2, 1: 62 in the
-  // MPC and 719 in the flash, as in the program (the filler holds none)
+  // upper-half accesses (addis rX, r2, 1): 62 in the MPC, 719 in the flash
   for (let i = 0; i < 61; i++)
     w32(mpc, 0x4ec88 + 8 * i, 0x3c020001 | ((3 + (i % 9)) << 21)); // 61 + the one in the code stretch
   w32(mpc, 0x10f6c, 0x3d420000); // the MAF table readers' addis r10/r11, r2, 0
@@ -321,8 +300,7 @@ const notInstalled = {
   const stored = mapSwitch.storedMaps(r.flash, r.mpc);
   assert.strictEqual(stored.length, 1);
   assert.ok(sameCal(stored[0], calOf(flash)), 'map 2 reads back as map 1');
-  // generation 6: the header says chunks and sites, r2 is map 1's for every
-  // map, an identical map 2 stores nothing and switches nothing
+  // generation 6: an identical map 2 stores and switches nothing
   const h = mapSwitch._HEADER;
   assert.strictEqual(
     Buffer.from(r.flash.subarray(h, h + 8)).toString(),
@@ -391,8 +369,7 @@ const notInstalled = {
   assert.strictEqual(r32(r5.flash, h + 0x10), 0xffe47ff0);
   const window = 0xdd400;
   assert.strictEqual(r32(r5.flash, h + 0x14), 0xfff00000 + window + 0x7ff0);
-  // the table: nothing differs, so every lookup stays map 1's; the window
-  // holds the r2 blocks, and only them, at their offsets from its base
+  // nothing differs: lookups stay map 1's; the window holds only the r2 blocks
   const table = (idx) => {
     const t = [];
     for (let e = 0; e < 128; e++)
@@ -429,8 +406,7 @@ const notInstalled = {
     mapSwitch._romTestSum(r5.flash, r5.mpc),
     (BigInt(r32(r5.flash, 0x60600)) << 32n) | BigInt(r32(r5.flash, 0x60604))
   );
-  // the accesses to the calibration's upper half now read map 1's: every
-  // addis rX, r2, 1 became lis rX, 0xFFE5, rX kept, nothing else touched
+  // every addis rX, r2, 1 became lis rX, 0xFFE5; nothing else touched
   assert.strictEqual(mapSwitch._upperSites(flash, mpc).length, 781);
   assert.strictEqual(mapSwitch._upperSites(r5.flash, r5.mpc).length, 0);
   for (let i = 0; i < 719; i++)
@@ -516,8 +492,7 @@ const notInstalled = {
   assert.ok(
     backToDsc.log.some((l) => /was gear lever activation style/.test(l))
   );
-  // the lever is read from the stored EGS1 frame: gear in byte 0, program
-  // symbol in the top of byte 2, both reached through r13
+  // the lever is read from the stored EGS1 frame through r13
   const words = [];
   const code = mapSwitch._buildCode(
     mapSwitch._version(
@@ -627,15 +602,12 @@ const notInstalled = {
     'the block after the changed one follows it in the flash'
   );
   assert.strictEqual(three.flash[t2[0x23] * 0x400 + 0x32c], 0x00);
-  // block 4 changed: redirected to its window slot, and block 3 before it
-  // too; the other r2 blocks are read through r2 only and stay map 1's
-  // for lookups
+  // blocks 3 and 4 redirected; other r2 blocks stay map 1's for lookups
   assert.strictEqual(t2[4], (window >> 10) + 4);
   assert.strictEqual(t2[3], (window >> 10) + 3);
   for (const b of [0, 1, 2, 5, 6, 0x11, 0x12, 0x14, 0x15, 0x17, 0x18])
     assert.strictEqual(t2[b], 0xffff, `block ${b} is map 1's for lookups`);
-  // map 3: blocks 0x40-0x43 changed -> 0x3F-0x43 redirected, 0x44 carried;
-  // its window nests in map 2's, 7 KB up, its r2 blocks in map 2's gaps
+  // map 3: 0x3F-0x43 redirected, 0x44 carried; window nests 7 KB into map 2's
   for (const b of [0x3f, 0x40, 0x41, 0x42, 0x43])
     assert.strictEqual(t3[b], t3[0x3f] + b - 0x3f);
   assert.strictEqual(t3[0x44], 0xffff);
@@ -716,8 +688,7 @@ const notInstalled = {
     () => mapSwitch.replaceStoredMaps(three.flash, three.mpc, [map2b]),
     /cycles through 3 maps/
   );
-  // and on the current build, where the single values live at their load
-  // sites, the MPC changes with them
+  // the current build also changes the MPC
   const six = mapSwitch.build(flash, mpc, null, [map2, map3], 'dsc', 2);
   const replaced6 = mapSwitch.replaceStoredMaps(six.flash, six.mpc, [
     map2b,
@@ -783,8 +754,7 @@ const notInstalled = {
     'a generation 3 build is recognised as earlier and replaced by a block build with more maps'
   );
 
-  // a generation 4 build (block tables, but a lookup hook that misses the
-  // table pointers the program forms from r2) is recognised and replaced too
+  // a generation 4 build is recognised and replaced too
   const gen4 = mapSwitch._buildVersion(
     flash,
     mpc,
@@ -831,8 +801,7 @@ const notInstalled = {
     'generation 4 and 5 builds are recognised as earlier and replaced by the current one'
   );
 
-  // room, generation 5's layout: a map costs its r2 blocks (11 KB) plus
-  // what differs; the windows nest at 0, 7, 31, 38, 62 and 69 KB
+  // room, generation 5: a map costs its r2 blocks (11 KB) plus what differs
   const same = mapSwitch._layout(map1, [map1, map1, map1, map1, map1, map1]);
   assert.deepStrictEqual(
     same.maps.map((m) => m.windowBase - (window >> 10)),
@@ -849,10 +818,8 @@ const notInstalled = {
     'generation 5 layout: six windows nest into 93 KB; one that cannot is refused'
   );
 
-  // room, the current build: a map costs what differs, as 256-byte chunks
-  // with two before (a table there may run into them) and two after; the
-  // single values cost a stub each, not a chunk. Without the program to
-  // scan, plan() counts every differing byte as a chunk
+  // room, current build: differing 256-byte chunks plus two either side;
+  // without the program, plan() counts every differing byte as a chunk
   const plan2 = mapSwitch.plan(map1, [map2, map3], flash, mpc);
   assert.ok(
     plan2.ok && plan2.canAddAnother && plan2.kbTotal === 130,
@@ -1133,9 +1100,7 @@ const notInstalled = {
 }
 
 // ── Read Installed Maps on a car with seven maps ────────────────────────────
-// the real read (flash-ops) against the flash the builder lays out: the chunk
-// layout's tables are 1 KB a map, and read at the block layout's length maps
-// 3 to 7 came back built from tables of zeros -- wrong, without an error
+// maps 3 to 7 must read back from their own tables
 (async () => {
   if (!fs.existsSync(stockFlash) || !fs.existsSync(stockMpc)) {
     console.log('  skip  seven maps read back (set MS45_DIR to run this)');

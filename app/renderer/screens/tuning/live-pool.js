@@ -1,13 +1,10 @@
 /**
- * @file Tuning screen, live mode: which single values get RAM of their own
- * when live tune is next installed. An edit to such a value takes effect at
- * once and takes no slot on the ECU; the RAM holds liveTunePatch.POOL_BYTES.
- * The choice is kept in Settings (`liveTunePool`, range starts) and used by
- * Install live tune (Flashing, Custom Options).
+ * @file Tuning screen, live mode: picks which single values get their own
+ * RAM at the next live-tune install. Saved in Settings.
  */
 /* exported tnLivePoolOpen, tnLivePoolPicked */
 
-/** Settings key for the picked ranges; absent or null means the default. */
+/** Settings key for the picked range starts; null means the default. */
 const TN_LIVE_POOL_KEY = 'liveTunePool';
 
 /**
@@ -20,10 +17,8 @@ function tnLivePoolPicked() {
 }
 
 /**
- * The definition's single values the pool can take: each with the ranges
- * (single-value loads' reads) it needs, their bytes and how often the
- * program reads them. Values something else reads too are left out: they
- * are live only on the breakpoint whatever the pool holds.
+ * Single values the pool can take, with their ranges, size and read rate.
+ * Values other code also reads are left out.
  * @returns {Array<{item:XdfItem, starts:number[], bytes:number, rate:number}>}
  */
 function tnLivePoolCandidates() {
@@ -56,8 +51,7 @@ function tnLivePoolCandidates() {
 }
 
 /**
- * The picker: every candidate with a tick box, the bytes used, and Save,
- * Default and Cancel.
+ * Open the pool picker.
  * @returns {void}
  */
 function tnLivePoolOpen() {

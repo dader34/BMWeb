@@ -1,7 +1,6 @@
 /**
- * @file Operand addressing modes: how an instruction's `[mode, ...payload]`
- * operand is read as a number, as bytes, as text or as a float, how it is
- * written back, and how wide it is. Extends Best2Vm (machine.js).
+ * @file Operand addressing modes: reading, writing and sizing operands.
+ * Extends Best2Vm (machine.js).
  */
 
 if (typeof require === 'function' && typeof module !== 'undefined') {
@@ -9,18 +8,8 @@ if (typeof require === 'function' && typeof module !== 'undefined') {
 }
 
 /**
- * Operand addressing modes, numbered as sgbd_code.py emits them (the
- * engine's OpAddrMode order), with the payload each carries after the mode:
- *   REG_*          [name]                 a register by name (S/B/A/I/L/F)
- *   IMM8/16/32     [value]                an immediate; IMM32 also holds
- *                                         jump targets (an ops index)
- *   IMM_STR        [poolIndex]            a constant-pool entry
- *   IDX_IMM        [reg, idx]             reg[#idx], one byte
- *   IDX_REG        [reg, idxReg]          reg[idxReg]
- *   IDX_REG_IMM    [reg, idxReg, off]     reg[idxReg + #off]
- *   IDX_*_LEN_*    [reg, idx, len]        a byte range; idx and len are
- *                                         each an immediate or a register
- *                                         name as the mode says
+ * Operand addressing modes. Payloads: REG_* [name]; IMM* [value] (IMM32
+ * also jump targets); IMM_STR [poolIndex]; IDX_* [reg, idx, off|len].
  */
 const OpMode = Object.freeze({
   NONE: 0,
@@ -42,8 +31,8 @@ const OpMode = Object.freeze({
 });
 
 /**
- * Is the mode a plain register (REG_S..REG_L)?
- * @param {number} m - The operand mode.
+ * Plain register?
+ * @param {number} m
  * @returns {boolean}
  */
 function opIsReg(m) {
@@ -51,8 +40,8 @@ function opIsReg(m) {
 }
 
 /**
- * Is the mode a numeric immediate (IMM8..IMM32)?
- * @param {number} m - The operand mode.
+ * Numeric immediate?
+ * @param {number} m
  * @returns {boolean}
  */
 function opIsImm(m) {
@@ -60,8 +49,8 @@ function opIsImm(m) {
 }
 
 /**
- * Is the mode a single indexed byte (IDX_IMM..IDX_REG_IMM)?
- * @param {number} m - The operand mode.
+ * Single indexed byte?
+ * @param {number} m
  * @returns {boolean}
  */
 function opIsIndexed(m) {
@@ -69,8 +58,8 @@ function opIsIndexed(m) {
 }
 
 /**
- * Is the mode a byte range (the four IDX_*_LEN_* forms)?
- * @param {number} m - The operand mode.
+ * Byte range?
+ * @param {number} m
  * @returns {boolean}
  */
 function opIsRange(m) {
@@ -78,8 +67,8 @@ function opIsRange(m) {
 }
 
 /**
- * Is the operand a whole string register (`S0`, not `S0[i]`)?
- * @param {import('./machine.js').Operand} op - The operand.
+ * Whole string register (`S0`, not `S0[i]`)?
+ * @param {import('./machine.js').Operand} op
  * @returns {boolean}
  */
 function opIsStringReg(op) {
@@ -87,10 +76,8 @@ function opIsStringReg(op) {
 }
 
 /**
- * Is the operand a numeric register (B/A/I/L/F by name)? These are the
- * operands `mult` and `div` write their second result (high half,
- * remainder) back into.
- * @param {import('./machine.js').Operand|undefined} op - The operand.
+ * Numeric register (not S)?
+ * @param {import('./machine.js').Operand|undefined} op
  * @returns {boolean}
  */
 function opIsNumReg(op) {
@@ -99,14 +86,12 @@ function opIsNumReg(op) {
 
 Object.assign(Best2Vm.prototype, {
   /**
-   * The index of an indexed or ranged operand: an immediate for the
-   * `IDX_IMM*` modes, else the named register's value.
-   * @param {number} mode - The operand mode.
-   * @param {number|string} a - The index payload (number or register name).
-   * @returns {number} The index.
+   * Index of an indexed or ranged operand (immediate or register).
+   * @param {number} mode
+   * @param {number|string} a - Number or register name.
+   * @returns {number}
    */
   resolveIdx(mode, a) {
-    // ranged/indexed modes name either an immediate index or a register
     if (
       mode === OpMode.IDX_IMM ||
       mode === OpMode.IDX_IMM_LEN_IMM ||
@@ -118,11 +103,10 @@ Object.assign(Best2Vm.prototype, {
   },
 
   /**
-   * The length of a ranged operand: an immediate for the `*_LEN_IMM`
-   * modes, else the named register's value.
-   * @param {number} mode - The operand mode.
-   * @param {number|string} a - The length payload (number or register name).
-   * @returns {number} The length.
+   * Length of a ranged operand (immediate or register).
+   * @param {number} mode
+   * @param {number|string} a - Number or register name.
+   * @returns {number}
    */
   resolveLen(mode, a) {
     if (mode === OpMode.IDX_IMM_LEN_IMM || mode === OpMode.IDX_REG_LEN_IMM) {
@@ -132,25 +116,18 @@ Object.assign(Best2Vm.prototype, {
   },
 
   /**
-   * Numeric read. `width` is the DESTINATION's width, and for byte-array
-   * sources it decides how many bytes are folded -- Operand.GetValueData
-   * takes dataLen from the caller and assembles that many bytes
-   * LITTLE-endian, zero-padding when the slice is short.
-   *
-   * This matters far beyond arithmetic: `move I2, S2[B2]` reads TWO bytes
-   * of the response into I2. Reading one byte made every response-length
-   * guard of the form `move I2,S2[B2] / and / comp I5,I4` compare the wrong
-   * number, so jobs reported ERROR_ECU_INCORRECT_LEN and emitted nothing.
-   * @param {import('./machine.js').Operand} op - The operand.
-   * @param {number} [width] - Bytes to fold for byte-array sources; the
-   *   whole source when omitted (one byte for an indexed operand).
-   * @returns {number} The unsigned value.
-   * @throws {VmError} A mode that has no value.
+   * Read as an unsigned number; byte sources read `width` bytes
+   * little-endian.
+   * @param {import('./machine.js').Operand} op
+   * @param {number} [width] - Bytes to read; default the whole source (one
+   *   byte when indexed).
+   * @returns {number}
+   * @throws {VmError}
    */
   val(op, width) {
     const [m, a, b, c] = op;
     if (opIsImm(m)) return a;
-    if (m === OpMode.IMM_STR) return 0; // a string literal as number
+    if (m === OpMode.IMM_STR) return 0;
     if (opIsReg(m)) {
       if (a[0] === 'S') {
         const buf = this.getS(a);
@@ -159,7 +136,7 @@ Object.assign(Best2Vm.prototype, {
       return this.getReg(a);
     }
     if (opIsIndexed(m)) {
-      const buf = this.getSraw(a); // complete buffer, stale included
+      const buf = this.getSraw(a); // whole buffer, past the length too
       let i = m === OpMode.IDX_IMM ? b : this.getReg(b);
       if (m === OpMode.IDX_REG_IMM) i += c || 0;
       return Best2Codec.leValue(buf, i, width || 1);
@@ -172,18 +149,14 @@ Object.assign(Best2Vm.prototype, {
   },
 
   /**
-   * Byte-array read: string registers, indexed bytes, ranges, pool
-   * literals, or an immediate's low byte.
-   * @param {import('./machine.js').Operand} op - The operand.
-   * @returns {Uint8Array} The bytes (a view or a copy; callers treat it as
-   *   read-only).
-   * @throws {VmError} A mode that has no bytes.
+   * Read as bytes.
+   * @param {import('./machine.js').Operand} op
+   * @returns {Uint8Array} Treat as read-only.
+   * @throws {VmError}
    */
   bytes(op) {
     const [m, a, b, c] = op;
     if (m === OpMode.IMM_STR) {
-      // a pool entry is either a byte ARRAY (an exact literal, possibly
-      // containing NULs) or a plain string (a result/table name)
       const lit = this.code.strings[a];
       return Array.isArray(lit)
         ? Uint8Array.from(lit)
@@ -203,8 +176,7 @@ Object.assign(Best2Vm.prototype, {
       const buf = this.getSraw(a);
       const i = this.resolveIdx(m, b);
       const n = this.resolveLen(m, c);
-      // reads past the current length yield what exists, not an error --
-      // the engine's Operand does the same, and jobs rely on it
+      // reading past the end returns what exists
       return buf.slice(i, i + Math.max(0, n));
     }
     if (opIsImm(m)) {
@@ -214,14 +186,12 @@ Object.assign(Best2Vm.prototype, {
   },
 
   /**
-   * Write back to an operand: a register, an indexed byte, or a range.
-   * @param {import('./machine.js').Operand} op - The destination operand.
-   * @param {number|Uint8Array|number[]} value - The value: bytes when
-   *   `asBytes`, else a number.
-   * @param {boolean} [asBytes] - Store `value` as bytes rather than as a
-   *   number.
+   * Write to an operand.
+   * @param {import('./machine.js').Operand} op
+   * @param {number|Uint8Array|number[]} value
+   * @param {boolean} [asBytes]
    * @returns {void}
-   * @throws {VmError} A mode that cannot be written.
+   * @throws {VmError}
    */
   store(op, value, asBytes) {
     const [m, a, b, c] = op;
@@ -245,7 +215,7 @@ Object.assign(Best2Vm.prototype, {
       if (m === OpMode.IDX_REG_IMM) i += c || 0;
       const d = this.sd(a);
       if (i >= d.buf.length) return; // over capacity: no write
-      // a number lands as ONE byte: an indexed destination is a byte wide
+      // a number stores as one byte
       const src = asBytes ? value : Uint8Array.from([Number(value) & 0xff]);
       for (let k = 0; k < src.length && i + k < d.buf.length; k++) {
         d.buf[i + k] = src[k];
@@ -268,14 +238,9 @@ Object.assign(Best2Vm.prototype, {
   },
 
   /**
-   * Store TEXT into a string register the way Operand.SetStringData does:
-   * the bytes PLUS one appended NUL when non-empty (an empty string stores a
-   * zero-length array with no NUL). This is observable, not cosmetic --
-   * `scmp` is byte-exact, and the compiler's literals carry the terminator
-   * ("6\0"), so a stored "6" without one never matched and MS420's VANOS
-   * jobs fell through to ERROR_FUNCTION_*.
-   * @param {import('./machine.js').Operand} op - The destination operand.
-   * @param {*} txt - The text to store.
+   * Store text plus a NUL (none for empty text); `scmp` relies on the NUL.
+   * @param {import('./machine.js').Operand} op
+   * @param {*} txt
    * @returns {void}
    */
   storeText(op, txt) {
@@ -290,12 +255,9 @@ Object.assign(Best2Vm.prototype, {
   },
 
   /**
-   * THE width rule: GetArgsValueLength returns arg0.GetDataLen(TRUE) and
-   * ignores arg1 entirely, so every arithmetic/move width comes from the
-   * DESTINATION in write mode. write=true is what makes a plain indexed
-   * destination (S0[i]) exactly one byte wide.
-   * @param {import('./machine.js').Operand} op - The operand.
-   * @returns {number} Its width in bytes (0 for a mode without one).
+   * Operand width in bytes; arithmetic uses the destination's.
+   * @param {import('./machine.js').Operand} op
+   * @returns {number} 0 for a mode without one.
    */
   widthOf(op) {
     const m = op[0];
@@ -315,14 +277,9 @@ Object.assign(Best2Vm.prototype, {
   },
 
   /**
-   * An operand as TEXT (arg.GetStringData()): a pool literal as its
-   * NUL-terminated text, anything else as the NUL-terminated text of its
-   * bytes. This is how result names, table names, column names and string
-   * comparands are read -- and a name can equally be a REGISTER: MS420's
-   * VANOS jobs name a result from a register still holding response bytes,
-   * and the engine faithfully publishes the resulting garbage key.
-   * @param {import('./machine.js').Operand} op - The operand.
-   * @returns {string} The text.
+   * Read as NUL-terminated text.
+   * @param {import('./machine.js').Operand} op
+   * @returns {string}
    */
   textOf(op) {
     if (op[0] === OpMode.IMM_STR) return this.lit(op[1]);
@@ -330,11 +287,9 @@ Object.assign(Best2Vm.prototype, {
   },
 
   /**
-   * An operand as a FLOAT (arg.GetFloatData()): a pool literal parses as a
-   * number, an F register reads its double, anything else its numeric
-   * value.
-   * @param {import('./machine.js').Operand} op - The operand.
-   * @returns {number} The value.
+   * Read as a float.
+   * @param {import('./machine.js').Operand} op
+   * @returns {number}
    */
   floatOf(op) {
     if (op[0] === OpMode.IMM_STR) return Best2Codec.parseNum(this.lit(op[1]));

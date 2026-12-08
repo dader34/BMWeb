@@ -1,26 +1,18 @@
 /**
- * @file Tuning screen: the DME's fault memory in a floating window. While
- * live mode is armed, the Faults tick in the live toolbar opens it: read the
- * stored faults, keep reading them while tuning (live scan), save what is
- * listed as CSV, clear the memory.
+ * @file Tuning screen: a window that reads, scans, saves and clears the
+ * DME's fault memory while live mode is armed.
  *
- * The faults come from the DME's own diagnostic jobs (FS_LESEN, FS_LOESCHEN)
- * through the same route the fault screens use, so the codes and names are
- * the ones the rest of the app shows. A read is a handful of telegrams, so a
- * live scan takes its turn every few seconds and never ahead of an edit.
+ * - Never reads ahead of a pending edit.
  */
 /* exported tnFaultsBuild, tnFaultsOpened */
 
-/** The DME's SGBD. */
 const TN_FAULTS_SGBD = 'ms450ds0';
-/** Rest between two reads of a live scan. */
 const TN_FAULTS_SCAN_MS = 4000;
 
-/** The window's state. */
 const tnFaults = {
   win: null,
   els: null,
-  rows: [], // what is listed: [{code, pcode, name, present, ftype, count}]
+  rows: [], // [{code, pcode, name, present, ftype, count}]
   readAt: null,
   reading: false,
   scan: false,
@@ -29,7 +21,7 @@ const tnFaults = {
 };
 
 /**
- * Build the window (hidden). Called with the gauges' windows.
+ * Build the window, hidden.
  * @param {(which:string, title:string, bodyHtml:string, first:object) => HTMLElement} makeWindow
  * @returns {HTMLElement}
  */
@@ -84,7 +76,7 @@ function tnFaultsOpened(on) {
   else tnFaultsSchedule();
 }
 
-/** Whether the line is free for a read: armed, connected, no edit waiting. */
+/** Whether a read may go out: armed, connected, no edit waiting. */
 function tnFaultsMayRead() {
   return (
     tnLive.armed && !!tnLive.lt && tnLive.link !== 'lost' && !tnLiveLineBusy()
@@ -106,7 +98,7 @@ function tnFaultsSchedule() {
 
 /**
  * Read the fault memory and list it.
- * @param {boolean} [quiet] - A live scan's read: no "reading" flicker.
+ * @param {boolean} [quiet] - no "reading" flicker
  * @returns {Promise<void>}
  */
 async function tnFaultsRead(quiet = false) {
@@ -115,7 +107,7 @@ async function tnFaultsRead(quiet = false) {
   tnFaults.error = '';
   if (!quiet) tnFaultsPaint();
   try {
-    if (typeof loadFaultDb === 'function') loadFaultDb(); // names, while the bus works
+    if (typeof loadFaultDb === 'function') loadFaultDb(); // load names during the read
     const base = await api(`/api/ecu/${TN_FAULTS_SGBD}/run/FS_LESEN`, {
       method: 'POST',
     });
@@ -134,7 +126,7 @@ async function tnFaultsRead(quiet = false) {
 }
 
 /**
- * Clear the fault memory (asked first), then read it again.
+ * Ask, clear the fault memory, then read it again.
  * @returns {Promise<void>}
  */
 async function tnFaultsClear() {
@@ -161,7 +153,7 @@ async function tnFaultsClear() {
 }
 
 /**
- * What is listed, as CSV text.
+ * The list as CSV text.
  * @returns {string}
  */
 function tnFaultsCsv() {

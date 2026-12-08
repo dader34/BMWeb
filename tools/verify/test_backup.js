@@ -1,11 +1,6 @@
 #!/usr/bin/env node
-// The Full backup's bundle (screens/flashing/dme-backup.js): the zip's
-// entries from what one session read -- the two flash images whole, the tune
-// and the programming log cut out of the external image at their addresses,
-// the EEPROM, and a manifest naming each with its size and CRC -- and the
-// page wiring the rendered page needs. No hardware.
-//
-//   node tools/verify/test_backup.js
+// The Full backup zip (screens/flashing/dme-backup.js) holds both images, the
+// tune, the programming log, the EEPROM and a manifest; plus the page wiring.
 if (typeof global.window === 'undefined') global.window = {};
 const fs = require('fs');
 const path = require('path');
@@ -95,7 +90,7 @@ check(
   fbBackupBundle({}, { flash, mpc, eeprom }, when, bytes.crc32Mpeg2).name ===
     'dme_Full_Backup_20261110-0905.zip'
 );
-// ---- MS45.0: same geometry, the manifest names the model it read ------------
+// ---- MS45.0 ----
 const car450 = {
   vin: 'WBANA52054B566269',
   hwRef: '0044560',
@@ -146,7 +141,7 @@ refuses('bundle: a short external image is refused', {
 refuses('bundle: a missing MPC is refused', { flash, mpc: null, eeprom });
 refuses('bundle: a missing EEPROM is refused', { flash, mpc, eeprom: null });
 
-// ---- the session log ---------------------------------------------------------
+// ---- the session log ----
 const logged = fbBackupBundle(
   car,
   { flash, mpc, eeprom },
@@ -164,7 +159,7 @@ check(
   !('session.log' in b.files) && !manifest.includes('session.log')
 );
 
-// ---- the page wiring (no DOM: the invariants the rendered page needs) ---------
+// ---- page wiring ----
 const root = path.join(__dirname, '..', '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 const html = read('app/renderer/index.html');

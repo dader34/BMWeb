@@ -1,21 +1,17 @@
 #!/usr/bin/env python3
 """Dump the DERIVED executable form of an .IPO for the JS interpreter.
 
-This is the .IPO equivalent of sgbd_code.py's job-code.json: not the raw
-binary, but the decoded token stream ipo_vm.py already builds, serialized to
-JSON. ipovm.js loads this and executes it exactly as ipo_vm.py executes the
-in-memory VM -- same semantics, different runtime.
+The decoded token stream ipo_vm.py builds, serialized to JSON for ipovm.js,
+which runs it with the same semantics (the .IPO counterpart of
+sgbd_code.py's job-code.json).
 
     python3 tools/export/ipo_exec.py lsz            -> lsz.ipoexec.json
     python3 tools/export/ipo_exec.py MS450 out.json -> out.json
 
-WHAT SHIPS. {ecu, procs, byid}:
-  procs  {name: [token,...]}  the walked, jump-resolved instruction tape.
-         Constants are already inlined (t.v), jumps already resolved to byte
-         offsets (t.to), so the stream is self-contained -- it runs without any
-         constant pool, which is why we DROP vm.pool here: it was carried "for
-         completeness" but the interpreter never reads it, and leaving it out is
-         ~15% smaller across the corpus (prototype finding).
+What ships, {ecu, procs, byid}:
+  procs  {name: [token,...]}  the jump-resolved instruction tape, constants
+         inlined (t.v) and jumps resolved to byte offsets (t.to), so no
+         constant pool is needed (and none ships).
   byid   {"type:id": name}    procref resolution (menu/screen/state/func ids).
 
 Read-only: builds a VM (offline host) and serializes its decoded procs. No
@@ -33,15 +29,11 @@ from _cli import parse_args                                   # noqa: E402
 
 
 def export(ecu, budget=50000, vm=None, coding=False, cabd_path=None):
-    """The runnable dump for one ECU. Pass `vm` to reuse an already-built VM.
+    """The runnable dump for one ECU.
 
-    build_ir() constructs a V.VM per ECU too; when the IR pipeline calls us it
-    threads that same decoded VM through here so the whole file is not
-    disassembled a second time per ECU across the corpus.
-
-    coding=True exports an NCS coding dispatcher (A_<cabd>): same runnable
-    shape, but the A_ constant pool is decoded and calls are named against the
-    CDH host table, so the CDH runtime can execute it.
+    vm: an already-built VM to reuse.
+    coding: export an NCS coding dispatcher (A_<cabd>).
+    cabd_path: the CABD's .C0x file, for its memory organisation.
     """
     if vm is None:
         vm = V.VM(ecu, budget=budget, coding=coding)
@@ -51,10 +43,7 @@ def export(ecu, budget=50000, vm=None, coding=False, cabd_path=None):
         "byid": {f"{k[0]}:{k[1]}": v for k, v in vm.byid.items()},
         "coding": bool(coding),
     }
-    # For a coding dispatcher, carry the CABD's memory organisation so the
-    # runtime seeds data-org before the write (KMB is word mode; the SGBD's
-    # len == 22 + N*wortBreite check fails otherwise). cabd_path points at the
-    # module's .C0x descriptor; absent, the runtime falls back to byte mode.
+    # word-mode modules reject a write framed in byte mode; without it the runtime uses byte mode
     if coding and cabd_path:
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                         "..", "decompile"))
@@ -67,13 +56,9 @@ def export(ecu, budget=50000, vm=None, coding=False, cabd_path=None):
 
 
 def main(argv):
-    """Write one ECU's runnable dump: `ECU [OUT] [--coding] [--cabd=PATH]`.
+    """Write one ECU's runnable dump; returns 0.
 
-    Args:
-        argv: The command-line arguments (without the program name).
-
-    Returns:
-        0, for the process exit code.
+    argv: `ECU [OUT] [--coding] [--cabd=PATH]`.
     """
     if not argv:
         print(__doc__)

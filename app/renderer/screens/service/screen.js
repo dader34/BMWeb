@@ -1,38 +1,21 @@
 /**
- * @file The Service functions app: the tasks a workshop actually asks for,
- * by name, mapped to the INPA key that performs them on the chosen car.
- *
- * WHY THIS APP EXISTS. Nearly all of these functions are already in INPA --
- * the steering angle calibration is a key on the LWS script, the transmission
- * adaptation reset is a key on the gearbox script, the service reset is a key
- * on the cluster script. What INPA does not have is a way to FIND them: they
- * sit behind menu paths named for the module, in the language and vocabulary
- * of the script's author, and nothing anywhere says "this is the steering
- * angle calibration". The gap is discovery, so this app is a catalogue: each
- * task under its English name, what it does to the car, what must be true
- * first, and a button that opens the module right at the key.
- *
- * THE APP DOES NOT TALK TO THE CAR. It resolves a name to a place and then
- * hands over to the module view, which IS the running INPA script. Every
- * safety contract lives there and keeps holding: the write confirmation, the
- * release-on-leave, the "No adapter connected" gate when there is no cable.
- * See open.js for why pressing goes through the runtime rather than around it.
+ * @file Service functions app: a catalogue of workshop tasks, each linked to
+ * the INPA key that performs it on the chosen car. It never talks to the car
+ * itself; the module view does.
  */
 
 /* exported showService, serviceState */
 
-/** Stagger step (ms) of the task rows. */
+/** Row stagger step, ms. */
 const SERVICE_STAGGER = 14;
 
-/** The screen's chassis choice, kept across re-entries within a visit. */
+/** Chassis and category choice, kept across visits. */
 const serviceState = { chassis: '', category: '' };
 
 /**
- * The chassis the app should open on when none is named: the Garage's car
- * when exactly one is saved, so the common case ("my car") needs no picking.
- * Several saved cars is ambiguous, so those fall through to the picker.
- * @param {ServiceIndex} index - the loaded mapping
- * @returns {string} a chassis id, or '' when there is no obvious one
+ * The Garage car's chassis when exactly one is saved.
+ * @param {ServiceIndex} index
+ * @returns {string} '' when none
  */
 function serviceMyCarChassis(index) {
   if (typeof garageCars !== 'function') return '';
@@ -40,8 +23,7 @@ function serviceMyCarChassis(index) {
   try {
     cars = garageCars();
   } catch (e) {
-    // the Garage reads localStorage, which throws outright in some contexts
-    // (a private window, site data blocked); no saved car is the right answer
+    // localStorage blocked
     return '';
   }
   if (!Array.isArray(cars)) return '';
@@ -57,10 +39,9 @@ function serviceMyCarChassis(index) {
 }
 
 /**
- * The header controls: the chassis picker, and the Garage shortcut when a
- * saved car names a chassis the mapping covers.
- * @param {ServiceIndex} index - the loaded mapping
- * @param {(v: string) => void} onPick - called with the chosen chassis
+ * The chassis picker.
+ * @param {ServiceIndex} index
+ * @param {(v: string) => void} onPick
  * @returns {HTMLDivElement}
  */
 function serviceControls(index, onPick) {
@@ -87,12 +68,10 @@ function serviceControls(index, onPick) {
 }
 
 /**
- * One task row: what it is, what it needs, and where it lives on this car.
- * A task with no hits renders greyed with the reason, because "this car does
- * not have that function" is an answer worth showing.
- * @param {ServiceTask} task - the curated task
- * @param {ServiceHit[]} hits - where it resolved on this chassis
- * @param {string} chassis - the chassis id
+ * One task row; greyed when the car lacks it.
+ * @param {ServiceTask} task
+ * @param {ServiceHit[]} hits
+ * @param {string} chassis
  * @returns {HTMLDivElement}
  */
 function serviceRow(task, hits, chassis) {
@@ -102,8 +81,7 @@ function serviceRow(task, hits, chassis) {
   row.dataset.task = task.id;
 
   const best = has ? hits[0] : null;
-  // the key's caption through the app's own translation, where a dictionary
-  // carries it; INPA's own wording otherwise
+  // Translated caption where available.
   const caption =
     best && typeof irLabel === 'function'
       ? irLabel(best.label) || best.label
@@ -156,8 +134,7 @@ function serviceRow(task, hits, chassis) {
   run.onclick = () => serviceRunHit(best, chassis);
   where.appendChild(run);
 
-  // the other modules that answer this task on this car, when more than one
-  // does -- an E46 has several engines, and the mapping resolved each
+  // Other modules that carry this task.
   if (hits.length > 1) {
     const more = document.createElement('div');
     more.className = 'service-row-alts';
@@ -177,11 +154,11 @@ function serviceRow(task, hits, chassis) {
 }
 
 /**
- * Draw the task list for one chassis into a container.
- * @param {HTMLElement} host - where the list is drawn
- * @param {ServiceIndex} index - the loaded mapping
- * @param {string} chassis - the chassis id
- * @returns {{available: number, total: number}} how many tasks this car carries
+ * Draw one chassis's task list.
+ * @param {HTMLElement} host
+ * @param {ServiceIndex} index
+ * @param {string} chassis
+ * @returns {{available: number, total: number}}
  */
 function serviceRenderList(host, index, chassis) {
   host.innerHTML = '';
@@ -190,8 +167,7 @@ function serviceRenderList(host, index, chassis) {
   );
   let available = 0;
   let total = 0;
-  // a caller may show one category only (the ISTA shell's Service plan
-  // lists just the service resets); the chip says so and lets it go
+  // Category filter chip with a clear button.
   if (serviceState.category) {
     const chip = document.createElement('div');
     chip.className = 'service-filter-chip';
@@ -226,7 +202,7 @@ function serviceRenderList(host, index, chassis) {
 }
 
 /**
- * What the screen shows before a vehicle is chosen.
+ * The no-vehicle prompt.
  * @returns {string} HTML
  */
 function serviceEmptyHtml() {
@@ -241,10 +217,10 @@ function serviceEmptyHtml() {
 }
 
 /**
- * The Service functions screen.
- * @param {string|null} [chassis] - a chassis from the route (#apps/service/<C>)
- * @param {string|null} [taskId] - a task to scroll to (#apps/service/<C>/<task>)
- * @param {string|null} [category] - show this category only ('' for all)
+ * Show the Service functions screen.
+ * @param {string|null} [chassis]
+ * @param {string|null} [taskId] - task to scroll to
+ * @param {string|null} [category] - '' for all
  * @returns {Promise<void>}
  */
 async function showService(chassis, taskId, category) {
@@ -258,7 +234,6 @@ async function showService(chassis, taskId, category) {
     { label: 'Apps', fn: showApps },
     { label: 'Service functions' },
   ]);
-  // the reader may leave while this screen loads (screenOwner)
   const _mine = screenOwner();
   sbLeft.textContent = 'service functions';
 
@@ -297,14 +272,13 @@ async function showService(chassis, taskId, category) {
     }
   }
 
-  // "my car" from the Garage, when it names one the mapping covers
   if (!serviceState.chassis) serviceState.chassis = serviceMyCarChassis(index);
 
   body.innerHTML = '';
   const list = document.createElement('div');
 
   /**
-   * Draw the current selection and mirror it into the URL.
+   * Draw the selection and mirror it into the URL.
    * @returns {void}
    */
   function render() {
@@ -319,14 +293,13 @@ async function showService(chassis, taskId, category) {
     sbRight.textContent = `${available} of ${total} on ${
       typeof dispChassis === 'function' ? dispChassis(cid) : cid
     }`;
-    // a deep link naming a task brings it into view
     if (taskId) {
       const el = list.querySelector(`[data-task="${CSS.escape(taskId)}"]`);
       if (el) {
         el.classList.add('service-row-target');
         el.scrollIntoView({ block: 'center' });
       }
-      taskId = null; // only on the first draw
+      taskId = null; // first draw only
     }
   }
 

@@ -9,20 +9,18 @@ VehicleDataConverter.FillEcuNames:
      car
   2. each variant's clique (XEP_REFECUCLIQUES -> XEP_ECUCLIQUES) names a
      representative (XEP_ECUREPS.STEUERGERAETEKUERZEL): "GM", "RAD", "MRS"
-  3. when the variants agree on ONE representative, that is the title;
+  3. when the variants agree on one representative, that is the title;
      otherwise it is "<series name>_0x<address>" (ECU.FillEcuTitleTree)
 
-This ships the two lookups step 1 needs, per chassis: every variant's
-representative, and for every group the tree names, the representatives of
-the variants valid for that chassis. Validity is decided with the decoder
-the other extracts use (validity_rules.py): a rule that cannot be decided
-for the chassis alone keeps its variant and ships the rule, so the app can ask
-it of the one car (an M54 car's engine unit is a DME, not a DDE).
+This ships, per chassis, every variant's representative and, for every
+group the tree names, the representatives of the variants valid for it.
+Rules undecidable for the chassis alone keep their variant and ship the
+rule for the app to check against the car.
 
     python3 tools/ista/ecu_names_extract.py              # every mapped chassis
     python3 tools/ista/ecu_names_extract.py --chassis E46
 
-THE UNITS A K-BUS CAR MIGHT CARRY come from here too. For the series that
+The units a K-bus car might carry come from here too. For the series that
 are identified over the K-bus, the tool does not stop at the units it
 expects: VehicleIdent.GetFullVehicleECU walks a fixed list of group files
 and adds the unit of every group whose own validity rule holds for the car
@@ -60,8 +58,7 @@ from validity_rules import (  # noqa: E402
 BMWFILES = os.environ.get("BMWFILES", os.path.expanduser("~/Development/code/BMWFILES"))
 
 
-# VehicleIdent.GetFullVehicleECU's list, in its order (blank and repeated
-# entries are the tool's own).
+# VehicleIdent.GetFullVehicleECU's list, in its order.
 FULL_GROUPS = (
     "d_0000,d_0008,d_000d,d_0010,d_0011,d_0012,d_motor,d_0013,d_0014,d_0015,"
     "d_0016,d_0020,d_0021,d_0022,d_0024,d_0028,d_002c,d_002e,d_0030,d_0032,"
@@ -137,7 +134,7 @@ def names_for(con, ids, groups):
         tree, ok = rule(vid)
         if ok:
             found.setdefault(group, {}).setdefault(short, []).append(tree)
-    # a name stands for the car when ANY of its variants is valid for it
+    # a name stands for the car when any of its variants is valid for it
     by_group = {}
     for group, shorts in found.items():
         by_group[group] = []

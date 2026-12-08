@@ -1,23 +1,12 @@
 /**
- * @file An .IPO's bytes -> the runnable `exec` object the ipovm consumes.
+ * @file Decodes an .IPO into the `exec` object the ipovm runs.
  *
- * The browser twin of tools/export/ipo_exec.py's export() over
- * tools/decompile/ipo_vm.py's VM: same decode, same proc bounds, same
- * {ecu, procs, byid} shape. The runtime cannot tell a dropped file's exec
- * from a shipped data/inpa-ir dump, which is the whole point -- a script the
- * user supplies runs through the identical path, wire policy included.
- *
- * The token walk is a SCAN, not a parse: it hunts for declaration names and
- * infers proc bounds from where the next one starts. That is what the VM does
- * and what the shipped dumps were made with, so it stays. Alongside it,
- * ipofReadContainer reads the file the way its own header says to -- a plain
- * list of blocks -- and the result rides on the exec as `container` so
- * ipofEncode can put every byte back exactly where it was, including the
- * header fields no token has room for.
+ * Must match tools/export/ipo_exec.py, so a dropped script runs like a
+ * shipped data/inpa-ir dump.
  */
 
 /**
- * The block types whose payload is `size` 4-byte instruction words.
+ * Block types whose payload is 4-byte instruction words.
  * @type {Object<number, boolean>}
  */
 const IPOF_CODE_BLOCKS = {
@@ -33,18 +22,12 @@ const IPOF_CODE_BLOCKS = {
 };
 
 /**
- * How many bytes the constant pool's `size` entries occupy.
- *
- * The two dialects number their literals differently -- v1.x calls a string 04
- * and an int 02, v5.x calls them 06 and 03 -- so the version picks the widths.
- * Getting this wrong walks off the end of the pool and mis-frames every block
- * after it, which is why the version is threaded in rather than guessed.
- *
- * @param {Uint8Array} data The file bytes.
+ * The constant pool's byte length; type widths depend on the version.
+ * @param {Uint8Array} data
  * @param {number} at The first pool byte.
- * @param {number} count How many entries the header declares.
- * @param {number} verHi The container's major version.
- * @returns {number} The pool's byte length.
+ * @param {number} count Entries.
+ * @param {number} verHi Container major version.
+ * @returns {number}
  */
 function ipofPoolLen(data, at, count, verHi) {
   const width =
@@ -81,18 +64,10 @@ function ipofPoolLen(data, at, count, verHi) {
 }
 
 /**
- * Read the .IPO as the block container it is.
- *
- * Every block is self-delimiting -- its header names the payload length -- so
- * the file tiles exactly, with no gaps and no padding. Reading it this way
- * keeps the fields the token walk has nowhere to put: each block's marker, its
- * id, and the type byte that says whether a screen's section is its SCREENFUNC
- * or one of its LINEFUNCs.
- *
- * @param {Uint8Array} data The file bytes.
+ * Read the .IPO as a list of blocks, so ipofEncode can write it back exactly.
+ * @param {Uint8Array} data
  * @returns {{verHi: number, verLo: number, magic: string,
- *   blocks: Object[], globals: Uint8Array}|null} The container, or null when
- *   the bytes are not one.
+ *   blocks: Object[], globals: Uint8Array}|null} null when the bytes don't tile.
  */
 function ipofReadContainer(data) {
   try {
@@ -152,35 +127,24 @@ function ipofReadContainer(data) {
     }
     return { verHi, verLo, magic, blocks, globals };
   } catch (err) {
-    // a file that does not tile is not a container; the token scan still runs
     void err;
     return null;
   }
 }
 
 /**
- * Decode one .IPO into its runnable exec object.
- *
- * Proc bounds follow the VM, not the decompiler: `lo` is the fixed
- * declaration length (the VM does not read the optional version field) and
- * the last proc runs to the POOL start rather than to the code end, because
- * the shipped dumps were produced that way and the tokens have to match them.
- *
- * @param {Uint8Array} data The .IPO file bytes.
- * @param {string} stem The name to report as the exec's ecu.
+ * Decode one .IPO into its exec object.
+ * @param {Uint8Array} data
+ * @param {string} stem The exec's ecu name.
  * @returns {{ecu: string, procs: Object<string, Object[]>, byid: Object<string,
  *   string>, includes: string[], imports: Object<number, string>,
- *   unknown: number, bytes: number}} The exec plus the metadata the report
- *   panel shows.
+ *   unknown: number, bytes: number}}
  */
 function ipofDecodeExec(data, stem) {
   let { start: ps, entries: pool } = ipofFindPool(data);
   let coding = false;
   if (ps === null) {
-    // The NCS coding dispatchers share this bytecode but encode their pool
-    // differently and index the coding host table, not the screen builtins.
-    // Decoding them keeps the reader complete and lets the app say what a
-    // dropped file actually is instead of reporting an unreadable script.
+    // NCS coding dispatchers use another pool format and host table
     const apool = ipofAPool(data);
     if (!apool)
       throw new Error(`${stem}: no constant pool -- not an INPA .IPO?`);
@@ -197,7 +161,7 @@ function ipofDecodeExec(data, stem) {
   let unknown = 0;
   let bytes = 0;
   decls.forEach((d, k) => {
-    // the VM's bounds, verbatim: no version-field probe, last proc ends at ps
+    // the VM's bounds: no version-field probe, last proc ends at the pool
     const lo = d.off + 1 + d.name.length + 1 + 4 + 1;
     const hi = k + 1 < decls.length ? decls[k + 1].off : ps;
     const r = ipofWalk(data, lo, hi, pool, coding ? IPOF_CDH_NAMES : null);
@@ -218,18 +182,15 @@ function ipofDecodeExec(data, stem) {
     imports: meta.imports,
     unknown,
     bytes,
-    // the file as its own header describes it, so it can be written back
-    // unchanged; null when the bytes do not tile as a block container
     container: ipofReadContainer(data),
   };
 }
 
 /**
- * The exec's proc inventory, grouped for the parse report.
- *
- * @param {Object} exec An exec object from ipofDecodeExec or the compiler.
+ * Proc names by kind, sorted.
+ * @param {Object} exec
  * @returns {{menus: string[], screens: string[], funcs: string[],
- *   machines: string[]}} Proc names by kind, sorted.
+ *   machines: string[]}}
  */
 function ipofInventory(exec) {
   const out = {
@@ -255,29 +216,23 @@ function ipofInventory(exec) {
 }
 
 /**
- * Read a file the user dropped or picked, as raw bytes.
- *
- * @param {File} file The browser File object.
- * @returns {Promise<Uint8Array>} Its bytes.
+ * @param {File} file
+ * @returns {Promise<Uint8Array>}
  */
 function ipofReadBytes(file) {
   return file.arrayBuffer().then((buf) => new Uint8Array(buf));
 }
 
 /**
- * Whether a filename names a compiled script.
- *
- * @param {string} name The file name.
- * @returns {boolean} True for .ipo, either case.
+ * @param {string} name
+ * @returns {boolean} True for .ipo.
  */
 function ipofIsCompiled(name) {
   return /\.ipo$/i.test(name || '');
 }
 
 /**
- * Whether a filename names a script source the compiler accepts.
- *
- * @param {string} name The file name.
+ * @param {string} name
  * @returns {boolean} True for .ips or .src.
  */
 function ipofIsSource(name) {
@@ -285,10 +240,8 @@ function ipofIsSource(name) {
 }
 
 /**
- * Whether a filename names an include the compiler may need.
- *
- * @param {string} name The file name.
- * @returns {boolean} True for .h and for the .src files that carry bodies.
+ * @param {string} name
+ * @returns {boolean} True for .h or .src.
  */
 function ipofIsInclude(name) {
   return /\.(h|src)$/i.test(name || '');
@@ -296,9 +249,8 @@ function ipofIsInclude(name) {
 
 /**
  * A file name without its extension.
- *
- * @param {string} name The file name.
- * @returns {string} The stem.
+ * @param {string} name
+ * @returns {string}
  */
 function ipofStem(name) {
   return String(name || 'script').replace(/\.[^.]*$/, '');

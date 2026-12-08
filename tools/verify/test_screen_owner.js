@@ -1,13 +1,5 @@
 #!/usr/bin/env node
-// A screen that is still loading must not paint into the one that replaced it.
-//
-// THE BUG: a show*() paints, awaits its data, then keeps writing -- appending
-// nodes it captured before the await, calling setActions, setting the status
-// bar. Navigate away during that await and all of it lands on whoever is on
-// screen now: the parts catalogue's chassis F-keys appearing on the VIN
-// decoder, one screen's tiles under another's heading.
-//
-//   node tools/verify/test_screen_owner.js
+// Checks a loading screen never paints into the screen that replaced it.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');

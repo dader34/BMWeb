@@ -1,16 +1,14 @@
 /**
- * @file The review dialog pieces shared by the curated and expert coding
- * screens, and the netto hex helpers shared by every screen that reads a
- * module's coding image before writing it.
+ * @file Shared coding review dialog pieces and netto hex helpers.
  */
 
 /**
- * One review row: label, keyword + from->to.
- * @param {string} label - the setting's display label.
- * @param {string} sub - the module and keyword ("zke5.prg · BEIKLAPPEN_GM").
- * @param {string} from - the current value as text.
- * @param {string} to - the staged value as text.
- * @returns {string} the row's HTML.
+ * One review row: label, keyword, from -> to.
+ * @param {string} label
+ * @param {string} sub - module and keyword
+ * @param {string} from
+ * @param {string} to
+ * @returns {string} HTML
  */
 function codingReviewRow(label, sub, from, to) {
   return (
@@ -23,12 +21,11 @@ function codingReviewRow(label, sub, from, to) {
 }
 
 /**
- * The curated tier's review dialog body: the write is refused (unverified).
- * The "not sent" / EEPROM rationale is the point of the footer.
- * @param {string} title - dialog title.
- * @param {string[]} rows - review rows from {@link codingReviewRow}.
+ * The curated review dialog; says the changes are not sent.
+ * @param {string} title
+ * @param {string[]} rows - from {@link codingReviewRow}
  * @returns {{title: string, body: string, confirmLabel: string, cancelLabel: string}}
- *   the confirmDialog options.
+ *   confirmDialog options
  */
 function codingReviewDialog(title, rows) {
   const foot =
@@ -47,17 +44,17 @@ function codingReviewDialog(title, rows) {
 
 /**
  * The netto hex a coding read returned, from its flattened results.
- * @param {Map<string, unknown>} flat - `new Map(flatResults(sets))`.
- * @returns {unknown} the COD_WERT_NETTO / CODIER_WERT_NETTO value, or undefined.
+ * @param {Map<string, unknown>} flat - `new Map(flatResults(sets))`
+ * @returns {unknown} COD_WERT_NETTO / CODIER_WERT_NETTO, or undefined
  */
 function codingNettoOf(flat) {
   return flat.get('COD_WERT_NETTO') || flat.get('CODIER_WERT_NETTO');
 }
 
 /**
- * Netto hex text ("0x" prefix and whitespace tolerated) to bytes.
- * @param {unknown} nettoHex - the netto as the read returned it.
- * @returns {number[]} the bytes.
+ * Netto hex text to bytes ("0x" and whitespace allowed).
+ * @param {unknown} nettoHex
+ * @returns {number[]}
  */
 function codingNettoBytes(nettoHex) {
   const netto = [];
@@ -69,9 +66,9 @@ function codingNettoBytes(nettoHex) {
 }
 
 /**
- * Bytes to lowercase packed hex, the form webWriteCoding takes.
- * @param {ArrayLike<number>} bytes - the netto.
- * @returns {string} lowercase hex.
+ * Bytes to lowercase packed hex, as webWriteCoding takes.
+ * @param {ArrayLike<number>} bytes
+ * @returns {string}
  */
 function codingNettoHex(bytes) {
   return Array.from(bytes, (b) =>

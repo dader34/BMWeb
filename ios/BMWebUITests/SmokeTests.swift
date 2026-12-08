@@ -1,8 +1,6 @@
 import XCTest
 
-/// The shell against the emulated DME: `tools/kline.py --adapter 35000` on
-/// this Mac (the simulator shares its network). Identify must come back
-/// with the MS45.1 through the adapter port and the TCP bridge.
+/// Identify reaches the emulated MS45.1 (`tools/kline.py --adapter 35000`) through the TCP bridge.
 final class SmokeTests: XCTestCase {
     func testIdentifyOverTheAdapterBridge() throws {
         let app = XCUIApplication()

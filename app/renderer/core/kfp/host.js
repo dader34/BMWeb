@@ -1,63 +1,41 @@
 /**
- * @file WebKFP's CDH host: what BMW's flash programming scripts (the PABDs
- * WinKFP runs, 10GD20.IPO for the GS20 and 12MDS451.IPO for the MS45) call
- * into while they program a module. Published as the `KfpHostApi` global.
+ * @file The host that flash programming scripts (PABDs) call while they
+ * program a module: the coding host plus the data pump, timers and seed/key.
+ * Published as `KfpHostApi`.
  *
- * It is the coding host (core/coding/dispatch-host.js) -- parameter stores,
- * BinBufs, the EDIABAS calls -- with what flashing adds:
+ * - A wire failure becomes the job's JOB_STATUS; the run goes on.
+ * - Every job goes through the caller's runJob; this host never decides to write.
  *
- *   - the data pump. CDHGetApiJobByteData deals the flash file out in blocks
- *     of at most MaxData bytes at consecutive addresses, into WinKFP's
- *     buffer: byte 0 = 1, 1..3 the data organisation, 13..16 the byte count
- *     and 17..20 the address (both 32-bit little-endian; the MS45 script
- *     reads them back four bytes at a time), the data from 21, then 03.
- *     CDHResetApiJobData starts it over: the MS45 script reads the whole
- *     file once to find its segments before it erases anything.
- *   - CDHDelay and the timers, on the caller's clock.
- *   - the key. CDHAuthGetRandom makes the user id, CDHCallAuthenticate asks
- *     the caller's `authenticate` for the key to the module's seed; a type
- *     it cannot answer comes back as a failed retVal, which the script
- *     reports.
- *   - a job that fails on the wire does not stop the run: it answers with
- *     that error as its JOB_STATUS, the way EDIABAS hands WinKFP a failed
- *     job, so the script's own check sees it -- and the MS45 script's
- *     resume after a communication error can run.
- *
- * Every job goes through the caller's runJob, which owns the cable and the
- * write gate; this host never decides on its own to write.
- *
- * app/renderer/core/*.js style: browser global, no imports; dual-exported for
- * require() so a headless test can drive it.
+ * Browser global, no imports; also exported for require() so a headless
+ * test can drive it.
  */
 
 /**
- * The caller's key maker, for the module's seed.
+ * Makes the key for the module's seed.
  * @callback KfpAuthenticate
  * @param {{family: string, type: string, level: string, userId: Uint8Array,
- *   seed: Uint8Array, serialAnswer: Uint8Array}} req - The script's
- *   request: the module family, the authentication type and level, the user
- *   id this host made, the module's seed, and the module's last
- *   SERIENNUMMER_LESEN answer telegram.
- * @returns {Promise<Uint8Array|null>|Uint8Array|null} The key, or null.
+ *   seed: Uint8Array, serialAnswer: Uint8Array}} req - serialAnswer is the
+ *   last SERIENNUMMER_LESEN telegram
+ * @returns {Promise<Uint8Array|null>|Uint8Array|null} the key, or null
  */
 
 /**
  * One job the script ran, for the session log.
  * @typedef {Object} KfpJobEntry
- * @property {string} job - The job name.
- * @property {string} arg - What it was given ('<n bytes>' for a buffer).
- * @property {string} status - Its JOB_STATUS.
- * @property {string} [error] - The wire error, when it failed there.
+ * @property {string} job
+ * @property {string} arg - '<n bytes>' for a buffer
+ * @property {string} status - JOB_STATUS
+ * @property {string} [error] - wire error
  */
 
 /**
- * One error the script recorded (CDHSetError): WinKFP's COAPI error list.
+ * One error the script recorded with CDHSetError.
  * @typedef {Object} KfpError
- * @property {number} code - The COAPI error number (2082 Clear flash failed...).
- * @property {string} file - The script part that recorded it (07FLASH).
- * @property {string} proc - Its procedure.
- * @property {number} line - Its line.
- * @property {string} info - What failed ("FLASH_LOESCHEN (...): ERROR_...").
+ * @property {number} code - COAPI error number
+ * @property {string} file - script part
+ * @property {string} proc
+ * @property {number} line
+ * @property {string} info
  */
 
 (function (root) {
@@ -77,20 +55,20 @@
     bytesToArgString,
   } = Host;
 
-  /** Where the data starts in a block buffer, and the byte after it. */
+  /** Block buffer: data offset, and the byte after the data. */
   const BLOCK_DATA = 21;
   const BLOCK_END = 0x03;
-  /** The buffer's byte count and address fields. */
+  /** Block buffer: byte count and address offsets (32-bit LE). */
   const BLOCK_COUNT = 13;
   const BLOCK_ADDR = 17;
-  /** The jobs that carry flash data: what progress counts. */
+  /** Jobs that carry flash data. */
   const DATA_JOB = /^FLASH_SCHREIBEN$/i;
 
   /**
    * Write a 32-bit little-endian value into a buffer.
-   * @param {object} buf - The BinBuf.
-   * @param {number} at - Its first byte.
-   * @param {number} v - The value.
+   * @param {object} buf
+   * @param {number} at
+   * @param {number} v
    * @returns {void}
    */
   function put32(buf, at, v) {
@@ -98,13 +76,12 @@
       binWriteByte(buf, at + k, (v >>> (8 * k)) & 0xff);
   }
 
-  /** The PC text files the scripts keep, by upper-case name. */
+  /** Script text files by upper-case name. */
   const PC_FILES = new Map();
-  /** The browser storage key prefix for them. */
   const PC_FILE_KEY = 'bmweb.kfp.file.';
   /**
-   * @param {string} key - The file.
-   * @returns {string[]} its lines.
+   * @param {string} key
+   * @returns {string[]}
    */
   function pcFileGet(key) {
     if (PC_FILES.has(key)) return PC_FILES.get(key);
@@ -115,13 +92,13 @@
           : null;
       if (v != null) return JSON.parse(v);
     } catch {
-      /* no storage: the page's copy is all there is */
+      /* no storage */
     }
     return [];
   }
   /**
-   * @param {string} key - The file.
-   * @param {string[]} lines - Its lines.
+   * @param {string} key
+   * @param {string[]} lines
    * @returns {void}
    */
   function pcFileSet(key, lines) {
@@ -135,9 +112,8 @@
   }
 
   /**
-   * EDIABAS's number for a wire error: IFH-00nn is 10 + nn; anything else on
-   * the wire (the cable gone) is IFH-0000, 10.
-   * @param {unknown} e - The error.
+   * EDIABAS's number for a wire error: IFH-00nn is 10 + nn, else 10.
+   * @param {unknown} e
    * @returns {number}
    */
   function ediabasErrorCode(e) {
@@ -154,22 +130,17 @@
   class KfpHost extends CdhHost {
     /**
      * @param {Object} opts
-     * @param {string} opts.sgbd - The programming SGBD (10gd20, 10mds45).
-     * @param {Function} opts.runJob - (sgbd, job, argText, {binary}) -> sets.
-     * @param {string} [opts.address] - The module's diagnostic address, hex
-     *   ('23'): run.js hands it to the script's SET_ECU_ADDRESS.
-     * @param {{address: number, bytes: Uint8Array}[]} [opts.runs] - The
-     *   flash file's runs (kfpDaten.runs), for a programming job.
-     * @param {Record<string, string|number>} [opts.params] - What WinKFP
-     *   sets before the job: PROG_MODE, SCHNELLE_BAUDRATE, the AIF fields...
-     * @param {KfpAuthenticate} [opts.authenticate] - The key maker.
-     * @param {(ms: number) => Promise<void>} [opts.sleep] - CDHDelay's clock.
-     * @param {() => number} [opts.now] - The timers' clock, in ms.
-     * @param {(e: KfpJobEntry) => void} [opts.onJob] - Each job, as it ends.
-     * @param {(sent: number, total: number) => void} [opts.onProgress] -
-     *   Flash data bytes sent so far.
-     * @param {(bytes: Uint8Array) => Uint8Array} [opts.random] - Fills a
-     *   user id (crypto.getRandomValues by default).
+     * @param {string} opts.sgbd - programming SGBD
+     * @param {Function} opts.runJob - (sgbd, job, argText, {binary}) -> sets
+     * @param {string} [opts.address] - diagnostic address, hex
+     * @param {{address: number, bytes: Uint8Array}[]} [opts.runs] - flash file runs
+     * @param {Record<string, string|number>} [opts.params] - parameters set before the job
+     * @param {KfpAuthenticate} [opts.authenticate]
+     * @param {(ms: number) => Promise<void>} [opts.sleep]
+     * @param {() => number} [opts.now] - ms clock for timers
+     * @param {(e: KfpJobEntry) => void} [opts.onJob]
+     * @param {(sent: number, total: number) => void} [opts.onProgress] - flash bytes sent
+     * @param {(bytes: Uint8Array) => Uint8Array} [opts.random] - fills a user id
      */
     constructor(opts) {
       super({ sgbd: opts.sgbd, runJob: opts.runJob, mode: 'write' });
@@ -194,25 +165,25 @@
           (globalThis.crypto || require('crypto').webcrypto).getRandomValues(
             b
           ));
-      /** @type {Map<number, number>} timer number -> deadline */
+      /** @type {Map<number, number>} timer -> deadline */
       this._timers = new Map();
       this._userId = new Uint8Array(0);
       this._serialAnswer = new Uint8Array(0);
       this._apiError = '';
       this._apiErrorCode = 0;
-      /** @type {{key: string, mode: string, pos: number}|null} the open file */
+      /** @type {{key: string, mode: string, pos: number}|null} */
       this._file = null;
-      /** @type {KfpError[]} every CDHSetError, in order */
+      /** @type {KfpError[]} */
       this.errors = [];
     }
 
     /**
-     * Record an error, and keep it: WinKFP lists every one the script set.
-     * @param {unknown} errNr - The COAPI error number.
-     * @param {unknown} [file] - The script part.
-     * @param {unknown} [proc] - The procedure.
-     * @param {unknown} [line] - The line.
-     * @param {unknown} [info] - What failed.
+     * Record an error and keep it in the list.
+     * @param {unknown} errNr
+     * @param {unknown} [file]
+     * @param {unknown} [proc]
+     * @param {unknown} [line]
+     * @param {unknown} [info]
      * @returns {void}
      */
     CDHSetError(errNr, file, proc, line, info) {
@@ -226,24 +197,23 @@
       });
     }
 
-    /** @returns {Record<string, string|number>} the parameter store, as the script left it. */
+    /** @returns {Record<string, string|number>} the parameter store */
     params() {
       return Object.fromEntries(this.cabdPar);
     }
 
-    // --- the data pump ------------------------------------------------------
+    // ---- data pump ----
     /** Start the file over. @returns {void} */
     CDHResetApiJobData() {
       this._run = 0;
       this._offset = 0;
     }
     /**
-     * Deal the next block into a buffer.
-     * @param {unknown} maxData - The script's limit, in bytes.
-     * @param {unknown} bufHandle - The BinBuf to build it in.
-     * @returns {{bufSize: number, nrOfData: number, retVal: number}} The
-     *   buffer's length and the data bytes in it; 0 and 0 at the end of the
-     *   file.
+     * Put the next flash block into a buffer.
+     * @param {unknown} maxData
+     * @param {unknown} bufHandle
+     * @returns {{bufSize: number, nrOfData: number, retVal: number}} 0 and 0
+     *   at the end of the file
      */
     CDHGetApiJobByteData(maxData, bufHandle) {
       const buf = this.bufs.get(asInt(bufHandle));
@@ -280,38 +250,38 @@
       return { bufSize: BLOCK_DATA + n + 1, nrOfData: n, retVal: 0 };
     }
 
-    // --- time -----------------------------------------------------------------
+    // ---- time ----
     /**
-     * @param {unknown} ms - How long.
+     * @param {unknown} ms
      * @returns {Promise<void>}
      */
     async CDHDelay(ms) {
       await this._sleep(Math.max(0, asInt(ms)));
     }
     /**
-     * @param {unknown} n - The timer.
-     * @param {unknown} ms - When it expires, from now.
+     * @param {unknown} n
+     * @param {unknown} ms
      * @returns {void}
      */
     settimer(n, ms) {
       this._timers.set(asInt(n), this._now() + Math.max(0, asInt(ms)));
     }
     /**
-     * @param {unknown} n - The timer.
-     * @returns {number} 1 once it has expired (a timer never set has).
+     * @param {unknown} n
+     * @returns {number} 1 once expired or never set
      */
     testtimer(n) {
       const at = this._timers.get(asInt(n));
       return at == null || this._now() >= at ? 1 : 0;
     }
 
-    // --- EDIABAS --------------------------------------------------------------
+    // ---- EDIABAS ----
     /**
      * Run a job; a failure on the wire becomes its JOB_STATUS.
-     * @param {string} sg - The SGBD.
-     * @param {string} name - The job.
-     * @param {string} argText - Its argument.
-     * @param {boolean} binary - Whether the argument is a buffer.
+     * @param {string} sg
+     * @param {string} name
+     * @param {string} argText
+     * @param {boolean} binary
      * @returns {Promise<void>}
      */
     async _job(sg, name, argText, binary) {
@@ -344,36 +314,29 @@
       });
     }
     /**
-     * @param {unknown} ecu - Module ('' = the programming SGBD).
-     * @param {unknown} job - Job name.
-     * @param {unknown} para - Argument text.
-     * @returns {Promise<number>} 0.
+     * @param {unknown} ecu - '' = the programming SGBD
+     * @param {unknown} job
+     * @param {unknown} para
+     * @returns {Promise<number>} 0
      */
     async CDHapiJob(ecu, job, para) {
       await this._job(asStr(ecu) || this.sgbd, asStr(job), asStr(para), false);
       return 0;
     }
     /**
-     * @param {unknown} ecu - Module ('' = the programming SGBD).
-     * @param {unknown} job - Job name.
-     * @param {unknown} bufHandle - The BinBuf to send.
-     * @param {unknown} _bufSize - The script's size, which WinKFP ignores:
-     *   its CDHapiJobData sends the whole buffer as far as it was written
-     *   (winkfpt.exe FUN_004637a0 -> CDHBinBufRead). The scripts pass 21+len
-     *   for NG_AUTHENTISIERUNG_START, short of the 03 they write at 21+len,
-     *   and the SGBD wants that 03 (length 22+len, else ERROR_BIN_BUFFER).
-     * @returns {Promise<number>} 0.
+     * @param {unknown} ecu - '' = the programming SGBD
+     * @param {unknown} job
+     * @param {unknown} bufHandle
+     * @param {unknown} _bufSize - ignored: the whole written buffer is sent,
+     *   including the trailing 03 the SGBD needs
+     * @returns {Promise<number>} 0
      */
     async CDHapiJobData(ecu, job, bufHandle, _bufSize) {
       const buf = this.bufs.get(asInt(bufHandle));
       const bytes = buf ? binToBytes(buf) : [];
       const name = asStr(job);
-      // 12MDS451 pumps the first block, writes the erase length over its
-      // byte count (bytes 13..16) to send FLASH_LOESCHEN, and then sends the
-      // same buffer as the first FLASH_SCHREIBEN. The SGBD takes the count
-      // from bytes 13..14 and refuses a buffer that is not count + 22 long
-      // (ERROR_BIN_BUFFER), so the block's own count goes back in; its data
-      // and address are as pumped.
+      // Restore the block's byte count when the script reused its buffer for
+      // the erase; the SGBD refuses a count that does not match the length.
       const pumped = this._pumped;
       if (
         DATA_JOB.test(name) &&
@@ -414,44 +377,40 @@
       return 0;
     }
     /**
-     * The 1:1 EDIABAS result call: no CDH error handling.
-     * @param {unknown} res - Result name.
-     * @param {unknown} set - 1-based set.
+     * The plain EDIABAS result call, without CDH error handling.
+     * @param {unknown} res
+     * @param {unknown} set - 1-based
      * @returns {{rc: number, text: string}}
      */
     apiResultText(res, set) {
       const v = this._result(res, set);
       return { rc: v == null ? 0 : 1, text: v == null ? '' : asStr(v) };
     }
-    /** @returns {string} the last job's wire error, '' when it had none. */
+    /** @returns {string} the last job's wire error, or '' */
     apiErrorText() {
       return this._apiError;
     }
     /**
-     * EDIABAS's own number for the last job's wire error, 0 when it had
-     * none: IFH-00nn is 10 + nn (IFH-0009, no answer, is 19, the one the
-     * scripts' TestApiFehler tells apart). A job that answered with a
-     * non-OKAY JOB_STATUS is not an API error, as in EDIABAS.
+     * EDIABAS's number for the last job's wire error, 0 when none.
      * @returns {number}
      */
     apiErrorCode() {
       return this._apiErrorCode | 0;
     }
     /**
-     * The 1:1 EDIABAS job call (newer PABDs run some jobs through it rather
-     * than CDHapiJob): the same job, the same failure handling.
-     * @param {unknown} ecu - Module ('' = the programming SGBD).
-     * @param {unknown} job - Job name.
-     * @param {unknown} para - Argument text.
+     * The plain EDIABAS job call; same as CDHapiJob.
+     * @param {unknown} ecu - '' = the programming SGBD
+     * @param {unknown} job
+     * @param {unknown} para
      * @returns {Promise<void>}
      */
     async apiJob(ecu, job, para) {
       await this._job(asStr(ecu) || this.sgbd, asStr(job), asStr(para), false);
     }
     /**
-     * The 1:1 EDIABAS result call, as an integer.
-     * @param {unknown} res - Result name.
-     * @param {unknown} set - 1-based set.
+     * The plain EDIABAS result call, as an integer.
+     * @param {unknown} res
+     * @param {unknown} set - 1-based
      * @returns {{rc: number, value: number}}
      */
     apiResultInt(res, set) {
@@ -460,14 +419,11 @@
       return { rc: 1, value: typeof v === 'number' ? v | 0 : asInt(asStr(v)) };
     }
 
-    // --- the PC's text files ----------------------------------------------------
-    // WinKFP lets a script keep a text file next to it; the diesel PABDs park a
-    // value in WerteDDE.txt during programming and read it back later in the
-    // run. Here a file lives for the page (and, best effort, in the browser's
-    // storage, so a run resumed after a reload finds it as WinKFP would).
+    // ---- text files ----
+    // Kept for the page and in browser storage, so a resumed run finds them.
     /**
-     * @param {unknown} name - The file.
-     * @param {unknown} mode - 'w' (start empty), 'a' (append) or 'r'.
+     * @param {unknown} name
+     * @param {unknown} mode - 'w', 'a' or 'r'
      * @returns {void}
      */
     fileopen(name, mode) {
@@ -481,7 +437,7 @@
       this._file = null;
     }
     /**
-     * @param {unknown} line - One line.
+     * @param {unknown} line
      * @returns {void}
      */
     filewrite(line) {
@@ -490,8 +446,7 @@
       pcFileSet(f.key, [...pcFileGet(f.key), asStr(line)]);
     }
     /**
-     * @returns {{line: string, eof: number}} the next line; eof 1 when there
-     *   was none left to read.
+     * @returns {{line: string, eof: number}} eof 1 when none left
      */
     fileread() {
       const f = this._file;
@@ -500,8 +455,8 @@
       return { line: lines[f.pos++], eof: 0 };
     }
 
-    // --- authentication -------------------------------------------------------
-    /** @returns {{rndBin: string, rndAsc: string}} a new user id. */
+    // ---- authentication ----
+    /** @returns {{rndBin: string, rndAsc: string}} a new user id */
     CDHAuthGetRandom() {
       this._userId = this._random(new Uint8Array(4));
       return {
@@ -514,14 +469,14 @@
       };
     }
     /**
-     * The key to the module's seed, into the response buffer.
-     * @param {unknown} family - SgFamilie.
-     * @param {unknown} userId - The user id (this host's own is used).
-     * @param {unknown} stgId - The module id text (the serial answer is used).
-     * @param {unknown} type - Asymetrisch, Symetrisch, Simple.
-     * @param {unknown} seedHandle - The BinBuf holding the seed.
-     * @param {unknown} level - The authentication level.
-     * @param {unknown} responseHandle - The BinBuf for the key.
+     * Write the key for the module's seed into the response buffer.
+     * @param {unknown} family
+     * @param {unknown} userId - unused; this host's own is used
+     * @param {unknown} stgId - unused; the serial answer is used
+     * @param {unknown} type - Asymetrisch, Symetrisch, Simple
+     * @param {unknown} seedHandle
+     * @param {unknown} level
+     * @param {unknown} responseHandle
      * @returns {Promise<{responseLen: number, retVal: number}>}
      */
     async CDHCallAuthenticate(
@@ -561,9 +516,8 @@
   }
 
   /**
-   * A result value as bytes: a byte array, or the dashed or plain hex text a
-   * job result is shown in.
-   * @param {unknown} v - The value.
+   * A result value (byte array or hex text) as bytes.
+   * @param {unknown} v
    * @returns {Uint8Array}
    */
   function toBytes(v) {

@@ -1,59 +1,17 @@
 #!/usr/bin/env python3
 """Generate data/chassis-config/*.json from INPA's own menu files.
 
-This is the only generator of that cache: it began as the Python twin of
-the C# InpaConfig.cs in the retired native shell (whose /api/chassis
-endpoint used to write the cache via tools/export/web_export.py
-refresh_cache()), and outlived it.
+The only generator of that cache.
 
     python3 tools/export/inpa_config.py            # write data/chassis-config
     python3 tools/export/inpa_config.py --check    # diff against cache, no write
-    python3 tools/export/inpa_config.py --legacy   # pre-fix behaviour (fidelity proof)
+    python3 tools/export/inpa_config.py --legacy   # the original C# behaviour
 
-Fidelity notes, verified byte-identical against the committed cache in
---legacy mode (macOS: file lookups are case-INSENSITIVE, which is what the
-C# ran on):
-  * File.Exists(prg + ".prg") matches any casing, so the direct-candidate
-    branch always returns the LOWERCASED candidate ("carb" even though the
-    file is CARB.PRG). Mixed-case cache values (D50M57D0, ME9N45) only come
-    from the .ipo-variants fallback, which returns the on-disk stem casing
-    via FindPrgCaseInsensitive.
-  * FindGrpCaseInsensitive's exact branch returns the QUERY string (the IPO
-    token, e.g. "D_0012"), not the on-disk stem.
-
-Fixes over the legacy behaviour (each mirrored in InpaConfig.cs):
-  1. Chassis with no .ENG menu fall back to the .GER menu (CFGDAT first,
-     then SGDAT, where this dump keeps them): recovers K25/K40 (motorcycles).
-     Labels for those chassis are German -- BMW never shipped English ones.
-  2. BMW_ALT.ENG (the only config for E31/E34/E38 and legacy E36) and
-     SONDER.ENG (special tests) are read. BMW_ALT nests per-chassis sections
-     (ROOT_E31_MOTOR...) which are split into E31/E34/E38 chassis of their
-     own; its E36 entries merge into E36 (new codes only). The generic
-     engine/gearbox menus (MOTOR/Antrieb/ENGINE/GETRIEBE, organised by
-     cylinder count, and the ENTW/MR_ENTW dev menus) stay out: their entries
-     duplicate the per-chassis menus except for E31/E34/E38 engines, which
-     BMW_ALT now provides.
-  3. Sections beyond the old 5-name allowlist are kept, not dropped:
-     ROOT_KAROSSERIE_SITZ (seats), ROOT_KAROSSERIE_TUER (doors),
-     ROOT_SICHERHEITSMODULE (airbag satellites), ROOT_SICHERHEITSFAHRZEUG,
-     ROOT_NAVIGATION, and anything unrecognised gets a prettified name
-     instead of vanishing.
-  4. Section headers match case-insensitively: F30.ENG's [ROOT_Navigation]
-     is a real boundary now, so its cic entry no longer leaks into Body.
-  5. Entries whose SGBD does not resolve try _f/_b suffixed siblings
-     (a-sitz -> A-SITZ_F), a _E<nn> -> _<nn> alias (KGM_E60 -> KGM_60) and
-     the motorcycle menus' <SGBD>W3 naming (MRDWAW3 -> MRDWA), and every
-     entry still dropped is PRINTED instead of silently lost.
-  6. Group derivation is validated against what the group can identify (see
-     group_file_for): T_GRTB.PRG first (BMW's own variant->group table), then
-     .IPO tokens -- numeric AND named (D_ZKE_GM, D_XEN_L...) -- and the _xx
-     address suffix, each accepted only when the group's decrypted string
-     pool names the resolved SGBD, then an ecucomment scan over all groups.
-     Legacy's first-existing-token-except-D_0080 rule mapped E46 kombi to
-     D_000D (the E30-era cluster group) and chassis-suffixed codes like
-     ALC_60/EKP_60/RDC_60 to whatever group had that hex address (D_0060 is
-     the PDC group), which makes strict variant resolution mark present
-     modules absent.
+The default mode, over --legacy, also: falls back to German (.GER) menus,
+reads BMW_ALT.ENG (E31/E34/E38, older E36), keeps every menu section, matches section headers case-insensitively, tries SGBD aliases
+(_f/_b sides, KGM_E60 -> KGM_60, <SGBD>W3), prints every dropped entry, and
+accepts a group only when it can identify the resolved SGBD
+(group_file_for).
 """
 import os
 import re
@@ -73,8 +31,7 @@ OUT = os.path.join(ROOT, "data", "chassis-config")
 
 ENC = "cp1252"
 
-# surfaced sections, INPA display order, English names. The first five are
-# the legacy allowlist; the rest are the sections the old code dropped.
+# surfaced sections, in INPA display order, with English names
 SECTION_ORDER = [
     ("ROOT_MOTOR", "Engine"),
     ("ROOT_GETRIEBE", "Transmission"),
@@ -92,8 +49,7 @@ SECTION_ORDER = [
 LEGACY_KEYS = {"ROOT_MOTOR", "ROOT_GETRIEBE", "ROOT_FAHRWERK",
                "ROOT_KAROSSERIE", "ROOT_KOMMUNIKATION"}
 
-# cross-ECU tokens that show up in many engine .ipo scripts but are never
-# the engine's own SGBD (see the C# for the MSS54M3/EWS story).
+# tokens common in engine scripts that are never the engine's own SGBD
 GENERIC_IPO_TOKENS = {
     "EWS", "EWS3", "DME", "KAT", "HLM", "LMM", "ASC", "ASR", "MSR",
     "SIM", "VON", "BIT", "DSP", "CAS", "FLASH", "UTILITY",
@@ -102,27 +58,7 @@ GENERIC_IPO_TOKENS = {
 SEC_RE_LEGACY = re.compile(r"^\[(ROOT_[A-Z0-9_]+)\]$")
 SEC_RE = re.compile(r"^\[(ROOT_[A-Z0-9_]+)\]$", re.IGNORECASE)
 TOKEN_RE = re.compile(r"\b([A-Z][A-Z0-9_]{2,12})\b")
-# INFRASTRUCTURE .PRGs THAT ARE NOT A MODULE'S SGBD. The token scan below is a
-# last resort: it takes uppercase words out of an .IPO and keeps the first one
-# that happens to name a file on disk. For F-series entries no real SGBD exists
-# in this EDIABAS tree, so the walk ran past the ECU's own name into shared
-# infrastructure and stopped at whichever of these it hit first --
-#   T_GRTB  BMW's ZuordnungsTabelle, the variant->group table this very file
-#           reads as a lookup (see group_file_for); 105 entries
-#   f01     the chassis's own menu: its jobs are all *_FUNKTIONAL broadcasts
-#           plus GRP2SGADR, i.e. it addresses many modules, it is not one; 85
-# 190 of 1,249 shipped entries pointed at one of them, DSC_01 (stability
-# control), ASA_01 (active steering) and EMF_01 (parking brake) among them.
-# Both files exist and load, so the wrong-module read fails SILENTLY. None of
-# the 190 has a real .prg available, so None is the honest answer.
-# Detected from the .prg's own job list rather than named here, so a new
-# chassis menu is caught without an edit: an ECU SGBD asks ONE module its own
-# questions, while these ask MANY modules the same one. Corpus-wide this
-# matches exactly three files -- t_grtb, f01, r56 -- and no real module.
-#   FLASH   the flash-PROGRAMMING service, not any module's identity: E70's
-#           FKA_70 (rear climate) and CHAMP_GW both landed on it. It is in
-#           GENERIC_IPO_TOKENS already, but that only DEPRIORITISES a token --
-#           with nothing better on the list it still won.
+# .prg files that are not a module's SGBD (gateways are detected by their jobs)
 NOT_AN_ECU_SGBD = {"t_grtb", "flash"}
 
 
@@ -132,11 +68,8 @@ def _same_module(code, token):
     return c.startswith(t) or t.startswith(c)
 
 
-# the SGBD list a script declares carries version suffixes and dsN variants
-# ("ZKE3_GM5/V0.07", "MS410DS1") -- compare on the bare stem
 def _sgbd_stems(decl):
-    """Every spelling a declared SGBD list can match under: each token,
-    its base before "/", and the base without a `dsN` suffix."""
+    """Each declared SGBD token, its base before "/", and that base without `dsN`."""
     out = set()
     for x in re.split(r"[,;\s]+", decl or ""):
         x = x.strip().lower()
@@ -154,26 +87,21 @@ def _declared_match(token, declared):
     t = token.lower()
     base = re.sub(r"ds\d$", "", t.split("/")[0])
     return t in declared or base in declared
-# ...and a FUNCTIONAL GATEWAY is recognised from its own string pool rather
-# than named here, so a new chassis menu is caught without an edit: it declares
-# *_FUNKTIONAL broadcast jobs, which address many modules at once. A real
-# module SGBD has none. Corpus-wide this matches f01 and r56 and nothing else.
+# only gateways declare *_FUNKTIONAL broadcast jobs
 _FUNKTIONAL_RUN = re.compile(rb"[A-Z0-9_]+_FUNKTIONAL")
 GROUP_TOKEN_RE = re.compile(r"D_00[0-9A-Fa-f]{2}")
-# named group references (D_ZKE_GM, D_MOTOR, ...): a full D_* identifier, so a
-# D_0072B-style stem is not clipped to its numeric prefix
+# named group references (D_ZKE_GM, D_MOTOR, ...)
 GROUP_NAME_RE = re.compile(r"D_[0-9A-Za-z_]+")
-# printable runs in a decrypted (XOR 0xF7) SGBD body -- the string pool
+# printable runs in a decrypted SGBD body
 POOL_RUN_RE = re.compile(rb"[ -~]{3,}")
-# a T_GRTB ZuordnungsTabelle row starts with its ident column: "01 ---- 0110"
+# a T_GRTB row starts with its ident column: "01 ---- 0110"
 GRTB_ROW_RE = re.compile(r"^[0-9A-Fa-f]{2} [0-9A-Fa-f-]{4} [0-9A-Fa-f]{4}$")
-# a chassis code inside an ecucomment (D_EXX: "for E60 E65 E70 E89X R56 RR1")
-# describes applicability, not a member SGBD
+# a chassis code in an ecucomment is not a member SGBD
 CHASSIS_WORD_RE = re.compile(r"^(e|f|g|r|rr|k)\d+x?$")
 
 
 class Resolver:
-    """The SGBD/group resolution half of InpaConfig, over preloaded listings."""
+    """Resolves menu entries to SGBDs and groups from preloaded listings."""
 
     def __init__(self, legacy=False):
         """Scan the .prg/.grp and .IPO directories once into lookup maps."""
@@ -186,7 +114,7 @@ class Resolver:
                 self.prg[os.path.splitext(n)[0].lower()] = os.path.splitext(n)[0]
         self.grp = {os.path.splitext(n)[0].lower(): os.path.splitext(n)[0]
                     for n in ecu_names if n.lower().endswith(".grp")}
-        # stem (lower) -> on-disk FILENAME, to read the .grp body itself
+        # stem (lower) -> on-disk file name
         self.grp_file = {os.path.splitext(n)[0].lower(): n
                          for n in ecu_names if n.lower().endswith(".grp")}
         self._pool_cache = {}   # grp stem (lower) -> (all names, ecucomment names)
@@ -213,15 +141,11 @@ class Resolver:
         return self._ipo_text[name]
 
     def find_prg(self, base):
-        """FindPrgCaseInsensitive: on-disk stem casing, or None."""
+        """The on-disk stem casing of a .prg, or None."""
         return self.prg.get(base.lower())
 
     def _is_infrastructure(self, stem):
-        """Is this .prg a lookup table or a broadcast gateway, not an ECU?
-
-        Only consulted on the TOKEN-SCAN path, which is a last resort: a
-        directly resolved SGBD is trusted as-is. See NOT_AN_ECU_SGBD.
-        """
+        """True if this .prg is a lookup table or broadcast gateway, not an ECU."""
         key = stem.lower()
         if key in NOT_AN_ECU_SGBD:
             return True
@@ -239,22 +163,14 @@ class Resolver:
                         raw = f.read()
                 except OSError:
                     raw = b""
-            # the pool is XOR 0xF7 in these dumps (same as group_pool below),
-            # but plain in others -- check both rather than assume
+            # the pool may be XOR 0xF7 or plain: check both
             infra = bool(_FUNKTIONAL_RUN.search(raw)) or bool(
                 _FUNKTIONAL_RUN.search(bytes(b ^ 0xF7 for b in raw)))
         self._infra_cache[key] = infra
         return infra
 
     def declared_sgbds(self, code):
-        """The SGBD names this script says it drives, or None.
-
-        __inpa_startup__ stores a header block into globals; the one that
-        every INPAapiJob(sgbd, ...) reads as argument 0 is the SGBD list.
-        Found by asking which global the job calls use, rather than assuming
-        a slot number -- the header layout differs per script (13 in GSDS2,
-        9 in AIRBAG, 5 in ABSASC5, 17 in ACC).
-        """
+        """The SGBD names this script declares at startup, or None."""
         key = code.lower()
         if key in self._decl_cache:
             return self._decl_cache[key]
@@ -267,8 +183,8 @@ class Resolver:
         return out
 
     def _read_declared(self, key):
-        """The SGBD stems an .IPO stores into its SGBD slot at startup, read
-        by executing the decompiled startup proc; None when undecodable."""
+        """The SGBD stems the startup proc stores into the global every job
+        call reads as its SGBD; None when undecodable."""
         import ipo_disasm as D                      # decompiler, optional dep
         data, ps, pool, decls = D.load(key)
         if ps is None:
@@ -313,8 +229,7 @@ class Resolver:
         return m.group(1) if m else None
 
     def sgbd_variants_from_ipo(self, code, chassis_id):
-        """Uppercase tokens of an ECU's .IPO, best SGBD candidates first
-        (prefixed by the ECU code, then naming the chassis number)."""
+        """Uppercase tokens of an ECU's .IPO, likeliest SGBD candidates first."""
         n = self.ipo.get(code.lower())
         if not n:
             return []
@@ -342,21 +257,7 @@ class Resolver:
                                             1 if t in GENERIC_IPO_TOKENS else 0))
 
     def sibling_sgbds(self, code, primary):
-        """The OTHER dsN variants of an ENTRY code, beside the one chosen.
-
-        resolve_sgbd stops at the first candidate that exists, and its only
-        suffix is "ds0" -- so an ECU shipping bms46ds0.prg AND bms46ds1.prg
-        contributed just ds0 to the config, and everything downstream keys
-        off the config: sgbd_survey.all_shipped_sgbds() never named ds1, so
-        it was never exported, even though the extractor reads it fine (106
-        jobs against ds0's 96) and its screens were already harvested.
-
-        These are returned separately from `sgbd` rather than replacing it.
-        resolve_sgbd answers "which SGBD IS this menu entry", one name, and
-        three callers plus the C# twin rely on that; the siblings are extra
-        data the exporters may also ship, not a second answer to that
-        question.
-        """
+        """The other dsN variants beside the chosen `primary` (bms46ds1 beside bms46ds0)."""
         base = re.sub(r"ds\d$", "", primary)
         if base == primary:
             return []          # not a dsN name: nothing to be a sibling of
@@ -369,13 +270,11 @@ class Resolver:
         from_ipo = self.sgbd_from_ipo(code)
         for cand in [c for c in (from_ipo, code + "ds0", code) if c]:
             prg = cand.lower()
-            # File.Exists is case-insensitive here, so a direct candidate
-            # always comes back lowercased when any casing of it exists.
+            # a direct hit comes back lowercased
             if prg in self.prg:
                 return prg
         if not self.legacy:
-            # fix 5: motorcycle menus name entries <SGBD>W3 (MRDWAW3 ->
-            # MRDWA.PRG); without this the variant scan picks a stray token.
+            # motorcycle menus name entries <SGBD>W3 (MRDWAW3 -> MRDWA.PRG)
             m = re.match(r"^(.*)w3$", code, re.IGNORECASE)
             if m and m.group(1).lower() in self.prg:
                 return m.group(1).lower()
@@ -383,38 +282,22 @@ class Resolver:
             hit = self.find_prg(variant.lower())
             if not hit or self._is_infrastructure(hit):
                 continue
-            # A GENERIC token only wins when it IS this ECU (the EWS module
-            # really is ews.prg). Unrelated, it is just the first shared word
-            # in the .IPO that happens to name a file -- which is how DSC_01
-            # landed on UTILITY and FKA_70 on FLASH. Excluding one such token
-            # only uncovers the next, so the rule is relatedness, not a list.
+            # a generic token only wins when it is this ECU (ews.prg for EWS)
             if variant.upper() in GENERIC_IPO_TOKENS \
                     and not _same_module(code, variant):
                 continue
-            # ...and THE SCRIPT ITSELF SAYS WHICH SGBDs IT DRIVES. __inpa_startup__
-            # writes a header block, and one of those globals is the SGBD list
-            # that every INPAapiJob(sgbd, ...) call then passes as argument 0.
-            # That is how INPA knows what to load, so it is the authority here:
-            #   AIRBAG   -> "ZAE,BAE,ZAE2,MRS2,MRS3,MRS4,MRS4RD"  (zae is real)
-            #   ABSASC5  -> "ABS5, ASC5, ASC5D, ABD5, DSC5, ..."
-            #   DDE73N57 -> "D73N57A0,D73N57E0,D72N47A0"          (NOT acc)
-            # Without it the scan took "ACC" out of DDE73N57's display text
-            # ("ACC Stop&Go", a feature the DME reports on) and pointed a
-            # diesel DME at the cruise-control SGBD.
+            # the script's declared SGBD list wins; None leaves the scan unguarded
             declared = self.declared_sgbds(code)
-            # `set()` is not "no declaration": the script stored an SGBD
-            # global and it was empty, which says it names none. Only None
-            # (no such global at all) leaves the scan unguarded.
             if declared is not None and not _declared_match(variant, declared):
                 continue
             return hit
         if not self.legacy:
-            # fix 5: seat modules ship per-side SGBDs (a-sitz -> A-SITZ_F/_B)
+            # seat modules ship per-side SGBDs (a-sitz -> A-SITZ_F/_B)
             for suf in ("_f", "_b"):
                 hit = self.find_prg(code.lower() + suf)
                 if hit:
                     return hit
-            # fix 5: chassis-suffixed codes drop the E (KGM_E60 -> KGM_60)
+            # chassis-suffixed codes drop the E (KGM_E60 -> KGM_60)
             m = re.match(r"^(.*_)[eE](\d+)$", code)
             if m:
                 hit = self.find_prg((m.group(1) + m.group(2)).lower())
@@ -423,7 +306,7 @@ class Resolver:
         return None
 
     def ipo_group_tokens(self, code):
-        """Distinct D_00xx tokens in the entry's compiled .IPO (uppercase-ext)."""
+        """Distinct D_00xx tokens in the entry's .IPO."""
         n = self.ipo.get(code.lower())
         if not n:
             return []
@@ -435,13 +318,7 @@ class Resolver:
         return out
 
     def ipo_named_group_tokens(self, code):
-        """Distinct non-numeric D_* tokens in the .IPO (D_ZKE_GM, D_MOTOR...).
-
-        The numeric D_00xx forms stay ipo_group_tokens' business; everything
-        else that names an existing .grp is a candidate. Most D_* matches are
-        job RESULT names (D_BMW_NR, D_SW_NR...), which never name a .grp and
-        are filtered out by the caller's find_grp.
-        """
+        """Distinct non-numeric D_* tokens in the .IPO; callers filter out non-groups."""
         n = self.ipo.get(code.lower())
         if not n:
             return []
@@ -456,15 +333,7 @@ class Resolver:
         return out
 
     def grp_pool(self, name):
-        """(all printable names, ecucomment member names) of a .grp, lowercased.
-
-        Group SGBD strings are XOR 0xF7 in this dump. The 'ecucomment:' string
-        is the group's own member list ("ecucomment:bc1, zke3, zke4, zke5...")
-        and is the trustworthy signal; the full string set additionally holds
-        the members as standalone pool entries. The literal 't_grtb' is the
-        external ZuordnungsTabelle reference every newer group carries, never
-        a member, so it is dropped.
-        """
+        """(all printable names, ecucomment member names) of a .grp, lowercased."""
         key = name.lower()
         if key not in self._pool_cache:
             names, members = set(), set()
@@ -493,8 +362,7 @@ class Resolver:
         return (sgbd or "").lower() in self.grp_pool(grp_name)[0]
 
     def ecucomment_scan(self, sgbd):
-        """The .grp whose ecucomment lists this SGBD: numeric groups first
-        (address order), then named groups, both sorted -- deterministic."""
+        """The .grp whose ecucomment lists this SGBD, numeric groups first."""
         want = (sgbd or "").lower()
         if not want:
             return None
@@ -507,10 +375,7 @@ class Resolver:
         return None
 
     def grtb_group(self, sgbd):
-        """BMW's own variant->group table: T_GRTB.PRG, the ZuordnungsTabelle
-        every newer D_* group delegates to. Rows are (ident, SGBD, GRUPPE,
-        BAUREIHE, description); across the whole table no SGBD maps to two
-        groups, so the lookup needs no chassis disambiguation."""
+        """The SGBD's group from the T_GRTB variant-to-group table."""
         if self._grtb is None:
             self._grtb = {}
             path = None
@@ -538,29 +403,14 @@ class Resolver:
         return self._grtb.get((sgbd or "").lower())
 
     def find_grp(self, name):
-        """FindGrpCaseInsensitive: returns the QUERY casing on a hit."""
+        """`name` as given if that .grp exists, else None."""
         return name if name.lower() in self.grp else None
 
     def group_file_for(self, code, sgbd):
         """The diagnostic-address group SGBD for a module, or None.
 
-        Legacy took the first existing D_00xx token (except D_0080) and then
-        an address spelled as the code's _xx suffix. Both misfire: KOMBI.IPO
-        names D_000D (E30-era clusters) before D_0080 (where kombi46 really
-        lives), and ALC_60's "_60" is the chassis, not an address (D_0060 is
-        the E46 PDC group). fix 6 keeps the same candidate sources but only
-        accepts a candidate that can actually identify this SGBD:
-
-          1. T_GRTB.PRG, BMW's own variant->group table (KWP2000-era modules)
-          2. .IPO tokens, numeric then named, accepted when the group's string
-             pool names the resolved SGBD (this also retires the blanket
-             D_0080 ban: a spurious broadcast reference never validates, the
-             cluster's own reference does)
-          3. the _xx address suffix, same pool test
-          4. any group whose ecucomment member list has the SGBD
-          5. nothing validated: the legacy order (numeric minus D_0080, then
-             named tokens, then suffix) -- pools go stale (D_0012 never heard
-             of D50M57D0), so an unvalidated address-token beats no group
+        Tries T_GRTB, then .IPO group tokens and the address suffix whose pool
+        names the SGBD, then ecucomment lists, then the legacy order.
         """
         if self.legacy:
             for token in self.ipo_group_tokens(code):
@@ -594,13 +444,11 @@ class Resolver:
             return hit
         for token in self.ipo_group_tokens(code):
             if token.lower() == "d_0080":
-                continue  # broadcast: unvalidated, the old rationale stands
+                continue  # functional broadcast group
             hit = self.find_grp(token)
             if hit:
                 return hit
-        # a media-box .IPO references every group on the MOST ring (NAV_60
-        # names 16); prefer the one whose stem matches the entry's own name
-        # (NAV_60 -> D_NAV), keeping .IPO order within a rank
+        # prefer the group whose stem matches the entry (NAV_60 -> D_NAV)
         malpha = re.match(r"[A-Za-z]+", code or "")
         alpha = malpha.group(0).upper() if malpha else ""
         named = [t for t in self.ipo_named_group_tokens(code)
@@ -624,8 +472,7 @@ def pretty(root_key: str) -> str:
 
 
 def section_name(key: str, legacy: bool) -> Optional[str]:
-    """The English section name for a ROOT_* key, or None when it is not
-    surfaced (legacy mode surfaces only LEGACY_KEYS)."""
+    """The English section name for a ROOT_* key, or None when not surfaced."""
     for k, name in SECTION_ORDER:
         if k == key.upper():
             return None if (legacy and k not in LEGACY_KEYS) else name
@@ -698,7 +545,7 @@ def section_index_of_section(s: dict) -> int:
 
 
 def variant_groups(res, chassis):
-    """ECUs sharing a diagnostic address within one section (see the C#)."""
+    """ECUs sharing a diagnostic address within one section."""
     groups = []
     for sec in chassis["sections"]:
         by_token = {}
@@ -738,7 +585,7 @@ def chassis_ids(legacy):
                 ids.add(os.path.splitext(n)[0].upper())
     pat = re.compile(r"^(E|F|G|R|RR)\d")
     if not legacy:
-        # fix 1: chassis whose menu only exists in German (K25/K40 here)
+        # chassis with only a German menu
         for d in (CFGDAT, SGDAT):
             if os.path.isdir(d):
                 for n in os.listdir(d):
@@ -749,11 +596,8 @@ def chassis_ids(legacy):
 
 
 def load_bmw_alt(res, drops):
-    """BMW_ALT.ENG -> {chassis_id: {id, description, sections}}.
-
-    Sections are named ROOT_<CHASSIS>_<SECTION>; [ROOT_<CHASSIS>] carries the
-    chassis description. Entries resolve against their own chassis id.
-    """
+    """BMW_ALT.ENG -> {chassis_id: {id, description, sections}}, from
+    [ROOT_<CHASSIS>_<SECTION>] blocks."""
     path = os.path.join(CFGDAT, "BMW_ALT.ENG")
     out = {}
     if not os.path.exists(path):
@@ -887,7 +731,7 @@ def build(legacy=False):
             german.append(cid)
         out[cid] = load_chassis(cid, path, res, drops, legacy=legacy)
     if not legacy:
-        # fix 2: BMW_ALT chassis + legacy-E36 merge, and the special tests
+        # merge the BMW_ALT chassis; SONDER.ENG is not a vehicle, so not listed
         alt = load_bmw_alt(res, drops)
         merged = {}
         for cid, ch in alt.items():
@@ -895,11 +739,6 @@ def build(legacy=False):
                 merged[cid] = merge_sections(out[cid], ch, "BMW_ALT")
             else:
                 out[cid] = ch
-        # SONDER is not a car. SONDER.ENG holds standalone special tests
-        # (quick test, ABS bleed, steering-angle adjust) belonging to no
-        # chassis, so listing it beside E46 and F30 offered a "vehicle"
-        # that is not one. load_sonder() stays for whoever wants those
-        # tests surfaced somewhere they fit.
         for ch in out.values():
             ch["variantGroups"] = variant_groups(res, ch)
         ids = sorted(out.keys())
@@ -926,12 +765,7 @@ def dumps(obj) -> str:
 
 
 def main():
-    """CLI entry: write the chassis config (``--out DIR`` elsewhere), or
-    ``--check`` it against the committed cache.
-
-    Returns:
-        The process exit code (1 when ``--check`` finds a difference).
-    """
+    """CLI entry: write the chassis config, or --check it (returns 1 on drift)."""
     ns = parse_args(__doc__,
                     flags={"--legacy": "the pre-2026 section set (LEGACY_KEYS only)",
                            "--check": "compare against data/chassis-config; exit 1 on drift"},
@@ -940,13 +774,7 @@ def main():
     check = ns.check
     out_dir = ns.out or OUT
 
-    # ...AND NOT WITH A HOLLOW ONE. The menus (EC-APPS) and the modules
-    # (EDIABAS/Ecu) are two separate installs. With the menus present and the
-    # .prg files missing every chassis is still found, every entry fails to
-    # resolve to an SGBD and is dropped, and each chassis is written as a
-    # list of empty sections: 78 bytes over a 4 kB file, exit 0. (--check
-    # called the same state 26 files "CHANGED".) Checked before the build,
-    # so neither mode gets that far.
+    # without .prg files every chassis would be written empty
     if not any(n.lower().endswith(".prg") for n in
                (os.listdir(ECU) if os.path.isdir(ECU) else [])):
         sys.exit("no SGBDs found: vendor/EDIABAS/Ecu is missing or holds no "
@@ -955,14 +783,7 @@ def main():
 
     ids, chassis = build(legacy=legacy)
 
-    # NEVER OVERWRITE THE COMMITTED CACHE WITH AN EMPTY BUILD. Everything
-    # here is derived from vendor/EC-APPS/INPA, which is gitignored -- so in
-    # a fresh clone, or in a git worktree, chassis_ids() finds nothing and
-    # returns []. That is not an error state the old code noticed: it wrote
-    # index.json as "[]", left the 26 per-chassis files stale beside it
-    # (the write loop below simply never runs), printed "0 chassis, 0
-    # entries" and exited 0. Silent destruction of a committed file, with a
-    # success code, in exactly the state a new checkout is in.
+    # never overwrite the committed cache with an empty build
     if not ids:
         sys.exit("no chassis found: vendor/EC-APPS/INPA is missing "
                  "(run scripts/setup/fetch-vendor.sh)")

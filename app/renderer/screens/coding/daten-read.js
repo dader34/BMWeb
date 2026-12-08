@@ -1,55 +1,35 @@
 /**
- * @file Reading a setting out of a module's coding image: which variant of
- * the coding description applies, and the value a function holds, taken from
- * its address. Also the on/off vocabulary for option names, and the lazy
- * loaders for the coding map and the DATEN map.
+ * @file Reads settings from a module's coding image, plus the coding map and
+ * DATEN map loaders.
  *
- * ONE RULE: A VALUE COMES FROM ITS ADDRESS, OR IT IS NOT SHOWN.
- *
- * BMW's coding description says where each function lives -- address, length
- * and a mask per byte -- and writes each option as the bytes it stands for.
- * Given the module's coding image, a function's value is those bytes
- * (CodingEncode.fieldHex), and it either equals an option's or it does not.
- * Nothing here guesses: an earlier version matched a function's keyword
- * against the names of a diagnostic job's results by the word fragments they
- * shared, which could tie 46 of the E46's 858 functions to anything at all,
- * and drew the rest from a hash of the function's name. A setting that was
- * not read is unknown, and says so.
- *
- * The address differs per coding index -- the body module's mirror folding
- * is word 23 on C04 and word 26 on C05/C06 -- so the variant is chosen by the
- * module's own index, never by taking the first one that names the keyword.
- *
- * The same codec the write uses does the reading (core/coding/encode.js), so
- * what is shown is what a write would compare against.
+ * - An unread setting is unknown, never guessed.
+ * - The DATEN variant is chosen by the module's own coding index.
  */
 
 /**
  * A module's entry in the coding map (data/codingmap.js).
  * @typedef {Object} CodingMapEntry
- * @property {string} [read] - the coding read job.
- * @property {string} [write] - the coding write job.
- * @property {Array<{name: string}>} [fields] - the named results the read
- *   decodes into.
+ * @property {string} [read] - read job
+ * @property {string} [write] - write job
+ * @property {Array<{name: string}>} [fields] - named results of the read
  */
 
 /**
  * A module's entry in the DATEN map (data/datenmap.js).
  * @typedef {Object} DatenMapEntry
- * @property {string} daten - the DATEN file name.
+ * @property {string} daten - DATEN file name
  * @property {Record<string, Record<string, DatenField[]>>} chassis - chassis
- *   id -> coding variant key ("C05+C06") -> fields.
- * @property {Record<string, string>} [blocks] - block number -> BMW's name.
+ *   -> variant key ("C05+C06") -> fields
+ * @property {Record<string, string>} [blocks] - block number -> name
  */
 
 /**
- * A DATEN field with which variant it came from and whether the car's coding
- * index selected that variant.
+ * A DATEN field, its variant, and whether the car's index selected it.
  * @typedef {DatenField & {variant: string, exact: boolean}} DatenFieldPick
  */
 
 /**
- * Values that mean "on". The ECU answers 1/0, but some SGBDs answer in words.
+ * Values that mean "on".
  * @type {Set<string>}
  */
 const COD_TRUE = new Set([
@@ -63,8 +43,7 @@ const COD_TRUE = new Set([
   'true',
 ]);
 /**
- * Values that mean "off". Both spellings of the negatives travel ("nicht
- * aktiv" and "nicht_aktiv").
+ * Values that mean "off".
  * @type {Set<string>}
  */
 const COD_FALSE = new Set([
@@ -83,8 +62,8 @@ const COD_FALSE = new Set([
 
 /**
  * Is this raw value "on"?
- * @param {unknown} raw - a result value.
- * @returns {boolean} true for an on-word.
+ * @param {unknown} raw
+ * @returns {boolean}
  */
 function codIsOn(raw) {
   return COD_TRUE.has(
@@ -95,11 +74,9 @@ function codIsOn(raw) {
 }
 
 /**
- * Is this raw value a known on/off word? Neither on nor off: a switch reading
- * "34" means the read didn't answer this field; calling it "off" would be a
- * lie.
- * @param {unknown} raw - a result value.
- * @returns {boolean} true for an on- or off-word.
+ * Is this raw value a known on/off word? Anything else is unknown, not off.
+ * @param {unknown} raw
+ * @returns {boolean}
  */
 function codKnown(raw) {
   const s = String(raw ?? '')
@@ -109,10 +86,9 @@ function codKnown(raw) {
 }
 
 /**
- * The bytes of a raw coding-blob result. "System.Byte[]" and friends carry
- * nothing; dashed/spaced hex does.
- * @param {unknown} v - a result value: byte array, typed array, or hex text.
- * @returns {number[]|null} the bytes, or null when the value is not bytes.
+ * The bytes of a raw coding-blob result.
+ * @param {unknown} v - byte array, typed array, or hex text
+ * @returns {number[]|null} null when not bytes
  */
 function codBytesOf(v) {
   if (v == null) return null;
@@ -126,15 +102,13 @@ function codBytesOf(v) {
 }
 
 /**
- * The DATEN field for `kw` on the variant this car's coding index selects.
- * "C05+C06" serves both indices; the index is matched inside the variant name
- * rather than by equality. With no index, any variant naming the keyword
- * serves (and `exact` says so).
- * @param {DatenMapEntry|null} daten - the module's DATEN entry.
- * @param {string} chassis - chassis id.
- * @param {number|null} index - the car's coding index, when the scan named it.
- * @param {string} kw - the DATEN keyword.
- * @returns {DatenFieldPick|null} the field, or null when absent.
+ * The DATEN field for `kw` on the variant the car's coding index selects;
+ * with no index, any variant that has it.
+ * @param {DatenMapEntry|null} daten
+ * @param {string} chassis
+ * @param {number|null} index - the car's coding index, if known
+ * @param {string} kw - DATEN keyword
+ * @returns {DatenFieldPick|null}
  */
 function codDatenField(daten, chassis, index, kw) {
   const byChassis = (daten && daten.chassis) || {};
@@ -144,7 +118,7 @@ function codDatenField(daten, chassis, index, kw) {
     {};
   const names = Object.keys(variants);
   if (!names.length) return null;
-  // the variant that SERVES the index (its own list of indexes says so)
+  // the variant whose index list includes this index
   const chKey = byChassis[String(chassis || '').toUpperCase()]
     ? String(chassis || '').toUpperCase()
     : Object.keys(byChassis)[0];
@@ -162,29 +136,21 @@ function codDatenField(daten, chassis, index, kw) {
 /**
  * A module's coding, as read from the car.
  * @typedef {Object} CodingImage
- * @property {ArrayLike<number>} bytes - the image, one byte per address.
- * @property {Set<number>|null} known - the addresses that were read; null
- *   when every byte of `bytes` was.
- * @property {number|null} block - the numbered block these bytes are, for a
- *   module that numbers its coding blocks; null for one address space.
- * @property {'script'|'blob'} route - through the module's own coding script,
- *   or the raw block a diagnostic job handed back.
+ * @property {ArrayLike<number>} bytes - one byte per address
+ * @property {Set<number>|null} known - addresses read; null = all
+ * @property {number|null} block - block number; null for one address space
+ * @property {'script'|'blob'} route - coding script, or raw diagnostic block
  */
 
 /**
- * The value a function holds in a coding image, in the form its options are
- * written in: lowercase hex of its bytes in address order, each under its
- * own mask.
- * @param {DatenField|null|undefined} f - the function.
- * @param {CodingImage|null|undefined} image - the module's coding image.
- * @returns {string|null} the value, or null when the image does not hold
- *   the function -- another block, an address that was not read, or no image.
- *   Null is "unknown", never a default.
+ * A function's value in a coding image, as masked lowercase hex.
+ * @param {DatenField|null|undefined} f
+ * @param {CodingImage|null|undefined} image
+ * @returns {string|null} null = unknown, never a default
  */
 function codingImageValue(f, image) {
   if (!f || !image || !image.bytes) return null;
-  // a block-addressed module read through its script comes back as one flat
-  // image, block N at N * 256 (core/coding/write.js flattenBlocked)
+  // block-addressed modules read by script come back flattened
   if (image.flat && typeof codingFlatRule === 'function') f = codingFlatRule(f);
   else if ((f.block || 0) !== (image.block || 0)) return null;
   const at = typeof f.word === 'number' ? f.word : -1;
@@ -196,16 +162,15 @@ function codingImageValue(f, image) {
 }
 
 /**
- * Each scanned module's coding file, as NCS's procedure picked it (key: the
- * module's key in the scan, e.g. "gm5"). Filled by scanCoding.
+ * Scanned module key -> its coding file. Filled by scanCoding.
  * @type {Map<string, object>}
  */
 const _codingFiles = new Map();
 
 /**
- * Record the coding file NCS's procedure picked for a module.
- * @param {string} key - the module's key in the scan.
- * @param {object} entry - the coding file (data/daten/<CH>.json shape).
+ * Record the coding file picked for a module.
+ * @param {string} key - module key in the scan
+ * @param {object} entry - coding file (data/daten/<CH>.json shape)
  * @returns {void}
  */
 function codingRegisterFile(key, entry) {
@@ -214,8 +179,8 @@ function codingRegisterFile(key, entry) {
 
 /**
  * The coding map entry for an SGBD, loading the map once.
- * @param {string} sgbd - module name.
- * @returns {Promise<CodingMapEntry|null>} the entry, or null.
+ * @param {string} sgbd
+ * @returns {Promise<CodingMapEntry|null>}
  */
 async function codingFor(sgbd) {
   if (typeof loadCodingMap !== 'function') return null;
@@ -226,22 +191,16 @@ async function codingFor(sgbd) {
 }
 
 /**
- * BMW's DATEN description of a module (bit/address -> function, settings
- * named aktiv / nicht_aktiv), for ECUs whose SGBD names nothing. A module
- * ships several coding variants; only the car's own coding index says which
- * it wants, so the reference lists every variant rather than picking one.
- * @param {string} sgbd - module name.
- * @returns {Promise<DatenMapEntry|null>} the entry, or null.
+ * The DATEN description the scan registered for a module.
+ * @param {string} sgbd
+ * @returns {Promise<DatenMapEntry|null>}
  */
 async function datenFor(sgbd) {
-  // the coding file NCS's own procedure picked for this module (the hub's
-  // scan registers it: module list, coding index, selection table) -- no
-  // name involved
-  // Only that: a coding file is never looked up by a diagnostic SGBD's name.
+  // never looked up by diagnostic SGBD name
   return _codingFiles.get(String(sgbd || '').toLowerCase()) || null;
 }
 
-// The pieces the other coding screens call; published explicitly so the shared surface is visible.
+// Shared with the other coding screens.
 if (typeof window !== 'undefined') {
   window.codIsOn = codIsOn;
   window.codKnown = codKnown;

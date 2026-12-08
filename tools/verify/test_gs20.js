@@ -1,37 +1,10 @@
 #!/usr/bin/env node
-// The GS20 calibration engine (app/renderer/core/flash/gs20.js) and the raw DS2
-// wire under it (core/webshim/ds2-wire.js), exercised offline against a
-// simulated transmission that answers at the FRAME level -- address, length,
-// status, data, XOR checksum -- the way the real module does on the bus.
-//
-// WHAT THIS PROVES. Things a real car can only prove slowly and expensively:
-//   1. The checksum is bit-exact: against the values the transmission itself
-//      stored in eight real calibrations (when the fixtures are on disk), and
-//      the correct/verify/version helpers behave.
-//   2. Every telegram is framed the way the reference link frames it: the
-//      length byte counts the whole telegram, the bus signs it with the
-//      concept-6 XOR, and the payload cap is honoured.
-//   3. The write sequence is the reference tool's, in order: session open,
-//      unlock challenge/response (the three-byte sum key), a status query
-//      BEFORE the erase, erase, busy polling, data-only writes (blank pairs
-//      skipped, blank tails trimmed, 118-byte chunks), and a commit that
-//      insists on sub-status 1. The simulated flash ends byte-identical to the
-//      checksum-corrected image.
-//   4. The safety rails: a module that is not open for programming is refused
-//      with NOTHING erased; a wrong-size image never reaches the wire; a
-//      cancel stops the loop; the checksum is corrected before the first
-//      byte goes out; an unconfirmed call is refused.
-//   5. The baud change: the request is acknowledged at the old rate, the link
-//      follows, a refused change is reported, and the session always leaves
-//      the module back at 9600.
-//
-// Run: node tools/verify/test_gs20.js
-//      GS20_CAL_DIR=/path/to/calibration-reads node tools/verify/test_gs20.js
+// Checks the GS20 calibration engine and DS2 wire against a simulated transmission: checksum, write order, safety rails, baud.
+// Set GS20_CAL_DIR to also check real calibration reads.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-// the engine's few browser globals
 global.bmwSleep = (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 2)));
 global.busTrace = {
   hex: (b) =>
@@ -43,7 +16,7 @@ global.busTrace = {
 };
 
 const W = require('../../app/renderer/core/webshim/ds2-wire.js');
-Object.assign(global, W); // Ds2Wire, DS2_ADDRESS, DS2_STATUS, ds2Status, ...
+Object.assign(global, W);
 const G = require('../../app/renderer/core/flash/gs20.js');
 
 let passed = 0;
@@ -53,7 +26,7 @@ const ok = (m) => {
 };
 const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
 
-// ── 1. checksum ─────────────────────────────────────────────────────────────
+// ── 1. checksum ──
 console.log('\nchecksum');
 const calDir =
   process.env.GS20_CAL_DIR ||
@@ -61,7 +34,7 @@ const calDir =
     process.env.HOME || '',
     'Desktop/e46bins/GS20-gearbox/research/calibration-reads'
   );
-// what the transmission wrote back after each flash, read off the car
+// checksums the transmission stored
 const PINNED = [
   ['gs20_7552700_90_partial_after.bin', 0x35a8],
   ['gs20_7552700_90_partial1bytediffafter.bin', 0x4cb6],
@@ -85,10 +58,10 @@ if (pinned)
   ok(`${pinned} real calibrations: computed == what the transmission stored`);
 else console.log('  skip  real calibrations (set GS20_CAL_DIR to run this)');
 
-// a synthetic image with a known-good checksum, and the helpers around it
+// synthetic image
 const synth = new Uint8Array(G.GS20_CAL_LENGTH);
 for (let i = 0; i < synth.length; i++) synth[i] = (i * 7 + 13) & 0xff;
-// a version block past the checksummed range, like a real one
+// version block past the checksummed range
 const VERSION = 'G2210_0090C0ER10';
 for (let i = 0; i < VERSION.length; i++)
   synth[0xffc8 + i] = VERSION.charCodeAt(i);
@@ -103,7 +76,6 @@ assert.deepStrictEqual(
 );
 assert.notStrictEqual(synth, fixed, 'correct() returns a copy');
 assert.ok(!G.gs20Checksum.verify(synth), 'the input is left alone');
-// an edit inside the range changes it; one outside does not
 const edited = Uint8Array.from(fixed);
 edited[0x1000] ^= 0xff;
 assert.notStrictEqual(
@@ -127,7 +99,7 @@ ok(
   'correct/verify/version/release; the checksum covers [0x2A,0xFFC8) and nothing else'
 );
 
-// ── 2. framing ──────────────────────────────────────────────────────────────
+// ── 2. framing ──
 console.log('\nframing');
 assert.deepStrictEqual(W.ds2Frame(0x32, [0x00]), [0x32, 0x04, 0x00]);
 assert.deepStrictEqual(
@@ -150,12 +122,8 @@ ok(
   'ds2Frame: length counts the whole telegram incl. the checksum the bus adds; 252-byte cap'
 );
 
-// ── 3. a simulated transmission ─────────────────────────────────────────────
-// Answers at the frame level. The fake bus exchange checks what the real
-// one would: concept 6, the baud the module is listening on, and that the
-// request is unsigned (the bus signs it). Flash answers have the layout the
-// module's boot block gives in gs20-emu: 32 0A A0 <sub-command> <address>
-// <count> <sub-status> <xor>, the write's address being the next one.
+// ── 3. simulated transmission ──
+// Flash answers: 32 0A A0 <sub-command> <address> <count> <sub-status> <xor>.
 function makeTcu() {
   const t = {
     baud: 9600,
@@ -164,11 +132,11 @@ function makeTcu() {
     flash: new Uint8Array(G.GS20_CAL_LENGTH).fill(0x55),
     erased: false,
     busyLeft: 0,
-    checksumBusy: 2, // 0A answers busy this many times while it sums
-    statusSub: 1, // the 07 0F sub-status while not busy
+    checksumBusy: 2, // busy answers to 0A
+    statusSub: 1, // 07 0F sub-status
     volts: 122, // 12.44 V
     refuseFast: false,
-    silentOnce: null, // a command byte to answer with silence once
+    silentOnce: null, // command byte to ignore once
     log: [],
     writes: 0,
   };
@@ -206,7 +174,7 @@ function makeTcu() {
         const want = (p[1] << 16) | (p[2] << 8) | p[3];
         if (p[4] !== 1 || t.refuseFast) return reply(0xa2);
         const r = reply(0xa0);
-        t.baud = want; // acted on after the acknowledgement goes out
+        t.baud = want; // after the acknowledgement
         return r;
       }
       case 0x05:
@@ -223,7 +191,7 @@ function makeTcu() {
         if (!t.session) return reply(0xa2);
         if (p[1] === 0x42 && p[2] === 0x4d && p[3] === 0x57) {
           if (t.unlocked) return reply(0xa0, [0x01]);
-          // a 46-byte challenge of ASCII-ish bytes
+          // 46-byte challenge
           const data = [];
           for (let i = 0; i < 42; i++)
             data.push(0x30 + ((i * 11 + p[4]) % 0x40));
@@ -250,7 +218,7 @@ function makeTcu() {
           off >= 0 && off + n <= t.flash.length,
           'read inside the calibration'
         );
-        // the module wraps a read that crosses a 16 KB page: never ask for one
+        // a read must not cross a 16 KB page
         assert.ok(
           Math.floor(off / 0x4000) === Math.floor((off + n - 1) / 0x4000),
           'no page straddle'
@@ -323,18 +291,17 @@ function makeTcu() {
 const GS20VOLT = 10;
 
 (async () => {
-  // ── 4. the write sequence ──────────────────────────────────────────────
+  // ── 4. write sequence ──
   console.log('\nwrite sequence');
   let tcu = makeTcu();
   let wire = new W.Ds2Wire(tcu.exchange);
   const stages = [];
   let last = 0;
   const writer = new G.Gs20CalWriter(wire, { note: (t) => stages.push(t) });
-  // an image with blank pairs inside and a blank tail, so the skip/trim
-  // paths run; its checksum is stale on purpose
+  // blank runs and a stale checksum on purpose
   const image = Uint8Array.from(synth);
-  image.fill(0xff, 0x100, 0x180); // a blank run in the middle
-  image.fill(0xff, 0xfff0); // a blank tail (past the version block)
+  image.fill(0xff, 0x100, 0x180);
+  image.fill(0xff, 0xfff0);
   image[0x0d] = 0xde;
   image[0x0e] = 0xad;
   const r = await writer.write(image, {
@@ -350,7 +317,7 @@ const GS20VOLT = 10;
     'flash == corrected image'
   );
   assert.strictEqual(last, 100);
-  // order: 05, 90 seed, 90 key, 07 0F (status before erase), 07 06, 07 0F ...
+  // 05, 90 seed, 90 key, 07 0F, 07 06, 07 0F ...
   const cmds = tcu.log.map((p) =>
     p[0] === 0x07
       ? `07 ${p[1].toString(16).padStart(2, '0')}`
@@ -379,7 +346,7 @@ const GS20VOLT = 10;
     ['07 0f', '0a', '0a', '0a'],
     'commit, then the checksum check: 2 busy + the result'
   );
-  // blank pairs were never written, chunks are 118 or trimmed
+  // blank pairs skipped, chunks at most 118
   const writes = tcu.log.filter((p) => p[0] === 0x07 && p[1] === 0x02);
   assert.ok(writes.every((p) => p[5] <= 118));
   assert.ok(
@@ -403,7 +370,7 @@ const GS20VOLT = 10;
     `session, unlock, status, erase, ${writes.length} writes (${touched} bytes), commit: flash byte-identical`
   );
 
-  // ── 5. the read ────────────────────────────────────────────────────────
+  // ── 5. read ──
   console.log('\nread');
   tcu.log = [];
   const got = await new G.Gs20CalReader(wire).read({
@@ -412,7 +379,7 @@ const GS20VOLT = 10;
   assert.deepStrictEqual(Array.from(got), Array.from(tcu.flash));
   const reads = tcu.log.filter((p) => p[0] === 0x06);
   assert.ok(reads.every((p) => p[5] <= 123));
-  // the first chunk of every page starts exactly on the page
+  // each page starts a chunk
   for (const pg of [0, 1, 2, 3]) {
     assert.ok(
       reads.some(
@@ -426,15 +393,14 @@ const GS20VOLT = 10;
     `64 KB read back identical over ${reads.length} chunks, none straddling a 16 KB page`
   );
 
-  // ── 6. safety rails ────────────────────────────────────────────────────
+  // ── 6. safety rails ──
   console.log('\nsafety rails');
-  // a module that is open but refuses flash commands: nothing erased
+  // flash commands refused: nothing erased
   tcu = makeTcu();
   wire = new W.Ds2Wire(tcu.exchange);
   const refuser = tcu.exchange;
   tcu.exchange = async (out, comm) => {
     if (out[2] === 0x07 && out[3] === 0x0f && !tcu.erased) {
-      // pretend the unlock did not really take
       return [0x32, 0x04, 0xa2, 0x32 ^ 0x04 ^ 0xa2];
     }
     return refuser(out, comm);
@@ -452,7 +418,6 @@ const GS20VOLT = 10;
     'a module not open for flash commands is refused before the erase, flash untouched'
   );
 
-  // wrong size never reaches the wire
   tcu = makeTcu();
   wire = new W.Ds2Wire(tcu.exchange);
   w2 = new G.Gs20CalWriter(wire);
@@ -463,7 +428,6 @@ const GS20VOLT = 10;
   assert.strictEqual(tcu.log.length, 0);
   ok('a wrong-size image is refused with nothing sent');
 
-  // the checksum goes out corrected: the module never sees the stale one
   tcu = makeTcu();
   wire = new W.Ds2Wire(tcu.exchange);
   await new G.Gs20CalWriter(wire).write(image);
@@ -472,7 +436,6 @@ const GS20VOLT = 10;
   assert.ok(G.gs20Checksum.verify(tcu.flash));
   ok('the module receives a verified checksum, never the stale one');
 
-  // cancel: stops the write loop; the error says the erase had started
   tcu = makeTcu();
   wire = new W.Ds2Wire(tcu.exchange);
   const ac = new AbortController();
@@ -497,7 +460,7 @@ const GS20VOLT = 10;
     'cancel stops after the current chunk and the writer says the erase had started'
   );
 
-  // a silent telegram is retried (three attempts), then succeeds
+  // a silent telegram is retried
   tcu = makeTcu();
   wire = new W.Ds2Wire(tcu.exchange);
   tcu.silentOnce = 0x05;
@@ -510,7 +473,6 @@ const GS20VOLT = 10;
   assert.deepStrictEqual(Array.from(tcu.flash), Array.from(fixed));
   ok('one silent answer is retried and the write completes');
 
-  // a write the flash rejects stops with the address and the fault
   tcu = makeTcu();
   wire = new W.Ds2Wire(tcu.exchange);
   const pure = tcu.exchange;
@@ -529,15 +491,14 @@ const GS20VOLT = 10;
   );
   ok('a rejected write names its address and the flash fault');
 
-  // the rules 10GD20.prg (WinKFP's programming SGBD) judges answers by.
-  // `answer` replaces the fake's answer to one command; null keeps it.
+  // replace one answer of the mock (null keeps it)
   const withAnswer = (t, answer) => async (out, comm) => {
     const r = await t.exchange(out, comm);
     const body = answer(out.slice(2), r);
     return body ? [...body, xor(body)] : r;
   };
 
-  // a flash fault reported before the erase stops it, nothing erased
+  // a flash fault before the erase: nothing erased
   tcu = makeTcu();
   tcu.statusSub = 3;
   w2 = new G.Gs20CalWriter(new W.Ds2Wire(tcu.exchange));
@@ -547,7 +508,7 @@ const GS20VOLT = 10;
   );
   assert.strictEqual(w2.eraseStarted, false);
   assert.ok(!tcu.erased);
-  // a status of 0x0F (what a region reads mid-flash) is not a fault
+  // status 0x0F is not a fault
   tcu = makeTcu();
   wire = new W.Ds2Wire(
     withAnswer(tcu, (p) =>
@@ -562,7 +523,6 @@ const GS20VOLT = 10;
     'a flash fault in the status before the erase refuses it with nothing erased; 0x0F does not'
   );
 
-  // an erase whose sub-status is not success stops before any write
   tcu = makeTcu();
   wire = new W.Ds2Wire(
     withAnswer(tcu, (p) =>
@@ -580,7 +540,6 @@ const GS20VOLT = 10;
   assert.strictEqual(tcu.writes, 0, 'no write after a failed erase');
   ok('a failed erase is caught from its sub-status, before any write');
 
-  // a write that echoes fewer bytes than were sent is caught
   tcu = makeTcu();
   wire = new W.Ds2Wire(
     withAnswer(tcu, (p, r) => {
@@ -596,7 +555,7 @@ const GS20VOLT = 10;
   );
   ok('a write whose echoed count falls short of the chunk is caught');
 
-  // the module's own checksum check: 4 = mismatch, after the write
+  // module checksum check: 4 = mismatch
   tcu = makeTcu();
   wire = new W.Ds2Wire(
     withAnswer(tcu, (p) => (p[0] === 0x0a ? [0x32, 0x05, 0xa0, 0x04] : null))
@@ -607,7 +566,7 @@ const GS20VOLT = 10;
   );
   ok('the closing 0A checksum check fails a write the module would reject');
 
-  // the unlock answers "already open" with a short reply: no key is sent
+  // already unlocked: no key sent
   tcu = makeTcu();
   tcu.unlocked = true;
   wire = new W.Ds2Wire(tcu.exchange);
@@ -619,7 +578,7 @@ const GS20VOLT = 10;
   );
   ok('a module already open skips the key');
 
-  // ── 7. baud change ─────────────────────────────────────────────────────
+  // ── 7. baud change ──
   console.log('\nbaud change');
   tcu = makeTcu();
   wire = new W.Ds2Wire(tcu.exchange);
@@ -632,7 +591,7 @@ const GS20VOLT = 10;
     [0x91, 0x01, 0xe8, 0x48, 0x01],
     '125000 = 01 E8 48, flag 1'
   );
-  // the ident that settles it went out at the new rate (the module answered)
+  // confirming ident at the new rate
   assert.strictEqual(tcu.log[tcu.log.length - 1][0], 0x00);
   await wire.switchBaud(0x32, 9600);
   assert.strictEqual(tcu.baud, 9600);
@@ -655,7 +614,7 @@ const GS20VOLT = 10;
   assert.strictEqual(wire.baud, 9600, 'link stays where the module is');
   ok('a refused change leaves the link at the old rate and says so');
 
-  // ── 8. the orchestration on the car ────────────────────────────────────
+  // ── 8. on the car ──
   console.log('\non the car');
   tcu = makeTcu();
   let locked = 0;
@@ -673,8 +632,6 @@ const GS20VOLT = 10;
     return tcu.exchange(out, comm);
   };
   Object.assign(global, { ds2WireSession: undefined });
-  // ds2WireSession is a top-level function in ds2-wire.js; in Node it is not
-  // a global, so bind what the engine reaches for
   global.ds2WireSession = (fn, opts) => {
     if (!global.webBus.connected) throw new Error('no cable connected');
     return global.withBusLock(() =>
@@ -704,7 +661,7 @@ const GS20VOLT = 10;
     'session closed with an ident'
   );
   assert.deepStrictEqual(Array.from(tcu.flash), Array.from(fixed));
-  // order on the car: session open, battery, baud switch, then the write
+  // session, battery, baud switch, then the write
   const first = tcu.log.slice(0, 4).map((p) => p[0]);
   assert.deepStrictEqual(first, [0x05, 0x0b, 0x91, 0x00]);
   assert.strictEqual(locked, 0, 'lock released');
@@ -712,7 +669,6 @@ const GS20VOLT = 10;
     'write on the car: session, battery, fast baud, write, back to 9600, session closed'
   );
 
-  // low battery refuses before anything is erased
   tcu = makeTcu();
   tcu.volts = 110; // 11.2 V
   await assert.rejects(
@@ -725,7 +681,6 @@ const GS20VOLT = 10;
     'a low battery refuses the write with nothing erased, and the module is left at 9600'
   );
 
-  // the read on the car: no session, fast baud, back to 9600
   tcu = makeTcu();
   const rd = await G.gs20ReadCalibration({ onStage: (t) => st.push(t) });
   assert.deepStrictEqual(Array.from(rd), Array.from(tcu.flash));
@@ -733,7 +688,6 @@ const GS20VOLT = 10;
   assert.strictEqual(tcu.baud, 9600);
   ok('read on the car: fast baud, 64 KB read, back to 9600, no session');
 
-  // no cable
   global.webBus.connected = false;
   assert.throws(() => G.gs20ReadCalibration({}), /no cable connected/);
   ok('no cable: refused before the lock is taken');

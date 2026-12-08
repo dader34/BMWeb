@@ -1,13 +1,4 @@
-// OFFLINE_SHELL must mirror index.html.
-//
-// The exporter inlines every <script src> and <link href> the page carries, and
-// throws on one it was not given ("OFFLINE_SHELL is missing X"). That guard is
-// right -- a silently dropped script boots broken in the field -- but it only
-// fires when someone exports. Eleven files were added to index.html over time
-// (the tuning and coding screens, css/tuning.css) without the list following,
-// so the single-file build was dead for months and said so only on click.
-//
-// Cheaper to catch here: the two lists are checked against each other.
+// Checks OFFLINE_SHELL lists exactly the files index.html loads.
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -42,8 +33,7 @@ if (missing.length) {
   );
 }
 
-// the reverse: a file dropped from index.html but still listed fails the export
-// too, because offlineGet 404s on it
+// the reverse: a listed file missing from index.html fails too
 const DATA_EXTRA = new Set([
   'index.html',
   'logo.svg',

@@ -1,58 +1,41 @@
 /**
- * @file Data logging: the MS45's measurement values, all in one exchange.
+ * @file Data logging: the MS45's measurement values, defined once (2C F0)
+ * and then read together in one request (21 F0). Scaling is in comfort.js.
  *
- * A job is a round trip to the car, and a logging round is one trip per job:
- * five readings on five jobs come back at a fifth of the rate of one. The
- * MS45 has a way round that, the one its own diagnostic jobs use for their
- * measurement blocks. It keeps a table of some 240 values, each with an
- * identifier (0x4100..0x41FF); a tester names the ones it wants once
- * (2C F0, a list of identifiers) and from then on a single short request
- * (21 F0) is answered with all of them, two bytes each. What each word means
- * and how it scales is the SGBD's own table, carried in comfort.js.
- *
- * So the readings ticked on the MS45's comfort list are one "job" to the
- * scheduler, LOG_PACKET_JOB, which this file runs: define the packet when
- * the selection changes (or the DME has forgotten it), then one read a round.
- *
- * The DME has ONE such packet. The tuning page's live cursor defines it too,
- * as does any measurement-block job; each clears and defines its own before
- * reading, so they take turns rather than collide, and a read that comes
- * back the wrong size here is simply defined again.
+ * - To the scheduler this is one job, LOG_PACKET_JOB.
+ * - The DME has one such packet, shared with other features; a wrong-size
+ *   answer is defined again.
  */
 
 /* exported LOG_PACKET_JOB, LOG_PACKET_MAX, logPacketKey, logPacketRead, logPacketRelease */
 
-/** The scheduler's name for "the measurement values, read as one packet". */
+/** The scheduler's job name for the packet read. */
 const LOG_PACKET_JOB = '@VALUES';
-/** How many values one definition can name: the request's length byte. */
+/** Most values one definition can name. */
 const LOG_PACKET_MAX = 42;
 /** The DME's one definable local identifier. */
 const LOG_PACKET_ID = 0xf0;
 
 /**
- * The result key a measurement value is stored under. Shaped like an SGBD's
- * (X_WERT, with X_EINH beside it) so the store finds the unit the same way.
- * @param {number} id - The value's identifier.
+ * The result key for a measurement value, shaped like an SGBD's X_WERT.
+ * @param {number} id
  * @returns {string}
  */
 function logPacketKey(id) {
   return `MW${id.toString(16).toUpperCase().padStart(4, '0')}_WERT`;
 }
 
-/** What the DME was last told to send, and the raw sender it was told with. */
+/** The packet's current definition and sender. */
 const logPacket = {
   defined: '',
   send: null,
-  /** Logging is reading values through the packet (from its first read to
-   *  its release): whoever else wants the packet waits. Not `defined`, which
-   *  is blank for a moment each time the list is sent again. */
+  /** Logging holds the packet; others wait. */
   active: false,
-  /** How often the list had to be sent again after the first time: more
-   *  than a handful means something else keeps taking the packet. */
+  /** Re-send count; a high one means something else keeps taking the packet. */
   resent: 0,
-  /** The list last asked for, to tell a re-send from a new selection. */
+  /** The list last asked for. */
   wanted: '',
-  /** What the sender says of its last telegram (ms45LiveTuneSender). */
+  /** The sender's last telegram timing. */
   timing: { waitMs: 0, wireMs: 0 },
 };
 
@@ -63,11 +46,11 @@ const logPacket = {
  * @returns {Promise<void>}
  */
 async function logPacketDefine(send, values) {
-  // as the DME's own jobs do: clear whatever was there, then name ours
+  // clear, then define
   await send([0x2c, LOG_PACKET_ID, 0x04]);
   const req = [0x2c, LOG_PACKET_ID];
   values.forEach((v, i) => {
-    // 02 = by identifier; position (1-based, in bytes); size 2; id; 01
+    // by identifier, 1-based byte position, size 2, id, 01
     req.push(0x02, 1 + 2 * i, 0x02, (v.id >> 8) & 0xff, v.id & 0xff, 0x01);
   });
   const r = await send(req);
@@ -77,11 +60,10 @@ async function logPacketDefine(send, values) {
 }
 
 /**
- * One logging round of measurement values: every key, from one exchange.
- * @param {string} sgbd - The control unit (the MS45).
- * @param {string[]} keys - logPacketKey of each value wanted.
- * @returns {Promise<Record<string, number|string>>} A result row, as a job's:
- *   each key's figure, and its unit under the paired _EINH key.
+ * Read every wanted measurement value in one exchange.
+ * @param {string} sgbd
+ * @param {string[]} keys - logPacketKey of each value
+ * @returns {Promise<Record<string, number|string>>} a result row, units under _EINH
  */
 async function logPacketRead(sgbd, keys) {
   if (typeof ms45LiveTuneSender !== 'function')
@@ -105,7 +87,6 @@ async function logPacketRead(sgbd, keys) {
   let r = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (logPacket.defined !== want) {
-      // the same list again: the DME lost it, or something else replaced it
       if (logPacket.wanted === want) logPacket.resent++;
       logPacket.wanted = want;
       await logPacketDefine(send, values);
@@ -114,7 +95,7 @@ async function logPacketRead(sgbd, keys) {
     r = await send([0x21, LOG_PACKET_ID]);
     if (!r) throw new Error('the DME did not answer');
     if (r[0] === 0x61 && r[1] === LOG_PACKET_ID && r.length === size) break;
-    // forgotten (the DME restarted) or somebody else's: ours again, once
+    // lost or replaced: define again, once
     logPacket.defined = '';
     r = null;
   }
@@ -124,7 +105,7 @@ async function logPacketRead(sgbd, keys) {
   values.forEach((v, i) => {
     let word = (r[2 + 2 * i] << 8) | r[3 + 2 * i];
     if (v.signed && word >= 0x8000) word -= 0x10000;
-    // six significant figures: the scale factors are long decimals
+    // six significant figures
     row[keys[i]] = Number((word * v.mul + v.add).toPrecision(6));
     if (v.unit) row[keys[i].replace(/_WERT$/, '_EINH')] = v.unit;
   });
@@ -132,8 +113,7 @@ async function logPacketRead(sgbd, keys) {
 }
 
 /**
- * Logging has stopped: the next run defines the packet afresh (something
- * else may have used it in between), and the DME is told to drop it.
+ * Release the packet when logging stops.
  * @returns {Promise<void>}
  */
 async function logPacketRelease() {
@@ -146,11 +126,11 @@ async function logPacketRelease() {
   try {
     await logPacket.send([0x2c, LOG_PACKET_ID, 0x04]);
   } catch (e) {
-    // the cable went: there is nothing left to tidy
+    // cable gone: nothing to tidy
   }
 }
 
-// node loads these pieces as modules; the browser gives them one shared scope
+// for node tests
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     LOG_PACKET_JOB,

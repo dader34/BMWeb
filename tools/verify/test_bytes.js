@@ -1,7 +1,4 @@
-// core/bytes: the shared byte helpers, against known vectors and against the
-// copies they replace (ms45.js keeps its own CRC; the two must agree).
-//
-// Run: node tools/verify/test_bytes.js
+// Checks core/bytes against known vectors and against ms45.js's own CRC.
 const assert = require('assert');
 const B = require('../../app/renderer/core/bytes/index.mjs');
 
@@ -25,7 +22,7 @@ ok('zlib CRC over several spans equals one span');
 assert.strictEqual(B.crc32Zlib(new Uint8Array(0)), 0);
 ok('zlib CRC of nothing is 0');
 
-// random spans: the module's MPEG-2 and ms45.js's agree, with any initial
+// random spans: MPEG-2 CRC agrees with ms45.js for any initial value
 let seed = 12345;
 const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) & 0xff;
 for (let t = 0; t < 20; t++) {

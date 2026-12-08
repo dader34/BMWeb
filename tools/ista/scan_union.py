@@ -1,23 +1,13 @@
 #!/usr/bin/env python3
 """Derive the scan target list per chassis: ISTA's tree, plus what only INPA reaches.
 
-The tree scanner walks ISTA's EcuTreeConfiguration (tools/ista/ecu_tree_extract.py).
-That tree is a near-superset of what a chassis's INPA whole-car script sweeps --
-94 groups against 41 on E46 -- but it is NOT a strict superset. ISTA draws one
-box where INPA addresses a pair: E46's mirror memory is one SM/SPM box but two
-groups on the wire (D_SPMFT/D_SPMBT), and its xenon lights are one LWR box but
-D_XEN_L/D_XEN_R. Scanning the tree alone would silently stop reading those.
-
-So the scan list is the UNION: every tree group, plus every group a shipped
-whole-car script addresses that no tree entry carries. This file writes the
-second half -- the extras -- read out of the decompiled scripts, so the list is
-derived from the scripts themselves and not a table anyone has to maintain.
-
-Input is INPA .SRC produced by tools/decompile/ipo_source.py; the sweep idioms
-are fs_is_lesen("D_XXXX", ...) for a fault read and read_identification(...)
-for an ident, both naming the group as a literal. Scripts that address modules
-by SGBD instead (R50, E87, E90) name no groups, so they contribute nothing here
-and their chassis fall back to the tree alone.
+ISTA's tree draws one box where INPA's whole-car script can address two
+groups (E46 mirror memory: D_SPMFT/D_SPMBT; xenon: D_XEN_L/D_XEN_R), so the
+scan list is every tree group plus every group a shipped whole-car script
+addresses that no tree entry carries. This writes those extras, read from
+the decompiled scripts (.SRC from ipo_source.py: fs_is_lesen("D_XXXX", ...)
+and read_identification(...)). Scripts that address modules by SGBD add
+nothing.
 
     python3 tools/ista/scan_union.py --src /tmp/e46.src /tmp/E53.src ...
 
@@ -31,9 +21,7 @@ import re
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..", "..")
 
-# The literal-group sweep idioms. Both name the group first and a human label
-# in the last string argument; fs_is_lesen carries a "fs" selector between them
-# (and on some chassis an extra numeric argument), hence the non-greedy middle.
+# Sweep calls that name a group first and its label in the last string argument.
 SWEEP = re.compile(r'(?:fs_is_lesen|read_identification)\(\s*"(D_[^"]+)"(.*?)\)',
                    re.S)
 LABEL = re.compile(r'"([^"]*)"\s*$')
@@ -45,8 +33,7 @@ def groups_in(src_text):
     for m in SWEEP.finditer(src_text):
         g = m.group(1).lower()
         lab = LABEL.search(m.group(2).strip())
-        # first mention wins: the fault sweep and the ident sweep use the same
-        # labels, and the fault sweep comes first in every script seen
+        # first mention wins
         found.setdefault(g, lab.group(1) if lab else "")
     return found
 

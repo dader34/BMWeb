@@ -1,24 +1,8 @@
 #!/usr/bin/env node
-// Engine protection and the spark cut rev limiter
-// (app/renderer/core/ms45/ms45-protect.js), ported from ms45-emu's
-// ms45emu/protect.py, whose code was run in the emulator.
+// Checks engine protection and the spark-cut limiter: reference builds, gates,
+// changes, removal, config rules and stacking with the map switch.
 //
-// WHAT THIS PROVES
-//   1. On the stock donor pair (when on disk) seven builds -- the defaults,
-//      one part switched off, one alone, other numbers -- are, once
-//      checksummed and signed, byte-identical to what the Python builder
-//      writes, pinned by SHA-256.
-//   2. On a synthetic stock-like pair, always: the gates (program version,
-//      the scheduling routine's entry, the free area), what a build changes and
-//      what it leaves alone (the limiter's own code above all), that the
-//      config reads back out of a built pair, a rebuild with other numbers,
-//      removal, an earlier version's three gated calls told apart and
-//      undone, the config rules, and the stock limit read from a car's
-//      tables.
-//   3. It stacks with the map switch in either order.
-//
-// Run: node tools/verify/test_ms45_protect.js
-//      MS45_DIR=/path/to/e46bins/MS45-DME node tools/verify/test_ms45_protect.js
+// Run: MS45_DIR=/path/to/e46bins/MS45-DME node tools/verify/test_ms45_protect.js
 const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -90,7 +74,7 @@ const CASES = {
   sparkCutOnly: LIMITS_OFF,
   sparkCutAndCold: { oilC: null, coolantC: null },
 };
-// what ms45emu/protect.py builds from the same pair and the same numbers
+// expected hashes for the reference builds
 const PINNED = {
   defaults: {
     flash: 'ee5a04af51c5dc44d2a0a36af2efc79be6af71b70f72a658683b1e88a994cc85',
@@ -338,8 +322,7 @@ function changed(a, b) {
     'the numbers read back out of a built pair; code that is not ours reads as unknown'
   );
 
-  // a pair from an earlier build, which hooked the limiter's store: the hook
-  // is undone on removal and on a rebuild, and it is not mistaken for our code
+  // an older build's limiter hook is undone on removal and rebuild
   const earlier = { flash: Uint8Array.from(flash), mpc: Uint8Array.from(mpc) };
   w32(earlier.flash, LIMIT_SITE, bl(LIMIT_SITE, CODE + 0x60));
   for (let i = 0; i < 0x80; i++) earlier.flash[CODE + i] = i;
@@ -363,10 +346,7 @@ function changed(a, b) {
   assert.throws(() => ms45Protect.remove(odd, mpc), /neither stock nor/);
   ok("an earlier build's limiter hook is undone on removal and rebuild");
 
-  // a pair from the version before this one: the segment task's call and two
-  // channel set-up requests go to gates, the routine's entry is stock. On a
-  // car that cut nothing, so it is told apart, never read as ours, and
-  // replaced whole.
+  // the previous version's build is told apart and replaced whole
   const three = { flash: Uint8Array.from(flash), mpc: Uint8Array.from(mpc) };
   SITES.forEach(([site], i) => {
     const gate = CODE + 0x74 * i;

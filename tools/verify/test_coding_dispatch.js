@@ -1,41 +1,6 @@
 #!/usr/bin/env node
-// The coding dispatcher (core/coding/dispatch.js, dispatch-host.js) and the
-// write that runs on it (core/coding/write.js), OFFLINE and end to end:
-//
-//   BMW's own coding script for the E46 cluster (data/coding-dispatch/c_kmb46)
-//     -> this app's host callbacks
-//       -> BMW's own coding SGBD jobs (data/ecu-src/c_kmb46), in the BEST/2 VM
-//         -> a simulated cluster that answers the DS2 telegrams from a
-//            1024-byte coding memory.
-//
-// Nothing here is a mock of the layers under test: the job order, the request
-// buffers and the telegrams are whatever BMW's script and jobs make of what
-// the host hands them. That is the point -- the mistakes this guards were all
-// in the seams (a buffer one byte short, a byte sent as a word, a failed job
-// that did not stop the run, a write that was never sent and still reported
-// done), and a mock bus agreed with every one of them.
-//
-// WHAT THIS PROVES
-//   1. The request buffer is BMW's: 21 header bytes, the data, a closing 0x03;
-//      byte count, word count, address in words, mask; BinBuf words
-//      little-endian. The real read jobs refuse a buffer one byte short.
-//   2. A write sends the module's whole coding region -- what it holds NOW,
-//      with the edits laid on -- and nothing of the manufacturer or reserved
-//      blocks; the module ends up differing at the edit and at the checksum
-//      BMW's job then recomputes; and it is proved by reading it back.
-//   3. A failed job stops the run; a module that ignores the write, a wrong
-//      coding index, an edit the script will not send, an edit outside the
-//      coding description, a module addressed by block: each is an error,
-//      and the ones that can be known in advance send nothing first.
-//   4. A read run cannot write, and a call the host cannot serve stops the
-//      run instead of being skipped.
-//   5. The exporter (tools/export/ipo_exec.py --coding) still turns the
-//      vendored A_KMB46.IPO into a runnable program.
-//
-//   node tools/verify/test_coding_dispatch.js
-//
-// The generated data it reads (data/ecu-src, app/renderer/data) is not in the
-// repository; without it the end-to-end part is skipped, and says so.
+// The coding dispatcher runs BMW's E46 cluster script against a simulated
+// cluster: exact request buffers, writes only coding blocks, read runs never write.
 
 const fs = require('fs');
 const path = require('path');
@@ -71,7 +36,7 @@ async function thrown(fn) {
   return null;
 }
 
-// ---- 1. the host's request buffer, on its own -------------------------------
+// ---- 1. the host's request buffer, on its own ----
 async function hostChecks() {
   console.log('\nthe request buffer');
   const netto = Array.from({ length: 64 }, (_, i) => 0x40 + i);
@@ -288,7 +253,7 @@ async function hostChecks() {
   );
 }
 
-// ---- 2. the interpreter ------------------------------------------------------
+// ---- 2. the interpreter ----
 async function interpreterChecks() {
   console.log('\nthe script interpreter');
   const c = (v) => ({ op: 'const', v });
@@ -575,12 +540,12 @@ async function interpreterChecks() {
   );
 }
 
-// ---- 3. end to end -----------------------------------------------------------
+// ---- 3. end to end ----
 /**
- * A cluster on the K line: 1024 bytes of coding memory behind DS2 address 0x80.
- * @param {Uint8Array} mem - the memory, read and written in place.
- * @param {{index?: number, refuse?: boolean, deaf?: boolean}} [o] - the coding
- *   index it identifies with, and how it misbehaves.
+ * A simulated cluster with 1024 bytes of coding memory at DS2 address 0x80.
+ * @param {Uint8Array} mem - edited in place
+ * @param {{index?: number, refuse?: boolean, deaf?: boolean}} [o] - coding
+ *   index and misbehaviour
  * @returns {{exchange: Function, log: number[][], writes: () => number[][]}}
  */
 function cluster(mem, o = {}) {
@@ -636,8 +601,8 @@ function cluster(mem, o = {}) {
 }
 
 /**
- * One job on the VM against the simulated wire (the test's own, minimal runner).
- * @returns {Promise<object[]>} the job's result sets.
+ * Run one job on the VM against the simulated wire.
+ * @returns {Promise<object[]>}
  */
 async function jobOverBus(job, argText, o, sim, code, tables, Best2Vm) {
   const answers = new Map();
@@ -743,7 +708,7 @@ async function endToEnd() {
     "and the named blocks BMW's script switches by name (ZCS at 368, Var_Fahrzeugparameter)"
   );
 
-  // -- the real jobs refuse a buffer one byte short ---------------------------
+  // -- the real jobs refuse a buffer one byte short --
   const runJobRaw = (sg, job, bytes) => {
     const c = sg === 'c_kmb46' ? code : gz(`${sg}.job-code.json.gz`);
     const args = String.fromCharCode(...bytes);
@@ -792,10 +757,8 @@ async function endToEnd() {
     "so does the body module's"
   );
 
-  // -- a coding memory to work on ---------------------------------------------
-  // A real read when there is one (never in the repository), else a made-up
-  // one; both are completed to the layout's 1024 bytes.
-  // the key the simulated cluster holds: a real-looking one, not blank
+  // -- a coding memory to work on --
+  // a local real read if present, else made up; padded to 1024 bytes
   const ZCS_HELD = ['61630000', '0000004000080011', '0000000102'];
   const realPath =
     process.env.KMB_EEPROM ||
@@ -808,13 +771,7 @@ async function endToEnd() {
     for (let i = 0; i < mem.length; i++) mem[i] = (i * 37 + 11) & 0xff;
     if (fs.existsSync(realPath))
       mem.set(fs.readFileSync(realPath).subarray(0, 1024));
-    // A REAL CLUSTER HOLDS ITS CAR'S CENTRAL CODING KEY (the ZCS group, 20
-    // bytes at 368 on KMB_E46.C08), and a coding write must give it back as
-    // it found it. Laid over whatever the memory came from: the real read on
-    // the author's machine holds the BLANK key, which is exactly what BMW's
-    // script writes when the host hands it no key -- so a write that blanked
-    // a car's key passed there, and failed only on a machine without that
-    // file (2026-11-23).
+    // a non-blank central coding key, which a write must keep
     E.buildZcsRegion(...ZCS_HELD, 368, mem);
     return mem;
   };
@@ -850,7 +807,7 @@ async function endToEnd() {
   };
   const at = (list) => list.map((a) => `0x${a.toString(16)}`).join(' ');
 
-  // -- the write ---------------------------------------------------------------
+  // -- the write --
   {
     const mem = fresh();
     const base = Uint8Array.from(mem);
@@ -858,8 +815,7 @@ async function endToEnd() {
       flip('TEMPERATUR_EINHEIT', mem),
       flip('ZEIT_EINHEIT', mem),
     ]);
-    // the module moved on since the read the edits were made on: the other
-    // byte of the word is no longer what the base says
+    // the module changed since the base read
     mem[0x70] ^= 0x10;
     const live70 = mem[0x70];
     const sim = cluster(mem);
@@ -909,12 +865,7 @@ async function endToEnd() {
         mem[369] === 0x63,
       "the car's central coding key goes back as the module held it (GM 61630000), not as the script's blank seed"
     );
-    // THE CHECKSUM ITSELF NEEDS A REAL READ. BMW's
-    // script computes the cluster's checksum from coding data that is
-    // consistent with itself; the made-up memory is not (its checksum and
-    // the flag beside it are noise), and there the job writes the byte back
-    // as it was. So on every machine: nothing changes but the edit and the
-    // checksum byte. Where a real read is on disk: the checksum moves.
+    // the checksum only changes on a real read
     const real = fs.existsSync(realPath);
     ok(
       diff.includes(0x70) &&
@@ -970,7 +921,7 @@ async function endToEnd() {
     );
   }
 
-  // -- nothing to do -------------------------------------------------------------
+  // -- nothing to do --
   {
     const mem = fresh();
     const sim = cluster(mem);
@@ -981,7 +932,7 @@ async function endToEnd() {
     );
   }
 
-  // -- without a base image ------------------------------------------------------
+  // -- without a base image --
   {
     const mem = fresh();
     const base = Uint8Array.from(mem);
@@ -1006,7 +957,7 @@ async function endToEnd() {
     );
   }
 
-  // -- the module says no ---------------------------------------------------------
+  // -- the module says no --
   {
     const mem = fresh();
     const base = Uint8Array.from(mem);
@@ -1037,7 +988,7 @@ async function endToEnd() {
     );
   }
 
-  // -- the wrong coding index ------------------------------------------------------
+  // -- the wrong coding index --
   {
     const mem = fresh();
     const base = Uint8Array.from(mem);
@@ -1050,7 +1001,7 @@ async function endToEnd() {
     );
   }
 
-  // -- an edit the script will not send ---------------------------------------------
+  // -- an edit the script will not send --
   {
     const mem = fresh();
     const base = Uint8Array.from(mem);
@@ -1064,7 +1015,7 @@ async function endToEnd() {
     );
   }
 
-  // -- an edit outside the description, and the refusals that need no wire ------------
+  // -- edits outside the description, offline refusals --
   {
     const mem = fresh();
     const want = Uint8Array.from(mem);
@@ -1099,7 +1050,7 @@ async function endToEnd() {
       })
     );
     ok(e && /confirmed/.test(e.message), 'and anything unconfirmed');
-    // the old way in: the bare image handed to the job
+    // the bare image handed to the job directly
     e = await thrown(() =>
       W.writeCoding('c_kmb46', Array.from(want), {
         confirmed: true,
@@ -1116,7 +1067,7 @@ async function endToEnd() {
     );
   }
 
-  // -- a read run ------------------------------------------------------------------
+  // -- a read run --
   {
     const mem = fresh();
     const sim = cluster(mem);
@@ -1146,7 +1097,7 @@ async function endToEnd() {
   }
 }
 
-// ---- 4. the exporter ---------------------------------------------------------
+// ---- 4. the exporter ----
 function exporterChecks() {
   console.log('\nthe exporter');
   const exporter = path.join(ROOT, 'tools/export/ipo_exec.py');

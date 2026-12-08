@@ -1,39 +1,28 @@
 /**
- * @file Tuning screen: live values in floating windows. While live mode is
- * armed, a dial for engine speed and a list of the engine's other figures
- * can each be opened as a small window of its own (the Gauge and Values
- * ticks in the live toolbar), moved and sized freely, whether or not a table
- * is open.
+ * @file Tuning screen: floating live-value windows (engine speed dial and a
+ * value list) while live mode is armed.
  *
- * With a table open they cost nothing extra on the wire: they ride in the
- * packet the live cursor already reads (live-cursor.js). With none open they
- * read the same packet themselves, one request a refresh.
- *
- * The addresses are RAM variables of program 0044570LO02S, the scaling and
- * units are the tuning definition's own for the axes those variables feed
- * (checked against it in ms45-emu); the names are ours, read off the table
- * names that use them.
+ * - With a table open they ride on the live cursor's packet; otherwise they
+ *   read it themselves.
+ * - Addresses are RAM variables of program 0044570LO02S only.
  */
 /* exported TN_GAUGES, tnGaugesInit, tnGaugesPieces, tnGaugesUpdate, tnGaugesSync, tnGaugesToolbarHtml */
 
 /**
  * @typedef {Object} LiveGauge
  * @property {string} label
- * @property {number} address - RAM.
+ * @property {number} address - RAM
  * @property {1|2} size
- * @property {boolean} [signed] - The raw value is two's complement.
+ * @property {boolean} [signed]
  * @property {number} a - value = a * raw + b
  * @property {number} b
  * @property {string} units
- * @property {number} dp - Decimal places shown.
+ * @property {number} dp
  */
 
 /**
- * The values shown, by the DME's own identifier for each: where it lives
- * and how its bytes scale come from the program's value table and the
- * SGBD's (core/generated/ms45-value-map.js), so the figure here is the one a BMW
- * tester shows under that name. [identifier, label, units, decimals].
- * Engine speed is first: the dial is drawn from it.
+ * Values shown, by DME identifier (scaling from the value map):
+ * [identifier, label, units, decimals]. Engine speed stays first; the dial uses it.
  * @type {Array<[number, string, string, number]>}
  */
 const TN_GAUGE_VALUES = [
@@ -62,8 +51,7 @@ const TN_GAUGE_VALUES = [
 ];
 
 /**
- * Values the DME works out in a routine instead of keeping in one variable,
- * so its table gives no address for them: these were traced by hand.
+ * Values missing from the value map, located by hand.
  * @type {LiveGauge[]}
  */
 const TN_GAUGES_TRACED = [
@@ -76,10 +64,7 @@ const TN_GAUGES_TRACED = [
     units: 'λ',
     dp: 3,
   },
-  // The DME's own misfire counters, one word a cylinder. They are what its
-  // identifiers 41A3/41FD/41A9/41FE/41A4/41AA ("Anzahl Aussetzer Zylinder n")
-  // read -- the addresses were found by watching which word each identifier
-  // fetches -- and the 1/64 is the SGBD's own scaling for that word.
+  // Misfire counters, one word per cylinder, scaled 1/64.
   ...[0x3fcbcc, 0x3fcbd4, 0x3fcbd0, 0x3fcbd6, 0x3fcbce, 0x3fcbd2].map(
     (address, n) => ({
       label: `Misfires cyl ${n + 1}`,
@@ -98,7 +83,7 @@ const TN_GAUGES = [
   ...TN_GAUGE_VALUES.flatMap(([id, label, units, dp]) => {
     const v =
       typeof MS45_VALUE_MAP !== 'undefined' ? MS45_VALUE_MAP.values[id] : null;
-    if (!v) return []; // not a plain variable on this build: not shown
+    if (!v) return [];
     return [
       {
         label,
@@ -114,33 +99,30 @@ const TN_GAUGES = [
   }),
   ...TN_GAUGES_TRACED,
 ];
-/** The dial: engine speed, to this. */
 const TN_GAUGE_DIAL_MAX = 7000;
-/** ...red from here. */
 const TN_GAUGE_DIAL_RED = 6500;
 
-/** Rest between refreshes when the gauges are reading for themselves. */
+/** Refresh rest when the gauges read for themselves. */
 const TN_GAUGES_REST_MS = 250;
-/** Where each window's place, size and whether it is open are kept. */
+/** Storage key for window placement and open state. */
 const TN_GAUGES_KEY = 'bmweb.tuning.gauges';
 
-/** The two windows and the loop that feeds them when no table is open. */
 const tnGauges = {
   dial: null, // {win, canvas}
   list: null, // {win, cells}
-  faults: null, // {win}: the fault memory window (live-faults.js)
-  adapt: null, // {win}: the adaptations window (live-adapt.js)
+  faults: null, // {win} (live-faults.js)
+  adapt: null, // {win} (live-adapt.js)
   open: { dial: false, list: false, faults: false, adapt: false },
   place: {},
   rpm: null,
-  plan: null, // the packet read when the gauges read for themselves
+  plan: null, // fetch plan when no table is open
   timer: null,
-  abort: null, // ends this build's window and document listeners when the screen is built again
-  watch: null, // the dial's size watcher, for the same
+  abort: null, // drops listeners when the screen is rebuilt
+  watch: null, // dial resize observer
 };
 
 /**
- * The "UI apps" list for the live toolbar: one tick per floating window.
+ * The "UI apps" menu for the live toolbar.
  * @returns {string}
  */
 function tnGaugesToolbarHtml() {
@@ -157,8 +139,7 @@ function tnGaugesToolbarHtml() {
 }
 
 /**
- * The pieces of memory the open windows need, for the packet: none when
- * neither is open.
+ * Memory pieces the open windows need.
  * @returns {Array<{address:number, size:number}>}
  */
 function tnGaugesPieces() {
@@ -170,13 +151,12 @@ function tnGaugesPieces() {
 }
 
 /**
- * A small floating window: moved by its title bar, sized by its corner,
- * closed by its x; where it was left is remembered.
+ * A movable, resizable floating window whose position is remembered.
  * @param {'dial'|'list'|'faults'} which
  * @param {string} title
  * @param {string} bodyHtml
- * @param {{left:number, top:number, width:number, height:number}} first - Where it opens the first time.
- * @returns {HTMLElement} The window (hidden).
+ * @param {{left:number, top:number, width:number, height:number}} first - initial placement
+ * @returns {HTMLElement} hidden
  */
 function tnGaugeWindow(which, title, bodyHtml, first) {
   const win = document.createElement('div');
@@ -203,8 +183,7 @@ function tnGaugeWindow(which, title, bodyHtml, first) {
       top: win.offsetTop,
     };
   };
-  // on the window, so a fast drag that leaves the title bar still follows;
-  // let go with the rest of this build's listeners when the screen is rebuilt
+  // On window so a fast drag still follows.
   const until = { signal: tnGauges.abort.signal };
   window.addEventListener(
     'mousemove',
@@ -235,7 +214,7 @@ function tnGaugeWindow(which, title, bodyHtml, first) {
   return win;
 }
 
-/** Keep which windows are open, and where, for the next visit. */
+/** Save which windows are open, and where. */
 function tnGaugesRemember() {
   try {
     localStorage.setItem(
@@ -248,7 +227,7 @@ function tnGaugesRemember() {
 }
 
 /**
- * Build the two windows and wire the toolbar ticks. Once per screen.
+ * Build the windows and wire the toolbar ticks; once per screen build.
  * @returns {void}
  */
 function tnGaugesInit() {
@@ -266,8 +245,7 @@ function tnGaugesInit() {
   } catch (e) {
     /* start closed */
   }
-  // a screen rebuilt: the last build's windows go, and the listeners and
-  // watcher that held on to them with it
+  // Drop windows and listeners from a previous build.
   for (const old of document.querySelectorAll('.tn-gauge-win')) old.remove();
   if (tnGauges.abort) tnGauges.abort.abort();
   if (tnGauges.watch) tnGauges.watch.disconnect();
@@ -323,7 +301,7 @@ function tnGaugesInit() {
   const adaptBox = document.getElementById('tn-live-adapt-box');
   if (adaptBox)
     adaptBox.onchange = () => tnGaugesSet('adapt', adaptBox.checked);
-  // the list opens under its button and closes on a press anywhere else
+  // Menu closes on a press elsewhere or Escape.
   const apps = document.getElementById('tn-live-apps');
   const appsBtn = document.getElementById('tn-live-apps-btn');
   const menu = document.getElementById('tn-live-apps-menu');
@@ -352,7 +330,7 @@ function tnGaugesInit() {
 }
 
 /**
- * Open or close one of the windows (a tick, or its x).
+ * Open or close one window.
  * @param {'dial'|'list'} which
  * @param {boolean} on
  * @returns {void}
@@ -361,17 +339,14 @@ function tnGaugesSet(which, on) {
   tnGauges.open[which] = on;
   tnGaugesRemember();
   if (which !== 'faults' && which !== 'adapt') {
-    tnGauges.plan = null; // the packet's pieces have changed
+    tnGauges.plan = null;
     if (typeof tnLiveCursorReplan === 'function') tnLiveCursorReplan();
   }
   tnGaugesSync();
 }
 
 /**
- * Bring the ticks and the windows in line with live mode: the ticks show
- * while it is armed, a window shows when its tick is on, and the gauges read
- * for themselves while no table is doing it for them. Called from the live
- * toolbar's repaint.
+ * Match ticks and windows to live mode and start the gauges' own reads.
  * @returns {void}
  */
 function tnGaugesSync() {
@@ -420,15 +395,13 @@ function tnGaugesSync() {
 }
 
 /**
- * The gauges' own turn on the wire: only while no table is open (an open
- * table's cursor carries their variables in its packet), and never ahead of
- * an edit.
+ * The gauges' own read, only while no table is open and never ahead of an edit.
  * @returns {Promise<void>}
  */
 async function tnGaugesTick() {
   tnGauges.timer = null;
   const lt = tnLive.armed ? tnLive.lt : null;
-  if (!lt || !(tnGauges.open.dial || tnGauges.open.list)) return; // tnGaugesSync starts it again
+  if (!lt || !(tnGauges.open.dial || tnGauges.open.list)) return; // tnGaugesSync restarts it
   let wait = TN_GAUGES_REST_MS;
   try {
     const table = typeof tnCursor !== 'undefined' && tnCursor.m;
@@ -436,22 +409,21 @@ async function tnGaugesTick() {
       wait = 1000;
     else if (tnLiveLineBusy()) wait = 150;
     else if (!(await tnLiveCursorKnows(lt)))
-      wait = 5000; // another program: the addresses mean nothing
+      wait = 5000; // unmapped program
     else {
       if (!tnGauges.plan) tnGauges.plan = tnLivePlan(tnGaugesPieces());
       tnGaugesUpdate(await tnLiveCursorFetch(tnGauges.plan, lt));
     }
   } catch (e) {
-    wait = 1500; // the link check is what decides the DME is gone
+    wait = 1500; // only the link check declares the DME gone
   }
   if (tnLive.armed && tnLive.lt === lt && !tnGauges.timer)
     tnGauges.timer = setTimeout(tnGaugesTick, wait);
 }
 
 /**
- * Put a fresh set of values on the gauges.
- * @param {Array<{address:number, bytes:Uint8Array}>} blocks - What the packet
- *   (or the reads by address) returned.
+ * Show fresh values on the gauges.
+ * @param {Array<{address:number, bytes:Uint8Array}>} blocks
  * @returns {void}
  */
 function tnGaugesUpdate(blocks) {
@@ -471,8 +443,7 @@ function tnGaugesUpdate(blocks) {
       tnGauges.rpm = rpm;
       if (tnGauges.open.dial) {
         tnGaugeDial(tnGauges.dial.canvas, rpm);
-        // the exact figure goes in the title bar: on the face it sat among
-        // the scale's own numbers and read as a second 0
+        // Exact figure in the title bar.
         const title =
           tnGauges.dial.win.querySelector &&
           tnGauges.dial.win.querySelector('.tn-surface-head span');
@@ -483,16 +454,12 @@ function tnGaugesUpdate(blocks) {
 }
 
 /**
- * Draw the engine speed dial, in the manner of the car's own rev counter: a
- * round dark face, amber ticks and slanted figures 0 to 7, a red band at the
- * top of the range, an amber needle on a dark hub. No digital figure on the
- * face; the window's title carries it.
+ * Draw the engine speed dial in the style of the car's rev counter.
  * @param {HTMLCanvasElement} canvas
  * @param {number} rpm
  * @returns {void}
  */
 function tnGaugeDial(canvas, rpm) {
-  // round, and as big as its window allows
   const box = canvas.parentElement;
   const w = Math.max(
     120,
@@ -516,7 +483,7 @@ function tnGaugeDial(canvas, rpm) {
   const R = w / 2 - 2;
   const AMBER = '#ff7a52';
   const RED = '#e3261c';
-  // 0 at the lower left, clockwise over the top to 7 at the lower right
+  // Clockwise from lower left to lower right.
   const A0 = (135 * Math.PI) / 180;
   const SWEEP = (262 * Math.PI) / 180;
   const at = (v) =>
@@ -524,7 +491,7 @@ function tnGaugeDial(canvas, rpm) {
     (Math.max(0, Math.min(TN_GAUGE_DIAL_MAX, v)) / TN_GAUGE_DIAL_MAX) * SWEEP;
   const polar = (a, r) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
 
-  // the bezel and the face
+  // bezel and face
   g.beginPath();
   g.arc(cx, cy, R, 0, Math.PI * 2);
   g.fillStyle = '#050607';
@@ -537,7 +504,7 @@ function tnGaugeDial(canvas, rpm) {
   g.fillStyle = face;
   g.fill();
 
-  // the red band, as blocks, from the red line to the end of the scale
+  // red band
   const outer = R * 0.9;
   g.lineCap = 'butt';
   for (let v = TN_GAUGE_DIAL_RED; v < TN_GAUGE_DIAL_MAX; v += 125) {
@@ -548,7 +515,7 @@ function tnGaugeDial(canvas, rpm) {
     g.stroke();
   }
 
-  // ticks: a heavy one at each thousand, a light one at each half
+  // ticks: heavy per thousand, light per half
   for (let v = 0; v <= TN_GAUGE_DIAL_MAX; v += 500) {
     const major = v % 1000 === 0;
     const a = at(v);
@@ -562,7 +529,7 @@ function tnGaugeDial(canvas, rpm) {
     g.stroke();
   }
 
-  // the figures, slanted like the cluster's
+  // figures
   g.fillStyle = AMBER;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
@@ -575,7 +542,7 @@ function tnGaugeDial(canvas, rpm) {
   g.fillText('1/min', cx + R * 0.2, cy - R * 0.42);
   g.fillText('x1000', cx + R * 0.2, cy - R * 0.32);
 
-  // the needle: a tapered amber blade over a dark hub
+  // needle and hub
   const a = at(rpm);
   const tip = polar(a, outer - R * 0.04);
   const tail = polar(a + Math.PI, R * 0.12);

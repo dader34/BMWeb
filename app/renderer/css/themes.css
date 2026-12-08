@@ -1,5 +1,4 @@
-/* skins. each overrides CSS vars + body background via <html data-theme="...">
-   from Settings. no attribute = Instrument. */
+/* Skins, picked in Settings via <html data-theme>. No attribute = Instrument. */
 
 @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@600;800&family=VT323&family=Press+Start+2P&family=Audiowide&family=Michroma&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap');
 
@@ -56,13 +55,12 @@ html[data-theme='aero'] .gauge-fill {
 html[data-theme='aero'] .gauge-val {
   color: #fff !important;
 }
-/* window is transparent:true, desktop shows through where CSS isnt fully opaque.
-   keep a blue/lime tint so panels stay readable. */
+/* Keep a tint so panels stay readable over a transparent window. */
 html[data-theme='aero'],
 html[data-theme='aero'] body {
   background: transparent !important;
 }
-/* glass opacity from --aero-opacity (0..1), set live by Settings slider */
+/* glass opacity, set by the Settings slider */
 html[data-theme='aero'] {
   --aero-opacity: 0.82;
 }
@@ -278,7 +276,7 @@ html[data-theme='metal'] .grain {
   display: none;
 }
 
-/* INPA: white page, black text, Win9x chrome, grey beveled F-keys. mirrors INPA Loader. */
+/* INPA: white page, Win9x chrome, grey beveled F-keys. */
 html[data-theme='inpa'] {
   --bg: #ffffff; /* white work area */
   --panel: #ffffff;
@@ -450,7 +448,7 @@ html[data-theme='inpa'] .grain {
   display: none;
 }
 
-/* THEME PICKER (Settings): card grid with a swatch preview per skin. */
+/* Theme picker in Settings: one swatch card per skin. */
 .theme-row {
   flex-direction: column;
   align-items: stretch;
@@ -549,9 +547,9 @@ html[data-theme='inpa'] .grain {
   background: linear-gradient(180deg, #f2c500 0 28%, #c7cacf 28%);
 }
 
-/* PER-THEME KEY BADGES: the number chips on the f-key bar + sidebar. */
+/* Per-theme key number chips (F-key bar and sidebar). */
 
-/* Aero: glossy aqua glass keys, navy digit on white glass, lime when active. */
+/* Aero: glass keys, lime when active. */
 html[data-theme='aero'] .fkey-num,
 html[data-theme='aero'] .nav-key,
 html[data-theme='aero'] .fkey.back .fkey-num {
@@ -602,8 +600,7 @@ html[data-theme='aero'] .split-nav-item.active .nav-key {
   border-color: rgba(255, 255, 255, 0.9) !important;
 }
 
-/* metal: aluminum key, aqua digit. include .fkey.back .fkey-num (Esc) so it
-   doesnt fall back to base dark-slot/cyan look. */
+/* Metal: aluminum key, aqua digit (Esc key included). */
 html[data-theme='metal'] .fkey-num,
 html[data-theme='metal'] .nav-key,
 html[data-theme='metal'] .fkey.back .fkey-num {
@@ -635,8 +632,7 @@ html[data-theme='inpa'] .nav-key {
     inset 1px 1px 0 #fff,
     inset -1px -1px 0 #a9a5a0;
 }
-/* active item is navy, keep a light beveled chip: navy badge would vanish on the
-   navy selection bar. */
+/* light chip on the navy selection bar */
 html[data-theme='inpa'] .split-nav-item.active .nav-key {
   background: #e9e6e1 !important;
   color: #000080 !important;
@@ -648,8 +644,7 @@ html[data-theme='inpa'] .split-nav-item.active .nav-key {
     inset -1px -1px 0 #a9a5a0;
 }
 
-/* The INPA-layout settings list is a ruled list in every skin: the per-theme
-   card treatment of .setting-row (borders above) must not box its rows. */
+/* INPA-layout settings stay a ruled list in every skin. */
 html .inpa-settings .setting-row {
   background: none !important;
   border: none !important;
@@ -661,10 +656,8 @@ html[data-theme='inpa'] .inpa-settings .setting-row {
   border-bottom-color: #c9c9c9 !important;
 }
 
-/* GT1: the dealer tester. Two greys and black type; the yellow is the tab
-   strip on the real unit, so it lives in the header and on the selected
-   item only. Soft-keys are raised with a thick bottom edge, like the buttons
-   under its screen. */
+/* GT1: the dealer tester. Two greys, black type, yellow only on the header
+   and the selected item. */
 html[data-theme='gt1'] {
   --bg: #c7cacf;
   --panel: #f4f5f6;
@@ -675,9 +668,7 @@ html[data-theme='gt1'] {
   --ink: #111214;
   --ink-dim: #55585d;
   --ink-faint: #8a8e95;
-  /* the accent token is what the app paints TEXT with (codes, eyebrows,
-     counts, links); on the tester those are dark. The tab-strip yellow is
-     a fill only, so it is written literally where a fill is meant. */
+  /* accent is a text colour here; the yellow fill is written literally */
   --amber: #8f7400;
   --amber-soft: #6e5a00;
   --amber-glow: rgba(242, 197, 0, 0.28);
@@ -797,9 +788,7 @@ html[data-theme='gt1'] .btn.danger {
   border-color: #7a1e12 !important;
   color: #fff !important;
 }
-/* WebKFP and Tool32 draw classic Windows controls of their own (.wkfp-win,
-   .t32-win): the theme's forced input colours stop at their edge. The
-   search boxes (.lookup-input) draw their border on the box around them. */
+/* Forced input colours skip the WebKFP and Tool32 windows and search boxes. */
 html[data-theme='gt1']
   input[type='text']:not(.tn-cell, .tn-axis-cell, .lookup-input):not(
     :is(.wkfp-win, .t32-win) *
@@ -867,7 +856,7 @@ html[data-theme='gt1'] .fkey-num {
   background: #eceef0 !important;
   border: 1px solid var(--line) !important;
 }
-/* the real class names the modules screen uses (mock parity) */
+/* modules screen */
 html[data-theme='gt1'] .view,
 html[data-theme='gt1'] #view {
   background: var(--panel-2) !important;
@@ -977,10 +966,7 @@ html[data-theme='gt1'] .splash-status {
   color: #55585d;
 }
 
-/* ---------------------------------------------------------------------------
-   INPA's bottom bar -- COLOURS ONLY. The layout (ten fixed slots, numbers
-   above the keys, the RUNNING block) is structural and lives in styles.css,
-   because it is INPA's bar in every skin. This block only skins it. */
+/* ---- INPA bottom bar colours (layout is in styles.css) ---- */
 html[data-theme='inpa'] .fkeys.inpa-bar::before {
   color: #000;
 }
@@ -1002,8 +988,7 @@ html[data-theme='inpa'] .fkeybar-run::before {
   color: #000;
 }
 
-/* BRACKETS: dark code editor theme inspired by Adobe Brackets
-   Charcoal background, subtle borders, clean flat design */
+/* Brackets: flat dark code-editor look. */
 html[data-theme='brackets'] {
   --bg: #1d1f21;
   --panel: #2a2d2e;
@@ -1093,12 +1078,8 @@ html[data-theme='brackets'] .sidebar {
   background: var(--panel-2);
   border-right: 1px solid var(--line);
 }
-/* clean flat inputs. Not the tuning grid's cells: their colour IS the data
-   (the heat map is an inline background), and an !important skin colour
-   painted every table black. */
-/* WebKFP and Tool32 draw classic Windows controls of their own (.wkfp-win,
-   .t32-win): the theme's forced input colours stop at their edge. The
-   search boxes (.lookup-input) draw their border on the box around them. */
+/* flat inputs, except tuning grid cells, whose colour is the data */
+/* Forced input colours skip the WebKFP and Tool32 windows and search boxes. */
 html[data-theme='brackets']
   input[type='text']:not(.tn-cell, .tn-axis-cell, .lookup-input):not(
     :is(.wkfp-win, .t32-win) *
@@ -1151,10 +1132,8 @@ html[data-theme='brackets'] .splash-status {
   color: #6c6f71;
 }
 
-/* GT1: the dealer tester. Two greys and black type; the yellow is the tab
-   strip on the real unit, so it lives in the header and on the selected
-   item only. Soft-keys are raised with a thick bottom edge, like the buttons
-   under its screen. */
+/* GT1: the dealer tester. Two greys, black type, yellow only on the header
+   and the selected item. */
 html[data-theme='gt1'] {
   --bg: #c7cacf;
   --panel: #f4f5f6;
@@ -1165,9 +1144,7 @@ html[data-theme='gt1'] {
   --ink: #111214;
   --ink-dim: #55585d;
   --ink-faint: #8a8e95;
-  /* the accent token is what the app paints TEXT with (codes, eyebrows,
-     counts, links); on the tester those are dark. The tab-strip yellow is
-     a fill only, so it is written literally where a fill is meant. */
+  /* accent is a text colour here; the yellow fill is written literally */
   --amber: #8f7400;
   --amber-soft: #6e5a00;
   --amber-glow: rgba(242, 197, 0, 0.28);
@@ -1287,9 +1264,7 @@ html[data-theme='gt1'] .btn.danger {
   border-color: #7a1e12 !important;
   color: #fff !important;
 }
-/* WebKFP and Tool32 draw classic Windows controls of their own (.wkfp-win,
-   .t32-win): the theme's forced input colours stop at their edge. The
-   search boxes (.lookup-input) draw their border on the box around them. */
+/* Forced input colours skip the WebKFP and Tool32 windows and search boxes. */
 html[data-theme='gt1']
   input[type='text']:not(.tn-cell, .tn-axis-cell, .lookup-input):not(
     :is(.wkfp-win, .t32-win) *
@@ -1357,7 +1332,7 @@ html[data-theme='gt1'] .fkey-num {
   background: #eceef0 !important;
   border: 1px solid var(--line) !important;
 }
-/* the real class names the modules screen uses (mock parity) */
+/* modules screen */
 html[data-theme='gt1'] .view,
 html[data-theme='gt1'] #view {
   background: var(--panel-2) !important;
@@ -1467,10 +1442,7 @@ html[data-theme='gt1'] .splash-status {
   color: #55585d;
 }
 
-/* ---------------------------------------------------------------------------
-   INPA's bottom bar -- COLOURS ONLY. The layout (ten fixed slots, numbers
-   above the keys, the RUNNING block) is structural and lives in styles.css,
-   because it is INPA's bar in every skin. This block only skins it. */
+/* ---- INPA bottom bar colours (layout is in styles.css) ---- */
 html[data-theme='inpa'] .fkeys.inpa-bar::before {
   color: #000;
 }
@@ -1492,14 +1464,7 @@ html[data-theme='inpa'] .fkeybar-run::before {
   color: #000;
 }
 
-/* ---------------------------------------------------------------------------
-   THE BAR'S F-NUMBERS ARE PRINTED LABELS, NOT KEYS -- in every skin.
-
-   Each theme dresses .fkey-num as a beveled chip, because that is the in-key
-   badge used elsewhere in the app (.nav-key and friends). Those rules are
-   `html[data-theme="x"] .fkey-num`, which TIES on specificity with anything
-   styles.css can write, and themes.css loads second -- so the chip won and the
-   number row arrived beveled. Undone last, here, where nothing follows it. */
+/* The bar's F-numbers are plain labels, not chips, in every skin. Keep last. */
 html .fkey-nums .fkey-num {
   background: none !important;
   border: 0 !important;
@@ -1516,14 +1481,9 @@ html .fkey-nums .fkey-num::before {
   display: none !important;
 }
 
-/* ---- mobile ---------------------------------------------------------
-   The theme grid lives in this sheet, and this sheet loads AFTER
-   styles.css -- so the phone rules for it have to be here too, or the
-   210px minimum wins and every skin card gets its own row. */
+/* ---- mobile ---- */
 @media (max-width: 760px) {
-  /* Two across instead of one. `minmax(210px, 1fr)` cannot fit two cards
-     in 320px, so the Skin row alone ran to 386px of a 320px screen --
-     the whole viewport before you reach anything else. */
+  /* two skin cards across */
   .theme-grid {
     grid-template-columns: 1fr 1fr;
     gap: 8px;
@@ -1541,17 +1501,8 @@ html .fkey-nums .fkey-num::before {
   }
 }
 
-/* Brackets: SQUARE EVERYTHING.
-   The theme's premise is a flat code-editor surface -- borders doing the
-   separating, no gradients, no shadows. Rounded corners fight that, and the
-   app has ~210 border-radius rules across four stylesheets, so enumerating
-   them would be endless and would drift the moment anything new is added.
-   One blanket override is the honest expression of "this theme is angular".
-
-   Deliberately EXEMPT (radius is load-bearing, not decorative):
-     - the roundel logo and any circular avatar/dot, which become squares
-     - gauge tracks/fills, whose pill shape reads as a meter
-     - toggle switches, where the pill IS the affordance */
+/* Brackets: square corners everywhere, except the logo, dots, gauges and
+   toggle switches. */
 html[data-theme='brackets']
   *:not(.logo-ring):not(.logo-inner-ring):not(circle):not(input[type='radio']) {
   border-radius: 0 !important;

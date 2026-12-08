@@ -1,4 +1,4 @@
-/* The wiring screen's rules, moved out of styles.css; linked after it. */
+/* Wiring screen styles; load after styles.css. */
 
 .wiring-tree::-webkit-scrollbar,
 .wiring-results::-webkit-scrollbar,
@@ -33,17 +33,13 @@
   background: var(--app-logo) center / contain no-repeat;
   animation: spin 1.1s linear infinite;
 }
-/* ---- wiring diagrams (WDS) ------------------------------------------------
-   A tree on the left, one document on the right. The document is either a
-   vector schematic (pan/zoom by viewBox) or BMW's own description HTML. */
+/* ---- wiring diagrams (WDS) ---- */
+/* Tree on the left, one schematic or description on the right. */
 .wiring-split {
-  /* the diagram takes the window: topbar (56) + fkey bar + padding.
-     A column, not .split's grid: the panes live inside .wiring-body so the
-     WDS layout can stack a toolbar above them and a footer below. */
+  /* a column, so a toolbar and footer can stack around the panes */
   display: flex;
   flex-direction: column;
-  /* fill what .view leaves: its box minus its own padding. height:100% would
-     resolve against the padding box and come up short. */
+  /* .view's height minus its padding */
   height: calc(100% - 38px);
   min-height: 320px;
 }
@@ -114,7 +110,7 @@
   font-size: 10px;
   color: var(--ink-faint);
 }
-/* a dot per document kind, so a schematic reads differently from a note */
+/* a dot per document kind */
 .wiring-dot {
   width: 7px;
   height: 7px;
@@ -148,9 +144,7 @@
   font-size: 12px;
   padding: 10px 8px;
 }
-/* open-document tabs: a strip above the panes. Each pick from the tree stacks
-   a tab; the active one is filled, the rest are quiet. Overflows scroll
-   horizontally rather than wrapping, so the panes never lose height. */
+/* open-document tabs; overflow scrolls sideways */
 .wiring-tabs {
   display: flex;
   align-items: stretch;
@@ -256,8 +250,7 @@
   color: var(--green, #4caf50);
   border-color: var(--green, #4caf50);
 }
-/* the schematic stage: white because BMW drew these on white, and the
-   strokes are black -- inverting them would misread as a different diagram */
+/* schematic stage: always white, never inverted */
 .wiring-stage {
   flex: 1;
   min-height: 0;
@@ -279,9 +272,7 @@
   pointer-events: none;
   touch-action: none;
 }
-/* the bound component labels take the pointer back: the drawing as a
-   whole stays deaf so the stage under it can pan, but a label that opens a
-   document must hover and click like a link */
+/* component labels are clickable; the rest of the drawing lets the stage pan */
 .wiring-stage svg a.wiring-svg-link,
 .wiring-stage svg a.wiring-svg-link * {
   pointer-events: all;
@@ -336,14 +327,8 @@
   display: flex;
   gap: 6px;
 }
-/* ---- WDS chrome (INPA layout only) ----------------------------------------
-   The frame BMW's own tool wore: a grey toolbar of raised buttons, a blue
-   title strip, the panes sunken into it, and a footer holding the search and
-   the zoom controls. Only the frame is period; the panes inside are the same
-   ones the modern layout uses. */
-/* WDS filled its window, so the frame ignores .view's padding and takes the
-   whole area between the topbar and the F-key bar. Negative margins cancel
-   the padding rather than fighting it with viewport maths. */
+/* ---- WDS chrome (INPA layout only) ---- */
+/* Classic WDS frame around the same panes; fills the whole view. */
 .wiring-split.wds-frame {
   display: flex;
   flex-direction: column;
@@ -351,25 +336,12 @@
   background: #808080;
   border: none;
   max-width: none;
-  /* fill .view exactly. It is position:absolute with fixed insets, so its
-     own box is already the right size -- viewport maths would have to know
-     the topbar and F-key bar heights and got them wrong, which is what let
-     the page scroll. box-sizing keeps the negative margins from widening it. */
-  /* Break out of .view's padding without growing past it: negative margins
-     pull the edges out, and the matching extra width is taken back so the
-     box still measures exactly the container. Getting this wrong is what let
-     the page scroll right and down. */
-  /* fill the whole view. The negative-margin breakout was fragile: .view's
-     padding differs by mode (38/44 on desktop, 12/16 in INPA/mobile), so a
-     hardcoded margin over- or under-shot and spilled past the viewport. Instead
-     the view drops its padding entirely when a WDS frame is present (rule
-     below), so the frame is just 100% x 100% with no maths. */
+  /* .view drops its padding for this frame (rule below) */
   width: 100%;
   height: 100%;
   box-sizing: border-box;
 }
-/* a WDS frame wants the whole view; kill the padding that the frame used to
-   fight with negative margins. :has() is supported everywhere the app runs. */
+/* no view padding around a WDS frame */
 .view:has(> .wiring-split.wds-frame) {
   padding: 0;
 }
@@ -388,16 +360,12 @@
   flex: 1;
   min-height: 0;
 }
-/* min-width:0 on the panes: a grid item's automatic minimum is its content,
-   which on a hidden-sibling layout leaves the surviving pane at its border
-   width instead of the track's. */
+/* min-width:0 so a lone pane fills its track */
 .wiring-nav,
 .wiring-view {
   min-width: 0;
 }
-/* ONE column when a pane is hidden, not a zero-width one: display:none takes
-   the hidden pane out of the grid entirely, so the survivor would otherwise
-   slide into the collapsed first track and render at its border width. */
+/* one column when a pane is hidden */
 .wiring-body[data-pane='doc'] {
   grid-template-columns: 1fr !important;
 }
@@ -413,25 +381,17 @@
 .wiring-body[data-pane='tree'] .wiring-nav {
   margin-right: 0;
 }
-/* This screen sizes itself to the window, so the page must not scroll: the
-   panes scroll their own contents instead.
-   .view's generous page padding is for reading text, and this screen is not
-   text -- every pixel it takes comes off the diagram. The tree and the
-   document keep their own insets, so trimming it loses no breathing room and
-   hands the height back to the drawing. */
+/* the page does not scroll, the panes do; tight view padding */
 .view:has(.wiring-split) {
   overflow: hidden !important;
   padding: 12px 16px 0;
 }
-/* ...and the frame is the box it sits in, less the padding above it. height
-   resolves against .view's PADDING box, so a bare 100% overshoots by the
-   12px top inset and pushes the footer under the window edge. */
+/* full height less the top padding */
 .view:has(.wiring-split) .wiring-split {
   height: calc(100% - 12px);
 }
-/* modern-layout wiring toolbar: the same controls the WDS frame carries,
-   in this app's own dress rather than 1998's */
-/* category toggle (Diagrams / Components / Repair) in the merged screen */
+/* modern-layout wiring toolbar */
+/* category toggle (Diagrams / Components / Repair) */
 .wiring-cats {
   display: inline-flex;
   gap: 2px;
@@ -508,24 +468,21 @@
 .wiring-split:not(.wds-frame) .wiring-body {
   min-height: 0;
 }
-/* WDS component-location photos: BMW drew them small, so let them be their
-   own size rather than stretched, but never wider than the page */
+/* photos at natural size, capped at page width */
 .wiring-doc img {
   max-width: 100%;
   height: auto;
   display: block;
   margin: 10px 0;
 }
-/* a photograph on its way from the CDN: hold the space, say something is
-   coming, and never flash a broken-image box */
+/* photo placeholder while it downloads */
 .wiring-img-loading {
   min-width: 316px;
   min-height: 237px;
   background: rgba(127, 127, 127, 0.1);
   border: 1px dashed var(--line);
 }
-/* waiting for wiring data: the chassis probe on the picker, the archive
-   download on a car. Both are seconds on a hosted site. */
+/* waiting for wiring data */
 .wiring-loading {
   display: flex;
   align-items: center;
@@ -534,9 +491,7 @@
   color: var(--ink-dim);
   font-size: 13px;
 }
-/* ---- "Identify by VIN" entry card on the wiring picker -------------------
-   Opens the shared VIN decoder (VIN input, Save button, saved-vehicles panel
-   all live there). Rides the theme vars so INPA mode (amber -> navy) follows. */
+/* ---- "Identify by VIN" card on the wiring picker ---- */
 .wiring-vin-entry {
   display: flex;
   align-items: center;
@@ -573,10 +528,8 @@
   font-size: 18px;
   color: var(--amber);
 }
-/* ---- VIN applicability filtering (from ISTA applicability data) --------- */
-/* A diagram opened via a decoded VIN is tagged match / off / neutral. Matches
-   are starred; off-build diagrams dim; the "Only my vehicle" toggle hides the
-   off ones. Nothing hidden until the toggle is on. */
+/* ---- VIN applicability filtering ---- */
+/* Matches are starred, other builds dim; the toggle hides them. */
 .wiring-vinstar {
   margin-left: auto;
   padding-left: 6px;
@@ -653,32 +606,13 @@
   background: var(--amber);
   color: var(--amber-ink);
 }
-/* when "my car" is on: hide off-build leaves and folders whose whole subtree
-   is off-build (marked at render time, so lazy folders hide without expanding) */
+/* "my car": hide folders with nothing for this build */
 .wiring-body.vin-filtered .wiring-folderwrap[data-vin-empty] {
   display: none;
 }
-/* ============================================================ mobile
-   A PHONE IS A REAL TARGET NOW. The single-file export runs on iOS and
-   Android next to the car, over the adapter's own WebSocket, with no
-   laptop -- so the layout has to survive 390px, not just tolerate it.
-
-   Three things break at that width, and only three: the topbar's four
-   columns, the fixed chrome insets that leave no room for content, and
-   the F-key bar's ten columns. The content grids already use
-   auto-fill/minmax and reflow on their own.
-
-   Touch, not mouse: hover states mean nothing, and anything tappable
-   wants ~44px of height (Apple's HIG figure, and about right for a
-   thumb in a cold garage). */
+/* ---- mobile ---- */
 @media (max-width: 760px) {
-  /* ---- WIRING DIAGRAMS ------------------------------------------------
-     Eleven toolbar controls do not fit in 320px, and the two-pane
-     tree-beside-diagram layout leaves neither pane usable. So: one pane at
-     a time, and only the controls a thumb needs.
-
-     The diagram itself already works -- .wiring-stage has touch-action:
-     none and pointer-based pan/zoom -- so this is chrome, not behaviour. */
+  /* one pane at a time, fewer toolbar controls */
   .wiring-split {
     height: calc(100% - 8px);
   }
@@ -701,13 +635,7 @@
     padding: 6px 12px;
   }
 
-  /* ONE PANE AT A TIME. Side by side gives the tree ~150px and the diagram
-     the rest, which is unreadable on both counts. The pane buttons already
-     switch between them -- this just makes split behave like tree, so the
-     default landing state is the one that is navigable. */
-  /* Specificity matters here: the base rules are
-     `.wiring-split(:not(.wds-frame)) .wiring-body`, which outranks a bare
-     `.wiring-body`. Match the shape rather than reaching for !important. */
+  /* "split" shows the tree only; selectors match the base rules' specificity */
   .wiring-split .wiring-body,
   .wiring-split.wds-frame .wiring-body,
   .wiring-split:not(.wds-frame) .wiring-body {
@@ -741,27 +669,15 @@
     padding: 12px 14px;
     font-size: 13px;
   }
-  /* the zoom buttons are the primary control on a diagram: make them big */
+  /* big zoom buttons */
   .wiring-zoom .wiring-tbtn {
     min-width: 42px;
     min-height: 42px;
   }
 }
-/* ============================================================================
-   iOS-NATIVE MOBILE PASS
-   Below 760px BMWeb always runs the modern renderer (inpaMode() is forced off
-   in app.js). This block reshapes that renderer into the grammar of an Apple
-   system app -- large-title navigation, a lit instrument-cluster status
-   element, grouped inset lists, and the SF type ramp -- so the phone screen
-   reads as a native BMW app rather than a dark card website. Appended last so
-   it wins on specificity ties without !important gymnastics.
-   ========================================================================= */
+/* ---- mobile, iOS-style pass (keep last) ---- */
 @media (max-width: 760px) {
-  /* The modern (non-classic) wiring split needs the same treatment: the
-     mobile `.split { display:block }` reset dissolved its bounded flex
-     chain, so the tree grew to full content height inside the
-     overflow-hidden view and NOTHING could scroll. Rebuild the chain the
-     desktop has: split fills the view, panes bounded, tree scrolls. */
+  /* rebuild the bounded flex chain so the tree scrolls */
   .wiring-split:not(.wds-frame) {
     display: flex;
     flex-direction: column;
@@ -772,12 +688,7 @@
     flex: 1;
     min-height: 0;
   }
-  /* The visible pane fills the body and scrolls. This flex chain must NOT be
-     handed to the hidden pane: on a phone one pane is shown at a time (the
-     data-pane hide below), and `display:flex` here outranks that hide by
-     specificity -- which left the tree showing on top of a diagram in doc
-     mode. Scope the chain to the shown pane by matching data-pane on the
-     body, so the hide (same specificity, later) wins for the other one. */
+  /* only the shown pane (by data-pane) gets the flex chain */
   .wiring-split:not(.wds-frame)
     .wiring-body:not([data-pane='doc'])
     .wiring-nav {

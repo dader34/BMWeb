@@ -1,35 +1,22 @@
 /**
- * @file Workshop reference data: the index, the per-car validity filter, and
- * the lazily fetched document bodies.
- *
- * tools/ista/technical_data_extract.py writes what this reads
- * (data/ista/techdata/). Loaded the way the other extracts are: a local copy
- * first, then the hosted dataset, and never before the tab is opened.
- *
- * THE FILTER IS THE INTERESTING PART. Every document carries a validity rule
- * -- a small AND/OR/NOT tree over "this car has characteristic X" -- and a
- * car is a set of characteristic ids looked up from its VIN type key. So
- * "does this document apply" is one pure evaluation, no guessing from the
- * title. What the extractor could not decode it flags `unsure`, and an
- * unsure document is SHOWN, marked: in a workshop, a document that might not
- * apply is a smaller problem than a torque figure that quietly went missing.
+ * @file Workshop reference data: the document index, bodies, and the per-car
+ * validity rules (AND/OR/NOT trees over characteristic ids) evaluated as
+ * ISTA does. Mirrors tools/ista/validity_rules.py.
  */
 
 /* exported techDataIndex techDataIndexPresent techDataBody techDataCarKeys
    techDataRuleApplies techDataRuleEval techDataCompare techDataDateTicks
    techDataFilter techDataGroups techDataSearch */
 
-/** Hosted copy, beside the other ISTA extracts. */
-
-/** The characteristic root that names a car's chassis (E46, F10 ...). */
+/** Characteristic root for the chassis. */
 const TECHDATA_CHASSIS_ROOT = '53088651';
 
-/** How many rows a search returns before it stops counting. */
+/** Max search results. */
 const TECHDATA_SEARCH_CAP = 400;
 
 /** @type {object|null} */
 let techDataIndexCache = null;
-/** @type {Map<string, object|null>} shard name -> its bodies */
+/** @type {Map<string, object|null>} shard name -> bodies */
 const techDataBodyCache = new Map();
 /** @type {object|null} */
 let techDataTypeKeys = null;
@@ -37,8 +24,8 @@ let techDataTypeKeys = null;
 let techDataCharNames = null;
 
 /**
- * One file, local first then the dataset. Null when neither has it.
- * @param {string} rel - the file name (index.json, body/torque-11.json)
+ * Fetch a techdata file, local copy first.
+ * @param {string} rel
  * @returns {Promise<object|null>}
  */
 async function techDataFetchJson(rel) {
@@ -46,7 +33,7 @@ async function techDataFetchJson(rel) {
 }
 
 /**
- * The index: every document, its title, group and validity rule.
+ * The document index.
  * @returns {Promise<object|null>}
  */
 async function techDataIndex() {
@@ -61,7 +48,7 @@ async function techDataIndex() {
 }
 
 /**
- * Did this build ship the reference documents?
+ * Whether reference documents are available.
  * @returns {Promise<boolean>}
  */
 async function techDataIndexPresent() {
@@ -70,8 +57,8 @@ async function techDataIndexPresent() {
 }
 
 /**
- * One document's body, fetching its shard the first time.
- * @param {object} doc - an index entry
+ * A document's body, fetching its shard once.
+ * @param {object} doc - index entry
  * @returns {Promise<object|null>}
  */
 async function techDataBody(doc) {
@@ -87,16 +74,10 @@ async function techDataBody(doc) {
 }
 
 /**
- * The characteristic ids that describe one car.
- *
- * A VIN gives the exact build: characters 4-7 are the type key, which the
- * extract maps to every characteristic BMW recorded for it. Without a VIN
- * the best that can be said is the chassis, so the set is every type key of
- * that development code folded together -- broader than the real car, but
- * broad in the honest direction: a saved car with no VIN still sees its
- * chassis's documents rather than none.
- * @param {object|null} car - a GarageCar
- * @param {string} [chassis] - the chassis, when the car has no VIN
+ * A car's characteristic ids: exact from the VIN's type key, else folded over
+ * every build of the chassis.
+ * @param {object|null} car - GarageCar
+ * @param {string} [chassis] - when the car has no VIN
  * @returns {Promise<{ids: Set<number>, exact: boolean, typeKey: string|null}>}
  */
 async function techDataCarKeys(car, chassis) {
@@ -104,8 +85,7 @@ async function techDataCarKeys(car, chassis) {
   if (!techDataTypeKeys)
     techDataTypeKeys = (await techDataFetchJson('typekeys.json')) || {};
   const vin = String((car && car.vin) || '').toUpperCase();
-  // a full 17-character VIN carries the type key at 4-7; a 7-character
-  // production number does not, so it is not looked at
+  // Type key is VIN characters 4-7; short numbers lack it.
   const key = vin.length >= 11 ? vin.slice(3, 7) : '';
   if (key && techDataTypeKeys[key]) {
     for (const vals of Object.values(techDataTypeKeys[key]))
@@ -114,7 +94,6 @@ async function techDataCarKeys(car, chassis) {
     out.typeKey = key;
     return out;
   }
-  // no VIN: every type key whose development code is this chassis
   const want = String((car && car.chassis) || chassis || '').toUpperCase();
   if (!want) return out;
   if (!techDataCharNames)
@@ -125,10 +104,7 @@ async function techDataCarKeys(car, chassis) {
     )
   );
   if (!chassisIds.size) return out;
-  // THE FOLD IS TWO SETS: what every build of the chassis carries (the ids
-  // a rule may decide true) and what any build carries (`may`, which a rule
-  // must leave undecided). The union alone decided "engine is M54" true for
-  // every E46 and so "not M54" false for every E46.
+  // `must`: in every build (decides a rule); `may`: in some build (undecided).
   let must = null;
   const may = new Set();
   for (const tk of Object.values(techDataTypeKeys)) {
@@ -147,10 +123,10 @@ async function techDataCarKeys(car, chassis) {
 }
 
 /**
- * Compare two numbers with a rule's operator name.
- * @param {number} left - the car's value
+ * Compare with a rule operator.
+ * @param {number} left - car's value
  * @param {string} cmp - eq, ne, gt, ge, lt or le
- * @param {number} right - the rule's value
+ * @param {number} right - rule's value
  * @returns {boolean}
  */
 function techDataCompare(left, cmp, right) {
@@ -163,18 +139,9 @@ function techDataCompare(left, cmp, right) {
 }
 
 /**
- * The dated facts a validity rule can test, for one car.
- *
- * ONE BUILDER, ONE SHAPE. A rule's DATE leaf carries year*100+month as a
- * number (see techDataRuleEval), so the car's build date is handed over in
- * exactly that shape; the Garage stores it as `prod`, "YYYYMM" or
- * "YYYYMMDD". Two earlier builders disagreed with each other and with the
- * evaluator: one passed "YYYY-MM" (a string, so every DATE comparison was a
- * decided false and the documents it guarded vanished), the other read
- * fields the record never carries (so no date was ever known). A car whose
- * date nobody knows gets no `ym`, and the evaluator keeps the document.
- * @param {object|null|undefined} car - a GarageCar
- * @returns {{ym?: number, built?: number}} facts for techDataRuleApplies
+ * A car's production-date facts from its `prod` (YYYYMM[DD]).
+ * @param {object|null|undefined} car - GarageCar
+ * @returns {{ym?: number, built?: number}} ym = year*100+month; built in ticks
  */
 function techDataCarFacts(car) {
   const facts = {};
@@ -184,8 +151,7 @@ function techDataCarFacts(car) {
     const month = Number(prod.slice(4, 6));
     if (month >= 1 && month <= 12) {
       facts.ym = year * 100 + month;
-      // the production-date leaf compares .NET ticks; the tool takes the
-      // exact date when it has one and the model month at day 1 otherwise
+      // Day 1 when only the month is known.
       const day = /^\d{8}/.test(prod) ? Number(prod.slice(6, 8)) : 1;
       facts.built = techDataDateTicks(
         year,
@@ -197,17 +163,17 @@ function techDataCarFacts(car) {
   return facts;
 }
 
-/** @type {object|null} the tables the vehicle leaves consult (rulefacts.json) */
+/** @type {object|null} rule lookup tables */
 let techDataRuleFacts = null;
 
-/** The identification level at which the tool has read the car's modules. */
+/** Identification level once the car's modules are read. */
 const TECHDATA_LEVEL_READOUT = 5;
 
-/** The characteristic root that names the product type (P car, M motorcycle). */
+/** Characteristic root for product type (P car, M motorcycle). */
 const TECHDATA_PRODART_ROOT = '53073547';
 
 /**
- * The tables the vehicle leaves consult, fetched once.
+ * The rule lookup tables, fetched once.
  * @returns {Promise<object>}
  */
 async function techDataRuleFactsLoad() {
@@ -217,11 +183,8 @@ async function techDataRuleFactsLoad() {
 }
 
 /**
- * The workshop's country, the way the tool reads its dealer data.
- *
- * A COUNTRY leaf compares the DEALER's outlet country, never the car's, so
- * it is a setting here; unset, the browser's region stands in for it.
- * @returns {string} a two-letter code, or ''
+ * The workshop's country (setting, else browser region).
+ * @returns {string} two-letter code, or ''
  */
 function techDataCountry() {
   let code = '';
@@ -239,24 +202,19 @@ function techDataCountry() {
 }
 
 /**
- * The modules the car has answered as, from the last read.
- *
- * The ISTA shell's slot loader knows the bus map, so it is asked first;
- * without it the Garage's stored scans say which variants answered and
- * through which group.
- * @param {object|null} car - a GarageCar
- * @param {string} [chassis] - the development code
+ * The modules the car last answered as, from the ISTA slots or Garage scans.
+ * @param {object|null} car - GarageCar
+ * @param {string} [chassis]
  * @returns {Promise<{ecus: Set<string>, groups: Set<string>, titles: Set<string>}|null>}
  */
 async function techDataReadModules(car, chassis) {
   const ecus = new Set();
   const groups = new Set();
   const titles = new Set();
-  /** @type {Object<string, boolean|null>} the identification's feature verdicts */
+  /** @type {Object<string, boolean|null>} feature verdicts */
   const ffm = {};
   const code = String((car && car.chassis) || chassis || '').toUpperCase();
-  // the feature verdicts ride on the identification scan whichever way the
-  // modules themselves are read
+  // Feature verdicts come from the identification scan.
   if (car && car.id && typeof garageScans === 'function')
     for (const scan of garageScans(car.id) || []) {
       const r = scan && scan.report;
@@ -289,17 +247,11 @@ async function techDataReadModules(car, chassis) {
 }
 
 /**
- * The car, described the way the tool's identification describes a
- * vehicle to its rule engine.
- *
- * THE FACTS SAY HOW FAR THE CAR IS IDENTIFIED, and the leaves answer
- * accordingly (techDataVehicleLeaf): a type key alone is level 1, a VIN
- * level 3, a car whose modules have been read level 5. The build date, the
- * order's codes the equipment page kept, the product type from the type
- * key, the workshop's country and today's date travel with it.
- * @param {object|null|undefined} car - a GarageCar
- * @param {string} [chassis] - the development code, when the car has none
- * @returns {Promise<object>} facts for techDataRuleApplies
+ * The car's facts for the rule engine; level is 1 (type key), 3 (VIN) or
+ * 5 (modules read).
+ * @param {object|null|undefined} car - GarageCar
+ * @param {string} [chassis]
+ * @returns {Promise<object>}
  */
 async function techDataVehicleFacts(car, chassis) {
   const facts = techDataCarFacts(car);
@@ -334,9 +286,9 @@ async function techDataVehicleFacts(car, chassis) {
 }
 
 /**
- * The car's product type, P or M, from its type key's characteristics.
- * @param {object|null|undefined} car - a GarageCar
- * @param {string} [chassis] - the development code
+ * The car's product type.
+ * @param {object|null|undefined} car - GarageCar
+ * @param {string} [chassis]
  * @returns {Promise<string>} 'P' or 'M'
  */
 async function techDataProdart(car, chassis) {
@@ -349,21 +301,16 @@ async function techDataProdart(car, chassis) {
     for (const v of tk[TECHDATA_PRODART_ROOT] || [])
       if (may.has(v)) names.add(String(techDataCharNames[String(v)] || ''));
   if (names.size === 1) return [...names][0] === 'M' ? 'M' : 'P';
-  // no type key: a motorcycle chassis is a K number
+  // Motorcycle chassis codes start with K.
   const code = String((car && car.chassis) || chassis || '').toUpperCase();
   return /^K\d/.test(code) ? 'M' : 'P';
 }
 
 /**
- * One tree for a document reached through gated tree nodes.
- *
- * The twin of compose_rule in validity_rules.py: the document applies when
- * its own rule holds AND some path of ancestors down to it holds, so own
- * AND (OR over paths of AND over the path). A path with no gated node
- * reaches the document unconditionally.
- * @param {object|null} own - the document's own tree
- * @param {Array<Array<object|null>>} paths - the ancestor trees per path
- * @returns {object|null} the composed tree, or null for "no rule"
+ * Combine a document's rule with its ancestors': own AND any path holding.
+ * @param {object|null} own
+ * @param {Array<Array<object|null>>} paths - ancestor rules per path
+ * @returns {object|null} null for no rule
  */
 function techDataComposeRule(own, paths) {
   let ors = [];
@@ -384,16 +331,14 @@ function techDataComposeRule(own, paths) {
 }
 
 /**
- * The .NET tick count ISTA stores dates in, for a calendar date.
- * @param {number} year - four-digit year
+ * A calendar date as .NET ticks.
+ * @param {number} year
  * @param {number} month - 1 to 12
- * @param {number} [day=1] - day of month
+ * @param {number} [day=1]
  * @returns {number}
  */
 function techDataDateTicks(year, month, day = 1) {
-  // days from 0001-01-01 to the date, times ticks per day; UTC keeps the
-  // arithmetic free of the local zone, and setUTCFullYear avoids Date.UTC
-  // reading a small year as 19xx
+  // setUTCFullYear keeps small years from reading as 19xx.
   const y1 = new Date(0);
   y1.setUTCFullYear(1, 0, 1);
   y1.setUTCHours(0, 0, 0, 0);
@@ -405,19 +350,11 @@ function techDataDateTicks(year, month, day = 1) {
 }
 
 /**
- * Three-valued rule evaluation: true, false, or null for "not decidable".
- *
- * The leaf kinds are ISTA's own (a characteristic, a production date, an SA
- * code, a country ...). A leaf the caller has no fact for is null, and null
- * propagates the way the tool's engine would if it lacked the fact: NOT null
- * is null, an AND is false on any false else null on any null, an OR is true
- * on any true else null on any null. So a NOT over an unknown leaf never
- * turns a missing fact into an exclusion.
- * @param {object|null|undefined} rule - the decoded rule tree
- * @param {Set<number>} ids - the car's characteristic ids
- * @param {object} [facts] - `built` (production date in ticks, see
- *   techDataDateTicks), `ym` (model year * 100 + month) and, per leaf
- *   kind, a Set of ids the car carries
+ * Evaluate a rule to true, false, or null when undecidable; null
+ * propagates so a missing fact never excludes a document.
+ * @param {object|null|undefined} rule
+ * @param {Set<number>} ids - car's characteristic ids
+ * @param {object} [facts] - `built` (ticks), `ym`, and per-leaf-kind id Sets
  * @returns {boolean|null}
  */
 function techDataRuleEval(rule, ids, facts) {
@@ -425,18 +362,10 @@ function techDataRuleEval(rule, ids, facts) {
   const f = facts || {};
   switch (rule.op) {
     case 'eq': {
-      // A CHARACTERISTIC THE CALLER KNOWS NOTHING ABOUT IS UNDECIDED. A car
-      // identified by name (chassis, engine, body) carries facts for those
-      // roots only; a leaf about its steering or sales designation stays
-      // open rather than reading false because the id is absent from a set
-      // that never held that root. Without `roots`, the ids are the whole
-      // build (a type key's) and every leaf is decided.
+      // A root with no facts is undecided.
       if (f.roots && !f.roots.has(rule.root)) return null;
       if (ids.has(rule.val)) return true;
-      // A FOLD OF MANY BUILDS IS NOT ONE CAR. When the ids stand for every
-      // build of a chassis (a Garage car without a VIN), `may` carries what
-      // any build has: a leaf in it is undecided, not false, so NOT over it
-      // cannot hide a document from the builds it is for.
+      // In only some builds of the chassis: undecided.
       const may = f.may || ids.may;
       if (may && may.has(rule.val)) return null;
       return false;
@@ -464,21 +393,16 @@ function techDataRuleEval(rule, ids, facts) {
       return v === null ? null : !v;
     }
     default:
-      // ONE VEHICLE ANSWERS THE TOOL'S WAY. With an identification level in
-      // the facts the leaf is decided exactly as the tool's own evaluator
-      // decides it, missing data included; without one (a set of builds at
-      // extract time, or a caller with no car) a leaf the facts cannot
-      // decide is undecided.
+      // With a vehicle, decide as ISTA does.
       if (f.level != null) return techDataVehicleLeaf(rule, ids, f);
       return techDataOpenLeaf(rule, f);
   }
 }
 
 /**
- * A leaf with no vehicle behind it: decided only when the caller supplied
- * that kind of fact, undecided otherwise.
- * @param {object} rule - the leaf
- * @param {object} f - the facts
+ * A leaf without a vehicle: decided only if its fact kind was supplied.
+ * @param {object} rule
+ * @param {object} f
  * @returns {boolean|null}
  */
 function techDataOpenLeaf(rule, f) {
@@ -500,17 +424,10 @@ function techDataOpenLeaf(rule, f) {
 }
 
 /**
- * One leaf, answered the way ISTA's rule engine answers it for a vehicle.
- *
- * READ FROM THE TOOL, NOT GUESSED: RheingoldCoreFramework 4.15.16,
- * RuleHandling.*Expression.Evaluate(Vehicle, IFFMDynamicResolver), from
- * the decompiled assembly. The tool is strictly boolean, and a missing
- * fact has a definite answer per leaf kind -- an unread order makes an SA
- * leaf true, a missing model year makes a date leaf false -- and those
- * answers are reproduced here, not softened. The twin is vehicle_leaf in
- * tools/ista/validity_rules.py.
- * @param {object} rule - the leaf
- * @param {Set<number>} ids - the car's characteristic ids
+ * Evaluate a leaf for a vehicle as ISTA does: strictly boolean, with ISTA's
+ * fixed answer for each missing fact.
+ * @param {object} rule
+ * @param {Set<number>} ids
  * @param {object} f - techDataVehicleFacts output
  * @returns {boolean}
  */
@@ -520,17 +437,13 @@ function techDataVehicleLeaf(rule, ids, f) {
   const level = Number(f.level) || 0;
   switch (rule.op) {
     case 'date':
-      // DateExpression: no model year and month -> false
       return f.ym == null ? false : techDataCompare(f.ym, rule.cmp, rule.ym);
     case 'mfd':
-      // ManufactoringDateExpression: the production date, else the model
-      // month at day 1 (both are `built` here), else false
       return f.built == null
         ? false
         : techDataCompare(f.built, rule.cmp, rule.ticks);
     case 'salapa': {
-      // SaLaPaExpression: unknown id or the other product type -> false; no
-      // order read, or not yet a vehicle readout -> true; else hasSA
+      // Unknown or other product type: false; order not read: true.
       const row = (aux.salapas || {})[key];
       if (!row) return false;
       if (row[1] !== (f.prodart || 'P')) return false;
@@ -538,12 +451,12 @@ function techDataVehicleLeaf(rule, ids, f) {
       return !!(f.sa && f.sa.has(String(row[0]).toUpperCase()));
     }
     case 'country': {
-      // CountryExpression: the WORKSHOP's outlet country, not the car's
+      // The workshop's country, not the car's.
       const code = (aux.countries || {})[key];
       return !!code && code === f.country;
     }
     case 'istufe': {
-      // IStufeExpression: no I-level, or the "0" wildcard -> true
+      // No I-level, or "0": true.
       const have = f.ilevel || '';
       if (!have || have === '0') return true;
       return (aux.istufen || {})[key] === have;
@@ -551,11 +464,8 @@ function techDataVehicleLeaf(rule, ids, f) {
     case 'istufex':
       return techDataIstufexLeaf(rule, f, aux);
     case 'equipment': {
-      // EquipmentExpression: an unknown feature is false; a feature the
-      // resolver has run for (the vehicle test's detection pass) answers
-      // with the module's verdict, a verdict it could not read being true
-      // as the tool answers; otherwise the feature's own rule decides, and
-      // holds unless it is false
+      // Unknown: false; detected feature: its verdict (unreadable = true);
+      // else the feature's own rule, holding unless false.
       const row = (aux.equipment || {})[key];
       if (!row) return false;
       const name = String(row.n || '');
@@ -566,26 +476,25 @@ function techDataVehicleLeaf(rule, ids, f) {
     case 'ecuclique':
       return techDataCliqueLeaf(rule.val, ids, f, aux);
     case 'ecurep': {
-      // EcuRepresentativeExpression: unknown -> false; before a readout ->
-      // true; else the control-unit tree carries that abbreviation
+      // Unknown: false; before a readout: true; else in the module tree.
       const kurz = (aux.ecureps || {})[key];
       if (!kurz) return false;
       if (level < TECHDATA_LEVEL_READOUT || !f.titles) return true;
       return f.titles.has(String(kurz).toUpperCase());
     }
     case 'sifa':
-      // SiFaExpression: a dealer's protection-vehicle service; none here
+      // Protection-vehicle service: never here.
       return false;
     case 'validfrom':
     case 'validto': {
-      // compared with the wall clock, never with the car
+      // Against today's date, not the car.
       if (!rule.iso || !f.today) return true;
       return rule.op === 'validfrom'
         ? f.today >= rule.iso
         : f.today <= rule.iso;
     }
     case 'ecugroup':
-      // never stored in this corpus; before a readout the tool says true
+      // Not in this data; true before a readout.
       return level < TECHDATA_LEVEL_READOUT;
     default:
       return false;
@@ -593,9 +502,8 @@ function techDataVehicleLeaf(rule, ids, f) {
 }
 
 /**
- * FormatConverter.ExtractNumericalILevel: the digits of a 14-character
- * I-level ("E89X-21-03-500" -> 2103500), else null.
- * @param {string} s - an I-level
+ * An I-level's number ("E89X-21-03-500" -> 2103500), else null.
+ * @param {string} s
  * @returns {number|null}
  */
 function techDataNumericIlevel(s) {
@@ -606,12 +514,11 @@ function techDataNumericIlevel(s) {
 }
 
 /**
- * IStufeXExpression: the factory or current I-level against the rule's, by
- * series prefix then numerically, with the tool's own answers for an empty
- * or unparsable level.
- * @param {object} rule - the leaf (cmp, flag, val)
- * @param {object} f - the facts
- * @param {object} aux - the rule tables
+ * Compare the factory or current I-level with the rule's, by series prefix
+ * then number.
+ * @param {object} rule - cmp, flag, val
+ * @param {object} f
+ * @param {object} aux - rule tables
  * @returns {boolean}
  */
 function techDataIstufexLeaf(rule, f, aux) {
@@ -636,14 +543,12 @@ function techDataIstufexLeaf(rule, f, aux) {
 }
 
 /**
- * EcuCliqueExpression: an unknown clique is true; one with no variants is
- * false; before a vehicle readout a variant whose own rule and whose
- * group's rule hold makes it true; after one, a variant the car answered
- * as does.
- * @param {number} val - the clique id
- * @param {Set<number>} ids - the car's characteristic ids
- * @param {object} f - the facts
- * @param {object} aux - the rule tables
+ * Whether the car has a module of a clique: by variant rules before a
+ * readout, by answered variants after. Unknown clique: true.
+ * @param {number} val - clique id
+ * @param {Set<number>} ids
+ * @param {object} f
+ * @param {object} aux
  * @returns {boolean}
  */
 function techDataCliqueLeaf(val, ids, f, aux) {
@@ -671,15 +576,10 @@ function techDataCliqueLeaf(val, ids, f, aux) {
 }
 
 /**
- * Does a validity rule hold for a car?
- *
- * Pure, and total: an absent rule applies to everything (that is what the
- * source means by no rule), and a rule the facts cannot decide applies
- * rather than excluding, for the same reason the extractor keeps undecoded
- * rules. The Python twin is rule_applies in tools/ista/validity_rules.py.
- * @param {object|null|undefined} rule - the decoded rule tree
- * @param {Set<number>} ids - the car's characteristic ids
- * @param {object} [facts] - see techDataRuleEval
+ * Whether a rule holds for a car; undecided counts as holding.
+ * @param {object|null|undefined} rule
+ * @param {Set<number>} ids
+ * @param {object} [facts]
  * @returns {boolean}
  */
 function techDataRuleApplies(rule, ids, facts) {
@@ -688,10 +588,9 @@ function techDataRuleApplies(rule, ids, facts) {
 
 /**
  * The documents that apply to a car.
- * @param {object[]} docs - index entries
- * @param {Set<number>|null} ids - the car's characteristic ids, null for all
- * @param {object} [facts] - the car's dated facts (techDataCarFacts); a
- *   rule's date clause is undecided without them and the document is kept
+ * @param {object[]} docs
+ * @param {Set<number>|null} ids - null for all
+ * @param {object} [facts]
  * @returns {object[]}
  */
 function techDataFilter(docs, ids, facts) {
@@ -700,11 +599,8 @@ function techDataFilter(docs, ids, facts) {
 }
 
 /**
- * The tree: main groups, each with the classes and counts under it.
- *
- * Built from the documents actually in scope, so the counts follow the car
- * filter rather than describing a catalogue the user is not looking at.
- * @param {object[]} docs - the documents in scope
+ * Main groups with document counts, in group order.
+ * @param {object[]} docs
  * @returns {Array<{id: string, name: string, count: number}>}
  */
 function techDataGroups(docs) {
@@ -725,15 +621,10 @@ function techDataGroups(docs) {
 }
 
 /**
- * Free-text search over the titles and group names in scope.
- *
- * Every term has to appear somewhere in the row, so "torque camshaft" finds
- * the camshaft torque table rather than everything about either. Titles
- * only: the bodies are in shards this has not fetched, and downloading 33 MB
- * to answer a keystroke would cost more than the search is worth.
- * @param {object[]} docs - the documents in scope
- * @param {string} query - what was typed
- * @returns {object[]} the matches, capped
+ * Match every query term against titles and group names.
+ * @param {object[]} docs
+ * @param {string} query
+ * @returns {object[]} capped
  */
 function techDataSearch(docs, query) {
   const terms = String(query || '')

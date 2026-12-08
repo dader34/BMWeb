@@ -6,19 +6,14 @@
     python3 tools/ista/abl_batch.py --all                    # all 20,414 DLLs
     python3 tools/ista/abl_batch.py --chassis E46 --links-only   # refresh the per-chassis link lists only
 
-Pipeline per module: DLL out of the installer archive (7zz) -> ilspycmd decompilation (cached) ->
-abl_extract.extract_module -> data/ista/abl/<MODULE>.json.gz. Then data/ista/abl/index.json
-(identifier -> {title, dll, chassis, steps, complete, findings}) and data/ista/abl/<CHASSIS>.json
-(the chassis' modules with the diagnosis objects and fault codes that link to them, so the app can go
-from a stored fault to its test modules). failures.json lists every module that is not complete with
-the exact reason.
+Per module: DLL out of the installer archive (7zz) -> ilspycmd decompilation
+(cached) -> abl_extract.extract_module -> data/ista/abl/<MODULE>.json.gz.
+Also writes index.json, <CHASSIS>.json (the chassis's modules with the
+diagnosis objects and fault codes linking to them) and failures.json (every
+incomplete module with its reason).
 
-The decompilation cache is verified, not trusted. Handed several assemblies in one invocation,
-ilspycmd truncates all but the last at a 4 KB boundary; the cut file still parses as C# and still
-yields a plausible step graph, so the loss is silent and would be indistinguishable from a module
-that genuinely ends there. Every cached file is therefore checked with cs_complete() and
-re-decompiled when it fails, one assembly per invocation, and a module whose decompilation never
-comes out whole is reported as a named failure rather than skipped.
+Cached decompilations are checked with cs_complete() and redone when
+truncated; a module that never decompiles whole is a named failure.
 
 Environment: BMWFILES (root of the BMW file store), ISTA_INSTALLER (the ISTA-D .7z), ILSPYCMD,
 DOTNET_ROOT, ISTA_DIAGDOC, ISTA_XMLVAL_EN. Options: --dlls DIR (already extracted DLLs), --cs DIR
@@ -55,18 +50,9 @@ CHASSIS = ["E31", "E34", "E36", "E38", "E39", "E46", "E52", "E53", "E60", "E65",
 # ----------------------------------------------------------------------------
 
 def abl_shard(name):
-    """Which sub-directory a module's graph belongs in.
+    """The shard sub-directory for a module's graph.
 
-    The pool does not fit in one directory: Hugging Face caps a directory at
-    10,000 files and there are 20,831 modules -- a push over the limit is
-    rejected outright. Splitting per chassis would duplicate half the corpus,
-    because 48% of modules are shared between chassis and one appears in 20 of
-    them, so a hash keeps the single pool and spreads it evenly (256 shards,
-    53-118 files each).
-
-    A plain character hash, not a digest, so the browser can compute the same
-    path synchronously -- see istaAblShard in screens/ista/plan.js, which must
-    stay in step with this.
+    Keep in step with istaAblShard in screens/ista/plan.js.
     """
     h = 0
     for ch in str(name).replace("_", "-"):
@@ -105,11 +91,7 @@ def dll_name(identifier):
     return identifier.replace("-", "_", 2) + ".dll"
 
 
-# A module never names a document. It asks the DocumentHandler for a CLASS
-# (a wiring diagram, a functional description) and the tool resolves that
-# through the links: module -> diagnosis object -> documents. These are the
-# classes those links reach, mapped to the pane each one fills, so the app
-# picks by class and never by a document's name.
+# Document classes a module can ask for, with the pane each fills.
 DOC_CLASSES = {
     "Schaltplan": "diagram",
     "SchaltplanLanguage": "diagram",
@@ -152,9 +134,7 @@ def links_for(db, module_rows):
          "left join XEP_ECUVARIANTS v on v.ID=f.ECUVARIANTID where r.LINK_TYPE_ID='FaultcodeFkbLink'")
     for mid, code, variant, fid in db.execute(q):
         faults.setdefault(mid, {}).setdefault((code, variant), {"code": code, "ecu_variant": variant, "fault_id": fid, "via": "fkb"})
-    # second hop: the documents those diagnosis objects link to. This is the
-    # whole of the app's document resolution, and the reason a pane can say
-    # "the module asked for a wiring diagram" and open the right one.
+    # second hop: the documents those diagnosis objects link to
     docs = {}
     seen = set()
     q = ("select r.INFOOBJECTID, io.ID, io.IDENTIFIER, io.TITLE_ENGB, n.NAME "
@@ -175,13 +155,7 @@ def links_for(db, module_rows):
             "title": (dtitle or "").strip(),
             "type": DOC_CLASSES.get(cls, cls.lower()),
         })
-    # THE ORDER IS A CHOICE, SO IT IS MADE ONCE AND MADE STABLE. The link
-    # rows carry a PRIORITY column and it is NULL on every one of them, so
-    # the tool has no order to honour and the database returns rows in
-    # whatever order it likes. The app opens the FIRST document of the class
-    # a step asked for, so an unstable order means a rebuild quietly changes
-    # which diagram a technician is shown. Sorting on the identifier fixes
-    # that: the same input gives the same document, every time.
+    # sort by identifier for a stable order (PRIORITY is always NULL)
     for row in docs.values():
         row.sort(key=lambda d: (d["type"], d["identifier"], d["id"]))
     return diag, faults, docs
@@ -218,14 +192,9 @@ def cs_path(cs_dir, dll, verify=True):
 
 
 def decompile_all(names, dll_dir, cs_dir, jobs, rounds=3):
-    """Decompile whatever is not already cached whole, retrying files that came out truncated.
+    """Decompile what is not cached whole, retrying truncated output.
 
-    One DLL per ilspycmd invocation, deliberately. Passing several assemblies to one invocation
-    truncates all but the last output file at a 4 KB boundary: the writer does not flush a file
-    before moving to the next assembly. The truncated file still parses as C# and still yields a
-    step graph, so the damage is silent, which is why every cached file is checked with cs_complete
-    before it is trusted and re-decompiled when it fails. Parallelism comes from running many
-    single-assembly invocations, which is just as fast and always whole.
+    Pass ilspycmd one DLL per run; with several it truncates all but the last.
     """
     os.makedirs(cs_dir, exist_ok=True)
     env = dict(os.environ, DOTNET_ROOT=A.DOTNET_ROOT)
@@ -309,11 +278,7 @@ def write_chassis(db, out_dir, chassis, modules, index):
             ("documents", docs.get(m["id"], [])),
             ("fault_codes", sorted(faults.get(m["id"], {}).values(), key=lambda f: (f["ecu_variant"] or "", f["code"] or ""))),
         ]))
-    # The app reads this file, so it is written in the shape the app reads:
-    # modules keyed by identifier with only the fields a PLAN ROW and the
-    # module window need, and a fault -> modules table the test-plan
-    # calculation looks up directly. The wide per-module records above stay
-    # as the tool's own record under <CHASSIS>.full.json.
+    # the app's slim file; full records go to <CHASSIS>.full.json
     with gzip.open(os.path.join(out_dir, chassis + ".full.json.gz"),
                    "wt", encoding="utf-8") as fh:
         json.dump({"chassis": chassis, "modules": entries}, fh, ensure_ascii=False)
@@ -323,8 +288,7 @@ def write_chassis(db, out_dir, chassis, modules, index):
         objs = e["diag_objects"]
         app_modules[e["identifier"]] = OrderedDict([
             ("complete", e["complete"]),
-            # the component the row sits under is the diagnosis object the
-            # module belongs to, named in the technician's language
+            # the row's component: the module's diagnosis object, in English
             ("component", (objs[0]["title"] if objs else "") or ""),
             ("documents", e["documents"]),
             ("priority", 0),
@@ -334,18 +298,8 @@ def write_chassis(db, out_dir, chassis, modules, index):
         if not e["documents"]:
             del app_modules[e["identifier"]]["documents"]
 
-    # fault code -> the modules that test it, which is the whole of
-    # "calculate test plan": a fault the car reported names its procedures
-    # THE DATABASE STORES THE FAULT CODE IN DECIMAL; EVERY SCREEN READS HEX.
-    # XEP_FAULTCODES.CODE for the MS45 misfire fault the app shows as 27C3
-    # is the string "10179". Writing the stored digits through unchanged is
-    # not a formatting nit: the app looks a fault up by the hex it displays,
-    # so a decimal key means no plan row is ever found, for any fault.
-    #
-    # Both forms are written. The same code means different things on
-    # different ECU variants, so the variant-qualified key is what a caller
-    # that knows the variant should use; the bare key is what the fault
-    # table can offer, since its Code column carries no variant.
+    # fault code -> modules that test it, keyed by hex (the database stores
+    # decimal), both variant-qualified and bare
     by_fault = {}
     for e in entries:
         for f in e["fault_codes"]:
@@ -362,8 +316,7 @@ def write_chassis(db, out_dir, chassis, modules, index):
                 by_fault.setdefault(key, set()).add(e["identifier"])
     faults = OrderedDict((k, sorted(v)) for k, v in sorted(by_fault.items()))
 
-    # gzipped like every module beside it: E46.json is 1.5 MB of JSON and
-    # 107 KB compressed, and the app pays that on opening the Test plan
+    # gzipped like the module files beside it
     with gzip.open(os.path.join(out_dir, chassis + ".json.gz"),
                    "wt", encoding="utf-8") as fh:
         json.dump(
@@ -375,15 +328,7 @@ def write_chassis(db, out_dir, chassis, modules, index):
 
 
 def write_vehicle_states(db, out_dir):
-    """The parts and states a vehicle_state step names, by id.
-
-    A VehicleStateServiceDlg step (dialog 51872651) asks for a PART to be
-    brought to a STATE: `__Part("49624331")` is Ignition, `__State("49631243")`
-    is "Switch on terminal R." The ids resolve through XEP_VEHICLEPART and
-    XEP_VEHICLESTATE, 24 and 55 rows, so the whole table ships as one small
-    file the engine reads at run time rather than being folded into every
-    module graph. 343 of the 891 E46 modules use it.
-    """
+    """Write the part and state names vehicle_state steps refer to, by id."""
     out = {
         "parts": {str(i): (t or "").strip() for i, t in db.execute(
             "SELECT ID, TITLE_ENGB FROM XEP_VEHICLEPART ORDER BY ID")},
@@ -439,8 +384,7 @@ def main(argv=None):
             if cs:
                 work.append((cs, dll, m["chassis"], args.out))
             else:
-                # no whole decompilation: the DLL is absent from the archive, or ilspy could not
-                # finish it. Never silently drop it; it is a failure with a name and a reason.
+                # no whole decompilation: record it as a failure
                 reason = ("dll-missing" if not os.path.exists(os.path.join(args.dlls, dll))
                           else "decompile-incomplete")
                 undecompiled.append({"identifier": m["identifier"], "module": os.path.splitext(dll)[0],

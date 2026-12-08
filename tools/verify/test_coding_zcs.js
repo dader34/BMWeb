@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Test ZCS module: validation, formatting, parsing, SA code extraction
+// ZCS module: validation, formatting, parsing and SA code extraction.
 
 const CodingZcs = require('../../app/renderer/core/coding/zcs.js');
 
@@ -130,10 +130,7 @@ assert(parsed.vn.valid, 'parsed VN valid');
 
 console.log('\n== SA code extraction ==');
 
-// SA 0000284803AC1400 in binary (big-endian):
-// Byte 0: 0x00, Byte 1: 0x00, Byte 2: 0x28 = 0b00101000 → bits 3,5 set
-// Byte 3: 0x48 = 0b01001000 → bits 3,6 set (offset 24)
-// etc.
+// 0000284803AC1400 is big-endian: 0x28 in byte 2 sets SA 019 and 021
 const saCodes = CodingZcs.extractSaCodes('0000284803AC1400');
 assert(saCodes.includes('019'), 'SA code 019 present'); // bit 19 from 0x28
 assert(saCodes.includes('021'), 'SA code 021 present'); // bit 21 from 0x28

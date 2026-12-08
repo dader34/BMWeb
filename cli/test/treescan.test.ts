@@ -1,8 +1,4 @@
-// The tree-driven whole-vehicle scan against a fake car: the targets come
-// from ISTA's control unit tree (plus the groups only INPA's script names),
-// each one is addressed by its group, and the reads fold into the app's own
-// report -- the same shape `bmweb scan` prints for the script path, so the
-// two scanners are interchangeable to everything downstream.
+// The tree-driven scan reads ISTA's tree plus INPA-only groups and folds the same report as the script path.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadRuntime } from '../src/runtime.ts';
@@ -49,7 +45,7 @@ function deps() {
   return {
     tree: async () => TREE,
     extras: async () => EXTRAS,
-    // d_egs is an option this car does not have: nothing answers there
+    // d_egs is not fitted
     resolve: async (g: string) =>
       (
         ({
@@ -66,9 +62,7 @@ function deps() {
 test('the tree scan reads every module the tree carries', async () => {
   const R = loadRuntime();
   const targets = await R.ecuTreeWalkTargets('E46', deps());
-  // joined, not deep-equal: the runtime builds its arrays inside a node:vm
-  // context, so they are a different realm's Array and fail deepStrictEqual
-  // against this file's even when every element matches
+  // joined: vm-context arrays are another realm's Array
   assert.equal(
     targets.map((t) => t.group).join(' '),
     'd_0000 d_zke_gm d_0012 d_egs d_xen_l',
@@ -95,7 +89,6 @@ test('the report folds exactly as the script path does', async () => {
   assert.equal(dme.via, 'd_0012', 'reached through its group');
   assert.equal(dme.codes?.length, 1, 'its one fault');
 
-  // an option the car does not have is SILENT, never a clean module
   assert.ok(
     (report.silent || []).some((s) => s.target === 'd_egs'),
     'the unfitted gearbox is recorded silent'
@@ -105,13 +98,11 @@ test('the report folds exactly as the script path does', async () => {
     'and is not reported as a module'
   );
 
-  // the union is the point: the group only INPA's script names was read
   assert.ok(
     report.modules.some((m) => m.via === 'd_xen_l'),
     'the script-only group was addressed'
   );
 
-  // the ZKE alias pair is one module: reading it twice would lose the second
   assert.equal(
     sent.filter((s) => s.target === 'zke5' && s.job === 'FS_LESEN').length,
     1,

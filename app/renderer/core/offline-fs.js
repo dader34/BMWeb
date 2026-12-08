@@ -1,77 +1,50 @@
 /**
- * @file OFFLINE FOLDER ACCESS (file:// only): the picked-folder data source.
- *
- * The release "offline" zips are the whole static site: every file the app
- * loads sits beside index.html. Served over HTTP that just works. But opened
- * by double-clicking index.html, the page runs on the file:// origin, where
- * the browser BLOCKS fetch() -- so every data read ("Failed to fetch") dies
- * and the app can't even list the cars.
- *
- * The fix is not to inline hundreds of MB into the page. It is to ask the
- * browser, once, for a handle to the folder the page lives in (the File
- * System Access API's showDirectoryPicker), then read the data files THROUGH
- * that handle instead of fetch(). Directory-handle reads are not subject to
- * the file:// fetch block. The transport shim (core/webshim/api-router.js)
- * routes its single `real` fetch here when a handle is active, so chassis,
- * ECU, groups, coding-dispatch, sgbd-tables, job-code and ISTA data all
- * resolve from the picked folder with no other change.
- *
- * The handle is remembered in IndexedDB, so after the first pick a reload
- * reconnects silently (or with one "restore access" click if the browser has
- * aged the permission out). None of this runs on http(s) --
- * offlineFsActive() is false there and the shim never calls in.
+ * @file On file://, where fetch() is blocked, reads app data through a
+ * folder handle the user picks once (File System Access API). The handle is
+ * kept in IndexedDB so reloads reconnect. Inactive on http(s).
  */
 
 (function () {
   'use strict';
 
-  /**
-   * Only file:// needs this. http(s) fetch works.
-   */
   const IS_FILE =
     typeof location !== 'undefined' && location.protocol === 'file:';
-  /**
-   * showDirectoryPicker exists only in the browsers that also have Web
-   * Serial -- the SAME requirement the cable already imposes, so it adds no
-   * new limit.
-   */
   const HAS_API =
     typeof window !== 'undefined' &&
     typeof window.showDirectoryPicker === 'function';
 
-  /** @type {FileSystemDirectoryHandle|null} the granted folder handle */
+  /** @type {FileSystemDirectoryHandle|null} */
   let dirHandle = null;
-  /** @type {Promise<boolean>|null} the one-shot init promise */
+  /** @type {Promise<boolean>|null} one-shot init */
   let ready = null;
 
   /**
-   * Does this page need (and can it use) the picked folder at all?
-   * @returns {boolean} True on file:// in a browser with the picker API.
+   * Whether this page uses the picked folder (file:// with the picker API).
+   * @returns {boolean}
    */
   function offlineFsActive() {
     return IS_FILE && HAS_API;
   }
 
   /**
-   * Is a folder handle in hand and usable?
+   * Whether a folder handle is in hand.
    * @returns {boolean}
    */
   function offlineFsReady() {
     return !!dirHandle;
   }
 
-  // ---- IndexedDB: remember the handle across sessions ----------------------
-  // A FileSystemDirectoryHandle is structured-cloneable, so it stores directly.
+  // ---- IndexedDB handle store ----
   const DB = 'bmweb-offline';
   const STORE = 'fs';
   const KEY = 'root';
   const DB_VERSION = 1;
 
   /**
-   * Run one IndexedDB request against the handle store.
-   * @param {IDBTransactionMode} mode - 'readonly' or 'readwrite'.
-   * @param {(store: IDBObjectStore) => IDBRequest} fn - Issues the request.
-   * @returns {Promise<any>} The request's result once the transaction commits.
+   * Run one request against the handle store.
+   * @param {IDBTransactionMode} mode
+   * @param {(store: IDBObjectStore) => IDBRequest} fn
+   * @returns {Promise<any>} Result once the transaction commits.
    */
   function idb(mode, fn) {
     return new Promise((resolve, reject) => {
@@ -106,7 +79,7 @@
 
   /**
    * Remember a folder handle (best effort).
-   * @param {FileSystemDirectoryHandle} h - The handle to store.
+   * @param {FileSystemDirectoryHandle} h
    * @returns {Promise<void>}
    */
   const saveHandle = (h) =>
@@ -124,30 +97,27 @@
   const clearHandle = () =>
     idb('readwrite', (st) => st.delete(KEY)).catch(() => {});
 
-  // ---- permission ----------------------------------------------------------
+  // ---- permission ----
 
   /**
-   * Is the handle readable, asking the user when `prompt` is set?
-   * @param {FileSystemDirectoryHandle|null} h - The handle to check.
-   * @param {boolean} prompt - Whether requestPermission may be called (it
-   *   needs a user gesture).
-   * @returns {Promise<boolean>} True when read access is granted.
+   * Whether the handle is readable, asking the user when `prompt` is set.
+   * @param {FileSystemDirectoryHandle|null} h
+   * @param {boolean} prompt - Needs a user gesture.
+   * @returns {Promise<boolean>}
    */
   async function hasReadPerm(h, prompt) {
-    if (!h || !h.queryPermission) return true; // older impls: assume usable
+    if (!h || !h.queryPermission) return true; // older browsers: assume usable
     const opts = { mode: 'read' };
     if ((await h.queryPermission(opts)) === 'granted') return true;
     if (!prompt) return false;
     return (await h.requestPermission(opts)) === 'granted';
   }
 
-  // ---- is this the right folder? -------------------------------------------
+  // ---- folder check ----
 
   /**
-   * Does the folder hold the app's own marker file (api/chassis.json)? If the
-   * user points at the wrong directory we want to say so, not fail later with
-   * a confusing missing-chassis error.
-   * @param {FileSystemDirectoryHandle} h - The folder to check.
+   * Whether the folder holds api/chassis.json.
+   * @param {FileSystemDirectoryHandle} h
    * @returns {Promise<boolean>}
    */
   async function looksLikeAppFolder(h) {
@@ -160,10 +130,10 @@
     }
   }
 
-  // ---- read one file by app-relative path ----------------------------------
+  // ---- file reads ----
 
   /**
-   * A 404 Response, matching a real fetch of a missing file.
+   * A 404 Response.
    * @returns {Response}
    */
   function notFound() {
@@ -171,19 +141,9 @@
   }
 
   /**
-   * Read one file from the picked folder by app-relative path, e.g.
-   * "api/chassis/E46.chassis", "data/groups/e46.json.gz",
-   * "data/ista/faulttests.json".
-   *
-   * Returns a REAL Response, not a hand-rolled stand-in: some callers read
-   * .headers (ETK's readWithProgress reads content-length) and .body (stream
-   * reader), so a partial shape crashes them. A Response built from the
-   * file's bytes carries all of .ok/.status/.headers/.body/.arrayBuffer()/
-   * .json()/.text(). A missing file is a 404 Response, matching a real fetch
-   * -- webFetchGz/webFetchJson turn that into null and degrade the same way
-   * they do online.
-   * @param {string} path - The app-relative path (query/hash ignored).
-   * @returns {Promise<Response>} The file's bytes, or a 404.
+   * Read one file from the picked folder as a fetch-like Response (404 when missing).
+   * @param {string} path - App-relative; query and hash ignored.
+   * @returns {Promise<Response>}
    */
   async function offlineReadFile(path) {
     if (!dirHandle) return notFound();
@@ -200,7 +160,7 @@
       const fh = await dir.getFileHandle(file);
       const f = await fh.getFile();
       const buf = await f.arrayBuffer();
-      // carry the length so a progress reader can show a real percentage
+      // length lets progress readers show a percentage
       return new Response(buf, {
         status: 200,
         statusText: 'OK',
@@ -211,9 +171,9 @@
     }
   }
 
-  // ---- the pick overlay ----------------------------------------------------
+  // ---- pick overlay ----
 
-  /** The overlay's inline styles: self-contained, it runs before app CSS is guaranteed. */
+  /** Inline styles: may run before the app CSS loads. */
   const OVERLAY_STYLE = [
     'position:fixed',
     'inset:0',
@@ -226,7 +186,7 @@
     'font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
   ].join(';');
 
-  /** The app's roundel, inline so the overlay needs no asset. */
+  /** App logo, inline. */
   const OVERLAY_LOGO =
     '<svg width="56" height="56" viewBox="0 0 100 100" role="img" aria-label="BMWeb">' +
     '<circle cx="50" cy="50" r="48" fill="#11161c" stroke="#9aa6b2" stroke-width="3"/>' +
@@ -242,9 +202,8 @@
 
   /**
    * The overlay's markup.
-   * @param {boolean} restore - Wording for re-granting a remembered folder
-   *   rather than a first pick.
-   * @returns {string} Inner HTML.
+   * @param {boolean} restore - Re-grant wording instead of first pick.
+   * @returns {string}
    */
   function overlayHtml(restore) {
     return (
@@ -275,13 +234,9 @@
   }
 
   /**
-   * Show the full-screen pick overlay and resolve once a valid folder has
-   * been chosen and saved. The picker itself needs a user gesture, so the
-   * flow is always: show overlay -> user clicks -> showDirectoryPicker ->
-   * validate -> save. A cancelled or rejected pick keeps the overlay up with
-   * a message, so the promise only ever resolves true.
-   * @param {{restore?: boolean}} [opts] - `restore` switches the wording.
-   * @returns {Promise<boolean>} True once a folder is in hand.
+   * Show the pick overlay until a valid folder is chosen and saved.
+   * @param {{restore?: boolean}} [opts]
+   * @returns {Promise<boolean>} Resolves true only.
    */
   function showPicker(opts) {
     opts = opts || {};
@@ -330,19 +285,16 @@
     });
   }
 
-  // ---- init: restore or prompt --------------------------------------------
+  // ---- init ----
 
   /**
-   * Restore the remembered folder, or ask for one. Idempotent and one-shot.
-   * Called at boot on file://; a no-op elsewhere.
-   * @returns {Promise<boolean>} True once a folder is usable; false where the
-   *   offline folder does not apply.
+   * Restore the remembered folder, or ask for one. One-shot.
+   * @returns {Promise<boolean>} false where the offline folder does not apply.
    */
   async function initOfflineFs() {
     if (!offlineFsActive()) return false;
     if (ready) return ready;
     ready = (async () => {
-      // try a remembered handle first
       let saved;
       try {
         saved = await loadHandle();
@@ -350,21 +302,17 @@
         saved = null;
       }
       if (saved) {
-        // silent reconnect if the grant survives; else a one-click restore
         const granted = await hasReadPerm(saved, false);
         if (granted && (await looksLikeAppFolder(saved))) {
           dirHandle = saved;
           return true;
         }
         if (!granted) {
-          // permission aged out but the handle is still valid -- offer restore
-          // (requestPermission needs a gesture, so route through the overlay
-          // in "restore" wording; its button can either re-grant the SAVED
-          // handle or pick fresh)
+          // permission expired: re-grant needs a click
           const okNow = await showPicker({ restore: true });
           if (okNow) return true;
         }
-        // stale/invalid -- forget it and fall through to a fresh pick
+        // stale: forget it and pick anew
         await clearHandle();
       }
       return showPicker({ restore: false });

@@ -1,11 +1,4 @@
-// The Node port under the app's own bus: a fake cable on the other end of
-// a Web-Serial-shaped port, driven through WebSerialBus and runExchange
-// exactly as the browser drives them. What is pinned is what a K+DCAN
-// cable on a Mac taught the app: the port reopened at the concept's own
-// settings, DTR raised for the write and dropped after it on the K line,
-// DTR idling high for BMW-FAST, RTS never raised, the echo dropped by
-// count, the answer verified. Plus the port's reader itself: bytes that
-// arrive after a read gave up are still delivered, and a cancel says done.
+// The Node serial port drives a cable exactly as the app's bus expects: settings, modem lines, echo and reads.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CliError } from '../src/args.ts';
@@ -20,11 +13,7 @@ import {
 /** One event the fake cable saw. */
 type Event = { kind: 'open' | 'set' | 'write' | 'close'; detail: string };
 
-/**
- * A fake cable: echoes every write (a wired K line always does), then
- * answers what `reply` says for the request; records opens, closes,
- * writes and every modem-line change.
- */
+/** A fake cable that echoes each write, then answers with `reply`, logging events. */
 function fakeCable(reply: (req: number[]) => number[] | null) {
   const events: Event[] = [];
   const opener = async (
@@ -43,7 +32,7 @@ function fakeCable(reply: (req: number[]) => number[] | null) {
       write: async (bytes) => {
         const req = Array.from(bytes);
         events.push({ kind: 'write', detail: hex(req) });
-        // the echo, split in two like a real cable delivers it, then the answer
+        // the echo in two chunks, then the answer
         setTimeout(() => hear && hear(new Uint8Array(req.slice(0, 2))), 1);
         setTimeout(() => hear && hear(new Uint8Array(req.slice(2))), 3);
         const ans = reply(req);
@@ -69,12 +58,12 @@ function hex(b: number[]): string {
   return b.map((x) => x.toString(16).toUpperCase().padStart(2, '0')).join(' ');
 }
 
-/** The XOR checksum a DS2 frame ends with. */
+/** DS2 XOR checksum. */
 function xor(b: number[]): number {
   return b.reduce((a, x) => a ^ x, 0);
 }
 
-/** The sum8 checksum a BMW-FAST frame ends with. */
+/** BMW-FAST sum8 checksum. */
 function sum8(b: number[]): number {
   return b.reduce((a, x) => (a + x) & 0xff, 0);
 }
@@ -113,16 +102,16 @@ test('the port reader delivers bytes that arrive after a read gave up, and cance
   }));
   await port.open({ baudRate: 9600, dataBits: 8, stopBits: 1, parity: 'even' });
   const reader = port.readable.getReader();
-  // a read parked with nothing to give: the bytes that come later land in it
+  // later bytes land in a parked read
   const parked = reader.read();
   (hear as unknown as (b: Uint8Array) => void)(new Uint8Array([1, 2, 3]));
   const got = await parked;
   assert.deepEqual(Array.from(got.value as Uint8Array), [1, 2, 3]);
   assert.equal(got.done, false);
-  // bytes heard while no read is parked queue up for the next read
+  // bytes with no read parked queue for the next
   (hear as unknown as (b: Uint8Array) => void)(new Uint8Array([4]));
   assert.deepEqual(Array.from((await reader.read()).value as Uint8Array), [4]);
-  // cancel: a parked read is told done, as Web Serial does on cancel
+  // cancel resolves a parked read done, as Web Serial does
   const parked2 = reader.read();
   await reader.cancel();
   assert.equal((await parked2).done, true);
@@ -190,9 +179,7 @@ test("the app's bus over the Node port: DS2 then BMW-FAST, wire facts intact", a
     'idle DTR high after open'
   );
 
-  // a DS2 telegram: the port is reopened 9600 8E1, DTR idles low, then is
-  // raised for the write and dropped after it; the echo is stripped and the
-  // answer verified against its XOR checksum
+  // DS2: reopened 9600 8E1, DTR up only around the write, echo stripped
   const before = cable.events.length;
   const ds2 = { concept: 6, baud: 9600, answerLen: [-1, 0], timeout: 500 };
   const ans = await (
@@ -241,7 +228,7 @@ test("the app's bus over the Node port: DS2 then BMW-FAST, wire facts intact", a
     'RTS never raised'
   );
 
-  // a BMW-FAST telegram: back to 115200 8N1 with DTR idling high, sum8 framing
+  // BMW-FAST: 115200 8N1, DTR idles high, sum8 framing
   const b2 = cable.events.length;
   const fast = { concept: 0x10f, baud: 115200, timeout: 500 };
   const ans2 = await (
@@ -267,7 +254,7 @@ test("the app's bus over the Node port: DS2 then BMW-FAST, wire facts intact", a
     'sum8 checksum, the byte the car trace shows'
   );
 
-  // silence is the ECU's answer of zero bytes, as IFH-0009, not a hang
+  // silence is IFH-0009, not a hang
   const silent = { concept: 6, baud: 9600, answerLen: [-1, 0], timeout: 60 };
   await assert.rejects(
     (

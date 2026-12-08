@@ -1,13 +1,7 @@
 /**
- * @file Loading the fault database behind Diagnostic Plans and Trouble Codes:
- * the generated fault index (faultindex.js -> window.BMW_FAULT_INDEX), lazy-
- * loaded so the large literal isn't parsed before first paint, and the ISTA
- * component procedures, fetched only when a fault detail is opened.
- *
- * Each index entry is { chassis, module, sgbd, scheme, faults: [[key, english,
- * code]] }. scheme "code": key IS the hex DTC (code === key). scheme "text":
- * key is the SGBD German fault text, code the ORT hex from FORTTEXTE ("" if
- * unknown). Search matches the key, the English text, AND the code.
+ * @file Loads the fault data behind Diagnostic Plans and Trouble Codes: the
+ * fault index (window.BMW_FAULT_INDEX) and the ISTA component procedures,
+ * both on demand.
  */
 
 /* exported loadFaultIndex, loadIstaTests, istaTestFor */
@@ -23,13 +17,13 @@
  * @property {string} chassis - chassis code ("E46")
  * @property {string} module - module slug ("bms46"), the filter value
  * @property {string} sgbd - the SGBD the faults came from
- * @property {'code'|'text'} scheme - what `key` is: the hex DTC, or the German fault text
- * @property {LookupFaultRow[]} faults - the faults
+ * @property {'code'|'text'} scheme - `key` is the hex DTC ('code') or the
+ *   German fault text ('text', with `code` the location hex or '')
+ * @property {LookupFaultRow[]} faults
  */
 
 /**
- * A rendered result group: an index entry's matching rows (or a synthesised
- * ISTA-fleet group, chassis "ISTA").
+ * A rendered result group: an index entry's matching rows.
  * @typedef {object} LookupResultGroup
  * @property {string} chassis - chassis code, or "ISTA" for fleet-only codes
  * @property {string} module - module slug
@@ -39,26 +33,24 @@
  */
 
 /**
- * One chapter of an ISTA component procedure. Newer extracts carry typed
- * `blocks`; the older flat `paras` shape is still tolerated.
+ * One chapter of an ISTA component procedure.
  * @typedef {object} IstaChapter
- * @property {string} [heading] - chapter heading
+ * @property {string} [heading]
  * @property {{ t: string, s?: string }[]} [blocks] - typed blocks (ui/typed-block.js)
  * @property {string[]} [paras] - older flat paragraphs ("• " prefix = bullet)
  */
 
 /**
- * An ISTA guided-diagnostic component procedure: how the system works and how
- * to test it.
+ * An ISTA component procedure: how the system works and how to test it.
  * @typedef {object} IstaTestDoc
  * @property {string} [title] - the component
- * @property {IstaChapter[]} chapters - the procedure
+ * @property {IstaChapter[]} chapters
  */
 
 /**
  * One ECU-variant record of a fault code in BMW_FAULT_META.
  * @typedef {object} FaultMetaVariant
- * @property {string} sgbd - the SGBD this record is for
+ * @property {string} sgbd
  * @property {string} name - the fault text on that module
  * @property {number|string} [info] - index into BMW_FAULT_INFO[hex]
  */
@@ -68,40 +60,26 @@
  * @typedef {Record<string, string>} FaultInfo
  */
 
-// lazy-load window.BMW_FAULT_INDEX by injecting faultindex.js once. Like the
-// other large BMW-derived fault data it isn't shipped in the repo -- try a
-// local build copy first, then fall back to the Hugging Face dataset.
-/** Hosted copy of the fault index. */
-
 /**
- * Inject faultindex.js once (local build copy first, then the hosted one).
- * Concurrent callers share the same in-flight promise.
+ * Inject faultindex.js once, local copy first, then the hosted one.
  * @returns {Promise<void>} resolves once window.BMW_FAULT_INDEX is set
  */
 function loadFaultIndex() {
   if (window.BMW_FAULT_INDEX) return Promise.resolve();
   if (window.__faultIndexLoading) return window.__faultIndexLoading;
   const urls = hfUrls('faults/faultindex.js', 'data/faultindex.js');
-  // the local copy is probed quietly first (core/translate.js): a hosted
-  // build has none and must not log a 404
+  // probe the local copy without logging a 404
   window.__faultIndexLoading = webInjectFirst(urls).then((loaded) => {
     if (!loaded) throw new Error('failed to load fault index');
   });
   return window.__faultIndexLoading;
 }
 
-// ISTA guided-diagnostic component procedures (tools/ista_extract.py from the
-// decrypted DiagDocDb). slug -> { title, chapters:[{heading, paras}] }. ~12 MB,
-// hosted on the same Hugging Face dataset as the ETK data, so it loads lazily
-// the first time a fault detail is opened and never for a plain DTC search.
-/** Hosted copy of the ISTA component procedures. */
-
 /** @type {Record<string, IstaTestDoc>|null} slug -> procedure, once loaded */
 let istaTestDocs = null;
 
 /**
- * Load (and cache) the ISTA component procedures. Never rejects: when neither
- * copy answers it resolves to an empty map and the modal still works.
+ * Load and cache the ISTA component procedures; an empty map on failure.
  * @returns {Promise<Record<string, IstaTestDoc>>}
  */
 function loadIstaTests() {
@@ -112,7 +90,6 @@ function loadIstaTests() {
       ? webRealFetch
       : window.fetch.bind(window);
   window.__istaTestsLoading = (async () => {
-    // local copy first (if a build ever ships one), then Hugging Face
     for (const u of hfUrls('ista/faulttests.json')) {
       try {
         const r = await real(u);
@@ -124,41 +101,23 @@ function loadIstaTests() {
         /* try next */
       }
     }
-    istaTestDocs = {}; // give up quietly; modal still works
+    istaTestDocs = {};
     return istaTestDocs;
   })();
   return window.__istaTestsLoading;
 }
 
-/** Shortest component slug the loose prefix match is allowed to use. */
+/** Shortest slug the loose prefix match may use. */
 const LOOKUP_SLUG_MIN = 4;
 
-/**
- * A short all-caps MODULE: prefix in front of a fault name ("KOMBI: ..."):
- * fault names from the variant metadata are qualified by their ECU, and the
- * component is what follows. Only a short all-caps token qualifies, so a real
- * component name containing a colon is left alone.
- */
+/** A short all-caps module prefix on a fault name ("KOMBI: ..."). */
 const LOOKUP_MODULE_PREFIX_RE = /^[A-Z][A-Z0-9_ -]{1,14}:\s*/;
 
-/**
- * A leading fault CODE in front of a fault name ("27C3 Oil level sensor").
- *
- * faultName returns "CODE Name", because a technician reads the code first,
- * and the fault table and the hit list both show it that way. The procedure
- * set is keyed by the component alone, so the code has to come off before
- * the name is slugged -- otherwise every fault slugs to "27c3-oil-level-
- * sensor", matches nothing, and the hit list says no procedure is linked to
- * a fault whose procedure is right there.
- *
- * Two to six hex digits, or a P-code, followed by a space and a letter: a
- * component name that happens to START with a number ("4 wheel drive") has
- * no space-separated hex token in front of it and is left alone.
- */
+/** A leading fault code on a fault name ("27C3 Oil level sensor"). */
 const LOOKUP_CODE_PREFIX_RE = /^(?:[0-9A-F]{2,6}|P[0-9A-F]{4})\s+(?=[A-Za-z])/i;
 
 /**
- * Slug form of a component name, as the procedure set is keyed.
+ * Slug form of a component name.
  * @param {string} s - free text
  * @returns {string}
  */
@@ -170,21 +129,16 @@ function lookupSlug(s) {
 }
 
 /**
- * Match a fault's English text to an ISTA component procedure. Fault text
- * names its component up front ("Throttle valve, sensor 1, signal: Short
- * circuit"), so try the leading noun phrase (before the first comma/colon),
- * then looser contains matches, against the slug set.
+ * Match a fault's English text to an ISTA component procedure by its leading
+ * component phrase.
  * @param {string} faultText - the fault's English name
- * @returns {IstaTestDoc|null} the procedure, or null when nothing matches or the set isn't loaded
+ * @returns {IstaTestDoc|null} null when nothing matches or not loaded
  */
 function istaTestFor(faultText) {
   if (!istaTestDocs || !faultText) return null;
   let t = String(faultText).trim();
-  // Drop a leading MODULE: prefix first -- without this, the phrase before the
-  // first colon is the module ("KOMBI"), which matches no component slug and
-  // loses the procedure entirely.
+  // drop a module prefix and a fault code prefix
   t = t.replace(LOOKUP_MODULE_PREFIX_RE, '').trim() || t;
-  // and the fault code the name is prefixed with, for the same reason
   t = t.replace(LOOKUP_CODE_PREFIX_RE, '').trim() || t;
   // the component is the phrase before the first comma or colon
   const lead = t.split(/[,:]/)[0].trim();
@@ -193,9 +147,7 @@ function istaTestFor(faultText) {
     const slug = lookupSlug(c);
     if (slug && istaTestDocs[slug]) return istaTestDocs[slug];
   }
-  // loosen: a slug that starts with the lead component, or vice versa, taking
-  // the shortest (most general) match so "throttle valve" doesn't grab a long
-  // unrelated slug that merely contains the words
+  // looser: shortest slug sharing a prefix with the component
   const leadSlug = lookupSlug(lead);
   if (leadSlug.length >= LOOKUP_SLUG_MIN) {
     let best = null;

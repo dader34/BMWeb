@@ -1,13 +1,5 @@
-// Flashing/Tuning: "Install live tune" -- one button in Custom Options that
-// writes the loaded pair as a program flash with live tune in it
-// (core/flash/livetune-patch.js).
-//
-// The loaded pair is the starting point: its program must be the stock
-// 0044570 program or a live tune build of it (an older one is upgraded in
-// place), and its tune is what goes on the DME and what live tune's saves
-// are kept against (the golden copy). The flash goes the way the Flash
-// Program button would send it: through the fast flasher when that is in
-// use, else through the DME's own loader. One confirmation; Identify after.
+// Flashing/Tuning: "Install live tune" writes the loaded pair as a program
+// flash with the live tune program added. Needs stock 0044570 or a live tune build.
 /* exported fbLtInstallHtml, fbLtInstallRefresh */
 
 function fbLtInstallHtml() {
@@ -27,6 +19,28 @@ function fbLtInstallSurvey() {
   return liveTunePatch.survey(d.flash, d.mpc);
 }
 
+/**
+ * The single values to give RAM: picked in Tuning, else the pair's own, else the default.
+ * @param {Uint8Array} flash
+ * @returns {{pool:number[], from:'picked'|'pair'|'default'}}
+ */
+function fbLtInstallPool(flash) {
+  const fits = (pool) => {
+    try {
+      liveTunePatch.poolLayout(pool);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  };
+  const picked = Settings.get('liveTunePool', null);
+  if (Array.isArray(picked) && picked.length && fits(picked))
+    return { pool: picked, from: 'picked' };
+  const own = liveTunePatch.poolOf(flash);
+  if (own && own.length && fits(own)) return { pool: own, from: 'pair' };
+  return { pool: liveTunePatch.defaultPool(), from: 'default' };
+}
+
 /** Why Install live tune cannot start, or null. */
 function fbLtInstallWhyNot() {
   const d = fbState.dme;
@@ -39,13 +53,13 @@ function fbLtInstallWhyNot() {
   return null;
 }
 
-/** The button's state and the line under it. */
+/** Updates the button and its reason line. */
 function fbLtInstallRefresh() {
   const btn = fbEls['opt-lt-install'];
   if (!btn) return;
   if (!btn.dataset.wired) {
     btn.dataset.wired = '1';
-    // back to the flashing view first: the run's progress and log are there
+    // Show the flashing view, where the progress is.
     btn.onclick = () => {
       fbShowOptions(false);
       fbDmeGuard('Install live tune', fbLtInstall);
@@ -53,11 +67,10 @@ function fbLtInstallRefresh() {
   }
   const why = fbLtInstallWhyNot();
   btn.disabled = !!why;
-  // only why it cannot run; the confirmation says what a run will do
   fbEls['opt-lt-reason'].textContent = why || '';
 }
 
-/** Install live tune: the loaded pair, live tune spliced in, as a program flash. */
+/** Flashes the loaded pair with live tune spliced in. */
 async function fbLtInstall() {
   const why = fbLtInstallWhyNot();
   if (why) {
@@ -66,8 +79,14 @@ async function fbLtInstall() {
   }
   const v = liveTunePatch.VERSION;
   const fast = fbDmeUseFastFlasher();
+  const pool = fbLtInstallPool(fbState.dme.flash);
+  const which = {
+    picked: 'the ones picked in Tuning',
+    pair: 'as the loaded pair has them',
+    default: 'the default choice',
+  }[pool.from];
   const ok = await fbConfirm(
-    `Writes the loaded pair as a ${fast ? 'Fast Flash Program' : 'Flash Program'} with the live tune program in it. Keep the ignition on, a charger on the battery and the cable plugged in until it has finished.\n\nInstall live tune?`,
+    `Writes the loaded pair as a ${fast ? 'Fast Flash Program' : 'Flash Program'} with the live tune program in it. ${pool.pool.length} single values get RAM of their own (${which}). Keep the ignition on, a charger on the battery and the cable plugged in until it has finished.\n\nInstall live tune?`,
     'Install live tune'
   );
   if (!ok) {
@@ -80,9 +99,9 @@ async function fbLtInstall() {
     title: 'Install live tune',
     confirmed: true,
     patch: (flash, mpc) => {
-      const r = liveTunePatch.splice(flash, mpc);
+      const r = liveTunePatch.splice(flash, mpc, { pool: pool.pool });
       flashLog.note(
-        `Live tune ${v} spliced in (the loaded pair held ${liveTunePatch.describe(r.from)}); golden copy from the tune at ext 0xE0000`
+        `Live tune ${v} spliced in (the loaded pair held ${liveTunePatch.describe(r.from)}); ${r.pooled} single values with RAM of their own (${which}); golden copy from the tune at ext 0xE0000`
       );
       return r;
     },

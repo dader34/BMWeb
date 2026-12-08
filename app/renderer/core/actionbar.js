@@ -1,56 +1,49 @@
 /**
- * @file The INPA function-key bar. Screens declare actions bound to the number
- * keys 1..9,0; the bar draws TEN FIXED SLOTS F1..F10, bound or not (an empty
- * one shows that F4 does nothing here), and Shift swaps to a screen's second
- * row while held. Screens call the global setActions().
+ * @file The INPA function-key bar: ten slots F1..F10; Shift swaps to a
+ * screen's second row while held. Screens call the global setActions().
  */
 
 /* exported setActions */
 
 /**
- * One F-key action. `key` is the binding ('1'..'9', '0', 'Escape', a letter);
- * `keyLabel` is only a caption and never moves a key out of its slot.
+ * One F-key action.
  * @typedef {Object} BarAction
- * @property {string} label - Caption on the key.
- * @property {() => void} fn - What the key does.
+ * @property {string} label
+ * @property {() => void} fn
  * @property {string} [key] - Keyboard binding; digits map to F1..F10.
- * @property {string} [keyLabel] - Caption for the binding (e.g. 'Esc').
- * @property {'back'|'primary'|'navAction'|'print'|string} [kind] - Styling and
- *   placement: `back` claims F10 and the mobile back chevron, `navAction` the
- *   mobile top-right button, `print` is what Cmd/Ctrl+P looks for.
- * @property {HTMLElement} [_el] - The drawn key, set by the bar for its flash.
+ * @property {string} [keyLabel] - Caption only (e.g. 'Esc').
+ * @property {'back'|'primary'|'navAction'|'print'|string} [kind] - `back`
+ *   takes F10 and the mobile back arrow, `navAction` the mobile top-right
+ *   button, `print` is used by Cmd/Ctrl+P.
+ * @property {HTMLElement} [_el] - The drawn key.
  */
 
-/** Slots in the bar: F1..F10. */
 const INPA_SLOTS = 10;
 
-/**
- * The F-key bar: slot layout, shift row, mobile mirrors, keyboard wiring.
- */
+/** The F-key bar. */
 class ActionBar {
   constructor() {
-    /** The row shown now. @type {BarAction[]} */
+    /** @type {BarAction[]} */
     this.current = [];
-    /** The primary row. @type {BarAction[]} */
+    /** @type {BarAction[]} */
     this.base = [];
-    /** The second row, when a screen has one. @type {BarAction[]|null} */
+    /** Shift row. @type {BarAction[]|null} */
     this.shift = null;
-    /** Whether Shift is held. @type {boolean} */
+    /** @type {boolean} */
     this.shiftHeld = false;
-    /** A screen's body-repaint when the row swaps. @type {(() => void)|null} */
+    /** Screen repaint when the row swaps. @type {(() => void)|null} */
     this.shiftRepaint = null;
     this._wireKeys();
   }
 
   /**
-   * Fixed slot for an action: '1'..'9'/'0' are F1..F10 (0 IS F10, where back
-   * lands); anything else spills to the next free slot.
-   * @param {BarAction} a - An action.
-   * @returns {number|null} Slot index, or null when the action has no fixed slot.
+   * Fixed slot for an action ('1'..'9' = F1..F9, '0' and back = F10).
+   * @param {BarAction} a
+   * @returns {number|null} null when it has no fixed slot.
    */
   _slot(a) {
     if (a.kind === 'back') return INPA_SLOTS - 1;
-    // read `key` (the binding) first, not keyLabel (caption): a decorative label must not move a key out of its slot
+    // the binding decides the slot, not the caption
     const m = /^F?(\d+)$/.exec(String(a.key || a.keyLabel || '').toUpperCase());
     if (!m) return null;
     const n = Number(m[1]);
@@ -60,13 +53,13 @@ class ActionBar {
 
   /**
    * Draw the ten slots for a row.
-   * @param {BarAction[]} actions - The row.
+   * @param {BarAction[]} actions
    * @returns {void}
    */
   _paintInpa(actions) {
     const slots = new Array(INPA_SLOTS).fill(null);
     const spill = [];
-    // sort back first so it claims F10 before a screen's own '0' can take it
+    // back claims F10 first
     const ordered = [...actions].sort(
       (x, y) => (y.kind === 'back') - (x.kind === 'back')
     );
@@ -107,9 +100,8 @@ class ActionBar {
   }
 
   /**
-   * Paint a row (same shape in every theme) and mirror back / navAction / the
-   * function sheet into the mobile nav bar.
-   * @param {BarAction[]} actions - The row to show.
+   * Paint a row and mirror it into the mobile nav bar.
+   * @param {BarAction[]} actions
    * @returns {void}
    */
   paint(actions) {
@@ -122,9 +114,7 @@ class ActionBar {
   }
 
   /**
-   * Mobile ƒ button: the F-key strip is hidden on a phone, so every action
-   * that isn't the back chevron or the dedicated navAction lists in a modal
-   * sheet instead -- base row AND shift row (a phone has no Shift to hold).
+   * Mobile ƒ button: lists both rows' actions in a sheet.
    * @returns {void}
    */
   _syncNavFn() {
@@ -139,7 +129,7 @@ class ActionBar {
 
   /**
    * Open the mobile function sheet.
-   * @param {BarAction[]} list - Actions to list.
+   * @param {BarAction[]} list
    * @returns {void}
    */
   _openFnSheet(list) {
@@ -171,9 +161,8 @@ class ActionBar {
   }
 
   /**
-   * The touch back arrow tracks the screen's `back` action (does what Esc
-   * does); hidden if none.
-   * @param {BarAction[]} actions - The row.
+   * Bind the mobile back arrow to the row's `back` action.
+   * @param {BarAction[]} actions
    * @returns {void}
    */
   _syncNavBack(actions) {
@@ -185,9 +174,8 @@ class ActionBar {
   }
 
   /**
-   * The top-right nav action on mobile (F-key bar hidden): a screen opts in
-   * via kind:'navAction'.
-   * @param {BarAction[]} actions - The row.
+   * Bind the mobile top-right button to the row's `navAction`.
+   * @param {BarAction[]} actions
    * @returns {void}
    */
   _syncNavAction(actions) {
@@ -204,8 +192,8 @@ class ActionBar {
   }
 
   /**
-   * Swap to the shift row (or back) and let the screen repaint its body.
-   * @param {boolean} on - Whether Shift is held.
+   * Swap to the shift row or back.
+   * @param {boolean} on
    * @returns {void}
    */
   applyShift(on) {
@@ -217,30 +205,22 @@ class ActionBar {
   }
 
   /**
-   * Screen change: dismiss any attention prompt, drop the shift row/badge, and
-   * run the leaving menu's OWN release (its Back-item job or a composite
-   * neutral word), unless activationsHeld() -- a same-menu repaint after a
-   * drive is held.
-   * @param {BarAction[]} actions - The new primary row.
-   * @param {BarAction[]} [shifted] - The new shift row, if any.
+   * Screen change: stop live reads and logging, release the leaving menu's
+   * activations, and show the new rows.
+   * @param {BarAction[]} actions
+   * @param {BarAction[]} [shifted]
    * @returns {void}
    */
   set(actions, shifted) {
     stopLive();
-    // a data-logging run polls until told otherwise; leaving the screen is
-    // the telling, so the bus is free for whatever the next screen does
     if (typeof stopDataLogging === 'function') stopDataLogging();
     if (typeof dismissAttention === 'function') dismissAttention();
+    // Release what the leaving menu drove, unless this is a same-menu repaint.
     if (!activationsHeld() && typeof runMenuLeave === 'function') {
       runMenuLeave();
     }
-    // ...and the menu's session-end job (inpaexit's DIAGNOSE_ENDE), if one was
-    // registered. Not conditional on anything energized: a menu can owe a
-    // session end having driven nothing. Held by the same repaint guard.
     if (!activationsHeld() && typeof endActivationSession === 'function')
       endActivationSession();
-    // a new set of keys is a new screen: the caption over the bar goes back
-    // to "Select menu" unless the running script names its menu again
     if (typeof document !== 'undefined')
       document.documentElement.style.removeProperty('--fkeys-caption');
     this.base = actions;
@@ -253,12 +233,12 @@ class ActionBar {
 
   /**
    * Run an action, flashing its key.
-   * @param {BarAction|undefined} a - The action.
+   * @param {BarAction|undefined} a
    * @returns {void}
    */
   fire(a) {
     if (!a || !a.fn) return;
-    // a flash is running: the way out of the screen waits (core/nav-lock.js)
+    // no leaving the screen during an ECU flash
     if (a.kind === 'back' && typeof navRefuse === 'function' && navRefuse())
       return;
     if (a._el) {
@@ -270,9 +250,8 @@ class ActionBar {
   }
 
   /**
-   * Keyboard: Shift holds the second row; release/blur restores the first, so
-   * the bar never shows keys the next press won't fire. Digits, Esc and
-   * Backspace fire actions.
+   * Wire the keyboard: Shift shows the second row; digits, Esc and Backspace
+   * fire actions.
    * @returns {void}
    */
   _wireKeys() {
@@ -286,7 +265,7 @@ class ActionBar {
 
     window.addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      // an open modal owns the keyboard; else Backspace behind a popup re-fires back and stacks it
+      // an open modal owns the keyboard
       if (document.querySelector('.modal-overlay, .vcl-layer')) return;
       const t = e.target;
       if (
@@ -297,7 +276,6 @@ class ActionBar {
       )
         return;
       const key = e.key;
-      // Esc and Backspace both act as back (F10)
       if (key === 'Escape' || key === 'Backspace') {
         const back = this.current.find((a) => a.kind === 'back');
         if (back) {
@@ -306,7 +284,7 @@ class ActionBar {
         }
         return;
       }
-      // Shift makes the browser report "!" for 1, so match the physical digit (e.code); "="/"_" alias +/- for zoom
+      // match the physical digit so Shift+1 still fires; "=" and "_" alias + and -
       const digit = /^Digit(\d)$/.exec(e.code || '');
       const alias = { '=': '+', _: '-' }[key];
       const match =
@@ -321,18 +299,17 @@ class ActionBar {
   }
 }
 
-/** The one bar. */
 const actionBar = new ActionBar();
 
 /**
  * Global delegator for the screens: replace the F-key rows.
- * @param {BarAction[]} actions - Primary row.
- * @param {BarAction[]} [shifted] - Shift row.
+ * @param {BarAction[]} actions
+ * @param {BarAction[]} [shifted]
  * @returns {void}
  */
 function setActions(actions, shifted) {
   actionBar.set(actions, shifted);
 }
 
-// activations.js reads the live row through this global.
+// global for activations.js
 Object.defineProperty(this, 'currentActions', { get: () => actionBar.current });

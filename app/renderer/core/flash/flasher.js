@@ -1,36 +1,14 @@
-// ECU firmware READ / BACKUP over the cable, in the browser.
-//
-// Ported from the read path of terraphantm/MS45-Flasher (GPLv3), driven
-// through the browser's own job runner (webRunJob over Web Serial) so it
-// ships in the web app. READ ONLY: there is no erase/write/program path here -- a full
-// backup is the whole feature, and writing an ECU is how you brick it.
-//
-// The read loop is ECU-agnostic; everything ECU-specific lives in a PROFILE
-// (FLASH_PROFILES below): how to identify the DME, whether/how to unlock a
-// security-access session, and which memory regions to read with which job.
-// MS45 and the MSx70 family need an RSA seed/key and a programming-mode
-// session; the C167 DS2 DMEs (MS42/MS43) read unauthenticated through the
-// SGBD's linear memory job. The MSx70 read path is ported from the GPLv3
-// MSx70-Flasher project.
-//
-// The public surface:
-//   flashIdentify(sgbd)               -> { hwRef, swRef, vin, type, profile }
-//   flashDetect({ onStage, abort })    -> { profile, info } for the DME on the bus
-//   flashReadRegion(sgbd, profile, region, { onProgress, abort }) -> Uint8Array
-//   flashBackup(sgbd, { region, onProgress, onStage, abort })
-//                                     -> { name, bytes, info, region }
-//   FLASH_PROFILES                    what the screen lists
-// The UI (screens/flasher.js) drives flashBackup and saves the bytes.
+// Reads and backs up DME firmware, one profile per DME family (FLASH_PROFILES).
+// - Read only: keep erase and write out of this file.
+// Read paths ported from terraphantm/MS45-Flasher and MSx70-Flasher (GPLv3).
 
-// ---- crypto: browser MD5 + BigInt modPow (WebCrypto has no MD5) -------------
+// ---- crypto ----
 /**
- * Small, self-contained MD5 (RFC 1321). Used only for the MS45-family security
- * access, where the seed/serial/userId are MD5'd before RSA signing.
- * @param {Uint8Array|number[]} bytes - The message to hash.
- * @returns {Uint8Array} The 16-byte digest.
+ * MD5 (RFC 1321), for the MS45-family security access.
+ * @param {Uint8Array|number[]} bytes
+ * @returns {Uint8Array} 16-byte digest.
  */
 function _md5(bytes) {
-  // all arithmetic kept in unsigned 32-bit space
   const add = (...xs) => xs.reduce((a, b) => (a + b) >>> 0, 0) >>> 0;
   function rl(x, c) {
     x >>>= 0;
@@ -50,9 +28,7 @@ function _md5(bytes) {
   const origLenBits = msg.length * 8;
   msg.push(0x80);
   while (msg.length % 64 !== 56) msg.push(0);
-  // 64-bit little-endian bit length, as two 32-bit halves. A single `>>>`
-  // can't reach bytes 4-7: JS takes the shift count mod 32, so `>>> 32`
-  // would repeat the LOW word into the high one.
+  // 64-bit length as two 32-bit halves.
   const lenLo = origLenBits >>> 0;
   const lenHi = Math.floor(origLenBits / 4294967296) >>> 0;
   for (let i = 0; i < 4; i++) msg.push((lenLo >>> (8 * i)) & 0xff);
@@ -112,10 +88,10 @@ function _md5(bytes) {
 }
 
 /**
- * Modular exponentiation for the RSA sign (base^exp mod mod).
- * @param {bigint} base - The base.
- * @param {bigint} exp - The exponent (the private key d).
- * @param {bigint} mod - The modulus (the key modulus n).
+ * Modular exponentiation (base^exp mod mod).
+ * @param {bigint} base
+ * @param {bigint} exp
+ * @param {bigint} mod
  * @returns {bigint}
  */
 function _modPow(base, exp, mod) {
@@ -132,8 +108,8 @@ function _modPow(base, exp, mod) {
 }
 
 /**
- * Little-endian bytes to a BigInt (matches C# `new BigInteger(byte[])`).
- * @param {Uint8Array|number[]} bytes - Little-endian bytes.
+ * Little-endian bytes to a BigInt.
+ * @param {Uint8Array|number[]} bytes
  * @returns {bigint}
  */
 function _bytesLEToBigInt(bytes) {
@@ -143,10 +119,9 @@ function _bytesLEToBigInt(bytes) {
 }
 
 /**
- * A BigInt to a fixed-length little-endian byte array (high bytes truncated /
- * zero-padded to `outLen`).
- * @param {bigint} value - The value.
- * @param {number} outLen - Output length in bytes.
+ * BigInt to fixed-length little-endian bytes.
+ * @param {bigint} value
+ * @param {number} outLen
  * @returns {Uint8Array}
  */
 function _bigIntToBytesLE(value, outLen) {
@@ -159,80 +134,57 @@ function _bigIntToBytesLE(value, outLen) {
   return o;
 }
 
-// ---- ECU profiles ----------------------------------------------------------
-// A profile describes ONE DME family's read/backup, keyed to the SGBD that
-// drives it. Fields:
-//   hwRefs     exact HARDWARE_REFERENZ -> type name. Null for the DS2 DMEs,
-//              whose identity is the SGBD's own IDENT answering: the app has
-//              already resolved which module is on the bus before we get here.
-//   identJobs  [job, resultField] for hw / sw / vin.
-//   security   { kind:'rsa', keys:{type:{n,d}} | n,d, serialJob, seedJob,
-//                startJob, afterAuth, unless, teardown } or { kind:'none' }.
-//              `unless` = { job, field, equals }: when the ECU answers that,
-//              the whole unlock is skipped (BMW-FAST cars talk at 115200
-//              natively and need no programming-mode ramp for a read).
-//              `teardown` runs after the read, success or not, to put the
-//              DME back into its normal diagnostic mode.
-//   readJob    { name, arg(segment, start, len), result, chunk }.
-//   regions    backup choices; each is one or more `parts`
-//              { segment, start, end } read in order and concatenated.
-//   verified   true once this profile has read a real car end-to-end.
-//
-// Address ranges are quoted from the reference tool for each DME, never
-// inferred: a wrong range reads the wrong memory and the .bin looks fine.
+// ---- ECU profiles ----
+// - Take address ranges from the reference tool for each DME; never infer them.
 
 /**
- * One contiguous span of a memory segment.
+ * One span of a memory segment.
  * @typedef {Object} RegionPart
- * @property {string} segment - The SGBD segment name (ROMX, LAR, FLASH, LIN).
- * @property {number} start - First address (inclusive).
- * @property {number} end - Last address (inclusive).
+ * @property {string} segment - SGBD segment (ROMX, LAR, FLASH, LIN).
+ * @property {number} start - Inclusive.
+ * @property {number} end - Inclusive.
  */
 
 /**
- * A backup choice: one or more parts read in order and concatenated.
+ * A backup choice: parts read in order and concatenated.
  * @typedef {Object} FlashRegion
- * @property {string} name - Stable id ('data' | 'full').
- * @property {string} label - Human label for the UI.
- * @property {RegionPart[]} parts - The spans that make up the region.
+ * @property {string} name - 'data' | 'full'.
+ * @property {string} label
+ * @property {RegionPart[]} parts
  */
 
 /**
- * An RSA private key pair (a 512-bit modulus and exponent).
+ * RSA private key (512-bit).
  * @typedef {Object} RsaKey
- * @property {bigint} n - The modulus.
- * @property {bigint} d - The private exponent.
+ * @property {bigint} n - Modulus.
+ * @property {bigint} d - Private exponent.
  */
 
 /**
- * One DME family's read/backup description, keyed to the SGBD that drives it.
+ * One DME family's read/backup description.
  * @typedef {Object} FlashProfile
- * @property {string} id - Short type id (MS45, MSV70, ...).
- * @property {string} label - Human label.
- * @property {string} sgbd - The SGBD whose jobs drive this DME.
- * @property {Object<string,string>|null} hwRefs - HARDWARE_REFERENZ -> type
- *   name; null for the DS2 DMEs, whose identity is the SGBD's own IDENT.
+ * @property {string} id - MS45, MSV70, ...
+ * @property {string} label
+ * @property {string} sgbd
+ * @property {Object<string,string>|null} hwRefs - HARDWARE_REFERENZ -> type;
+ *   null when identified by SGBD.
  * @property {{hw: [string,string], sw: [string,string], vin: [string,string]}} identJobs -
- *   [job, resultField] for hardware / software / VIN.
- * @property {Object} security - `{kind:'rsa', ...}` or `{kind:'none'}`.
+ *   [job, resultField] pairs.
+ * @property {Object} security - `{kind:'rsa', ...}` or `{kind:'none'}`;
+ *   `unless` skips the unlock, `teardown` always runs after the read.
  * @property {{name: string, arg: (seg: string, start: number, len: number) => string, result: string, chunk: number}} readJob -
- *   How to read one chunk: the job, its argument, the result field, the max bytes per call.
- * @property {FlashRegion[]} regions - The backup choices.
- * @property {boolean} verified - Whether a real car has been read end-to-end.
+ *   Chunk read job; `chunk` is max bytes per call.
+ * @property {FlashRegion[]} regions
+ * @property {boolean} verified - Read end-to-end on a real car.
  */
 
-// The MSx70 family shares one job set and one message layout with MS45; only
-// the key pair (per hardware reference) and the segments differ. Both read
-// the whole external flash (LAR, 1.5 MB) then the CPU's internal flash
-// (FLASH, 512 KB), and the reference tool concatenates them into one 2 MB
-// file, external first.
 /**
- * Build an MSx70-family profile.
- * @param {string} id - Type id (MSV70, MSS70).
- * @param {string} label - Human label.
- * @param {string} sgbd - Driving SGBD.
- * @param {string} hwRef - The exact HARDWARE_REFERENZ this profile matches.
- * @param {RsaKey} key - The level-3 login key pair for this hardware reference.
+ * Build an MSx70-family profile (MS45 jobs, per-hardware key, 2 MB backup).
+ * @param {string} id - MSV70, MSS70.
+ * @param {string} label
+ * @param {string} sgbd
+ * @param {string} hwRef - Exact HARDWARE_REFERENZ matched.
+ * @param {RsaKey} key - Level-3 login key.
  * @returns {FlashProfile}
  */
 function _msx70Profile(id, label, sgbd, hwRef, key) {
@@ -252,7 +204,7 @@ function _msx70Profile(id, label, sgbd, hwRef, key) {
       serialJob: ['seriennummer_lesen', '_TEL_ANTWORT'],
       seedJob: ['authentisierung_zufallszahl_lesen', 'ZUFALLSZAHL'],
       startJob: 'authentisierung_start',
-      // BMW-FAST cars need none of this for a read
+      // BMW-FAST cars read without unlocking.
       unless: {
         job: 'DIAGNOSEPROTOKOLL_LESEN',
         field: 'DIAG_PROT_IST',
@@ -294,20 +246,13 @@ function _msx70Profile(id, label, sgbd, hwRef, key) {
   };
 }
 
-// The C167 DS2 DMEs (MS42/MS43) have no read crypto and no programming-mode
-// ramp: the SGBD's SPEICHER_LIN_LESEN takes a 3-byte linear address and a
-// 1-byte count and answers the bytes in SPEICHER_LIN_LESEN_WERT. The flash is
-// one AM29F400 (512 KB) mapped from 0; the calibration block sits at the top
-// on MS43 and mid-flash on MS42, per the memory layout each community wiki
-// page documents for the chip.
 /**
- * Build a C167 DS2 linear-read profile (MS42/MS43): no crypto, no
- * programming-mode ramp, one AM29F400 mapped from 0.
- * @param {string} id - Type id (MS42, MS43).
- * @param {string} label - Human label.
- * @param {string} sgbd - Driving SGBD.
- * @param {number} dataStart - First address of the calibration block.
- * @param {number} dataEnd - Last address of the calibration block.
+ * Build a DS2 linear-read profile (MS42/MS43): no unlock, 512 KB flash from 0.
+ * @param {string} id - MS42, MS43.
+ * @param {string} label
+ * @param {string} sgbd
+ * @param {number} dataStart - Calibration start.
+ * @param {number} dataEnd - Calibration end.
  * @returns {FlashProfile}
  */
 function _ds2LinearProfile(id, label, sgbd, dataStart, dataEnd) {
@@ -324,13 +269,10 @@ function _ds2LinearProfile(id, label, sgbd, dataStart, dataEnd) {
     security: { kind: 'none' },
     readJob: {
       name: 'SPEICHER_LIN_LESEN',
-      // the address arg is parsed by the VM's StringToValue, which takes 0x
       arg: (seg, start, len) =>
         `0x${start.toString(16).padStart(6, '0')};${len}`,
       result: 'SPEICHER_LIN_LESEN_WERT',
-      // the count travels in one telegram byte and the DS2 frame's length
-      // byte bounds the whole answer at 255; 128 keeps every chunk inside
-      // both limits with room for the frame header and checksum
+      // A DS2 answer is at most 255 bytes.
       chunk: 128,
     },
     regions: [
@@ -350,15 +292,13 @@ function _ds2LinearProfile(id, label, sgbd, dataStart, dataEnd) {
 }
 
 /**
- * Every DME family the ECU-backup screen can read. @type {FlashProfile[]}
+ * DME families the ECU-backup screen can read. @type {FlashProfile[]}
  */
 const FLASH_PROFILES = [
   {
     id: 'MS45',
     label: 'MS45.0 / MS45.1 (M54/M56)',
-    // the SGBD whose jobs drive this DME (what the reference flasher loads)
     sgbd: 'ms450ds0',
-    // hardware_referenz_lesen HARDWARE_REFERENZ -> type
     hwRefs: { '0044560': 'MS45.0', '0044570': 'MS45.1' },
     identJobs: {
       hw: ['hardware_referenz_lesen', 'HARDWARE_REFERENZ'],
@@ -367,27 +307,23 @@ const FLASH_PROFILES = [
     },
     security: {
       kind: 'rsa',
-      // level-3 login key pair, reverse-engineered from MS45 firmware; see
-      // FlashService.GetSecurityAccessMessage. 512-bit.
+      // Level-3 login key.
       n: 8972339025878534711764289273376673716657892103603163846525142300863027035823902824753024958104010374518577719658056297243325957293507856591918471309133927n,
       d: 3845288153947943447898981117161431592853382330115641648510775271798440158210161294390718397115404567798616968157688687573437683643982238798574542074351303n,
       serialJob: ['seriennummer_lesen', '_TEL_ANTWORT'],
       seedJob: ['authentisierung_zufallszahl_lesen', 'ZUFALLSZAHL'],
       startJob: 'authentisierung_start',
-      // after auth, raise to programming mode @ 115200
       afterAuth: [
         ['diagnose_mode', 'ECUPM;PC115200'],
         ['SET_PARAMETER', ';115200'],
         ['ACCESS_TIMING_PARAMETER', '00;120;24;240;00'],
         ['SET_PARAMETER', ';115200;;15'],
       ],
-      // back to the normal diagnostic session at 9600 (FlashService.FinishFlash)
       teardown: [
         ['diagnose_mode', 'DEFAULT;PC9600'],
         ['SET_PARAMETER', ';9600'],
       ],
     },
-    // read job: speicher_lesen_ascii "SEGMENT;start;len", result field DATEN
     readJob: {
       name: 'speicher_lesen_ascii',
       arg: (seg, start, len) => `${seg};${start};${len}`,
@@ -432,14 +368,8 @@ const FLASH_PROFILES = [
   ),
 ];
 
-// Not profiled, and why: MSS54/MSS54HP (the SGBD has ROM_LESEN but no open
-// source documents the flash map to read), ME7.2 (its diagnostic job set has
-// no memory-read job at all; a backup needs the boot-mode bench path), and
-// the TriCore MSD80/81/MSV80 (bench only).
-
 /**
- * The profile with this id, or null.
- * @param {string} id - A profile id (MS45, ...).
+ * @param {string} id
  * @returns {FlashProfile|null}
  */
 function flashProfileById(id) {
@@ -447,9 +377,8 @@ function flashProfileById(id) {
 }
 
 /**
- * Profiles driven by this SGBD (an SGBD is one DME family, but one family can
- * carry several profiles in principle).
- * @param {string} sgbd - The SGBD.
+ * Profiles driven by an SGBD.
+ * @param {string} sgbd
  * @returns {FlashProfile[]}
  */
 function flashProfilesForSgbd(sgbd) {
@@ -457,12 +386,9 @@ function flashProfilesForSgbd(sgbd) {
 }
 
 /**
- * The type name for a hardware reference, by EXACT match against the profile's
- * table (the reference tools compare the whole string). Returns the profile id
- * when the profile keys identity on the SGBD, and null when the reference is
- * present but does not match.
- * @param {FlashProfile} profile - The profile.
- * @param {string} hwRef - The HARDWARE_REFERENZ read from the ECU.
+ * Type name for a hardware reference (exact match), or null.
+ * @param {FlashProfile} profile
+ * @param {string} hwRef
  * @returns {string|null}
  */
 function flashTypeForHwRef(profile, hwRef) {
@@ -474,24 +400,19 @@ function flashTypeForHwRef(profile, hwRef) {
 }
 
 /**
- * Total bytes a region will produce.
- * @param {FlashRegion} region - The region.
+ * Total bytes in a region.
+ * @param {FlashRegion} region
  * @returns {number}
  */
 function flashRegionSize(region) {
   return region.parts.reduce((n, p) => n + (p.end - p.start + 1), 0);
 }
 
-// ---- job plumbing over webRunJob -------------------------------------------
-// The whole backup runs on the app's own per-SGBD session (sessionFor), so
-// INITIALISIERUNG runs once the normal way and every later job -- the seed
-// request, the key, the programming-mode switch, and hundreds of read chunks
-// -- reuses that one inited session. A fresh session per job would re-init
-// and drop the security-access unlock.
+// ---- jobs ----
 /**
- * The first result set carrying `field`, or undefined.
- * @param {{sets?: object[]}} res - A job result.
- * @param {string} field - The register name.
+ * First value of `field` across the result sets.
+ * @param {{sets?: object[]}} res
+ * @param {string} field
  * @returns {any}
  */
 function _resultField(res, field) {
@@ -502,14 +423,11 @@ function _resultField(res, field) {
   return undefined;
 }
 
-// Result bytes come back the way EDIABAS publishes them: a "AA-BB-CC" hex
-// string for telegram fields (_TEL_ANTWORT), sometimes a number array. Same
-// rule the VM's replay harness uses (tools/verify/lib/vmbridge.js).
 /**
- * A result field as bytes, decoding the dashed-hex or number-array forms.
- * @param {{sets?: object[]}} res - A job result.
- * @param {string} field - The register name.
- * @returns {Uint8Array} The bytes, or an empty array when absent/unparseable.
+ * A result field as bytes, from "AA-BB-CC" text or an array.
+ * @param {{sets?: object[]}} res
+ * @param {string} field
+ * @returns {Uint8Array} Empty when absent or unparseable.
  */
 function _resultBytes(res, field) {
   const v = _resultField(res, field);
@@ -529,20 +447,9 @@ function _resultBytes(res, field) {
 }
 
 /**
- * The ECU serial from the answer to the serial job: the last 4 bytes of the
- * answer's PAYLOAD. _TEL_ANTWORT arrives in whatever shape the transport
- * gives it -- the whole frame with its checksum (a cable through EDIABAS;
- * the reference tool's Skip(len-5).Take(4) counts on that), the frame
- * without it, or the bare payload -- and a fixed offset from the END picks
- * the wrong bytes on one of them. A wrong serial is a wrong key, which the
- * ECU refuses at once: security access failed over the WiFi adapter and
- * worked on the cable. A frame names its own payload length: 0x80 | n in its
- * first byte, then the two addresses; or, when the low six bits are zero or
- * the format byte is the MS45's 0xB8, a length byte after the addresses.
- * Reading 0xB8 as 0x80 | 56 fell through to the whole frame and keyed the
- * checksum in as the serial's last byte.
+ * ECU serial: the last 4 payload bytes, framed or not.
  * @param {Uint8Array} reply - _TEL_ANTWORT of the serial job.
- * @returns {Uint8Array} The 4 serial bytes, or an empty array.
+ * @returns {Uint8Array} Empty when too short.
  */
 function flasherSerialFromReply(reply) {
   if (!reply || reply.length < 4) return new Uint8Array(0);
@@ -561,12 +468,7 @@ function flasherSerialFromReply(reply) {
 }
 
 /**
- * The programming session's baud rate. The DME runs it with even parity, and
- * a Deep OBD style WiFi adapter (the THOR) does parity only up to 25 kBaud:
- * its 115200 is BMW-FAST, no parity, so the DME's 115200 8E1 answers arrive
- * torn (IFH-0019 on the access timing). 19200 is the fastest rate on the
- * DME's list (BAUDRATE PC19200) the adapter carries, and the DME keeps it
- * into its boot loader.
+ * Programming baud: 115200, or 19200 on a WiFi adapter.
  * @returns {number}
  */
 function flasherProgrammingBaud() {
@@ -577,9 +479,8 @@ function flasherProgrammingBaud() {
 }
 
 /**
- * A programming-mode job argument with the session's rate in place of 115200
- * (flasherProgrammingBaud).
- * @param {string} arg - The argument as written for a cable.
+ * Replace 115200 in a job argument with the session's programming baud.
+ * @param {string} arg
  * @returns {string}
  */
 function flasherProgrammingArg(arg) {
@@ -587,12 +488,9 @@ function flasherProgrammingArg(arg) {
   return baud === 115200 ? arg : String(arg).replace(/115200/g, String(baud));
 }
 
-// A binary job argument. The VM derives the arg bytes from the arg STRING via
-// CP1252 (Best2Vm.strBytes: char code <= 0xFF -> that byte), so a byte blob
-// is passed as a Latin-1 string, one char per byte -- NOT as hex text.
 /**
- * Bytes as a Latin-1 string, the form the VM reads a binary argument from.
- * @param {Iterable<number>} bytes - The bytes.
+ * Bytes as a Latin-1 string, the VM's form for a binary argument.
+ * @param {Iterable<number>} bytes
  * @returns {string}
  */
 function _binArg(bytes) {
@@ -602,16 +500,7 @@ function _binArg(bytes) {
 }
 
 /**
- * Run one job on the shared per-SGBD session.
- * @param {string} sgbd - The SGBD.
- * @param {string} job - The job name.
- * @param {string|null} [arg] - The argument (null/undefined => '').
- * @returns {Promise<{sets?: object[]}>}
- */
-/**
- * The job runner: on a shared car the owner's (core/webshim/job-runner.js's
- * webRunJobAnywhere), else this machine's webRunJob -- which a headless
- * test stands in for, so the choice is made per call.
+ * Job runner: the owner's on a shared car, else local (looked up per call).
  * @returns {(sgbd: string, job: string, arg: string) => Promise<{sets?: object[]}>}
  */
 function _flasherRunner() {
@@ -620,19 +509,22 @@ function _flasherRunner() {
     : webRunJob;
 }
 
+/**
+ * Run one job on the per-SGBD session.
+ * @param {string} sgbd
+ * @param {string} job
+ * @param {string|null} [arg]
+ * @returns {Promise<{sets?: object[]}>}
+ */
 async function _runJob(sgbd, job, arg) {
   return _flasherRunner()(sgbd, job, arg == null ? '' : arg);
 }
 
-// A job that must SUCCEED, the way the reference tool treats every step of
-// the unlock and the read: JOB_STATUS other than OKAY is a refusal from the
-// ECU (ERROR_ECU_..., ERROR_BIN_BUFFER, ...) and is surfaced by name. A job
-// that publishes no JOB_STATUS at all is judged by its data instead.
 /**
- * Run a job that must succeed, throwing the ECU's refusal by name.
- * @param {string} sgbd - The SGBD.
- * @param {string} job - The job name.
- * @param {string} [arg] - The argument.
+ * Run a job, throwing if JOB_STATUS is present and not OKAY.
+ * @param {string} sgbd
+ * @param {string} job
+ * @param {string} [arg]
  * @returns {Promise<{sets?: object[]}>}
  * @throws {Error} `${job}: ${JOB_STATUS}` when JOB_STATUS is not OKAY.
  */
@@ -645,24 +537,20 @@ async function _runJobOk(sgbd, job, arg) {
   return res;
 }
 
-// ---- identify --------------------------------------------------------------
+// ---- identify ----
 /**
- * What identifying a DME returned.
+ * Identification result.
  * @typedef {Object} FlashInfo
- * @property {string} hwRef - The hardware reference the ECU answered with.
- * @property {string} swRef - The software / data reference.
- * @property {string} vin - The VIN, when the ident job carried one.
- * @property {string} type - The matched type name, or 'unknown'.
- * @property {FlashProfile|null} profile - The matched profile, or null.
+ * @property {string} hwRef
+ * @property {string} swRef
+ * @property {string} vin
+ * @property {string} type - Matched type, or 'unknown'.
+ * @property {FlashProfile|null} profile
  */
 
-// Runs the ident jobs of the profiles that belong to this SGBD and returns
-// the one whose hardware reference matches exactly. The last reference the
-// car actually answered with is kept even when nothing matches, so the
-// refusal can name it instead of saying "unknown".
 /**
- * Identify the DME on `sgbd` against its profiles.
- * @param {string} sgbd - The SGBD to talk to.
+ * Identify the DME by exact hardware reference; hwRef is kept even without a match.
+ * @param {string} sgbd
  * @returns {Promise<FlashInfo>}
  */
 async function flashIdentify(sgbd) {
@@ -682,7 +570,7 @@ async function flashIdentify(sgbd) {
     }
     if (hw) seen = hw;
     const type = flashTypeForHwRef(p, hw);
-    // a profile keyed on the SGBD still needs the ident job to have answered
+    // An SGBD-keyed profile still needs an ident answer.
     if (!type || (!p.hwRefs && !hw)) continue;
     const sw = await read(p.identJobs.sw).catch(() => '');
     const vin = await read(p.identJobs.vin).catch(() => '');
@@ -691,15 +579,12 @@ async function flashIdentify(sgbd) {
   return { hwRef: seen, swRef: '', vin: '', type: 'unknown', profile: null };
 }
 
-// ---- detect ----------------------------------------------------------------
-// Which profiled DME is on the bus? Tries each profile's SGBD in turn and
-// returns the first whose identity matches. A DME that is not there fails
-// its INITIALISIERUNG or answers nothing, which is simply "not this one".
+// ---- detect ----
 /**
- * Find the profiled DME on the bus.
+ * Find the DME by trying each profile's SGBD.
  * @param {Object} [opts]
- * @param {(text: string) => void} [opts.onStage] - Progress callback.
- * @param {AbortSignal} [opts.abort] - Cancels the probe.
+ * @param {(text: string) => void} [opts.onStage]
+ * @param {AbortSignal} [opts.abort]
  * @returns {Promise<{profile: FlashProfile|null, info: Partial<FlashInfo>}>}
  * @throws {Error} 'detect cancelled' when aborted.
  */
@@ -724,19 +609,15 @@ async function flashDetect(opts = {}) {
   return { profile: null, info: { hwRef: lastRef, type: 'unknown' } };
 }
 
-// ---- security access (RSA seed/key, MS45 + MSx70 families) -----------------
-// Mirrors the reference GetSecurityAccessMessage byte for byte:
-//   MD5(userId ‖ serial ‖ seed) -> as a little-endian BigInt -> ^d mod n ->
-//   64 LE bytes, each 4-byte word byte-swapped -> + level byte 3 ->
-//   prefixed with the fixed 25-byte EDIABAS header.
+// ---- security access (RSA seed/key) ----
 /**
- * Build the 90-byte security-access message the DME expects.
+ * Build the 90-byte security-access message.
  * @param {Object} sec - The profile's `security` block.
- * @param {Uint8Array} userId - The random 4-byte user id.
- * @param {Uint8Array} serial - The 4-byte ECU serial.
- * @param {Uint8Array} seed - The seed the ECU returned.
- * @param {string} type - The DME type, to pick the key from `sec.keys`.
- * @returns {Uint8Array} The 25-byte header + 65-byte payload.
+ * @param {Uint8Array} userId - Random 4 bytes.
+ * @param {Uint8Array} serial - 4-byte ECU serial.
+ * @param {Uint8Array} seed
+ * @param {string} type - DME type, to pick the key.
+ * @returns {Uint8Array}
  * @throws {Error} When no key exists for `type`.
  */
 function _rsaSecurityMessage(sec, userId, serial, seed, type) {
@@ -749,7 +630,6 @@ function _rsaSecurityMessage(sec, userId, serial, seed, type) {
   toHash.set(serial, userId.length);
   toHash.set(seed, userId.length + serial.length);
   const hash = _md5(toHash);
-  // C# BigInteger(byte[]) is little-endian, with a trailing 0 to keep it +ve
   const m = _bytesLEToBigInt(hash);
   const c = _modPow(m, key.d, key.n);
   const enc = _bigIntToBytesLE(c, 64);
@@ -771,25 +651,20 @@ function _rsaSecurityMessage(sec, userId, serial, seed, type) {
   return msg;
 }
 
-// Returns true when a session was opened that `flashTeardown` must close.
-// `onOpened` fires the moment the DME has accepted the key, BEFORE the
-// programming-mode ramp: a ramp that fails halfway has still switched the
-// DME's session, and the caller must tear it down even though this function
-// then throws.
 /**
- * Unlock the DME for a protected read (RSA seed/key + programming-mode ramp),
- * skipping it for a BMW-FAST car or a DS2 DME that needs none.
- * @param {string} sgbd - The SGBD.
- * @param {FlashProfile} profile - The profile.
- * @param {string} type - The DME type, to pick the RSA key.
- * @param {(text: string) => void} [onStage] - Progress callback.
- * @param {() => void} [onOpened] - Fires once the key is accepted, before the ramp.
- * @returns {Promise<boolean>} true when a session was opened that teardown must close.
- * @throws {Error} On an unimplemented security kind or a refused step.
+ * Unlock the DME for a read and enter programming mode, if the profile needs it.
+ * - Once `onOpened` fires, the caller must tear down, even if this throws.
+ * @param {string} sgbd
+ * @param {FlashProfile} profile
+ * @param {string} type - DME type, to pick the key.
+ * @param {(text: string) => void} [onStage]
+ * @param {() => void} [onOpened] - Fires when the key is accepted.
+ * @returns {Promise<boolean>} Whether teardown is needed.
+ * @throws {Error} On an unknown security kind or a refused step.
  */
 async function flashSecurityAccess(sgbd, profile, type, onStage, onOpened) {
   const sec = profile.security;
-  if (!sec || sec.kind === 'none') return false; // no unlock needed
+  if (!sec || sec.kind === 'none') return false;
   if (sec.kind !== 'rsa') {
     throw new Error(`security kind '${sec.kind}' not implemented`);
   }
@@ -802,14 +677,11 @@ async function flashSecurityAccess(sgbd, profile, type, onStage, onOpened) {
     }
   }
   onStage && onStage('reading serial number');
-  // the serial is the last 4 bytes of the answer's payload (flasherSerialFromReply)
   const serial = flasherSerialFromReply(
     _resultBytes(await _runJobOk(sgbd, sec.serialJob[0], ''), sec.serialJob[1])
   );
   if (serial.length !== 4) throw new Error('could not read ECU serial');
 
-  // a random 4-byte user id, sent big-endian as a hex literal (the reference
-  // reverses the bytes then formats the uint as hex)
   const userId = new Uint8Array(4);
   (globalThis.crypto || require('crypto').webcrypto).getRandomValues(userId);
   const userIdHex =
@@ -828,7 +700,7 @@ async function flashSecurityAccess(sgbd, profile, type, onStage, onOpened) {
 
   onStage && onStage('sending key');
   const msg = _rsaSecurityMessage(sec, userId, serial, seed, type);
-  // authentisierung_start takes the 90-byte message as a BINARY argument
+  // Sent as a binary argument.
   await _runJobOk(sgbd, sec.startJob, _binArg(msg));
   onOpened && onOpened();
 
@@ -839,14 +711,11 @@ async function flashSecurityAccess(sgbd, profile, type, onStage, onOpened) {
   return true;
 }
 
-// Put the DME back into its normal diagnostic session. Best effort: a read
-// that already failed must not be masked by a teardown error, so failures
-// are reported through onStage and swallowed.
 /**
- * Return the DME to its normal diagnostic session (best effort).
- * @param {string} sgbd - The SGBD.
- * @param {FlashProfile} profile - The profile.
- * @param {(text: string) => void} [onStage] - Progress / failure callback.
+ * Return the DME to its normal session; best effort, errors go to onStage.
+ * @param {string} sgbd
+ * @param {FlashProfile} profile
+ * @param {(text: string) => void} [onStage]
  * @returns {Promise<void>}
  */
 async function flashTeardown(sgbd, profile, onStage) {
@@ -862,24 +731,13 @@ async function flashTeardown(sgbd, profile, onStage) {
   }
 }
 
-// ---- keep the read alive in a background tab -------------------------------
-// A backgrounded tab has its timers clamped to ~1/minute, which stalls the
-// read loop (every chunk pauses on a setTimeout for pacing and polling). A
-// held Web Lock keeps the browser from freezing the page, so the read runs
-// at full speed even when the tab is not in front; a screen Wake Lock is a
-// bonus so the display does not sleep mid-read. Both are best-effort: a
-// browser without them simply falls back to the old foreground-only speed.
-//
-// runWithHold(fn) holds both for the duration of fn. The Web Lock is held by
-// keeping a promise open that resolves only when fn settles; navigator.locks
-// hands us the lock inside a callback and holds it until that callback's
-// promise resolves.
+// ---- keep alive in a background tab ----
 /**
- * Run `fn` while holding a Web Lock and screen Wake Lock so a backgrounded tab
- * does not throttle the read loop. Both are best-effort.
+ * Run `fn` under a Web Lock and screen Wake Lock (best effort) so a
+ * background tab isn't throttled.
  * @template T
- * @param {() => Promise<T>} fn - The work to run under the locks.
- * @returns {Promise<T>} Whatever `fn` resolves to.
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
  * @throws Whatever `fn` throws.
  */
 async function _runWithHold(fn) {
@@ -895,7 +753,7 @@ async function _runWithHold(fn) {
   } catch (e) {
     wakeLock = null;
   }
-  // reacquire the screen wake lock if the tab was hidden and shown again
+  // Reacquire the wake lock when the tab is shown again.
   const onVisible = () => {
     if (
       wakeLock === null &&
@@ -934,15 +792,13 @@ async function _runWithHold(fn) {
       ? navigator.locks
       : null;
   if (!locks) {
-    // no Web Locks API: run directly, releasing the wake lock after
     try {
       return await fn();
     } finally {
       release();
     }
   }
-  // Hold the Web Lock across fn: the lock is held until the callback's
-  // promise resolves, so resolve it exactly when fn settles.
+  // The lock is held until fn settles.
   let result,
     error,
     settled = false;
@@ -956,22 +812,22 @@ async function _runWithHold(fn) {
       release();
     }
   });
-  if (!settled) release(); // lock could not be taken; still clean up
+  if (!settled) release();
   if (error) throw error;
   return result;
 }
 
-// ---- read a region ---------------------------------------------------------
+// ---- read a region ----
 /**
- * Read a region chunk by chunk and reassemble it. A short chunk is refused
- * rather than padded into a silent hole in the backup.
- * @param {string} sgbd - The SGBD.
- * @param {FlashProfile} profile - The profile.
- * @param {FlashRegion} region - The region to read.
+ * Read a region chunk by chunk.
+ * - Refuse a short chunk; never pad it.
+ * @param {string} sgbd
+ * @param {FlashProfile} profile
+ * @param {FlashRegion} region
  * @param {Object} [opts]
- * @param {(pct: number) => void} [opts.onProgress] - Progress 0..100.
- * @param {AbortSignal} [opts.abort] - Cancels the read.
- * @returns {Promise<Uint8Array>} The region's bytes.
+ * @param {(pct: number) => void} [opts.onProgress] - 0..100.
+ * @param {AbortSignal} [opts.abort]
+ * @returns {Promise<Uint8Array>}
  * @throws {Error} On cancel, an empty answer, or a short read.
  */
 async function flashReadRegion(sgbd, profile, region, opts = {}) {
@@ -998,8 +854,6 @@ async function flashReadRegion(sgbd, profile, region, opts = {}) {
           `read failed at 0x${addr.toString(16)} (${part.segment})`
         );
       }
-      // a short answer means the ECU stopped mid-chunk: refuse to pad it and
-      // silently ship a hole in the backup
       if (bytes.length < want) {
         throw new Error(
           `short read at 0x${addr.toString(16)}: got ${bytes.length}, ` +
@@ -1016,25 +870,24 @@ async function flashReadRegion(sgbd, profile, region, opts = {}) {
   return out;
 }
 
-// ---- orchestrate a full backup ---------------------------------------------
+// ---- full backup ----
 /**
  * A finished backup.
  * @typedef {Object} FlashResult
- * @property {string} name - Suggested filename (type_region[_vin].bin).
- * @property {Uint8Array} bytes - The read bytes.
- * @property {FlashInfo} info - What the DME identified as.
- * @property {FlashRegion} region - The region read.
+ * @property {string} name - Suggested filename.
+ * @property {Uint8Array} bytes
+ * @property {FlashInfo} info
+ * @property {FlashRegion} region
  */
 
 /**
- * Identify the DME, unlock it if needed, read the chosen region, tear the
- * session down, and return the bytes with a suggested filename.
- * @param {string} sgbd - The SGBD.
+ * Identify, unlock, read a region and tear down.
+ * @param {string} sgbd
  * @param {Object} [opts]
- * @param {'data'|'full'} [opts.region='full'] - Which region to read.
- * @param {(pct: number) => void} [opts.onProgress] - Progress 0..100.
- * @param {(text: string) => void} [opts.onStage] - Stage callback.
- * @param {AbortSignal} [opts.abort] - Cancels the read.
+ * @param {'data'|'full'} [opts.region='full']
+ * @param {(pct: number) => void} [opts.onProgress] - 0..100.
+ * @param {(text: string) => void} [opts.onStage]
+ * @param {AbortSignal} [opts.abort]
  * @returns {Promise<FlashResult>}
  * @throws {Error} When no profile matches, or the unlock/read fails.
  */
@@ -1053,8 +906,6 @@ async function flashBackup(sgbd, opts = {}) {
     profile.regions.find((r) => r.name === (opts.region || 'full')) ||
     profile.regions[profile.regions.length - 1];
 
-  // Hold a Web Lock + Wake Lock for the whole unlock-and-read so a
-  // backgrounded tab does not get its timers throttled and stall the read.
   const bytes = await _runWithHold(async () => {
     let opened = false;
     let data;

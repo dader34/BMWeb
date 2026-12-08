@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
-"""Layer 3a: harvest job/result metadata from the SGBDs, offline.
+"""Harvest job/result metadata from the SGBDs, offline.
 
-The .IPO gives INPA's screens. The SGBD gives what the ECU can actually answer,
-and the two do not fully overlap: MS45's Ident card shows five fields that are
-NOT in the bytecode at all (ID_EWS_SS, ID_SG_ADR, PRUEFCODE, HARDWARE_REFERENZ,
-DATEN_REFERENZ). They came from the SGBD's own job schemas.
+The SGBD declares results the .IPO screens never show (MS45's Ident card
+fields ID_EWS_SS, ID_SG_ADR, PRUEFCODE, ...). This asks the running engine,
+which answers _JOBS/_RESULTS/_ARGUMENTS with no cable attached. Every field
+carries source="sgbd", apart from what INPA showed.
 
-The .prg files are compiled EDIABAS objects -- result names are not plain
-strings, so they cannot be regexed the way .IPO can. Instead this asks the
-running engine, which answers _JOBS/_RESULTS/_ARGUMENTS as pseudo-jobs with NO
-CABLE ATTACHED. That is why this is a build script and not a runtime feature.
-
-Every field it emits carries source="sgbd", so a consumer can always tell what
-INPA showed from what the ECU merely supports.
-
-    python3 tools/sgbd_harvest.py                 # summary (needs the app running)
-    python3 tools/sgbd_harvest.py ms450ds0        # one SGBD
-    python3 tools/sgbd_harvest.py --write         # data/inpa-screens/_sgbd.json
+    python3 tools/sgbd/sgbd_harvest.py                 # summary (needs the app running)
+    python3 tools/sgbd/sgbd_harvest.py ms450ds0        # one SGBD
+    python3 tools/sgbd/sgbd_harvest.py --write         # data/inpa-screens/_sgbd.json
 """
 import os
 import re
@@ -35,14 +27,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ECU_DIR = os.path.join(HERE, "..", "..", "vendor", "EDIABAS", "Ecu")
 OUT = os.path.join(HERE, "..", "..", "data", "inpa-screens")
 
-# jobs worth harvesting result schemas for. Harvesting all 267 jobs of every
-# SGBD would be mostly noise; these are the read jobs whose results end up on
-# the identity/AIF/status cards the recognisers build.
+# read jobs whose result schemas are harvested
 READ_JOB = re.compile(r"^(IDENT|INFO|AIF_LESEN|STATUS_LESEN)$"
                       r"|_LESEN$|^STATUS_|^MW_", re.I)
 
-# never harvest anything that writes, even for its schema: a decoded argument
-# list is one copy-paste away from being run.
+# never harvest a job that writes, not even its schema
 WRITE_JOB = re.compile(r"SCHREIBEN|LOESCHEN|_SETZEN|STEUERN|FLASH|PROGRAMMIER"
                        r"|RESET|AUTHENTIS|ABGLEICH|SLEEP", re.I)
 
@@ -51,12 +40,7 @@ _RESULT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$")
 
 
 def _port():
-    """Base URL of the running engine, or None -- see _engine.find_base.
-
-    Discovery lives in _engine; the copy this function used to carry had
-    drifted from the other tools' (BMWEB_API vs BMWEB_PORT, lsof-only vs
-    pgrep). Both env vars are honoured.
-    """
+    """Base URL of the running engine, or None."""
     return _engine.find_base()
 
 
@@ -82,8 +66,7 @@ def harvest(base, sgbd):
     out = {}
     for job in wanted:
         try:
-            # job names come from the SGBD and can carry characters that are
-            # not URL-safe; quote so they cannot mangle the path
+            # job names may not be URL-safe
             rows = _get(base, f"/api/ecu/{sgbd}/results/"
                               f"{urllib.parse.quote(job, safe='')}")
         except Exception:                   # noqa: BLE001 - job has no schema
@@ -104,11 +87,10 @@ def harvest(base, sgbd):
 
 
 def main():
-    """CLI entry: harvest one SGBD as JSON, or the whole corpus (``--write``
-    saves it). Needs the app or BMWEB_PORT/BMWEB_API.
+    """CLI entry: harvest one SGBD, or the whole corpus.
 
     Returns:
-        The process exit code (2 without an engine, 1 for an unloadable SGBD).
+        Exit code: 2 without an engine, 1 for an unloadable SGBD.
     """
     ns = parse_args(__doc__,
                     positional=("sgbd", "*", "one SGBD to dump; none = the corpus"),
@@ -130,9 +112,7 @@ def main():
         print(json.dumps(rec, ensure_ascii=False, indent=1))
         return 0
 
-    # CASE-INSENSITIVE ON PURPOSE (same trap as ipo_ir.py --write): the
-    # vendor tree mixes *.prg and *.PRG, and globbing one spelling silently
-    # dropped 187 of the 1,006 SGBDs. Dedupe by lowered stem.
+    # The vendor tree mixes *.prg and *.PRG; match both, dedupe by lowered stem.
     names = sorted({os.path.basename(f)[:-4].lower()
                     for f in glob.glob(os.path.join(ECU_DIR, "*"))
                     if f.lower().endswith(".prg")})

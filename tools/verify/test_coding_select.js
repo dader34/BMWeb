@@ -1,15 +1,5 @@
-// Coding selection: which module, and which coding file, for THIS car.
-//
-// This is NCS Expert's mechanism -- evaluate each SGET row's AUFTRAGSAUSDRUCK
-// against the car's SA codes, first match wins -- so the tests run against
-// BMW's own shipped SGET rather than fixtures.
-//
-// The fact worth guarding is that the rows ARE NOT mutually exclusive. It is
-// tempting to read the E46 KMB ladder (!S121 / S121+!S195 / S195) as picking
-// exactly one row; it does not, and a change that assumed it did would look
-// correct on an early car and quietly select the wrong module on a late one.
-//
-//   node tools/verify/test_coding_select.js
+// Coding selection against BMW's SGET: first matching row wins, ambiguity is
+// reported, and every row is reachable.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -35,29 +25,27 @@ assert.ok(window.BMW_SGET, 'sget.js did not set BMW_SGET');
 global.CodingAuftrag = require('../../app/renderer/core/coding/auftrag.js');
 const S = require('../../app/renderer/core/coding/select.js');
 
-// ---- 1. the row is the unit of selection -----------------------------------
+// ---- 1. the row is the unit of selection ----
 
 {
-  // An absent predicate applies to every car -- the enumerator's own reading.
+  // an absent predicate applies to every car
   assert.strictEqual(S.rowApplies({}, []), true);
   assert.strictEqual(S.rowApplies({ exprHex: '' }, ['205']), true);
   ok('row: no predicate applies to every car');
 }
 
 {
-  // An UNREADABLE predicate is NOT a match. Accepting a row we could not
-  // evaluate is how a wrong module gets chosen with nothing looking wrong.
+  // an unreadable predicate is not a match
   assert.strictEqual(S.rowApplies({ exprHex: 'ZZ' }, ['205']), false);
   assert.strictEqual(S.rowApplies({ exprHex: 'FF' }, ['205']), false);
   assert.strictEqual(S.rowApplies(null, ['205']), false);
   ok('row: an unreadable predicate declines rather than matching');
 }
 
-// ---- 2. real selection off BMW's own rows ----------------------------------
+// ---- 2. real selection off BMW's own rows ----
 
 {
-  // Ground truth: E46 SGET, KMB slot. An early car (no build-ladder codes,
-  // not an M3) takes the first row, whose predicate is !(S26,S191,S18).
+  // E46 KMB slot: an early non-M3 takes the first row
   const r = S.resolveSlot('E46', 'KMB', []);
   assert.ok(r, 'the KMB slot must resolve for a plain car');
   assert.strictEqual(r.sgbd, 'c_kmb46');
@@ -67,9 +55,7 @@ const S = require('../../app/renderer/core/coding/select.js');
 }
 
 {
-  // THE FILE IS THE POINT, not just the module. An M3 (S18) late in the run
-  // takes a different CODING FILE on the same SGBD -- selecting the module
-  // but keeping the wrong file would decode against the wrong map.
+  // a late M3 takes a different file on the same SGBD
   const r = S.resolveSlot('E46', 'KMB', ['18', '199']);
   assert.ok(r);
   assert.strictEqual(
@@ -82,20 +68,16 @@ const S = require('../../app/renderer/core/coding/select.js');
 }
 
 {
-  // A slot nothing applies to yields null. "No answer" is a real outcome and
-  // must not collapse into a default.
+  // a slot nothing applies to yields null, never a default
   assert.strictEqual(S.resolveSlot('E46', 'NOSUCHSLOT', ['205']), null);
   assert.strictEqual(S.resolveSlot('NOPE', 'KMB', ['205']), null);
   ok('select: an unknown slot resolves to null, never a default');
 }
 
-// ---- 3. ambiguity is reported, not hidden ----------------------------------
+// ---- 3. ambiguity is reported, not hidden ----
 
 {
-  // MEASURED ON THE SHIPPED DATA: 4 of 44 realistic E46 cars satisfy rows
-  // naming BOTH c_kmb46 and kombi46r. NCS Expert breaks the tie by row order.
-  // We do the same -- and say so, because a caller about to write should be
-  // able to see that nothing but the order decided it.
+  // when rows name different modules, row order breaks the tie and it is reported
   const r = S.resolveSlot('E46', 'KMB', ['121']);
   assert.ok(r, 'S121 must still resolve');
   assert.strictEqual(r.ambiguous, true, 'S121 is a known ambiguous car');
@@ -110,8 +92,7 @@ const S = require('../../app/renderer/core/coding/select.js');
 }
 
 {
-  // An unambiguous car must NOT be flagged -- a warning that fires always is
-  // a warning nobody reads.
+  // an unambiguous car is not flagged
   const r = S.resolveSlot('E46', 'KMB', []);
   assert.strictEqual(r.ambiguous, false);
   assert.deepStrictEqual(r.alternatives, []);
@@ -119,8 +100,7 @@ const S = require('../../app/renderer/core/coding/select.js');
 }
 
 {
-  // Rows differing only by CODING INDEX are not a conflict: the index picks
-  // between them later. Ambiguity means the rows disagree about WHICH MODULE.
+  // rows differing only by coding index are not ambiguous
   let sameSgbdMulti = 0;
   for (const codes of [[], ['191'], ['192'], ['18'], ['18', '196']]) {
     const r = S.resolveSlot('E46', 'KMB', codes);
@@ -133,7 +113,7 @@ const S = require('../../app/renderer/core/coding/select.js');
   ok('select: several rows on one module is not reported as ambiguity');
 }
 
-// ---- 4. finding a module by its configured name ----------------------------
+// ---- 4. finding a module by its configured name ----
 
 {
   const slots = S.slotsForSgbd('E46', 'c_kmb46');
@@ -143,13 +123,9 @@ const S = require('../../app/renderer/core/coding/select.js');
 }
 
 {
-  // A module SGET does not mention has nothing to choose between, and must
-  // come back null so the caller keeps what the config said.
+  // a module SGET does not mention comes back null
   assert.strictEqual(S.resolveModule('E46', 'not_a_module', ['205']), null);
-  // These are the real ones: modules sharing a diagnostic address whose names
-  // never appear in SGET. Selection cannot help them -- telling them apart
-  // needs the group's identification job, which this module deliberately
-  // does not use. Guarded so a later change cannot quietly claim otherwise.
+  // modules SGET never names on a shared address are not resolved here
   for (const sg of ['bc_v', 'uhr_bc', 'msd80', 'msv80', 'amph70']) {
     assert.strictEqual(
       S.slotsForSgbd('E36', sg).length,
@@ -165,7 +141,7 @@ const S = require('../../app/renderer/core/coding/select.js');
   ok('select: modules absent from SGET resolve to null (the documented gap)');
 }
 
-// ---- 5. re-pointing a module list ------------------------------------------
+// ---- 5. re-pointing a module list ----
 
 {
   const mods = [
@@ -179,11 +155,7 @@ const S = require('../../app/renderer/core/coding/select.js');
 }
 
 {
-  // THE DIAGNOSTIC NAME SURVIVES. Selection speaks the CODING namespace
-  // (C_LSZA, LSZ.C31); jobs are run against the diagnostic name the config
-  // carries (lsz). Overwriting one with the other sends every read to a name
-  // the engine has never heard of, so `sgbd` must come through untouched and
-  // the coding file must arrive beside it.
+  // `sgbd` keeps the diagnostic name; the coding file arrives beside it
   const mods = [{ sgbd: 'lsz', label: 'Light switch' }];
   const out = S.applySelection('E46', mods, ['26', '195']);
   assert.strictEqual(out.length, 1);
@@ -211,8 +183,7 @@ const S = require('../../app/renderer/core/coding/select.js');
 }
 
 {
-  // Selection must never add or drop modules -- it annotates a list, and a
-  // list that changes length would silently hide or duplicate a module.
+  // selection never adds or drops modules
   const mods = [
     { sgbd: 'lsz' },
     { sgbd: 'ews' },
@@ -228,22 +199,14 @@ const S = require('../../app/renderer/core/coding/select.js');
   ok('apply: annotates the list without adding or dropping modules');
 }
 
-// ---- 6. the corpus holds together ------------------------------------------
+// ---- 6. the corpus holds together ----
 
 {
-  // EVERY ROW MUST BE REACHABLE. A row no car can satisfy is either a
-  // misparsed predicate or a module that can never be selected, and both are
-  // silent failures -- the module simply never appears.
-  //
-  // "Feed the row its own refs" does NOT test this: refs lists every code the
-  // predicate mentions, including negated ones, so a row like
-  // `S138+S87+!S180` fails when handed S180. Each row is searched instead for
-  // a car that satisfies it, over its own referenced codes.
+  // every row is reachable by some car
   const satisfiable = (row) => {
     const refs = [...new Set(row.refs || [])].map(String);
     if (!refs.length) return S.rowApplies(row, []);
-    // Small enough to enumerate exhaustively; larger rows get a bounded
-    // random search, which is sufficient to show reachability.
+    // exhaustive for small rows, bounded random search otherwise
     if (refs.length <= 14) {
       for (let m = 0; m < 1 << refs.length; m++) {
         const car = refs.filter((_, i) => m & (1 << i));
@@ -270,8 +233,7 @@ const S = require('../../app/renderer/core/coding/select.js');
       if (!satisfiable(r)) dead.push(`${ch} ${r.UMRSG} ${r.SGBD} ${r.expr}`);
     }
   }
-  // All ten: the E32 and E34 files hold rows too, in the block that names no
-  // SGBD (four strings a row), which a reader that expected five never found.
+  // all ten files, including the E32/E34 rows that name no SGBD
   assert.strictEqual(
     chassis,
     10,
@@ -288,8 +250,7 @@ const S = require('../../app/renderer/core/coding/select.js');
 }
 
 {
-  // A resolved row must always name a module to talk to. A selection with no
-  // sgbd would send a job to undefined.
+  // a resolved row always names a module
   let checked = 0;
   for (const ch of Object.keys(window.BMW_SGET)) {
     for (const r of S.rowsFor(ch)) {
@@ -304,13 +265,7 @@ const S = require('../../app/renderer/core/coding/select.js');
 }
 
 {
-  // THE PREDICATES' NUMBERS ARE KEYWORD IDS of the chassis's own table, not
-  // option catalogue numbers. Ground truth: E46/SWTASW06.dat, where every one
-  // of the numbers E46SGET.000 uses is an entry -- S26 PU01, S121 KMBI_CI_07,
-  // S195 KMBI_CI_08, S18 S54B32 -- and the cluster's rows read
-  //     KMB_E46.C06  C_KMB46   !S26+S194+!(S121,S18)
-  //     KMB_E46.C07  KOMBI46R  !S26+S121+!(S195,S18)
-  //     KMB_E46.C08  KOMBI46R  !S26+S195+!S18
+  // predicate numbers are the chassis keyword table's ids, not catalogue numbers
   const tablesJs = path.join(__dirname, '../../app/renderer/data/tables.js');
   if (fs.existsSync(tablesJs)) {
     new Function('window', fs.readFileSync(tablesJs, 'utf8'))(window);
@@ -328,11 +283,7 @@ const S = require('../../app/renderer/core/coding/select.js');
       [],
       'an E46 predicate uses a number the keyword table lacks'
     );
-    // The cluster has two slots: KMB for a car coded by its central key
-    // (rows open with "not PU01") and AKMB for one coded by its vehicle
-    // order (rows open with PU01). The revision stamps are cumulative -- a
-    // late cluster carries every KMBI_CI_nn up to its own, and each row asks
-    // for its stamp and the absence of the next.
+    // KMB: key-coded cars; AKMB: order-coded (PU01). Revision stamps are cumulative.
     const stamps = (upTo) => {
       const out = [];
       for (let n = 3; n <= upTo; n++) out.push(`KMBI_CI_0${n}`);
@@ -361,18 +312,14 @@ const S = require('../../app/renderer/core/coding/select.js');
       null,
       'an order-coded car matched a key-coded row'
     );
-    // a catalogue number reaches a predicate through its keyword: 205 is the
-    // automatic gearbox, keyword AUTOMATIK, id 37 -- and never id 205, which
-    // is PDC_CI_02
+    // catalogue 205 maps to keyword AUTOMATIK, id 37
     const auto = S.aswIds('E46', ['205'], []);
     assert.ok(auto.includes(37), 'catalogue 205 did not become AUTOMATIK (37)');
     assert.ok(
       !auto.includes(205),
       'catalogue 205 was passed through as id 205'
     );
-    // fed catalogue numbers as if they were ids, every car without those
-    // exact numbers lands on the first cluster row -- which is what used to
-    // happen
+    // catalogue numbers used as ids fall to the first row
     const blind = S.resolveSlot('E46', 'KMB', ['205', '210']);
     assert.strictEqual(blind.file, 'KMB_E46.C02', 'the blind case moved');
     assert.strictEqual(S.aswIds('E31', ['205'], []), null);

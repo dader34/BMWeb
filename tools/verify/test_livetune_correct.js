@@ -1,5 +1,4 @@
-// The live cell correction (screens/tuning/live-correct.js): crediting a
-// sample's trim to the cells around a position, and planning the change.
+// Live cell correction spreads a sample's trim to nearby cells and plans the change.
 //
 // Run: node tools/verify/test_livetune_correct.js
 const assert = require('assert');

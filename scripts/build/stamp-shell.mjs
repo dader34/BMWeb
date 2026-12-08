@@ -1,29 +1,15 @@
 #!/usr/bin/env node
 /**
- * @file Turn a copied renderer into the shipped shell: version, bundle, page.
+ * @file Turn a copied renderer into the shipped shell: stamp the version from
+ * package.json into version.js, bundle the scripts, and point index.html at
+ * the bundle. Used by every build.
  */
-// Every build ends the same way, once the renderer's files are in the dist
-// tree: say which version this is, concatenate the scripts into one bundle,
-// and collapse the page's script tags onto it. Those three steps were
-// written out four times (build-web.sh, ci-dist-web.sh, deploy-inplace.sh
-// and inline in pages.yml) and had already drifted once: the Pages deploy
-// skipped the version stamp, so every beta report said app "dev". This is
-// the one copy.
-//
 //   node scripts/build/stamp-shell.mjs <dist> [--src <dir>] [--minify] [--split]
 //                                             [--sw-cache <name>]
 //
-//   <dist>              the tree being built; its index.html is rewritten
-//   --src <dir>         where the scripts are read from (default: <dist>,
-//                       which holds a copy of the renderer). The in-place
-//                       deploy reads the working tree instead.
-//   --minify, --split   passed to bundle-renderer.mjs (the deployed site)
-//   --sw-cache <name>   name the service worker's shell cache after this
-//                       build, so a release drops the last one's cached shell
-//
-// ONE VERSION SOURCE: package.json. version.js sets window.BMWEB_VERSION and
-// is its own <script> at the top of <head>, ahead of everything that reads
-// it; it is not part of the bundle (bundle-index.mjs leaves the tag alone).
+//   --src <dir>         read the scripts here instead of <dist>
+//   --minify, --split   passed to bundle-renderer.mjs
+//   --sw-cache <name>   rename the service worker's shell cache
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,7 +18,7 @@ import { execFileSync } from 'node:child_process';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
 const args = process.argv.slice(2);
-/** The value after a flag, removed from the argument list with it. */
+/** Take a flag and its value out of the arguments. */
 const option = (flag) => {
   const at = args.indexOf(flag);
   if (at < 0) return null;
@@ -70,7 +56,7 @@ writeFileSync(
   `window.BMWEB_VERSION=${JSON.stringify(version)};\n`
 );
 
-// the tag, right after the opening <head>: cheap, and before app.js reads it
+// version.js goes first in <head>, before anything reads it
 const page = join(dist, 'index.html');
 let html = readFileSync(page, 'utf8');
 if (!html.includes('version.js')) {

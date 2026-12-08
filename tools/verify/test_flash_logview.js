@@ -1,16 +1,5 @@
 #!/usr/bin/env node
-// A flash session's log read as a session
-// (app/renderer/screens/flashing/log-view.js): the part with no page in it.
-//
-// WHAT THIS PROVES
-//   1. The log's header, its notes and its jobs (with their telegrams) are
-//      read off the text flashLog writes, on the session's own clock.
-//   2. A job's time is the time since the line before it, and a session
-//      that runs past midnight keeps counting.
-//   3. The summary counts jobs by kind with the time each took, and names
-//      the first one that failed.
-//
-// Run: node tools/verify/test_flash_logview.js
+// Checks the flash log viewer parses header, jobs and telegrams, timing across midnight, and the summary.
 const assert = require('assert');
 const path = require('path');
 const V = require(

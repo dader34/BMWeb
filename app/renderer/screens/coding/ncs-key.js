@@ -1,22 +1,6 @@
 /**
- * @file Read Vin/ZCS from car, the way NCS Expert does it.
- *
- * No guessing which module holds what: the chassis's SGFAM marks the key
- * holders (ZCS column) and the order holders (FA column) -- on the E46 that
- * is EWS and KMB for the key, AKMB and ALSZ for the order -- and names each
- * one's coding SGBD and coding script. NCS runs those scripts' own read jobs
- * and takes what they hand back:
- *
- *   ZCS_LESEN            GM_SCHLUESSEL, SA_SCHLUESSEL, VN_SCHLUESSEL
- *   FA_READ / FA_LESEN   FA_STREAM (and its parts)
- *   FGNR_LESEN           FAHRGESTELL_NR -- the VIN, NCS's FG
- *
- * Every attempt is reported, so a car that answers nothing says which module
- * was asked, with which job, and what came back.
- *
- * An erased key is no key: NCS (coapiReadFgNr) passes over a holder whose
- * ZCS_LESEN answers all F -- FFFFFFFF / FFFFFFFFFFFFFFFF / FFFFFFFFFF, with
- * or without the check characters -- and asks the next one.
+ * @file Reads the car's coding key (ZCS), vehicle order (FA) and VIN from the
+ * modules the chassis marks as holders. An all-F key is skipped for the next.
  */
 
 /* exported ncsReadKeyFromCar */
@@ -24,18 +8,17 @@
 
 /**
  * @typedef {object} NcsKeyRead
- * @property {{gm: string, sa: string, vn: string}|null} keys - the key.
- * @property {string} vin - the VIN (17 characters), '' when none was read.
- * @property {string} vinPart - a shorter VIN a module keeps (its last 7),
- *   when that is all that was read.
- * @property {string} fa - the vehicle order stream, '' when none.
+ * @property {{gm: string, sa: string, vn: string}|null} keys
+ * @property {string} vin - 17 characters, or ''
+ * @property {string} vinPart - last 7, when that is all that was read
+ * @property {string} fa - vehicle order stream, or ''
  * @property {Array<{sg: string, sgbd: string, job: string, ok: boolean,
- *   info: string}>} tried - every job run, in order.
+ *   info: string}>} tried - every job run, in order
  */
 
 /**
- * Read the car's key, order and VIN from the modules NCS reads them from.
- * @param {string} chassisId - chassis id.
+ * Read the car's key, order and VIN.
+ * @param {string} chassisId
  * @returns {Promise<NcsKeyRead>}
  */
 async function ncsReadKeyFromCar(chassisId) {

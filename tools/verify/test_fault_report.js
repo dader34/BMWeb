@@ -1,28 +1,5 @@
 #!/usr/bin/env node
-// The Full Module Error Scan PDF: layout invariants for the two report builders
-// in app/renderer/screens/sweep/report.js.
-//
-// The bug this guards against: each faulty module renders its OWN <table>, and
-// with an elastic DESCRIPTION column and no shared fixed <colgroup> the browser
-// auto-sized Code/Type/Count/State to a different x-position in every block --
-// so scanning the report the STATE column wandered left/right module to module,
-// and a compact (no-detail) module dropped Type/Count entirely, moving STATE
-// again. The fix is ONE faultColumns() definition, always five fixed-width
-// columns, feeding an explicit <colgroup> in both the native savePdf path
-// (faultModuleBlock) and the web print path (printFaultReport).
-//
-// So the invariants under test:
-//   1. faultColumns() is always the same 5 columns (never 3) -- detail and
-//      compact modules share the grid, so STATE stays put.
-//   2. In BOTH render paths, every module table emits a <colgroup> with as many
-//      <col> as there are <th>, and every body fault row emits exactly that many
-//      <td>. Header count == cell count, for a module WITH detail and one
-//      WITHOUT -- if a path ever drops a column for compact modules again, the
-//      counts diverge and this fails.
-//   3. A freeze-frame env pair is emitted as one label+value unit that a wrap
-//      can't split, and its row carries a break-inside:avoid class.
-//
-//   node tools/verify/test_fault_report.js
+// Checks the fault report tables always have five aligned columns and freeze-frame pairs stay together.
 
 const assert = require('assert');
 const path = require('path');
@@ -33,12 +10,7 @@ const ok = (what) => {
   if (process.env.V) console.log('  ok', what);
 };
 
-// ---- stub the free globals the browser script leans on --------------------
-// report.js is a browser <script>; in Node we give it just enough of the
-// renderer's ambient helpers to run the pure builders. faultFields / envPairs
-// are stubbed so THIS test controls whether a module reads as detailed and
-// whether a fault carries an env snapshot -- the point is the column grid, not
-// the fault decode (faults.js owns that, tested elsewhere).
+// ---- browser globals ----
 global.esc = (s) =>
   String(s == null ? '' : s)
     .replace(/&/g, '&amp;')
@@ -47,15 +19,12 @@ global.esc = (s) =>
 global.APP_NAME = 'BMWeb';
 global.dispChassis = (id) => id || 'E46';
 
-// codes ARE already field objects in the fixtures (faultFields is identity).
-// env pairs are keyed by object identity via a Map so distinct fault objects
-// don't collide the way plain-object keys ("[object Object]") would.
-let ENV = new Map(); // fault-object -> [[k,v],...]
+// fixtures are field objects already; env pairs keyed by fault object
+let ENV = new Map(); // fault -> [[k,v],...]
 global.envPairs = (c) => ENV.get(c) || [];
 global.faultFields = (c) => c;
 
-// printFaultReport is async and ends in printDoc(); capture the section HTML it
-// builds instead of printing. printHeading/printHtml mirror core/print.js.
+// capture the sections printDoc() would print
 let CAPTURED = null;
 global.printHeading = (t) => ({
   html: `<h2 class="pr-h2">${global.esc(t)}</h2>`,
@@ -81,10 +50,9 @@ const R = require(
   )
 );
 
-// ---- helpers to count columns in a rendered table -------------------------
+// ---- column counting ----
 const count = (html, re) => (html.match(re) || []).length;
-// <th>, <td>, <col> counts. The env row's colspan <td> is excluded from the
-// per-fault cell count by matching only rows without an env class.
+// <col> and <th> counts of a table
 function tableParts(tableHtml) {
   const colgroup = /<colgroup>([\s\S]*?)<\/colgroup>/.exec(tableHtml);
   const thead = /<thead>([\s\S]*?)<\/thead>/.exec(tableHtml);
@@ -94,7 +62,7 @@ function tableParts(tableHtml) {
     html: tableHtml,
   };
 }
-// the first ordinary fault row (not an env row) and its <td> count
+// <td> count of the first fault row
 function firstFaultRowCells(tableHtml, faultRowClass) {
   const re = new RegExp(
     `<tr class="[^"]*${faultRowClass}[^"]*">([\\s\\S]*?)</tr>`
@@ -104,8 +72,8 @@ function firstFaultRowCells(tableHtml, faultRowClass) {
   return count(m[1], /<td\b/g);
 }
 
-// ---- fixtures --------------------------------------------------------------
-// A detailed module (ms450ds0-like): faults carry type + count, one with env.
+// ---- fixtures ----
+// detailed module: type and count
 const detailFaults = [
   {
     code: 'P0301',
@@ -133,9 +101,9 @@ const detailFaults = [
     present: false,
     ftype: '',
     count: '',
-  }, // still 5 columns; type/count '—'
+  },
 ];
-// A compact module (dsc_mk60-like): state only, no type/count, no env.
+// compact module: state only
 const compactFaults = [
   {
     code: '5DC2',
@@ -156,7 +124,7 @@ const compactFaults = [
     count: '',
   },
 ];
-// A body module (mrs4-like): env with Begin/Endefehleruhr, no type/count.
+// body module: env only
 const bodyFaults = [
   {
     code: '00A2',
@@ -169,7 +137,7 @@ const bodyFaults = [
   },
 ];
 
-// ---- 1. faultColumns is always the same five ------------------------------
+// ---- 1. faultColumns is five fixed columns ----
 {
   const cols = R.faultColumns();
   assert.strictEqual(
@@ -182,7 +150,7 @@ const bodyFaults = [
     ['code', 'name', 'type', 'count', 'state'],
     'faultColumns order changed -- both paths depend on it'
   );
-  // Code/Type/Count/State are fixed-width; Description is the elastic one.
+  // only Description is elastic
   for (const c of cols) {
     if (c.key === 'name')
       assert.strictEqual(
@@ -199,7 +167,7 @@ const bodyFaults = [
   ok('faultColumns() is one fixed 5-column grid, Description elastic');
 }
 
-// ---- 2. native savePdf path: header == col == cell, both branches ---------
+// ---- 2. native path: th == col == td ----
 function checkNative(label, sgbd, codes) {
   const html = R.faultModuleBlock(label, sgbd, codes);
   const p = tableParts(html);
@@ -221,7 +189,7 @@ function checkNative(label, sgbd, codes) {
   ENV = new Map();
   checkNative('ms450ds0', 'ms450ds0', detailFaults);
   const compact = checkNative('dsc_mk60', 'dsc_mk60', compactFaults);
-  // the compact module still reserves Type/Count (blank), so STATE aligns
+  // compact modules keep the fixed widths
   assert.ok(
     /<col style="width:/.test(compact),
     'compact module lost its fixed <colgroup> -- STATE would drift'
@@ -229,7 +197,7 @@ function checkNative(label, sgbd, codes) {
   ok('native faultModuleBlock: 5 th == 5 col == 5 td for detail AND compact');
 }
 
-// ---- 3. env pairs stay paired (native) ------------------------------------
+// ---- 3. env pairs stay paired (native) ----
 {
   ENV = new Map([
     [
@@ -244,8 +212,7 @@ function checkNative(label, sgbd, codes) {
   ]);
   const html = R.faultModuleBlock('ms450ds0', 'ms450ds0', detailFaults);
   assert.ok(/class="envrow"/.test(html), 'env row missing');
-  // each pair is one .e-item carrying BOTH .e-k and .e-v -- the value can't
-  // detach from its label because they live in the same grid cell
+  // each pair is one .e-item holding label and value
   const items =
     html.match(/<span class="e-item">[\s\S]*?<\/span><\/span>/g) || [];
   assert.strictEqual(
@@ -259,7 +226,6 @@ function checkNative(label, sgbd, codes) {
       'an env item lost its label or value -- pair broken'
     );
   }
-  // the fault row and its env row both carry break-avoid classes
   assert.ok(
     /<tr class="faultrow/.test(html) && /<tr class="envrow"/.test(html),
     'fault row / env row classes missing (page-break-inside:avoid hook)'
@@ -267,13 +233,11 @@ function checkNative(label, sgbd, codes) {
   ok('native env pairs render as inseparable label+value units');
 }
 
-// ---- 4. web print path: header == col == cell, both branches --------------
-// the web builder is async (printFaultReport), so its checks run inside main().
+// ---- 4. web path: th == col == td ----
 async function checkWeb(label, faultyList) {
   CAPTURED = null;
   await R.printFaultReport('E46', faultyList, { scanned: 1, skipped: 0 });
   assert.ok(CAPTURED && CAPTURED.sections, `${label}: printDoc not called`);
-  // sections alternate heading, table, heading, table...; find the tables
   const tables = CAPTURED.sections
     .map((s) => (s && s.html) || '')
     .filter((h) => /<table class="pr-table/.test(h));
@@ -306,7 +270,7 @@ async function checkWeb(label, faultyList) {
   }
 }
 async function main() {
-  // ---- 4 (cont.): web print path, detail AND compact ----------------------
+  // ---- 4 (cont.) ----
   ENV = new Map();
   await checkWeb('detail', [
     { ecu: { label: 'DME', sgbd: 'ms450ds0' }, codes: detailFaults },
@@ -316,7 +280,7 @@ async function main() {
   ]);
   ok('web printFaultReport: 5 th == 5 col == 5 td for detail AND compact');
 
-  // ---- 5. web env pairs stay paired + break-avoid -------------------------
+  // ---- 5. env pairs stay paired (web) ----
   ENV = new Map([
     [
       bodyFaults[0],

@@ -1,26 +1,18 @@
 /**
- * @file Tuning screen: Comfort mode -- the definition tree as a short list
- * of subjects under plain names.
- *
- * A definition lists every parameter the program has, under the program's
- * own symbol names: 5,700 rows, and the rev limit is `id_n_max_mt`. A
- * comfort list is a hand-made index over the same definition -- "Rev limits"
- * holds the handful of parameters that set them, each under a name that says
- * what it does. Every entry is still one item of the open definition, found
- * by its symbol name, so it opens, edits and goes live exactly as its row in
- * the full tree does. An entry the open definition does not carry is left
- * out; a definition that carries too few gets no comfort list at all.
+ * @file Tuning Comfort mode: a hand-made index of definition parameters
+ * under plain names, matched by symbol name. Entries the definition lacks
+ * are left out.
  */
 
 /* exported tnComfortFor, tnComfortModeGet, tnComfortModeSet, tnRenderComfortList */
 
 /**
  * @typedef {Object} ComfortSubject
- * @property {string} name - The subject, e.g. "Rev limits".
- * @property {Array<[string, string]>} items - [symbol name, plain name].
+ * @property {string} name
+ * @property {Array<[string, string]>} items - [symbol name, plain name]
  */
 
-/** The fewest entries a definition must carry for the list to be offered. */
+/** Fewest matching entries for the list to be offered. */
 const TN_COMFORT_MIN = 12;
 
 const TN_COMFORT_GEARBOXES = [
@@ -34,9 +26,9 @@ const TN_COMFORT_CAMS = [
 ];
 
 /**
- * The target-angle maps of one camshaft, both thermal conditions.
- * @param {string} cam - 'in' or 'ex'.
- * @param {string} name - 'Intake' or 'Exhaust'.
+ * A camshaft's target-angle maps, both conditions.
+ * @param {string} cam - 'in' or 'ex'
+ * @param {string} name - 'Intake' or 'Exhaust'
  * @returns {Array<[string, string]>}
  */
 const tnComfortCamItems = (cam, name) =>
@@ -53,7 +45,7 @@ const tnComfortCamItems = (cam, name) =>
   ]);
 
 /**
- * The comfort list of the Siemens MS45 program (M54/M56).
+ * Comfort list for MS45 (M54/M56).
  * @type {Array<{name: string, subjects: ComfortSubject[]}>}
  */
 const TN_COMFORT_MS45 = [
@@ -442,11 +434,10 @@ const TN_COMFORT_MS45 = [
 ];
 
 /**
- * The comfort list as it applies to one definition: every entry the
- * definition carries, resolved to its item.
+ * The comfort list resolved against a definition, cached on it.
  * @param {XdfFile|null} def
  * @returns {Array<{name: string, subjects: Array<{name: string, rows: Array<{item: XdfItem, label: string}>}>}>|null}
- *   null when the definition is not one the list describes.
+ *   null when too few entries match
  */
 function tnComfortFor(def) {
   if (!def || !def.items) return null;
@@ -473,10 +464,8 @@ function tnComfortFor(def) {
     const subjects = resolve(g.subjects);
     if (subjects.length) groups.push({ name: g.name, subjects });
   }
-  // remembered on the definition: 5,700 titles are not indexed twice
   def.comfortList = found >= TN_COMFORT_MIN ? groups : null;
-  // the generated group last: the single values the live-tune build keeps
-  // in RAM of their own (core/generated/comfort-live.js), always live
+  // Live-tune values last.
   if (def.comfortList && typeof TN_COMFORT_LIVE !== 'undefined') {
     const subjects = resolve(TN_COMFORT_LIVE.subjects);
     if (subjects.length)
@@ -488,7 +477,7 @@ function tnComfortFor(def) {
 const TN_COMFORT_MODE_KEY = 'bmweb.tuning.comfort';
 
 /**
- * Whether the tree opens on the comfort list (it does until told not to).
+ * Whether the comfort list is shown (default on).
  * @returns {boolean}
  */
 function tnComfortModeGet() {
@@ -500,29 +489,26 @@ function tnComfortModeGet() {
 }
 
 /**
- * Remember which tree the reader chose.
- * @param {boolean} on - Comfort (true) or everything (false).
+ * Remember the comfort mode choice.
+ * @param {boolean} on
  * @returns {void}
  */
 function tnComfortModeSet(on) {
   try {
     localStorage.setItem(TN_COMFORT_MODE_KEY, on ? '1' : '0');
   } catch (e) {
-    // a private window: the choice lasts as long as the page
+    // storage blocked
   }
 }
 
 /**
- * Render the comfort list into `listWrap`: groups, their subjects, and
- * under an open subject its entries, each the same row the full tree draws
- * under a plainer name.
+ * Render the comfort list: groups, subjects, and each open subject's rows.
  * @param {TuningEditor} ed
  * @param {HTMLElement} listWrap
  * @param {NonNullable<ReturnType<typeof tnComfortFor>>} groups
  * @returns {void}
  */
 function tnRenderComfortList(ed, listWrap, groups) {
-  // rebuilt in place (a section opened or shut): stay where the reader was
   const scrolled = listWrap.scrollTop;
   listWrap.innerHTML = '';
   const f = tuningState.filter.trim().toLowerCase();
@@ -549,7 +535,6 @@ function tnRenderComfortList(ed, listWrap, groups) {
       const holdsSelected =
         tuningState.selectedId != null &&
         rows.some((r) => r.item.key === tuningState.selectedId);
-      // a search opens what it found; otherwise only what the reader opened
       const isOpen = holdsSelected || !!f || open.has(id);
       const cat = document.createElement('div');
       cat.className = 'tn-cat tn-comfort-subject' + (isOpen ? ' open' : '');
@@ -567,7 +552,6 @@ function tnRenderComfortList(ed, listWrap, groups) {
       cat.appendChild(body);
       cat.querySelector('.tn-cat-head').onclick = () => {
         if (holdsSelected) {
-          // the open entry was holding the subject open: let go of it too
           tnDefsDeselect(ed);
           open.delete(id);
         } else if (open.has(id)) open.delete(id);

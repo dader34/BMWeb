@@ -1,18 +1,11 @@
-/**
- * @file ISTA shell: the chrome around the view (title bar, tabs, bottom bar) and its state.
- */
+/** @file ISTA shell chrome (title bar, tabs, bottom bar) and in-shell navigation. */
 
 /* exported istaPaintChrome, istaGo */
 
-// ---- the chrome ------------------------------------------------------------
+// ---- Chrome ----
 
 /**
- * Draw the chrome, in whichever face the layout setting asks for.
- *
- * The setting is re-read HERE, on every paint, rather than cached: Settings
- * fires no change event, and the Settings screen simply re-renders itself,
- * so the shell's next paint is the first moment it can notice. Coming back
- * to the shell after flipping the switch therefore lands on the right face.
+ * Draw the chrome in the chosen layout, read on every paint.
  * @returns {void}
  */
 function istaPaintChrome() {
@@ -29,7 +22,7 @@ function istaPaintChrome() {
 }
 
 /**
- * Paint the workshop tool's own chrome.
+ * Paint the ISTA-style chrome.
  * @param {HTMLElement} el - the chrome container
  * @returns {void}
  */
@@ -57,22 +50,18 @@ function istaPaintRealChrome(el) {
 }
 
 /**
- * A toolbar icon was pressed.
+ * Handle a toolbar icon press.
  * @param {string} act - which one
  * @returns {void}
  */
 function istaToolbarAct(act) {
   if (act === 'home' || act === 'close') {
-    // both leave workshop mode for the home screen. Close used to land on
-    // the vehicle picker, from when that was the screen the app opened on;
-    // it is the Diagnostics app now, and leaving Workshop is not opening it
     istaChromeHide();
     return typeof showApps === 'function' ? showApps() : showChassis();
   }
   if (act === 'print') return window.print();
   if (act === 'settings')
-    // a WINDOW over the page, not a navigation: the real tool never leaves
-    // the vehicle to change a setting, and neither does this
+    // a window over the page
     return typeof istaAdminOpen === 'function'
       ? istaAdminOpen(() =>
           showIsta(istaState.tab, istaState.sub, istaState.sub3)
@@ -82,22 +71,17 @@ function istaToolbarAct(act) {
     return typeof showDocs === 'function'
       ? showDocs()
       : window.open('README.md', '_blank');
-  // NO CAR PICKER. ISTA opens a vehicle in exactly one place, Operations /
-  // New, and a second way in is a second answer to "which car is this" --
-  // the one question a workshop tool must never have two of.
+  // Vehicles open only in Operations / New.
   if (act === 'sessions') return istaGo('operations', 'new', 'vin');
-  // (the tool's tile and restore buttons manage its own desktop windows;
-  // a browser tab has none, so they are not drawn)
 }
 
 /**
- * Draw the modern chrome: the banner and the pill tabs the shell had before
- * the workshop layout existed.
+ * Draw the modern chrome: the banner and the pill tabs.
  * @param {HTMLElement} el - the chrome container
  * @returns {void}
  */
 function istaPaintModernChrome(el) {
-  // the same rule the workshop chrome follows: no vehicle, no tabs
+  // no vehicle, no tabs
   const locked = !istaState.car;
   const tabs = ISTA_TABS.map((t) => {
     const on = t.id === istaState.tab;
@@ -160,13 +144,11 @@ function istaPaintModernChrome(el) {
 }
 
 /**
- * The car picker: every saved car, plus every chassis the build ships so a
- * car nobody saved still works.
+ * The car picker: every saved car, plus every shipped chassis.
  * @returns {Promise<void>}
  */
 async function istaPickCar() {
   const cars = typeof garageCars === 'function' ? garageCars() : [];
-  // every chassis the build ships, so a car nobody saved still works
   const ids = (await istaProbe(() => api('/api/chassis'))) || [];
   const rows =
     cars
@@ -223,7 +205,6 @@ async function istaPickCar() {
         istaSetCar(null, b.dataset.chassis);
       }
       close();
-      // the picked car changes what every tab can do, so redraw from the top
       showIsta(istaState.tab, istaState.sub, istaState.sub3);
     };
   });
@@ -233,17 +214,14 @@ async function istaPickCar() {
 
 /**
  * Navigate inside the shell.
- * @param {string} tab - the tab id
- * @param {string|null} sub - the sub-tab id, or null for the tab's first
- * @param {string|null} [sub3] - the level-3 tab id, or null for the first
+ * @param {string} tab
+ * @param {string|null} sub - null for the tab's first
+ * @param {string|null} [sub3] - null for the first
  * @returns {Promise<void>}
  */
 async function istaGo(tab, sub, sub3) {
   let t = istaTab(tab) ? tab : ISTA_HOME_TAB;
-  // A ROUTE CANNOT WALK PAST THE GATE EITHER. The tabs are greyed with no
-  // car, but a bookmarked or reloaded URL addresses one directly -- so a
-  // tab that needs a vehicle lands on Operations instead, which is where
-  // the vehicle is identified.
+  // With no vehicle, every route lands on Operations.
   const entry = (istaTab(t) || {}).entry;
   if (!istaState.car && !entry) {
     const home = ISTA_TABS.find((x) => x.entry);

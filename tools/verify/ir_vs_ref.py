@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Measure the execution-derived IR against an external reference decoder.
 
-The reference decoder (supplied via XREF_CMD) is treated as ground truth. This
-compares ir_build's screens (keys drawn per
-screen) against the reference's per-screen result keys, and reports the gap:
-what the VM misses (ref-only, the real defects) and what it emits the
-reference does not (vm-only, to audit for over-emission).
+The reference decoder (XREF_CMD) is taken as ground truth. Per screen,
+compares the keys ir_build's screens draw with the reference's result keys:
+ref-only keys are misses, vm-only keys are possible over-emission.
 
     XREF_CMD='<your-reference-decoder> {ipo}' \\
         python3 tools/verify/ir_vs_ref.py           # whole corpus
@@ -38,15 +36,15 @@ def _vm_keys(scr):
     return keys
 
 
-# screens whose keys are assembled at runtime (strcat), excluded from static
-# comparison by the format spec -- see ipo-bytecode-format notes.
+# screens whose keys are assembled at runtime (strcat), excluded from the
+# static comparison
 _STRCAT_SCREENS = {"s_svk_lesen", "s_fehlerbehandlung"}
 
 
 def _classify_miss(key, vk):
     """Why the reference names a key we don't -- artifact, excluded, or real.
 
-    'truncated': the reference key is a prefix of a fuller key we DO emit --
+    'truncated': the reference key is a prefix of a fuller key we do emit --
     the reference clips long result names, so a set-diff flags a false miss
     when our
     key is the more complete one. 'genuine': a key we should have and don't.

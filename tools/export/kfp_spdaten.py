@@ -5,10 +5,9 @@
 
 e.g. ~/.../spd/E46  ~/Development/code/BMWFILES/sp-daten
 
-The SP-Daten on bmw-files are whole-chassis .tar.zst archives, and a browser
-cannot take one file out of those. WebKFP needs only a module family's folder (its
-ZB table and the .0PA/.0DA one ZB number names), so those folders go up
-loose, as <chassis>/<folder>/<file>, unchanged byte for byte.
+A browser cannot take one file out of the whole-chassis .tar.zst archives,
+so the folders WebKFP needs (a family's ZB table and the .0PA/.0DA files)
+go up loose as <chassis>/<folder>/<file>, byte for byte.
 
 index.json beside them lists every file and its size, so WebKFP knows what
 is there from one small fetch and fetches a file only when it needs it:

@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
 """Shared plumbing for the tools/sgbd scripts: import paths and engine discovery.
 
-Importing this module makes the sibling tool directories importable -- the
-same three-line sys.path splice that used to be pasted into five scripts
-(spec, abstract, code, diff, meta), each insertion stacking on the last.
-It lives here once so the list of directories cannot drift between copies.
-
-It also owns find_port()/find_base(): three scripts each carried their own
-copy of "where is the running engine listening?", and the copies had already
-drifted -- one probed `pgrep -f BMWeb` and env BMWEB_PORT while
-sgbd_harvest used `lsof -c InpaMac.A` and env BMWEB_API, so a
-port that one tool found the next tool missed.
+Importing it makes the sibling tool directories importable. It also owns
+find_port()/find_base(), the one answer to "where is the running engine
+listening?" for every script.
 """
 import os
 import re

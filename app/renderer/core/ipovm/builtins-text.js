@@ -1,13 +1,10 @@
 /**
- * @file Builtins that convert between text and numbers: string length and
- * slicing, int/real/string conversions, hex parsing, concatenation, and the
- * date/time/API-string placeholders.
+ * @file Builtins for strings and number conversions.
  */
 
 /**
- * The first string-like argument parsed as a decimal, a comma accepted as
- * the decimal point; 0 when unparseable.
- * @param {IpoValue[]} stack - the call's arguments
+ * The first text argument as a decimal (comma allowed), else 0.
+ * @param {IpoValue[]} stack
  * @returns {number}
  */
 function parseDecimalArg(stack) {
@@ -16,9 +13,7 @@ function parseDecimalArg(stack) {
 }
 
 /**
- * strlen(->n, s): a bound value (Python's str subclass) counts, a slot does
- * not. instr's Text argument is a concatenation (a bound value), so
- * excluding it read length 0 and skipped the whole substring loop.
+ * strlen(->n, s).
  * @type {IpoBuiltin}
  */
 function bStrlen(vm, stack) {
@@ -27,18 +22,13 @@ function bStrlen(vm, stack) {
 }
 
 /**
- * midstr(->dst, src, start, len): a 0-based substring of the LAST
- * string-like argument (bound values included), bound to the source's key.
+ * midstr(->dst, src, start, len): 0-based substring of the last text argument.
  * @type {IpoBuiltin}
  */
 function bMidstr(vm, stack) {
   const strs = stack.filter((x) => isPlainStr(x) || isBound(x)).map(asStr);
   const ints = allInts(stack);
   const src = strs.length ? strs[strs.length - 1] : '';
-  // midstr(dest, source, start, count): start is 0-based. E46.IPO's own
-  // instr() probes from 0 and takes midstr(text, 0, 2) for a mode prefix and
-  // midstr(text, 2, n) for the name after it; the coding screens chunk a hex
-  // string at 0, 2, 4, ... -- none of which works 1-based.
   const a = ints.length ? ints[0] : 0;
   const n = ints.length > 1 ? ints[1] : src.length;
   storeOut(
@@ -50,11 +40,7 @@ function bMidstr(vm, stack) {
 }
 
 /**
- * inttostring / realtostring / formatnum(src, ->dst): the number's text,
- * truncated to an integer. A BOUND VALUE COUNTS AS A STRING: a job result
- * written through INPAapiResult* converts here, and matching plain strings
- * only zeroed every converted result (S_ZUHEIZ printed "Startzähler : 0" for
- * a counter the wire answered 7).
+ * inttostring / realtostring / formatnum(src, ->dst): the number as integer text.
  * @type {IpoBuiltin}
  */
 function bInttostring(vm, stack) {
@@ -63,9 +49,7 @@ function bInttostring(vm, stack) {
 }
 
 /**
- * inttolong / bytetoint: a NUMBER out, not its text. Mapped to inttostring
- * they handed the fault printer "42" as a string, so `< 0` and longtoreal
- * saw no number and every entry read "Nr: 0".
+ * inttolong / bytetoint.
  * @type {IpoBuiltin}
  */
 function bIntwiden(vm, stack) {
@@ -82,7 +66,7 @@ function bStringtoreal(vm, stack) {
 }
 
 /**
- * stringtoint(src, ->dst): the decimal truncated.
+ * stringtoint(src, ->dst).
  * @type {IpoBuiltin}
  */
 function bStringtoint(vm, stack) {
@@ -90,8 +74,7 @@ function bStringtoint(vm, stack) {
 }
 
 /**
- * hexconvert(src, ->b2, ->b1, ->b0, ->b3): a hex string split into bytes,
- * in the order the scripts expect them.
+ * hexconvert(src, ->b2, ->b1, ->b0, ->b3): a hex string split into bytes.
  * @type {IpoBuiltin}
  */
 function bHexconvert(vm, stack) {
@@ -105,8 +88,7 @@ function bHexconvert(vm, stack) {
 }
 
 /**
- * strcat(->dst, a, b, ...): every string-like argument joined (dest ref
- * FIRST -- not order-aligned with the other conversions).
+ * strcat(->dst, a, b, ...).
  * @type {IpoBuiltin}
  */
 function bStrcat(vm, stack) {
@@ -115,9 +97,7 @@ function bStrcat(vm, stack) {
 }
 
 /**
- * The inttoreal/realtoint/longtoreal family: a number out, unchanged. A job
- * result or a converted value arrives BOUND (its text plus the key it came
- * from): convert the text, as inttostring does.
+ * inttoreal / realtoint / longtoreal: the number unchanged.
  * @type {IpoBuiltin}
  */
 function bNumconvert(vm, stack) {
@@ -125,7 +105,7 @@ function bNumconvert(vm, stack) {
 }
 
 /**
- * getdate(->s): a fixed date offline.
+ * getdate(->s): a fixed date.
  * @type {IpoBuiltin}
  */
 function bGetdate(vm, stack) {
@@ -133,7 +113,7 @@ function bGetdate(vm, stack) {
 }
 
 /**
- * gettime(->s): a fixed time offline.
+ * gettime(->s): a fixed time.
  * @type {IpoBuiltin}
  */
 function bGettime(vm, stack) {

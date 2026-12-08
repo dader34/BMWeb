@@ -1,70 +1,43 @@
-// Theme- and layout-agnostic printing. The problem: printing the live app DOM
-// drags the user's theme (aero/metal/inpa), its CSS custom properties, and the
-// current layout mode onto the paper, so every user's printout looks different
-// and often broken. The fix here: never print the styled app at all. At print
-// time a screen hands printDoc() STRUCTURED content; we render it into a single
-// .print-root container that carries its OWN fixed, light stylesheet -- it reads
-// zero theme variables and no app layout classes. A lone @media print rule hides
-// the whole app and shows only .print-root, so the output is byte-identical no
-// matter what the screen looks like.
-//
-// A screen calls:
-//   printDoc({
-//     title:   'Short Engine',                       // big heading
-//     subtitle:'E46 · 325i · Sedan',                 // optional line under it
-//     meta:    [['Main group','11 Engine'], ...],    // key/value chips
-//     sections:[ printImage(url,alt),
-//                printTable(['No.','Part number','Description'], rows),
-//                printBlocks([{t:'p',s:'...'},{t:'table',rows:[...]}]),
-//                printHtml('<p>trusted, already-escaped</p>') ],
-//     footer:  'BMW WDS · printed 2026-08-16',        // optional
-//     landscape: true,                                // page orientation
-//     onReady: () => {}                               // fires once images decoded
-//   })
-//
-// Section builders return { html } (and optionally an async decode step); they
-// all escape their inputs, so callers pass raw strings. Only printHtml() trusts
-// its argument -- reserve it for markup a screen already built and escaped.
+// Theme-independent printing: screens hand printDoc() structured content,
+// rendered into #pr-root with its own fixed light stylesheet; @media print
+// shows only that. Section builders escape their inputs; printHtml() trusts
+// its argument, so pass it only markup that is already escaped.
 
-// ---- section builders -------------------------------------------------------
+// ---- section builders ----
 
 /**
- * One section of a print document, as the builders below produce it.
+ * One section of a print document.
  * @typedef {Object} PrintSection
- * @property {string} html - The section's markup (already escaped).
- * @property {boolean} [needsImages] - The doc waits for images to decode first.
- * @property {boolean} [avoidBreak] - Keep the section on one page when possible.
+ * @property {string} html - Escaped markup.
+ * @property {boolean} [needsImages] - Wait for images to decode first.
+ * @property {boolean} [avoidBreak] - Keep on one page when possible.
  */
 
 /**
- * A typed content block, the shape the ISTA test plans use.
+ * A typed content block (ISTA test plans).
  * @typedef {Object} PrintBlock
- * @property {'p'|'bullet'|'table'} t - Block kind.
- * @property {string} [s] - Text for a paragraph or bullet.
- * @property {string[][]} [rows] - Table rows; the first row is the header.
+ * @property {'p'|'bullet'|'table'} t
+ * @property {string} [s] - Paragraph or bullet text.
+ * @property {string[][]} [rows] - First row is the header.
  */
 
-// A figure. `url` may be an <img> src or (SVG string) inlined verbatim.
 /**
  * A figure section.
- * @param {string} url - The image source.
- * @param {string} [alt] - Alt text.
+ * @param {string} url
+ * @param {string} [alt]
  * @returns {PrintSection}
  */
 function printImage(url, alt) {
   if (!url) return { html: '' };
   return {
     html: `<figure class="pr-fig"><img class="pr-img" src="${esc(url)}" alt="${esc(alt || '')}"></figure>`,
-    // images must be decoded before print or they come out blank; the doc waits
     needsImages: true,
   };
 }
 
-// An inline SVG figure (the wiring diagrams): the markup is trusted (it's the
-// document we loaded), and inlining keeps it lossless and printable.
 /**
- * An inline SVG figure section (trusted markup).
- * @param {string} svgMarkup - The SVG document markup.
+ * An inline SVG figure section; the markup is trusted.
+ * @param {string} svgMarkup
  * @returns {PrintSection}
  */
 function printSvg(svgMarkup) {
@@ -72,13 +45,11 @@ function printSvg(svgMarkup) {
   return { html: `<figure class="pr-fig pr-fig-svg">${svgMarkup}</figure>` };
 }
 
-// A simple grid table. headers: [string]; rows: [[cell, cell, ...]]. Cells are
-// escaped. Optional per-column class list aligns/sizes columns (e.g. 'pr-mono').
 /**
- * A simple grid table section.
- * @param {string[]} headers - Column headers (empty for none).
- * @param {Array<Array<string|number|null>>} rows - Table rows; cells are escaped.
- * @param {string[]} [colClasses] - Per-column class names (e.g. 'pr-mono').
+ * A table section.
+ * @param {string[]} headers - Empty for none.
+ * @param {Array<Array<string|number|null>>} rows
+ * @param {string[]} [colClasses] - Per-column class names.
  * @returns {PrintSection}
  */
 function printTable(headers, rows, colClasses) {
@@ -99,11 +70,9 @@ function printTable(headers, rows, colClasses) {
   };
 }
 
-// Typed blocks, the shape the ISTA test plans use: {t:'p'|'bullet',s} and
-// {t:'table',rows:[[...]]}. Rendered to fixed print markup, no app classes.
 /**
- * Typed blocks rendered to fixed print markup.
- * @param {PrintBlock[]} blocks - The blocks.
+ * Typed blocks as print markup.
+ * @param {PrintBlock[]} blocks
  * @returns {PrintSection}
  */
 function printBlocks(blocks) {
@@ -131,32 +100,27 @@ function printBlocks(blocks) {
   return { html: (blocks || []).map(one).join('') };
 }
 
-// A heading inside the body (chapter title within a section).
 /**
  * A chapter heading section.
- * @param {string} text - The heading text (escaped).
+ * @param {string} text
  * @returns {PrintSection}
  */
 function printHeading(text) {
   return { html: `<h2 class="pr-h2">${esc(text)}</h2>` };
 }
 
-// Escape hatch: markup the caller already built and escaped. Trusted input only.
 /**
- * A section of trusted, already-escaped markup.
- * @param {string} html - The markup.
+ * A section of already-escaped markup. Trusted input only.
+ * @param {string} html
  * @returns {PrintSection}
  */
 function printHtml(html) {
   return { html: html || '' };
 }
 
-// ---- the document -----------------------------------------------------------
+// ---- the document ----
 
-// The self-contained print stylesheet. Everything the printout needs, defined
-// from scratch in fixed light colours and real print units -- it names no theme
-// custom property, so aero/metal/inpa and any layout mode all print the same.
-/** The self-contained print stylesheet (fixed light colours, print units). @type {string} */
+/** Print stylesheet. @type {string} */
 const PRINT_CSS = `
   #pr-root { display: none; }
   @media print {
@@ -278,9 +242,8 @@ const PRINT_CSS = `
                  font-size: 10px; color: #999; }
   }`;
 
-// inject the print stylesheet once
 /**
- * Inject the print stylesheet into the document head (once).
+ * Add the print stylesheet once.
  * @returns {void}
  */
 function ensurePrintCss() {
@@ -293,8 +256,7 @@ function ensurePrintCss() {
 
 /**
  * Open the browser's print dialog.
- * @returns {Promise<void>} Settled at once: callers were written against a
- *   host that reported when its own panel closed, and still await this.
+ * @returns {Promise<void>} Settled at once.
  */
 function triggerPrint() {
   window.print();
@@ -304,21 +266,19 @@ function triggerPrint() {
 /**
  * What a screen hands printDoc().
  * @typedef {Object} PrintDocOptions
- * @property {string} [title] - Big heading (defaults to the app name).
- * @property {string} [subtitle] - Line under the title.
+ * @property {string} [title] - Defaults to the app name.
+ * @property {string} [subtitle]
  * @property {Array<[string, string]>} [meta] - Key/value chips.
- * @property {Array<PrintSection|string>} [sections] - Sections in order; falsy entries are skipped.
- * @property {string|null} [footer] - Footer text; omitted when null, defaults to the app + date.
- * @property {boolean} [landscape] - Page orientation.
- * @property {() => void} [onReady] - Fires once images have decoded, before the dialog.
+ * @property {Array<PrintSection|string>} [sections] - Falsy entries skipped.
+ * @property {string|null} [footer] - Defaults to app and date.
+ * @property {boolean} [landscape]
+ * @property {() => void} [onReady] - After images decode, before the dialog.
  */
 
-// Build the print document, print it, and tear it down afterwards. Returns a
-// promise that settles when printing is done (or abandoned).
 /**
- * Build the print document, print it, and tear it down afterwards.
- * @param {PrintDocOptions} opts - The document.
- * @returns {Promise<void>} Settles when printing is done (or abandoned).
+ * Build the print document, print it, then remove it.
+ * @param {PrintDocOptions} opts
+ * @returns {Promise<void>}
  */
 function printDoc(opts) {
   ensurePrintCss();
@@ -353,7 +313,6 @@ function printDoc(opts) {
     ${bodyHtml}
     ${footer ? `<div class="pr-footer">${esc(footer)}</div>` : ''}`;
 
-  // orientation is a per-print @page choice; a tiny scoped style toggles it
   const pageStyle = document.createElement('style');
   pageStyle.textContent = `@media print { @page { size: ${o.landscape ? 'landscape' : 'portrait'}; } }`;
 
@@ -372,8 +331,7 @@ function printDoc(opts) {
   };
   window.addEventListener('afterprint', cleanup);
 
-  // wait for any <img> to decode, else it prints blank; cap the wait so a slow
-  // or broken image never hangs the print.
+  // Wait (capped) for images to decode, else they print blank.
   const imgs = [...root.querySelectorAll('img')];
   const ready = imgs.length
     ? Promise.race([
@@ -393,15 +351,13 @@ function printDoc(opts) {
       } catch {}
     }
     const p = triggerPrint();
-    setTimeout(cleanup, 20000); // last resort if afterprint never fires
+    setTimeout(cleanup, 20000); // in case afterprint never fires
     return p.then(cleanup, cleanup);
   });
 }
 
-// The current screen's Print action, if it declared one via setActions. Matched
-// by kind/label/hotkey so screens don't need to know about this interceptor.
 /**
- * The current screen's Print action from the F-key bar, or null.
+ * The current screen's Print action, or null.
  * @returns {{label: string, fn: () => void, kind?: string, key?: string}|null}
  */
 function currentPrintAction() {
@@ -412,8 +368,7 @@ function currentPrintAction() {
       a && a.fn && (a.kind === 'print' || a.label === 'Print' || a.key === 'p')
   );
   if (fromBar) return fromBar;
-  // a module view prints its sheet whether or not the script put a Print
-  // key on this menu (INPA's own F9 is per menu; the shortcut is not)
+  // A module view always prints, Print key on this menu or not.
   if (
     typeof window !== 'undefined' &&
     typeof window.ipoPrintCurrent === 'function' &&
@@ -429,13 +384,8 @@ function currentPrintAction() {
   return null;
 }
 
-// Route the browser's native Cmd/Ctrl+P to the active screen's clean print, so
-// the everyday print shortcut produces the theme-agnostic sheet -- not a blank
-// page (the app's own action bar ignores Cmd-modified keys). Screens with no
-// Print action fall through to the browser's normal print (body isn't pr-active,
-// so the live page prints as-is).
 /**
- * Route Cmd/Ctrl+P to the active screen's Print action (capture phase).
+ * Route Cmd/Ctrl+P to the screen's Print action, else to the browser's print.
  * @returns {void}
  */
 function installPrintHotkey() {
@@ -444,26 +394,22 @@ function installPrintHotkey() {
     (e) => {
       const p = e.key === 'p' || e.key === 'P';
       if (!p || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
-      if (document.getElementById('pr-root')) return; // a print is already staged
+      if (document.getElementById('pr-root')) return; // already printing
       const act = currentPrintAction();
-      if (!act) return; // let the native dialog run
+      if (!act) return;
       e.preventDefault();
-      // Flag the Cmd/Ctrl+P origin so an action that has nothing to print yet
-      // (a Print listed on a menu before anything was read) can fall through to
-      // the native dialog instead of no-opping and swallowing the shortcut.
+      // lets an action with nothing to print fall back to the native dialog
       window.__printViaHotkey = true;
       try {
         act.fn();
       } finally {
-        // clear on the next tick, after fn() has read it (fn may be async, but it
-        // reads the flag synchronously before its first await)
         setTimeout(() => {
           window.__printViaHotkey = false;
         }, 0);
       }
     },
     true
-  ); // capture, to beat the app's own key handler and the dialog
+  ); // capture: run before the app's key handlers
 }
 
 if (typeof window !== 'undefined') {

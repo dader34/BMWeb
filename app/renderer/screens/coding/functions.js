@@ -1,25 +1,23 @@
 /**
- * @file One module's DATEN functions for a car: the coding-index-aware
- * variant pick, the user overlay, BMW's block names, and the guard that
- * refuses to write from an unresolved view.
+ * @file One module's DATEN functions for a car: variant pick by coding index,
+ * user overlay, block names, and the write guard.
+ *
+ * - Never write from a view whose coding index did not resolve.
  */
 
 /**
- * A module's function list with HOW it was resolved carried alongside as
- * non-enumerable properties, so the array still serialises / spreads / maps
- * exactly as before and the write path can ask.
+ * A module's function list, with its resolution as non-enumerable properties.
  * @typedef {DatenField[] & {codingIsResolved: boolean, codingIndex: number|null, codingVariants: string[]}} FunctionList
  */
 
 /**
- * A variant key ("C06", or a folded "C06+C07") contains coding index n?
- * @param {string} key - the variant key.
- * @param {number} n - the coding index.
- * @returns {boolean} true when the key carries it.
+ * Does a variant key ("C06" or "C06+C07") contain coding index n?
+ * @param {string} key
+ * @param {number} n
+ * @returns {boolean}
  */
 function variantHasCI(key, n) {
-  // A coding file's extension is its index in HEX: LSZ.C34 serves index 52.
-  // (Read as decimal, every index from 10 up missed its file.)
+  // the extension is the index in hex (C34 = 52)
   return String(key)
     .split('+')
     .some((k) => {
@@ -29,13 +27,11 @@ function variantHasCI(key, n) {
 }
 
 /**
- * The variant of a module's coding description that serves a coding index:
- * the one whose own list of indexes (the file's SGID_CODIERINDEX) holds it,
- * or failing a list, whose file extension is that index.
- * @param {DatenMapEntry} daten - the module's DATEN entry.
- * @param {string} chKey - the chassis key inside it.
- * @param {number} ci - the coding index.
- * @returns {string[]} the variant keys (one, unless the data is ambiguous).
+ * The variant keys that serve a coding index, by index list or file extension.
+ * @param {DatenMapEntry} daten
+ * @param {string} chKey - chassis key
+ * @param {number} ci - coding index
+ * @returns {string[]} one key unless the data is ambiguous
  */
 function variantsForCI(daten, chKey, ci) {
   const keys = Object.keys((daten.chassis && daten.chassis[chKey]) || {});
@@ -52,17 +48,11 @@ function variantsForCI(daten, chKey, ci) {
  */
 const _blockNameCache = new Map();
 
-// Synchronous on purpose: it runs inside the tree's redraw loop, and the
-// datenmap is already resident by then (moduleFunctions awaited it).
 /**
- * BMW's name for a coding block, e.g. block 12288 of alc_ds2 ->
- * "Grundkonfiguration_ALC-SG" / "Basic configuration adaptive headlights
- * (AHL) control unit".
- * @param {string} sgbd - the module.
- * @param {number|null|undefined} block - the block number.
- * @returns {{name: string, en: string}|null} the name and its translation,
- *   or null when the module ships no block table (15 of 83 do not) -- the
- *   caller then simply omits the header rather than showing a bare number.
+ * BMW's name for a coding block. Synchronous; needs moduleFunctions first.
+ * @param {string} sgbd
+ * @param {number|null|undefined} block
+ * @returns {{name: string, en: string}|null} null when the module has no block table
  */
 function blockName(sgbd, block) {
   if (block == null) return null;
@@ -78,25 +68,15 @@ function blockName(sgbd, block) {
   return out;
 }
 
-// CI-AWARE: when the scan named the ECU's coding index, use ONLY the variant
-// that carries it -- addresses move between indices (E46 KMB's ZCS region is
-// word 104 on C02-C06 but 368 on C07-C08), so unioning would show a field
-// twice and a write off the wrong stamp lands in the wrong memory. Without a
-// known index, fall back to the union across variants (a reference, not a
-// write target).
-// FA/ZCS-AWARE: when saCodes is provided, filter out fields that don't match
-// the car's equipment (field.asw requirement).
 /**
- * One module's DATEN functions for a chassis.
- * @param {string} chassisId - chassis id.
- * @param {string} sgbd - the module.
- * @param {number|null} [ci] - the car's coding index, when the scan named it.
- * @param {string[]|null} [saCodes] - the car's SA codes for the field filter.
- * @param {object|null} [file] - the coding file itself, as NCS names it
- *   (ncs-slots.js: SGET's SGNAME for the module's slot and index); without
- *   it the description is looked up by the diagnostic SGBD's name.
- * @returns {Promise<FunctionList>} the fields, with the resolution carried
- *   alongside (see {@link FunctionList}).
+ * One module's DATEN functions for a chassis: the variant for the coding
+ * index, else the union of all (reference only, never written).
+ * @param {string} chassisId
+ * @param {string} sgbd
+ * @param {number|null} [ci] - the car's coding index
+ * @param {string[]|null} [saCodes] - drops fields the equipment rules out
+ * @param {object|null} [file] - the coding file; else looked up by SGBD name
+ * @returns {Promise<FunctionList>}
  */
 async function moduleFunctions(
   chassisId,
@@ -108,9 +88,9 @@ async function moduleFunctions(
   const daten =
     file || (typeof datenFor === 'function' ? await datenFor(sgbd) : null);
   const byKey = new Map();
-  let resolved = false; // did ci pick exactly the variants carrying it?
-  let variants = []; // which variant keys the fields came from
-  let layout = null; // the variant's memory organisation and named blocks
+  let resolved = false; // ci picked its variants
+  let variants = [];
+  let layout = null; // memory layout and named blocks
 
   if (daten) {
     const chId = String(chassisId || '').toUpperCase();
@@ -121,14 +101,10 @@ async function moduleFunctions(
       const chKey = daten.chassis[chId] ? chId : Object.keys(daten.chassis)[0];
       const pick = ci != null ? variantsForCI(daten, chKey, ci) : [];
       const use = pick.length ? pick : keys; // matched index, else all
-      // Did the coding index actually resolve to ONE stamp? Only then are the
-      // addresses below provably this ECU's. codingIsResolved is what the
-      // write path gates on -- see assertResolvedForWrite().
+      // only a matched index gives this ECU's addresses
       resolved = pick.length > 0;
       variants = use.slice();
-      // one variant, provably this module's: its layout rides along for the
-      // write (word width, the blocks BMW's coding script names, the coding
-      // indexes it serves)
+      // a single variant carries its layout for the write
       if (resolved && use.length === 1) {
         layout =
           (daten.layout &&
@@ -149,29 +125,20 @@ async function moduleFunctions(
 
   let fns = [...byKey.values()];
 
-  // The user's own parameters, overlaid on BMW's description. Scoped to the
-  // variant actually in use, so a row defined against C04's layout never
-  // shows up on C07's. mergeCustom returns the input untouched when there is
-  // no overlay, so this costs nothing for the common case.
+  // user overlay for this variant
   if (typeof CodingCustom !== 'undefined' && variants.length) {
     fns = CodingCustom.mergeCustom(fns, sgbd, chassisId, variants.join('+'));
   }
 
-  // Apply FA/ZCS filtering if we have SA codes
   if (saCodes && typeof CodingZcs !== 'undefined' && CodingZcs.matchesAsw) {
     fns = fns.filter((f) => CodingZcs.matchesAsw(f, saCodes));
   }
 
-  // Carry HOW this list was resolved alongside it. Non-enumerable so the
-  // array still serialises / spreads / maps exactly as before -- every
-  // existing caller keeps working, and the write path can ask.
   Object.defineProperty(fns, 'codingIsResolved', { value: resolved });
   Object.defineProperty(fns, 'codingIndex', { value: ci });
   Object.defineProperty(fns, 'codingVariants', { value: variants });
   Object.defineProperty(fns, 'codingLayout', { value: layout });
-  // Functions that are not coding data: the description sorts its blocks
-  // into coding, manufacturer and reserved data, and only the first is what
-  // a coding job writes. The others are shown, never offered for a change.
+  // only coding blocks are editable; manufacturer and reserved are shown only
   const locked = new Set();
   const kinds = ((layout && layout.groups) || []).filter((g) => g[4]);
   if (kinds.length) {
@@ -192,19 +159,16 @@ async function moduleFunctions(
 }
 
 /**
- * The coding description a dispatcher write selects from: the module's
- * functions with their addresses, the named blocks, the coding indexes and
- * how the memory is organised. Null when the list is not one resolved variant
- * with a known layout -- the same condition under which a write is refused.
- * @param {FunctionList} fns - a module's functions from moduleFunctions().
+ * The coding description for a dispatcher write; null unless one resolved
+ * variant with a known layout.
+ * @param {FunctionList} fns - from moduleFunctions()
  * @returns {{fields: object[], groups: object[], codingIndex: number[], typ: string}|null}
  */
 function codingCabdOf(fns) {
   const lay = fns && fns.codingLayout;
   if (!lay || !fns.codingIsResolved) return null;
   return {
-    // BMW's own rows only: a user-defined row is an overlay on the image, not
-    // a function the module's coding script knows by name
+    // BMW's rows only, no user overlay
     fields: fns
       .filter((f) => !f.custom)
       .map((f) => ({
@@ -222,8 +186,7 @@ function codingCabdOf(fns) {
       block: block || 0,
       kind: kind || null,
     })),
-    // the unused bits and their fill value (UNBELEGT1/2), when the data
-    // build carries them
+    // unused bits and their fill value, when present
     ...(Array.isArray(lay.own)
       ? {
           own: lay.own.map(([block, start, length, masks]) => ({
@@ -250,39 +213,17 @@ function codingCabdOf(fns) {
   };
 }
 
-// THE UNION IS NOT A WRITE TARGET. When the coding index did not resolve to a
-// single stamp, moduleFunctions unions every variant and de-dupes first-wins
-// by address -- so a field whose address MOVED between indices resolves to
-// whichever variant enumerated first. E46 KMB's ZCS region is word 104 on
-// C02-C06 but 368 on C07-C08: writing off the wrong stamp puts bytes into the
-// wrong ECU memory. Reading that view is fine; transmitting from it is not.
 /**
- * Refuse to write from a view that is not provably this ECU's layout.
- * @param {string} sgbd - the module.
- * @param {FunctionList|null} fns - the module's functions.
- * @param {CodeableModule|null|undefined} mod - the module, for the variant check.
+ * Refuse to write unless the view is provably this ECU's layout.
+ * @param {string} sgbd
+ * @param {FunctionList|null} fns
+ * @param {CodeableModule|null|undefined} mod - for the variant check
  * @returns {void}
- * @throws {Error} with a message naming the ECU when the variant on the wire
- *   was not confirmed, or the coding index did not resolve to one stamp.
+ * @throws {Error} when the variant or coding index is not confirmed
  */
 function assertResolvedForWrite(sgbd, fns, mod) {
-  // WHICH MODULE, before which layout. The check below verifies the coding
-  // INDEX picked one variant stamp inside this SGBD's own DATEN -- it says
-  // nothing about whether this SGBD is the module on the wire. Those are two
-  // different axes and only one of them was ever guarded: a diagnostic
-  // address is shared, and writing ews's map into an EWS3 changes bits nobody
-  // chose. codingResolveVariants asks the group; if it could not, refuse.
-  //
-  // Two outcomes of that question refuse a write:
-  //   unverified  the group did not identify itself: nothing is known;
-  //   unbuilt     the group named a variant this build has no map under
-  //               (the late E46 cluster answers as kombi46r, the map is
-  //               filed under kombi46).
-  // The second is settled when the coding itself is read through BMW's
-  // selection table: that table pairs the coding file with the coding SGBD
-  // to run it on, and if the SGBD it names IS the variant the bus named, two
-  // independent sources agree on what is fitted. Then the layout is this
-  // module's, and the write goes to it under its own name.
+  // Refuse an unconfirmed variant unless the coding script's SGBD is exactly
+  // the one the bus named.
   const variant = mod && mod._codingVariant;
   const src = mod && mod.source;
   const named = String((mod && mod._variantVia) || '').toLowerCase();
@@ -320,7 +261,7 @@ function assertResolvedForWrite(sgbd, fns, mod) {
   );
 }
 
-// The pieces the other coding screens call; published explicitly so the shared surface is visible.
+// Shared with the other coding screens.
 if (typeof window !== 'undefined') {
   window.variantHasCI = variantHasCI;
   window.variantsForCI = variantsForCI;

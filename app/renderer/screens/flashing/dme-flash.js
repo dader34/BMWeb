@@ -1,16 +1,11 @@
-// Flashing/Tuning, the DME's stock writes: Flash Tune, Flash Program (also
-// Install fast flasher, a full flash with the flasher spliced in) and Finish
-// Programming, all through BMW's own loader over KWP. Part of the DME screen
-// with dme.js; one scope.
+// DME writes through the stock loader over KWP: Flash Tune, Flash Program
+// and Finish Programming. Shares scope with dme.js.
 /* exported fbDmeFlashTune, fbDmePrepareTuneCal, fbDmeFlashProgram, fbDmeProgramMatchPrompts, fbDmeApplyProgramEdits, fbDmeChipImage, fbDmeVerifyProgramming */
 
-// ---- Flash Tune ----------------------------------------------------------------------------------------
+// ---- Flash Tune ----
 async function fbDmeFlashTune() {
   const d = fbState.dme;
   if (!d.identified || !d.flash) return;
-  // true once the write itself has gone through: a write declined, or one
-  // that threw before or during it, is not followed by the re-identify and
-  // the fault clear a finished flash gets
   let success = false;
   fbFlashingBar(true);
   await fbSessionStart('flash-tune', {
@@ -21,8 +16,7 @@ async function fbDmeFlashTune() {
     flashLog.note(
       `DME ${d.ident.hwRef} / prog ${d.ident.progRef} / diag ${d.ident.diagProtocol}${d.flashName ? ` / file ${d.flashName}` : ''}`
     );
-    // the other maps of a block-layout map switch take what they do not
-    // store from map 1, so a new map 1 changes them too
+    // With a block map switch, a new map 1 changes the other maps too.
     if (
       d.carMapLayout === 'blocks' &&
       d.carMapCount > 1 &&
@@ -46,7 +40,6 @@ async function fbDmeFlashTune() {
     success = result.ok;
     fbSetStatus(result.status);
   } catch (e) {
-    // (the prepare's read, before the run that speaks for itself)
     flashLog.outcome('failed');
     throw e;
   } finally {
@@ -58,24 +51,17 @@ async function fbDmeFlashTune() {
         await fbFaultsClearAfterFlash('dme');
       }
     } finally {
-      // whatever the steps after it did: the session ends here
       await fbSessionStop();
     }
   }
 }
 
 /**
- * The calibration a tune flash writes, taken from the loaded image and, when
- * the program on the DME is EWS-deleted but the tune is not, matched to it
- * (with the user's consent). Shared by Flash Tune and Fast Flash Tune so the
- * bytes that reach the car are identical whichever path writes them. The
- * read it makes happens before any programming session opens.
- * @param {{plainRead?: boolean}} [opts] - plainRead: the read never goes on
- *   to unlock the DME when it comes back short (the one-click, whose own
- *   chain must find the DME in its normal session); the check is then
- *   skipped with a note, as it is whenever the bytes cannot be read.
- * @returns {Promise<Uint8Array>} The 0x1D000-byte calibration, not yet signed.
- * @throws {Error} When the loaded file is not a calibration.
+ * Build the unsigned calibration a tune flash writes, matched to an
+ * EWS-deleted program if the user agrees.
+ * @param {{plainRead?: boolean}} [opts] - plainRead: read without security access
+ * @returns {Promise<Uint8Array>}
+ * @throws {Error} when the loaded file is not a calibration
  */
 async function fbDmePrepareTuneCal(opts = {}) {
   const d = fbState.dme;
@@ -92,7 +78,7 @@ async function fbDmePrepareTuneCal(opts = {}) {
       ewsDelete.PROGRAM_STATE_OFFSET,
       ewsDelete.PROGRAM_MASK_OFFSET,
       'ROMX',
-      // ms45ReadCarBytes never asks a BMW-FAST DME for security access
+      // BMW-FAST skips security access.
       opts.plainRead ? 'BMW-FAST' : d.ident.diagProtocol
     );
     if (
@@ -131,9 +117,7 @@ async function fbDmePrepareTuneCal(opts = {}) {
       );
     }
   }
-  // every tune flash signs what this returns (the stock loader's, the fast
-  // flasher's, the one-click's): a file that is not a calibration stops here,
-  // before any of them opens a session
+  // Stop a non-calibration before any session opens.
   const bad = ms45Checksums.parameterProblem(cal);
   if (bad)
     throw new Error(
@@ -142,20 +126,15 @@ async function fbDmePrepareTuneCal(opts = {}) {
   return cal;
 }
 
-// ---- Flash Program --------------------------------------------------------------------------------------
+// ---- Flash Program ----
 /**
- * The immobilizer-match questions a program flash asks, before the
- * diagnostic session opens (a prompt left waiting cannot time it out).
- * Shared by Flash Program and Fast Flash Program so their targets come out
- * the same. Also where the spark-cut / protection config is checked.
- * @param {string} title - The dialog title.
- * @returns {Promise<{clearMap1: boolean, clearMap2: boolean}|null>} Null when
- *   the config is bad and the flow must stop.
+ * Ask the immobilizer-match questions and check the protection config before
+ * a session opens.
+ * @param {string} title
+ * @returns {Promise<{clearMap1: boolean, clearMap2: boolean}|null>} null to stop
  */
 async function fbDmeProgramMatchPrompts(title) {
   const d = fbState.dme;
-  // the spark cut and engine protection are checked before anything is
-  // opened or erased
   if (d.protect) {
     const bad =
       ms45Protect.configError(d.protect) || fbOptionsProtectBlockedReason();
@@ -191,12 +170,7 @@ async function fbDmeProgramMatchPrompts(title) {
 }
 
 /**
- * The program images with every option applied -- the EWS delete, the
- * immobilizer matches the prompts asked for, the spark cut / engine
- * protection -- exactly as Flash Program writes them (and Fast Flash Program
- * too: it lands what a full flash would). Asks nothing; throws (with
- * `.title` for the dialog) when an edit cannot be applied, which is always
- * before anything is opened or erased.
+ * Apply every program option to the images; throws (with `.title`) on failure.
  * @param {{clearMap1: boolean, clearMap2: boolean}} prompts
  * @returns {{source: Uint8Array, mpc: Uint8Array}}
  */
@@ -252,20 +226,14 @@ function fbDmeApplyProgramEdits(prompts) {
 }
 
 /**
- * The image as the chip will hold it after this program flash: the signed
- * program, and -- when the calibration is written with it -- the
- * calibration slice as it is signed for its own write (the 1 MB image's
- * slice is the file's raw bytes until then). Fast Flash Program sends this
- * and compares the DME against it.
- * @param {Uint8Array} source - The prepared external image.
- * @param {Uint8Array} mpcOut - The MPC image as it is sent.
+ * The signed external image the chip will hold after a program flash.
+ * @param {Uint8Array} source
+ * @param {Uint8Array} mpcOut
  * @param {boolean} hasCal
  * @returns {Uint8Array}
  */
 function fbDmeChipImage(source, mpcOut, hasCal) {
-  // the headers name what is checksummed and signed: a pair whose headers
-  // name nothing usable stops here, before a session opens (the stock
-  // loader's flash asks the same in core/flash/flash-ops.js)
+  // Stop a pair the DME would reject before any session opens.
   const bad =
     ms45Checksums.programProblem(source, mpcOut) ||
     (hasCal
@@ -300,14 +268,10 @@ async function fbDmeFlashProgram(opts = {}) {
   const d = fbState.dme;
   if (!d.identified || !d.flash || !d.mpc) return false;
   const title = opts.title || 'Flash Program';
-  // what the pair carries besides itself: the caller's body (the bootloader
-  // install's installer), else nothing -- an old resident flasher left in a
-  // read is taken out with its MPC hook (the bootloader is the fast path)
+  // Default carry strips any installed flasher.
   const carry = opts.carry || fastFlasher.withoutFlasher;
   const prompts = await fbDmeProgramMatchPrompts(title);
   if (!prompts) return false;
-  // true once the flash itself has gone through (the caller's next step
-  // depends on it); an early way out below leaves it false
   let success = false;
   fbFlashingBar(true);
   await fbSessionStart('flash-program', {
@@ -321,12 +285,10 @@ async function fbDmeFlashProgram(opts = {}) {
     let images;
     try {
       images = fbDmeApplyProgramEdits(prompts);
-      // spliced before signing: whatever the carry adds sits inside a
-      // signed program segment (fbFlashRun's flash signs it)
+      // Carry before signing.
       const carried = carry(images.source, images.mpc);
       images = { source: carried.flash, mpc: carried.mpc };
-      // last of all: a patch that redoes a sum of its own (live tune's
-      // ROM-test sum) has to see every other edit already made
+      // The patch goes last; it fixes its own checksums.
       if (opts.patch) {
         const patched = opts.patch(images.source, images.mpc);
         images = { source: patched.flash, mpc: patched.mpc };
@@ -375,14 +337,13 @@ async function fbDmeFlashProgram(opts = {}) {
         }
       }
     } finally {
-      // whatever the steps after it did: the session ends here
       await fbSessionStop();
     }
   }
   return success;
 }
 
-// ---- Finish Programming (Settings) ---------------------------------------------------------------------------
+// ---- Finish Programming ----
 async function fbDmeVerifyProgramming() {
   const d = fbState.dme;
   if (!d.identified || fbState.running) return;
@@ -400,8 +361,7 @@ async function fbDmeVerifyProgramming() {
   let success = true;
   fbFlashingBar(true);
   try {
-    // inside the try: this flow is not under fbDmeGuard, so nothing else
-    // would hand the screen and the navigation lock back if it threw
+    // Inside the try so the finally releases the screen lock.
     await fbSessionStart('verify-program', {
       vin: d.ident.vin,
       module: d.ident.hwRef,
@@ -446,8 +406,7 @@ async function fbDmeVerifyProgramming() {
   } finally {
     fbFlashingBar(false);
     fbProgress(0);
-    // both signatures checked, or not: said before the identify, whose own
-    // failure is not this session's
+    // Log the outcome before the identify.
     flashLog.outcome(success ? 'ok' : 'failed');
     if (success) {
       try {

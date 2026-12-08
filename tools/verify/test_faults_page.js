@@ -1,23 +1,9 @@
 #!/usr/bin/env node
-// The Fault codes rail page of the Flashing/Tuning app
-// (app/renderer/screens/flashing/faults-page.js): the part with no car in it.
-//
-// WHAT THIS PROVES
-//   1. A row is the shared fault projection plus what a detail read adds:
-//      the mileage (the flat F_UW_KM result, digits only) and the freeze
-//      frame; a plain read leaves both empty.
-//   2. The CSV names the module, quotes what needs quoting, and flattens the
-//      freeze frame into one cell.
-//   3. The gates: a chosen DME reads without Identify; a transmission
-//      waits for Identify to name its SGBD; nothing reads while the screen
-//      is busy; the table marks a present fault and lists its freeze frame.
-//
-// Run: node tools/verify/test_faults_page.js
+// Checks the Fault codes page rows, CSV, button gates and the clear after a flash.
 const assert = require('assert');
 const path = require('path');
 
-// the screen's globals the page reads (the real ones live in screen.js,
-// module/faults.js and core/translate.js)
+// stand-ins for the screen's globals
 const el = () => {
   const e = { disabled: false, checked: false, textContent: '', className: '' };
   return e;
@@ -62,7 +48,7 @@ const ok = (m) => {
   console.log(`  ok    ${m}`);
 };
 
-// ---- 1. a row --------------------------------------------------------------
+// ---- 1. a row ----
 const plain = {
   F_ORT_NR: 10,
   F_ORT_TEXT: '27DA BSD-Generator',
@@ -101,7 +87,7 @@ assert.strictEqual(r.warn, 'MIL on');
 assert.deepStrictEqual(r.env, [['Drehzahl', '812 1/min']]);
 ok('a detail read: P-code, mileage as digits, warning lamp, freeze frame');
 
-// ---- 2. the CSV ------------------------------------------------------------
+// ---- 2. CSV ----
 P.fbFaults.sgbd = 'ms450ds0';
 P.fbFaults.readAt = new Date('2026-11-06T16:00:00.000Z');
 P.fbFaults.rows = [
@@ -124,7 +110,7 @@ assert.ok(csv[2].includes('"2A5F Lambda, ""Bank 1"""'), 'quoted and doubled');
 assert.strictEqual(csv[3], '', 'ends with a newline');
 ok('the CSV: the module, one row per fault, quoting, the freeze frame flat');
 
-// ---- 3. the gates and the table -------------------------------------------
+// ---- 3. gates and table ----
 const E = global.fbEls;
 P.fbFaults.rows = [];
 P.fbFaults.readAt = null;
@@ -241,10 +227,10 @@ assert.ok(/tn-faults-empty">No faults stored/.test(list.innerHTML));
 assert.ok(/^0 faults/.test(E['dtc-status'].textContent));
 ok('a clean memory says so');
 
-// ---- 4. the clear after a flash -------------------------------------------
+// ---- 4. clear after a flash ----
 const calls = [];
 const logLines = [];
-/** @type {Object<string, 'ok'|'refuse'|'silent'>} what each SGBD does */
+/** @type {Object<string, 'ok'|'refuse'|'silent'>} */
 let answers = {};
 global.webRunJob = async (sgbd, job, arg) => {
   calls.push([sgbd, job, arg]);

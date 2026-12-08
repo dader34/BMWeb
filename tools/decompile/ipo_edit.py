@@ -1,17 +1,10 @@
 #!/usr/bin/env python3
 """Edit constants in a compiled .IPO in place, no recompile.
 
-The strings and numbers a screen prints -- titles, captions, units, gauge
-bounds -- live in the file's CONSTANT POOL (the 0x12 block), referenced by
-index from the code. Because every reference is an index, not an offset,
-changing a constant's *value* leaves every index valid: the code still points
-at the same pool slot, and only the bytes of that one entry move. So a caption
-can be retranslated, or a bound corrected, without touching code, without
-renumbering anything, and without a full compile.
-
-This reads the pool through the lossless codec, changes the one entry you name,
-and writes the file back with every other byte identical (proven: the tool
-diffs its own output against the input outside the edited region).
+Strings and numbers a screen prints live in the constant pool (the 0x12
+block) and are referenced by index, so one entry's value can change without
+touching code. Reads the pool through the lossless codec and writes the file
+back with every other byte identical.
 
     # list the pool, with indices
     python3 tools/decompile/ipo_edit.py list foo.IPO
@@ -25,9 +18,8 @@ diffs its own output against the input outside the edited region).
     # find every string constant containing a substring
     python3 tools/decompile/ipo_edit.py grep foo.IPO "analog"
 
-Only the pool entry's type is preserved; you cannot change an int slot into a
-string (that would need code changes -- use ipo_compile.py for that). Files
-only; never talks to a car.
+Only the value changes, never the slot's type (that needs ipo_compile.py).
+Files only; never talks to a car.
 """
 import os
 import sys
@@ -47,14 +39,7 @@ def _fmt(t, v):
 
 
 def load(path):
-    """Read an .IPO and locate its constant pool.
-
-    Returns:
-        ``(IpoFile, constants Block)``.
-
-    Raises:
-        ipo_codec.IpoError: When the file has no constant pool.
-    """
+    """Read an .IPO; returns (IpoFile, constants block). Raises IpoError without one."""
     f = C.read(open(path, "rb").read())
     cb = f.constants_block()
     if cb is None:
@@ -74,15 +59,7 @@ def coerce(t, s):
 
 
 def set_const(path, index, value_str, out_path):
-    """Replace pool entry `index` with `value_str` (coerced to its type) and
-    write the result to `out_path`.
-
-    Returns:
-        0, for the process exit code.
-
-    Raises:
-        ipo_codec.IpoError: When the index is out of range.
-    """
+    """Set pool entry `index` to `value_str` and write `out_path`; returns 0."""
     f, cb = load(path)
     entries = cb.constants()
     if not 0 <= index < len(entries):
@@ -99,7 +76,7 @@ def set_const(path, index, value_str, out_path):
 
 
 def list_consts(path):
-    """Print every pool entry with its index; returns the exit code 0."""
+    """Print every pool entry with its index."""
     _, cb = load(path)
     entries = cb.constants()
     print(f"{path}: {len(entries)} constants")
@@ -122,11 +99,7 @@ def grep_consts(path, needle):
 
 
 def main():
-    """CLI entry: `list FILE`, `grep FILE TEXT` or `set FILE INDEX VALUE [-o OUT]`.
-
-    Returns:
-        The process exit code (2 for an unknown command).
-    """
+    """CLI entry; returns the exit code (2 for an unknown command)."""
     ns = parse_args(__doc__,
                     positional=("args", "*",
                                 "list FILE | grep FILE TEXT | set FILE INDEX VALUE"),
@@ -144,7 +117,7 @@ def main():
     if cmd == "set":
         path, index, value = a[1], int(a[2], 0), a[3]
         if out is None:
-            out = path            # in-place if no -o given
+            out = path
         return set_const(path, index, value, out)
     print(f"unknown command {cmd!r}; try --help")
     return 2

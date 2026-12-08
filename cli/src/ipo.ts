@@ -1,15 +1,6 @@
 /**
- * @file The `ipo` commands: what a script is, what its keys do, and
- * compiling a source.
- *
- * Reading and compiling are the app's own (core/ipofile/, through the
- * runtime loader). What is added here is a STATIC scan of the token stream
- * for the parts a person asks about without running anything: the menu a
- * key opens, the screen it shows, the jobs it sends. The runtime answers
- * those questions by executing the key in the VM; the CLI has no car and
- * no VM host, so it reads the constants the script pushes before each
- * call, the same way the runtime's own Back-key scan (program.js
- * _backItemJob) and the search index builder do.
+ * @file The `ipo` commands: describe an INPA script and its keys, and compile
+ * a source. What a key does comes from a static scan of its calls' constant arguments.
  */
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -26,13 +17,13 @@ import {
 /** F-key numbers above this are the shifted bank (Shift+F1 = 11). */
 const SHIFT_BASE = 10;
 
-/** A job name as the scripts write them: the same test the index uses. */
+/** A job name. */
 const JOB_NAME_RE = /^[A-Z][A-Z0-9_]{2,}$/;
 
-/** The calls that put a job on the wire. */
+/** Calls that send a job. */
 const JOB_CALL_RE = /^(INP.?apiJob|INPAapiFsLesen|ApiJobFsLesenFAB)$/;
 
-/** Calls that are INPA's own chrome, worth naming as an action. */
+/** INPA built-in calls listed as actions. */
 const ACTION_CALLS = new Set([
   'exit',
   'printscreen',
@@ -45,10 +36,9 @@ const ACTION_CALLS = new Set([
   'messagebox',
 ]);
 
-/** How far a helper chain is followed for jobs (a key -> a function -> ...). */
+/** How deep helper function calls are followed. */
 const MAX_CALL_DEPTH = 4;
 
-/** What a scan of one body found. */
 export interface BodyScan {
   jobs: string[];
   screen: string | null;
@@ -59,7 +49,6 @@ export interface BodyScan {
   title: string | null;
 }
 
-/** One key of a menu, described. */
 export interface KeyInfo {
   menu: string;
   nr: number;
@@ -71,18 +60,17 @@ export interface KeyInfo {
   frequent: boolean;
   submenu: string | null;
   scriptchange: string | null;
-  /** jobs the key's own body sends */
+  /** jobs the key itself sends */
   ownJobs: string[];
-  /** jobs the screen it opens sends on its own */
+  /** jobs the screen it opens sends */
   screenJobs: string[];
-  /** both, in order, without repeats */
+  /** both, without repeats */
   jobs: string[];
-  /** the jobs among them the app would confirm before sending */
+  /** the jobs the app confirms before sending */
   writes: string[];
   actions: string[];
 }
 
-/** One menu, described. */
 export interface MenuInfo {
   name: string;
   title: string | null;
@@ -90,7 +78,6 @@ export interface MenuInfo {
   keys: KeyInfo[];
 }
 
-/** The whole picture of a script. */
 export interface ScriptInfo {
   name: string;
   source: string;
@@ -110,8 +97,8 @@ export interface ScriptInfo {
 }
 
 /**
- * The F-key name INPA shows for an ITEM number.
- * @param nr - the ITEM number
+ * The F-key name for an ITEM number.
+ * @param nr
  * @returns 'F3' or 'Shift+F3'
  */
 export function keyName(nr: number): string {
@@ -119,21 +106,15 @@ export function keyName(nr: number): string {
 }
 
 /**
- * Scan a token range for what it does, without executing it.
- *
- * Arguments are the pushes since the last `frame`; a call consumes them.
- * INPAapiJob(sgbd, job, arg, results) names its job in the second slot,
- * which is a string constant in every script that names the job at all
- * (the SGBD slot is usually a variable). The other job calls take the
- * first job-shaped constant that is not the SGBD.
+ * Scan a token range for its jobs, screen, menu and actions, without running it.
  * @param exec - the script
  * @param toks - the proc's tokens
- * @param start - first token index
- * @param end - token index the range ends at, exclusive
- * @param R - the runtime, for the reference kinds
- * @param depth - how many helper calls deep this scan is
- * @param seen - procs already scanned on this path, against recursion
- * @returns what was found
+ * @param start
+ * @param end - exclusive
+ * @param R
+ * @param depth - helper call depth
+ * @param seen - procs already on this path
+ * @returns
  */
 export function scanBody(
   exec: IpoExec,
@@ -184,7 +165,6 @@ export function scanBody(
       continue;
     }
     if (t.op === 'calluser') {
-      // a helper function: its body sends whatever it sends on the key's behalf
       const name = byid[`func:${t.n}`];
       if (name && depth < MAX_CALL_DEPTH && !seen.has(name)) {
         const body = exec.procs[name];
@@ -249,11 +229,11 @@ export function scanBody(
 }
 
 /**
- * The jobs a screen sends on its own: every LINE block's calls.
- * @param exec - the script
- * @param screen - the screen proc
- * @param R - the runtime
- * @returns the scan, or null for a screen the script does not define
+ * Scan a screen proc.
+ * @param exec
+ * @param screen
+ * @param R
+ * @returns null when the script does not define it
  */
 function scanScreen(
   exec: IpoExec,
@@ -267,11 +247,11 @@ function scanScreen(
 
 /**
  * Describe one menu key.
- * @param exec - the script
+ * @param exec
  * @param menu - the menu proc
- * @param item - the ITEM, from ipoMenuItems
- * @param R - the runtime
- * @returns the key
+ * @param item - from ipoMenuItems
+ * @param R
+ * @returns
  */
 export function describeKey(
   exec: IpoExec,
@@ -298,19 +278,17 @@ export function describeKey(
     ownJobs: own.jobs,
     screenJobs: scr ? scr.jobs : [],
     jobs,
-    // the app's own verdict: the write classifier, minus the session
-    // plumbing every script sends without asking (wire-policy.js)
     writes: jobs.filter((j) => R.ipoNeedsConfirm(j)),
     actions: own.actions,
   };
 }
 
 /**
- * Describe one menu: its title, its backdrop screen and its keys.
- * @param exec - the script
+ * Describe one menu: title, screen and keys.
+ * @param exec
  * @param name - the menu proc
- * @param R - the runtime
- * @returns the menu
+ * @param R
+ * @returns
  */
 export function describeMenu(
   exec: IpoExec,
@@ -333,9 +311,9 @@ export function describeMenu(
 }
 
 /**
- * The menus of a script in declaration order (the byid numbering).
- * @param exec - the script
- * @returns menu proc names
+ * A script's menu names in declaration order.
+ * @param exec
+ * @returns
  */
 export function menuNames(exec: IpoExec): string[] {
   return Object.entries(exec.byid || {})
@@ -346,16 +324,11 @@ export function menuNames(exec: IpoExec): string[] {
 
 /**
  * Describe a whole script.
- *
- * The includes come from the caller: a decoded .IPO names them in its
- * constant pool, but a compiled source's exec does not carry them (the
- * compiler resolves them before parsing), so readScript reports the ones
- * it used and hands them in.
- * @param exec - the script
- * @param source - how it was obtained ('compiled .IPO' or 'compiled from source')
- * @param R - the runtime
- * @param includes - the include names, as readScript reports them
- * @returns the description
+ * @param exec
+ * @param source - how it was obtained
+ * @param R
+ * @param includes - from readScript; a compiled source's exec has none
+ * @returns
  */
 export function describeScript(
   exec: IpoExec,
@@ -393,9 +366,8 @@ export function describeScript(
   };
 }
 
-// ---- reading a script from disk --------------------------------------------
+// ---- reading a script ----
 
-/** What readScript produced. */
 export interface LoadedScript {
   exec: IpoExec;
   source: string;
@@ -404,16 +376,10 @@ export interface LoadedScript {
 }
 
 /**
- * The include texts available to a compile: every .h / .src beside the
- * script and in each -I directory, keyed by file name.
- *
- * INPA's own tooling matches include names case-insensitively and by base
- * name, and the compiler does the same, so the map is by base name. The
- * sources are CP1252 and carry accented German in string literals; latin1
- * keeps those bytes as the compiler expects.
- * @param dirs - directories to gather from, first wins on a name clash
- * @param skip - the script's own path, never offered as its own include
- * @returns file name -> text
+ * Every include file in the given directories, keyed by lower-case name, read as latin1.
+ * @param dirs - first wins on a name clash
+ * @param skip - the script's own path
+ * @returns file name to text
  */
 export function gatherIncludes(
   dirs: string[],
@@ -446,10 +412,10 @@ export function gatherIncludes(
 }
 
 /**
- * Read a script file: decode a .IPO, or compile a .IPS / .SRC.
- * @param file - the path
- * @param includeDirs - the -I directories, for a source
- * @returns the exec and how it was obtained
+ * Decode a .IPO, or compile a .IPS / .SRC.
+ * @param file
+ * @param includeDirs - -I directories
+ * @returns
  */
 export function readScript(file: string, includeDirs: string[]): LoadedScript {
   const R = loadRuntime();
@@ -468,8 +434,7 @@ export function readScript(file: string, includeDirs: string[]): LoadedScript {
     } catch (e) {
       throw new CliError(String((e as Error).message || e));
     }
-    // Array.from: the reader's arrays belong to the vm context's realm, and
-    // a host caller comparing them (or a strict deepEqual) wants its own
+    // copy the array out of the VM context's realm
     return {
       exec,
       source: 'compiled .IPO',
@@ -507,14 +472,14 @@ export function readScript(file: string, includeDirs: string[]): LoadedScript {
   };
 }
 
-// ---- the commands ----------------------------------------------------------
+// ---- commands ----
 
 /**
- * `ipo info`: the script described, as text or JSON.
- * @param file - the script path
- * @param includeDirs - -I directories
- * @param json - machine-readable output
- * @returns the lines to print
+ * `ipo info`: describe a script.
+ * @param file
+ * @param includeDirs
+ * @param json
+ * @returns lines to print
  */
 export function ipoInfo(
   file: string,
@@ -562,9 +527,9 @@ export function ipoInfo(
 }
 
 /**
- * One menu as text: a heading, then its keys as a table.
- * @param m - the menu
- * @returns the lines
+ * One menu as a heading and a key table.
+ * @param m
+ * @returns
  */
 function menuLines(m: MenuInfo): string[] {
   const head = [
@@ -584,18 +549,18 @@ function menuLines(m: MenuInfo): string[] {
 }
 
 /**
- * The label column: the caption, or what a blank slot does.
- * @param k - the key
- * @returns the text
+ * The label column.
+ * @param k
+ * @returns
  */
 function keyLabel(k: KeyInfo): string {
   return k.hidden ? '(no caption)' : k.label;
 }
 
 /**
- * The target column: the screen, submenu or script the key opens.
- * @param k - the key
- * @returns the text
+ * The screen, submenu or script the key opens.
+ * @param k
+ * @returns
  */
 function keyTarget(k: KeyInfo): string {
   const parts: string[] = [];
@@ -606,9 +571,9 @@ function keyTarget(k: KeyInfo): string {
 }
 
 /**
- * The jobs column: jobs with writes marked, then the chrome actions.
- * @param k - the key
- * @returns the text
+ * The jobs column, writes marked, then actions.
+ * @param k
+ * @returns
  */
 function keyJobsText(k: KeyInfo): string {
   const jobs = k.jobs.map((j) => (k.writes.includes(j) ? `${j} [WRITE]` : j));
@@ -617,12 +582,12 @@ function keyJobsText(k: KeyInfo): string {
 }
 
 /**
- * `ipo keys`: every key of every menu (or one), as a table or JSON.
- * @param file - the script path
- * @param includeDirs - -I directories
- * @param menu - one menu proc, or undefined for all
- * @param json - machine-readable output
- * @returns the lines to print
+ * `ipo keys`: every key of every menu, or of one.
+ * @param file
+ * @param includeDirs
+ * @param menu - undefined for all
+ * @param json
+ * @returns lines to print
  */
 export function ipoKeys(
   file: string,
@@ -655,18 +620,12 @@ export function ipoKeys(
 }
 
 /**
- * `ipo compile`: compile a source and write the compiled script.
- *
- * What is written by default is a real `.IPO` -- INPA's own binary
- * container, the same block layout the shipped scripts use, written by
- * the app's own encoder. `--exec` writes the runtime's token form
- * (`{procs, byid}` as JSON) instead, which is what the Script runner and
- * the shipped data hold and what an earlier version of this command wrote.
- * @param file - the source path
- * @param includeDirs - -I directories
- * @param out - the output path, or undefined for <stem>.IPO beside the source
- * @param exec - write the token exec as JSON instead of .IPO bytes
- * @returns the lines to print
+ * `ipo compile`: compile a source to a .IPO, or to the token JSON with `exec`.
+ * @param file
+ * @param includeDirs
+ * @param out - default <stem>.IPO beside the source
+ * @param exec - write token JSON instead
+ * @returns lines to print
  */
 export function ipoCompile(
   file: string,
@@ -690,8 +649,6 @@ export function ipoCompile(
     }
     wrote = `wrote ${target} (the app's exec form; not INPA's binary .IPO)`;
   } else {
-    // The encoder refuses what it cannot represent rather than writing a file
-    // INPA would misread, so its message is the one worth showing.
     let bytes: Uint8Array;
     try {
       bytes = R.ipofEncode(s.exec);

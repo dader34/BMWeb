@@ -1,16 +1,5 @@
 #!/usr/bin/env node
-// The feedback prompt (core/feedback.js): when it asks, what it sends, and
-// that it stops asking.
-//
-// What would be silently wrong in the field, and is held here:
-//   * a prompt that keeps coming back (after an answer, or more than twice
-//     to someone who never answers), or that comes up in an offline copy,
-//     over a running flash, over another dialog, or with reports turned off;
-//   * a report that carries more than an opinion needs (the session journal,
-//     the wire trace) or a VIN typed into the text;
-//   * an answer lost because the network was down when Send was pressed.
-//
-//   node tools/verify/test_feedback.js
+// Checks when the feedback prompt asks, what it sends and when it stops asking.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -23,10 +12,8 @@ const ok = (what) => {
   if (process.env.V) console.log('  ok', what);
 };
 
-// ---- a page, as much of one as the prompt touches ---------------------------
-// An element whose innerHTML is text: '#id' and '.class' find one stand-in
-// each (the same one every time, so a handler set on it can be fired from
-// here), '[data-x]' one per data-x="..." in the markup.
+// ---- a minimal page ----
+// '#id' and '.class' return one stable stand-in; '[data-x]' one per match.
 const element = () => {
   let html = '';
   let found = new Map();
@@ -75,7 +62,7 @@ const element = () => {
   };
 };
 
-/** The prompt loaded into a page of its own, with a clock the test moves. */
+/** The prompt loaded into its own page, with a test clock. */
 function page(opts = {}) {
   const settings = { ...(opts.settings || {}) };
   const posted = [];
@@ -158,7 +145,7 @@ function page(opts = {}) {
     posted,
     dialogs,
     advance: (ms) => (now += ms),
-    /** A visit to the Tuning page, and the moment the prompt waits. */
+    /** Visit the Tuning page and run the prompt's timers. */
     visit: (stillThere) => {
       ctx.feedbackMaybeAsk('tuning', stillThere);
       while (timers.length) timers.shift().fn();
@@ -169,19 +156,19 @@ function page(opts = {}) {
 const DAY = 86400e3;
 
 (async () => {
-  // ---- when it asks ----------------------------------------------------------
+  // ---- when it asks ----
   {
     const p = page();
     p.visit();
     assert.strictEqual(p.dialogs.length, 1, 'a first visit is asked');
     assert.ok(/Got a second\?/.test(p.last().box.innerHTML));
     assert.strictEqual(p.settings.feedback.asks, 1);
-    // not twice at once, however often the page is shown
+    // not twice at once
     p.visit();
     assert.strictEqual(p.dialogs.length, 1, 'asked again over its own dialog');
     ok('the first visit to Tuning is asked, once');
 
-    // "Not now": nothing for two weeks, then once more, then never
+    // "Not now": once more after two weeks, then never
     p.last().box.querySelector('.modal-cancel').onclick();
     assert.ok(p.last().closed);
     p.advance(13 * DAY);
@@ -190,7 +177,7 @@ const DAY = 86400e3;
     p.advance(2 * DAY);
     p.visit();
     assert.strictEqual(p.dialogs.length, 2, 'not asked again after two weeks');
-    p.last().close(); // Esc, or a click outside: the same as not now
+    p.last().close(); // same as Not now
     p.advance(400 * DAY);
     p.visit();
     assert.strictEqual(p.dialogs.length, 2, 'asked a third time');
@@ -198,7 +185,7 @@ const DAY = 86400e3;
     ok('declined: once more after two weeks, then never');
   }
   {
-    // the visits that are not the one
+    // visits that must not ask
     for (const [why, opts] of [
       ['an offline copy', { offline: true }],
       ['beta reports turned off', { settings: { betaReports: false } }],
@@ -211,7 +198,6 @@ const DAY = 86400e3;
       assert.strictEqual(p.dialogs.length, 0, `asked with ${why}`);
       assert.ok(!p.settings.feedback, `${why} counted as an ask`);
     }
-    // the user left before the prompt came up
     const gone = page();
     gone.visit(() => false);
     assert.strictEqual(gone.dialogs.length, 0);
@@ -221,7 +207,7 @@ const DAY = 86400e3;
     );
   }
 
-  // ---- what it sends -----------------------------------------------------------
+  // ---- what it sends ----
   {
     const p = page();
     p.visit();
@@ -266,7 +252,7 @@ const DAY = 86400e3;
       /^\[feedback\] 4\/5 · a few times · E39 coding/.test(r.desc),
       r.desc
     );
-    // an opinion, not a bug report: none of what one of those carries
+    // no bug-report payload
     for (const k of ['journal', 'wire', 'wireVerbose', 'crashes', 'cable'])
       assert.ok(!(k in r), `the feedback carries the session's ${k}`);
     assert.ok(!JSON.stringify(r).includes('NJ87379'), 'a VIN went out whole');
@@ -283,7 +269,6 @@ const DAY = 86400e3;
     ok('answered: thanked, and never asked again');
   }
   {
-    // taking an answer back leaves nothing to send
     const p = page({ search: '?feedback=form' });
     p.visit();
     const box = p.last().box;
@@ -299,7 +284,7 @@ const DAY = 86400e3;
     ok('an answer clicked again is taken back');
   }
 
-  // ---- an answer the network would not take is kept ----------------------------
+  // ---- an unsent answer is kept ----
   {
     const p = page({ network: false });
     p.visit();
@@ -320,7 +305,7 @@ const DAY = 86400e3;
     );
     p.last().close();
 
-    // the next visit, with the network back: it goes, and is not kept twice
+    // the next visit sends it once
     const later = page({ settings: p.settings });
     later.visit();
     await new Promise((res) => setImmediate(res));
@@ -335,7 +320,7 @@ const DAY = 86400e3;
     ok('an answer that could not be sent is kept, and goes on a later visit');
   }
 
-  // ---- the pure parts, at their edges --------------------------------------------
+  // ---- pure helpers ----
   {
     const F = page().ctx;
     const A = (a) => JSON.parse(JSON.stringify(F.feedbackAnswers(a)));
@@ -348,7 +333,7 @@ const DAY = 86400e3;
       assert.strictEqual(A({ rating: bad }).rating, null);
     assert.strictEqual(A({ rating: '4' }).rating, 4);
     assert.strictEqual(A({ wants: 'x'.repeat(5000) }).wants.length, 2000);
-    // a history that is not one reads as never asked
+    // a broken history reads as never asked
     for (const junk of [
       null,
       'yes',
@@ -366,6 +351,81 @@ const DAY = 86400e3;
       );
     ok(
       'an answer that is not one is no answer; a broken history is no history'
+    );
+  }
+
+  // ---- asked on entering the Flashing/Tuning app ----
+  // runs the real showFlashing against stand-ins
+  {
+    const src = fs.readFileSync(
+      path.join(R, 'screens', 'flashing', 'screen.js'),
+      'utf8'
+    );
+    const body = src.match(
+      /async function showFlashing\(page\) \{[\s\S]*?\n\}/
+    );
+    assert.ok(body, 'showFlashing not found in screens/flashing/screen.js');
+    const enter = (page, returning, kept) => {
+      const asked = [];
+      const shown = [];
+      const g = {
+        lastScreen: null,
+        view: {},
+        sbLeft: {},
+        fbEls: { 'page-tuning': {}, 'page-logging': {} },
+        fbState: { page: kept },
+        appShown: true,
+      };
+      const run = new Function(
+        'g',
+        'asked',
+        'shown',
+        `let lastScreen = null;
+         const view = g.view, sbLeft = g.sbLeft, fbEls = g.fbEls, fbState = g.fbState;
+         const document = {
+           body: { classList: { add() {} } },
+           querySelector: (q) => (q === '#view .fb' && g.appShown ? {} : null),
+         };
+         const showChassis = () => {}, showApps = () => { lastScreen = showApps; };
+         const setCrumbs = () => {}, setActions = () => {};
+         const fbStateBegin = () => ${returning};
+         const fbMount = () => {};
+         const fbShowPage = (p) => { fbState.page = p; shown.push(p); };
+         const feedbackMaybeAsk = (where, stillThere) => asked.push({ where, stillThere });
+         ${body[0]}
+         return { open: showFlashing, leave: showApps, here: () => lastScreen };`
+      )(g, asked, shown);
+      return { ...run, asked, shown, g };
+    };
+
+    // first visit from Apps
+    const fresh = enter(undefined, false, 'flashing');
+    await fresh.open();
+    assert.strictEqual(fresh.asked.length, 1, 'entering the app asks');
+    assert.strictEqual(fresh.asked[0].where, 'flashing');
+    assert.strictEqual(fresh.asked[0].stillThere(), true, 'still in the app');
+    fresh.leave();
+    assert.strictEqual(
+      fresh.asked[0].stillThere(),
+      false,
+      'back on Apps before the prompt is up: it is not shown'
+    );
+    ok(
+      'entering the Flashing/Tuning app from Apps asks; leaving first cancels it'
+    );
+
+    // a reload on the editor, and a return to the last page
+    const tuning = enter('tuning', false, 'flashing');
+    await tuning.open('tuning');
+    assert.deepStrictEqual(tuning.shown, ['tuning']);
+    assert.strictEqual(tuning.asked.at(-1).where, 'tuning');
+    const back = enter(undefined, true, 'logging');
+    await back.open();
+    assert.strictEqual(back.asked.at(-1).where, 'logging');
+    back.g.appShown = false;
+    assert.strictEqual(back.asked.at(-1).stillThere(), false);
+    ok(
+      'a reload on the editor or a return to another page asks, naming that page'
     );
   }
 

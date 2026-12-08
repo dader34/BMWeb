@@ -1,28 +1,27 @@
 /**
- * @file Builtins that shape what the user sees: titles, menu items, menu and
- * screen switches, printed text, the lamp and bar instruments, message
- * boxes, and the key actions (select, deselect, exit, print, scriptchange).
+ * @file Builtins for what the user sees: titles, menus, screens, printed
+ * text, lamps and bars, message boxes and key actions.
  */
 
 /* exported bUserboxOpen, bUserboxClose, bUserboxClear, bUserboxTextout, bClearRect, bFtextClear */
 
-/** A unit key: the *_EINH/*_EINHEIT result drawn beside a value. */
+/** A unit result key. */
 const IPO_UNIT_KEY_RE = /(_EINH|_EINHEIT)$/;
 
-/** Format-string builtin argument of analogout: "<width>.<decimals>". */
+/** analogout's format: "<width>.<decimals>". */
 const IPO_ANALOG_FMT_RE = /^(\d+)\.(\d+)$/;
 
-/** toFixed()'s upper bound on decimals; a stray format never asks for more. */
+/** Most decimals toFixed() accepts. */
 const IPO_MAX_DECIMALS = 20;
 
 /** Bytes per line of INPA's hexdump. */
 const IPO_HEXDUMP_LINE = 16;
 
-/** The fewest hex digits a hexdump address column shows. */
+/** Fewest hex digits in a hexdump address. */
 const IPO_HEXDUMP_ADDR_MIN = 4;
 
 /**
- * settitle / setmenutitle: the first argument is the title.
+ * settitle / setmenutitle.
  * @type {IpoBuiltin}
  */
 function bSetTitle(vm, stack) {
@@ -30,13 +29,10 @@ function bSetTitle(vm, stack) {
 }
 
 /**
- * setitem(nr, caption): a menu item declared by call rather than ITEM token.
+ * setitem(nr, caption[, shown]): a menu item declared by call.
  * @type {IpoBuiltin}
  */
 function bSetitem(vm, stack) {
-  // setitem(nr, caption[, shown]): the third argument shows (1) or hides
-  // (0) the key -- E46.IPO's read enables "FS drucken" on F9 once there is
-  // a protocol to print, and the save keys hide it again
   const ints = allInts(stack);
   const nr = ints.length ? ints[0] : null;
   const cap = stack.find(isPlainStr);
@@ -45,7 +41,7 @@ function bSetitem(vm, stack) {
 }
 
 /**
- * setmenu(&menu): hand control to a menu; the item that did it remembers.
+ * setmenu(&menu): switch to a menu.
  * @type {IpoBuiltin}
  */
 function bSetmenu(vm, stack, item) {
@@ -58,8 +54,7 @@ function bSetmenu(vm, stack, item) {
 }
 
 /**
- * setscreen(&screen, frequent): set the backdrop screen; the bool rides as a
- * 0/1 const after the ref and says whether the screen re-runs on a timer.
+ * setscreen(&screen, frequent): set the screen; `frequent` re-runs it on a timer.
  * @type {IpoBuiltin}
  */
 function bSetscreen(vm, stack, item) {
@@ -74,8 +69,8 @@ function bSetscreen(vm, stack, item) {
 }
 
 /**
- * The line the next element lands on: the last one, opened if none exists.
- * @param {IpoVm} vm - the running VM
+ * The line the next element lands on.
+ * @param {IpoVm} vm
  * @returns {IpoLine}
  */
 function currentLine(vm) {
@@ -84,16 +79,7 @@ function currentLine(vm) {
 }
 
 /**
- * ftextout(text/slot, row, col, ...): a printed literal, or a printed VALUE
- * whose key comes from the binding. A bound value wins over a literal. A
- * drawn unit folds onto the value element sharing its base key instead of
- * becoming an element of its own.
- * @type {IpoBuiltin}
- */
-/**
- * userboxopen(x, y, w, title, ...): INPA's progress window. The
- * whole-vehicle scripts open one over a long read and write the module
- * being asked into it (userboxftextout); a live run shows it as it fills.
+ * userboxopen(x, y, w, title): open the progress window.
  * @type {IpoBuiltin}
  */
 function bUserboxOpen(vm, stack) {
@@ -103,7 +89,7 @@ function bUserboxOpen(vm, stack) {
 }
 
 /**
- * userboxclose(): the progress window goes away.
+ * userboxclose().
  * @type {IpoBuiltin}
  */
 function bUserboxClose(vm) {
@@ -112,7 +98,7 @@ function bUserboxClose(vm) {
 }
 
 /**
- * userboxclear(): the window stays, its lines go.
+ * userboxclear(): empty the progress window.
  * @type {IpoBuiltin}
  */
 function bUserboxClear(vm) {
@@ -122,10 +108,9 @@ function bUserboxClear(vm) {
 }
 
 /**
- * The foreground / background pair a colour builtin was handed: its last
- * two integer arguments (userboxsetcolor leads with the box number).
- * @param {IpoValue[]} stack - the call's arguments
- * @returns {{fg: number, bk: number}|null} null when the call named no pair
+ * The foreground/background colours: the last two integer arguments.
+ * @param {IpoValue[]} stack
+ * @returns {{fg: number, bk: number}|null}
  */
 function ipoColorArgs(stack) {
   const n = allInts(stack);
@@ -134,9 +119,7 @@ function ipoColorArgs(stack) {
 }
 
 /**
- * setcolor(FgColor, BkColor): the colour every text printed after it takes.
- * Recorded on the run so a host that draws colour can honour it; the
- * browser's skins keep their own palette.
+ * setcolor(FgColor, BkColor): colour for text printed after it.
  * @type {IpoBuiltin}
  */
 function bSetcolor(vm, stack) {
@@ -154,8 +137,7 @@ function bUserboxSetcolor(vm, stack) {
 }
 
 /**
- * userboxftextout(text, row, col ...): a line of the progress window. It is
- * also a textout, so a body without a box paints it with the screen.
+ * userboxftextout(text, row, col): a progress-window line, also printed.
  * @type {IpoBuiltin}
  */
 function bUserboxTextout(vm, stack) {
@@ -170,9 +152,8 @@ function bUserboxTextout(vm, stack) {
 }
 
 /**
- * A screen area the body blanks: recorded for the runtime, and every
- * element this cycle already printed inside it goes.
- * @param {Best2Vm} vm
+ * Blank a screen area and drop what was printed in it.
+ * @param {IpoVm} vm
  * @param {{row: number, col: number, h: number, w: number}} rect
  */
 function ipoClearRect(vm, rect) {
@@ -190,8 +171,7 @@ function ipoClearRect(vm, rect) {
 }
 
 /**
- * clearrect(row, col, height, width): blank a rectangle of the screen
- * (the activation screens clear a gauge area before redrawing it).
+ * clearrect(row, col, height, width): blank a rectangle of the screen.
  * @type {IpoBuiltin}
  */
 function bClearRect(vm, stack) {
@@ -206,9 +186,7 @@ function bClearRect(vm, stack) {
 }
 
 /**
- * ftextclear(text, row, col, size, attr): erase a text printed with
- * ftextout at the same place ("switch the ignition on" banners come and
- * go this way).
+ * ftextclear(text, row, col, size, attr): erase text printed at that place.
  * @type {IpoBuiltin}
  */
 function bFtextClear(vm, stack) {
@@ -219,6 +197,11 @@ function bFtextClear(vm, stack) {
   ipoClearRect(vm, { row: n[0], col: n[1], h: 1, w: len });
 }
 
+/**
+ * ftextout(text, row, col): print a literal or a result value; a unit joins
+ * its value.
+ * @type {IpoBuiltin}
+ */
 function bTextout(vm, stack) {
   if (vm.onText) {
     const t = firstText(stack);
@@ -261,8 +244,6 @@ function bTextout(vm, stack) {
   let el;
   if (key) {
     el = { t: 'value', key };
-    // the text the value HAD when drawn: a live run fed real results, and
-    // the painter shows this rather than polling the key again
     if (vm.wireJobs && liveText != null && liveText !== '') el.s = liveText;
     if (also.length) el.also = also;
     const amap = stack.map((x) => (isBound(x) ? x.amap : null)).find((m) => m);
@@ -274,20 +255,14 @@ function bTextout(vm, stack) {
     el.row = ints[0];
     el.col = ints[1];
   }
-  // the colour setcolor chose for what follows rides on the live cell so a
-  // host that draws colour (the terminal UI) can; offline the element stays
-  // byte-identical to the Python twin's
   if (vm.wireJobs && vm.out.color) el.color = vm.out.color;
   line.elements.push(el);
 }
 
 /**
- * The lines of INPA's hexdump: one per 16 bytes, the address (the start
- * address plus the line's offset, in hex, at least as wide as the start
- * address was written) then the bytes as two hex digits each. A start
- * address that is not hex counts from 0.
- * @param {string} startAdr - the address the bytes were read from ("0x1000")
- * @param {number[]} bytes - the bytes to show
+ * Hexdump lines: address then 16 bytes each.
+ * @param {string} startAdr - e.g. "0x1000"
+ * @param {number[]} bytes
  * @returns {string[]}
  */
 function ipoHexdumpLines(startAdr, bytes) {
@@ -308,25 +283,21 @@ function ipoHexdumpLines(startAdr, bytes) {
 }
 
 /**
- * hexdump(StartAdr, numbytes, row, col): the bytes of the last
- * INPAapiResultBinary painted as a hex table at (row, col), the way the
- * Speicher-lesen screens show memory. The bytes come from the wire, so
- * offline there is nothing to paint (the lift sees the call, not a table).
- * Each line is printed as ftextout would print it, one row down from the
- * last, so the grid, the sheet and Select treat it as text.
+ * hexdump(StartAdr, numbytes, row, col): print the last binary result as hex.
+ * Live only.
  * @type {IpoBuiltin}
  */
 function bHexdump(vm, stack) {
   if (!vm.wireJobs) return;
-  const key = vm.globals.get('__pending_binary__');
+  const key = vm._pendingBinary;
   if (!key || !vm.host || typeof vm.host.raw !== 'function') return;
-  const set = vm.globals.get('__pending_binary_set__');
+  const set = vm._pendingBinarySet;
   const hex = ipoBinaryHex(
     vm.host.raw(key, { set: set == null ? undefined : set })
   );
   if (!hex) return;
   let bytes = (hex.match(/[0-9A-F]{2}/g) || []).map((h) => parseInt(h, 16));
-  const args = stack.filter((x) => !isRef(x));
+  const args = valueArgs(stack);
   const count = args.length > 1 ? Math.trunc(num(args[1])) : bytes.length;
   if (count > 0) bytes = bytes.slice(0, count);
   const row = args.length > 2 ? Math.trunc(num(args[2])) : 0;
@@ -338,18 +309,11 @@ function bHexdump(vm, stack) {
 }
 
 /**
- * The element a lamp or bar builtin declares, placed on the current line.
- * Offline the row/col come from the int scan the Python twin uses (for
- * byte-identical IR); LIVE the value comes first and may itself be an int
- * (digitalout's bool arrives as 1/0 from a result compare), so per Inpa.h's
- * (val, row, col, ...) the two ints after the value are taken by position.
- * Wire mode also fills the cell's text: digitalout shows one of its two words
- * for the value it was handed, analogout shows the number; the offline twins
- * emit the declaration, never a value.
- * @param {IpoVm} vm - the running VM
- * @param {IpoValue[]} stack - the call's arguments
- * @param {'analog'|'digital'} kind - which instrument
- * @returns {IpoElement} the element pushed
+ * Add a lamp or bar element to the current line.
+ * @param {IpoVm} vm
+ * @param {IpoValue[]} stack
+ * @param {'analog'|'digital'} kind
+ * @returns {IpoElement}
  */
 function drawField(vm, stack, kind) {
   const ints = allInts(stack);
@@ -404,11 +368,7 @@ function drawField(vm, stack, kind) {
 }
 
 /**
- * analogout(val, row, col, min, max, minvalid, maxvalid, fmt): a bar. The
- * bounds are the numbers after the first three arguments (ints and floats
- * both count, as in Python: `[x for x in stack[3:] if isinstance(x,
- * (int,float)) and not bool]`); the format is the first non-blank string-like
- * argument (a fmt built by concatenation is a bound value).
+ * analogout(val, row, col, min, max, minvalid, maxvalid, fmt): a bar.
  * @type {IpoBuiltin}
  */
 function bAnalogout(vm, stack) {
@@ -431,10 +391,7 @@ function bAnalogout(vm, stack) {
     (x) => (isPlainStr(x) || isBound(x)) && asStr(x).trim()
   );
   if (fmt) el.fmt = asStr(fmt).trim();
-  // live text in the declared format ("6.2" = width 6, 2 decimals). The
-  // format is the LAST plain string argument; the first string-like value on
-  // the stack can be the reading itself (a bound real with a long tail),
-  // which is not a format and once asked toFixed for 100+ digits.
+  // the format is the last plain string; the first may be the reading
   if (vm.wireJobs && el.s != null) {
     let fmtStr = null;
     for (let k = stack.length - 1; k >= 0; k--) {
@@ -453,8 +410,7 @@ function bAnalogout(vm, stack) {
 }
 
 /**
- * multianalogout: several analogout groups in one call, each ended by its
- * non-blank format string; a call with no format is one plain analogout.
+ * multianalogout: several analogouts, each ended by its format string.
  * @type {IpoBuiltin}
  */
 function bMultiAnalogout(vm, stack) {
@@ -480,8 +436,7 @@ function bDigitalout(vm, stack) {
 }
 
 /**
- * messagebox(title, body): recorded, and tapped to onText. The body is often
- * a concatenation, so a bound value counts as text (Python's isinstance str).
+ * messagebox(title, body).
  * @type {IpoBuiltin}
  */
 function bMessage(vm, stack, item) {
@@ -497,7 +452,7 @@ function bMessage(vm, stack, item) {
 }
 
 /**
- * select(): the item is INPA's Select key (a line filter picker).
+ * select(): the item is the Select key.
  * @type {IpoBuiltin}
  */
 function bSelect(vm, stack, item) {
@@ -505,8 +460,7 @@ function bSelect(vm, stack, item) {
 }
 
 /**
- * deselect(): the item is INPA's Deselect key; LIVE, every logical line shows
- * again.
+ * deselect(): the item is the Deselect key.
  * @type {IpoBuiltin}
  */
 function bDeselect(vm, stack, item) {
@@ -533,7 +487,7 @@ function bBlankscreen(vm) {
 }
 
 /**
- * printscreen: the item is INPA's Print key.
+ * printscreen: the item is the Print key.
  * @type {IpoBuiltin}
  */
 function bPrint(vm, stack, item) {
@@ -541,12 +495,7 @@ function bPrint(vm, stack, item) {
 }
 
 /**
- * scriptchange("IHKA46") hands the WHOLE UI to another .IPO: INPA unloads
- * this script and runs the named one, inpainit and all. KLIMA_5B does it from
- * its variant check (IHKA46_3 -> IHKA46, IHKA85 -> IHKX85), so a script that
- * never names a variant in its own menus is still correct -- it left before
- * the menu drew. Record the target for the entry gate to follow; the key
- * itself stays an app-side tool.
+ * scriptchange(name): hand over to another script.
  * @type {IpoBuiltin}
  */
 function bScriptchange(vm, stack, item) {
@@ -564,10 +513,7 @@ function bCallwin(vm, stack, item) {
 }
 
 /**
- * viewclose(): INPA closes its viewer window. Live, the run says so and
- * drops a view it opened earlier in the same body; a viewopen after it
- * sets a new one, which wins (the runtime reads the view first, the close
- * only when there is none). Offline nothing is lifted from a window.
+ * viewclose(): close the file viewer.
  * @type {IpoBuiltin}
  */
 function bViewclose(vm) {
@@ -577,7 +523,7 @@ function bViewclose(vm) {
 }
 
 /**
- * A builtin with no effect on the model (window chrome, stop).
+ * A builtin with no effect.
  * @type {IpoBuiltin}
  */
 function bNoop() {}

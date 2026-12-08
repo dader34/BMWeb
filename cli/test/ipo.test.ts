@@ -1,7 +1,4 @@
-// The ipo commands over a source compiled through the app's own compiler:
-// the static scan finds what each key opens and sends, marks the writes
-// the app would confirm, follows a helper function, and the file-level
-// commands read, refuse and write what they should.
+// The ipo commands report each key's screens, jobs and writes, and read, refuse and write files correctly.
 import assert from 'node:assert/strict';
 import {
   mkdirSync,
@@ -25,11 +22,7 @@ import {
 } from '../src/ipo.ts';
 import { loadRuntime } from '../src/runtime.ts';
 
-/**
- * A script in INPA's own source form, small enough to reason about: a
- * key that reads, one that writes, one that reaches its job through a
- * helper, a blank slot that opens a submenu, and INPA's Back and Print.
- */
+/** A small INPA source: read, write and helper-job keys, a hidden submenu key, Back and Print. */
 const SOURCE = `
 #include "PROBE.H"
 string g_sgbd = "MS450";
@@ -120,11 +113,9 @@ SCREEN s_fs()
 }
 `;
 
-/** The header the source includes: one prototype, as INPA.H declares them. */
 const HEADER = 'extern setmenutitle(in: string title);\n';
 
-// the source in one directory and its header in another, so that a compile
-// without -I is missing the header and one with it is not
+// the header lives in a separate directory, reachable only with -I
 const dir = mkdtempSync(join(tmpdir(), 'bmweb-ipo-'));
 const inc = join(dir, 'inc');
 mkdirSync(inc);
@@ -151,7 +142,7 @@ test('keyName: the shifted bank starts at 11', () => {
 });
 
 test('describeScript: entry, root menu and screen, counts, includes', () => {
-  // the includes are the caller's: a compiled source's exec carries none
+  // a compiled exec carries no includes; the caller passes them
   const info = describeScript(
     compiled(),
     'compiled from source',
@@ -221,7 +212,7 @@ test('describeMenu: title, backdrop, and what every key does', () => {
 });
 
 test('readScript compiles a source with headers from -I, and names a missing one', () => {
-  // without the header directory: a clear error that names the include
+  // without -I: an error naming the include
   assert.throws(
     () => readScript(join(dir, 'PROBE.IPS'), []),
     (e: unknown) =>
@@ -229,8 +220,7 @@ test('readScript compiles a source with headers from -I, and names a missing one
       /PROBE\.H/.test(e.message) &&
       /-I/.test(e.message)
   );
-  // with the -I directory: the header is matched by name whatever its case
-  // (Probe.H on disk, "PROBE.H" in the source) and reported as used
+  // with -I: the header matches case-insensitively
   const s = readScript(join(dir, 'PROBE.IPS'), [inc]);
   assert.equal(s.stem, 'PROBE');
   assert.equal(s.source, 'compiled from source');
@@ -241,7 +231,7 @@ test('readScript compiles a source with headers from -I, and names a missing one
   const t = readScript(join(dir, 'PROBE.IPS'), []);
   assert.deepEqual(t.includes, ['PROBE.H']);
   rmSync(join(dir, 'probe.h'));
-  // a -I directory that does not exist is an error, not silently empty
+  // a missing -I directory is an error
   assert.throws(
     () => readScript(join(dir, 'PROBE.IPS'), [join(dir, 'nowhere')]),
     (e: unknown) => e instanceof CliError && /nowhere/.test(e.message)
@@ -252,7 +242,7 @@ test('readScript refuses what is neither a script nor a source', () => {
   writeFileSync(join(dir, 'notes.txt'), 'hello');
   assert.throws(() => readScript(join(dir, 'notes.txt'), []), CliError);
   assert.throws(() => readScript(join(dir, 'absent.IPO'), []), CliError);
-  // a .IPO that is not one: the reader's own message, as a CliError
+  // a bad .IPO: the reader's message, as a CliError
   writeFileSync(join(dir, 'bad.IPO'), Buffer.alloc(64));
   assert.throws(
     () => readScript(join(dir, 'bad.IPO'), []),
@@ -306,8 +296,7 @@ test('ipo compile writes a real .IPO, and says what it is', () => {
     /compiled 8 procedures \(2 menus, 3 screens/
   );
   assert.match(lines[1] as string, /INPA's \.IPO container/);
-  // what landed is the container, not JSON: the version bytes and the magic
-  // the shipped scripts carry, and it decodes back to the procs that went in
+  // the .IPO container, decoding back to the same procs
   const bytes = readFileSync(out);
   assert.equal(bytes[0], 5, 'the v5 major version byte');
   assert.equal(bytes[1], 0, 'and its minor');
@@ -337,7 +326,7 @@ test('ipo compile --exec keeps the app exec form', () => {
   const exec = JSON.parse(readFileSync(out, 'utf8'));
   assert.ok(exec.procs.inpainit, 'the exec has its entry proc');
   assert.equal(exec.byid['menu:0'], 'm_main');
-  // and its default name is the JSON one, not the container's
+  // default name is the JSON one
   ipoCompile(join(dir, 'PROBE.IPS'), [inc], undefined, true);
   assert.ok(readFileSync(join(dir, 'PROBE.ipoexec.json')).length > 0);
 });

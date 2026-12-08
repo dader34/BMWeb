@@ -1,7 +1,4 @@
-// The replay viewer's Map view: binning a run over a table, and matching
-// a table's axes to the run's readings (screens/logging/tracer.js).
-//
-// Run: node tools/verify/test_logging_tracer.js
+// Checks the replay Map view bins a run over a table and matches its axes.
 const assert = require('assert');
 const path = require('path');
 
@@ -100,8 +97,7 @@ assert.strictEqual(oneRow.dwell[2], 0.5 + 2);
 assert.strictEqual(T.logTracerBins(log, d, -1, -1, -1, 0, 10000), null);
 ok('a one-row table bins across only; no reading on either axis is nothing');
 
-// matching: the cursor map says which variable feeds each axis, the value
-// table which logged value that is; the untraced axis is guessed by name
+// axis matching; an untraced axis is guessed by name
 global.MS45_CURSOR_MAP = {
   vars: [
     [0x3fd7c4, 2, 0, 'N'],

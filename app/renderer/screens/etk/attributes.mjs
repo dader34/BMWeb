@@ -1,10 +1,7 @@
 /**
- * @file ETK's "Identification by attributes" group box, 1:1 with the dealer
- * terminal: a Brand / Prod. type / Catalogue filter row, then [Series* |
- * chassis] [Body* + car image] [Model* with Steering / Gearbox / Year / Month
- * in a 2x2 beneath it], go-arrow bottom right. Each pick fills the next pane
- * from vehicles.json; the pure steps (series filter, year expansion, newest
- * intro year) are separate so they can be checked without a DOM.
+ * @file Parts catalogue "Identification by attributes" box: filters, then
+ * Series, Chassis, Body, Model and the Steering / Gearbox / Year / Month
+ * dropdowns, each pick filling the next.
  */
 
 import { etkThumbUrl, loadEtkThumbs, loadVehicles } from './data.mjs';
@@ -15,13 +12,13 @@ import { loadVinIndex } from './vin.mjs';
 import { dispChassis, makeListBox } from './shell.mjs';
 
 /**
- * The series filter result: one marketing series and the chassis under it.
+ * One series and its chassis codes.
  * @typedef {{ series: string, codes: string[] }} EtkSeriesEntry
  */
 
 /**
- * The year digits of a YYYYMMDD date.
- * @param {string|number} d - the date
+ * Year of a YYYYMMDD date.
+ * @param {string|number} d
  * @returns {string}
  */
 function etkYearOf(d) {
@@ -29,8 +26,8 @@ function etkYearOf(d) {
 }
 
 /**
- * The month digits of a YYYYMMDD date.
- * @param {string|number} d - the date
+ * Month of a YYYYMMDD date.
+ * @param {string|number} d
  * @returns {string}
  */
 function etkMonthOf(d) {
@@ -38,10 +35,8 @@ function etkMonthOf(d) {
 }
 
 /**
- * The value a cascade select currently holds, read back through its `_vals`
- * sidecar (the raw codes behind the displayed labels); null when nothing is
- * picked.
- * @param {EtkSelect} sel - a makeSelect() control with `_vals` set
+ * Raw code picked in a dropdown, or null.
+ * @param {EtkSelect} sel - with `_vals` set
  * @returns {string|null}
  */
 function etkSelValue(sel) {
@@ -49,10 +44,10 @@ function etkSelValue(sel) {
 }
 
 /**
- * A labelled column wrapper (a heading over a list box or dropdown).
- * @param {string} labelText - the heading
- * @param {HTMLElement} el - the control beneath it
- * @param {string} [cls] - extra class on the column
+ * A heading over a control.
+ * @param {string} labelText
+ * @param {HTMLElement} el
+ * @param {string} [cls] - extra class
  * @returns {HTMLDivElement}
  */
 function etkLabelledCol(labelText, el, cls) {
@@ -66,9 +61,7 @@ function etkLabelledCol(labelText, el, cls) {
 }
 
 /**
- * The filter row over the attribute selector: Brand dropdown + Auto/Moto
- * radios + Main/Classic radios. These narrow which series show, same as the
- * terminal's selectors.
+ * The Brand / Prod. type / Catalogue filter row.
  * @returns {{
  *   el: HTMLDivElement,
  *   prodType: () => string,
@@ -93,7 +86,7 @@ function etkAttrFilters() {
     <span class="etk-idreq">* required attributes</span>`;
   const selBrand = makeSelect('BMW');
   selBrand.setOptions(['BMW', 'MINI'], 'BMW');
-  selBrand.selectedIndex = 1; // BMW preselected
+  selBrand.selectedIndex = 1;
   el.querySelector('.etk-idfilter-brand').appendChild(selBrand);
   return {
     el,
@@ -109,26 +102,21 @@ function etkAttrFilters() {
   };
 }
 
-// A code is "classic" when it isn't a modern car chassis code (E/F/G/I/U +
-// digits): the raw numeric and letter codes (114, 700, NK, V8...) are the
-// old-timers BMW Classic covers, plus the hard-bucketed Classic group.
 /**
- * Does BMW Classic (rather than the main catalogue) cover this chassis?
- * @param {string} code - chassis code
- * @param {string} series - its marketing series
+ * Whether the chassis belongs to the BMW Classic catalogue.
+ * @param {string} code
+ * @param {string} series
  * @returns {boolean}
  */
 function etkIsClassicCode(code, series) {
-  // Z covers the literal Z1/Z3 chassis codes
   return (
     series === 'Classic' || series === 'Other' || !/^[EFGIUZ]\d/.test(code)
   );
 }
 
 /**
- * The series (and the chassis under each) the Brand / Prod. type / Catalogue
- * filters leave visible.
- * @param {EtkSeriesGroups} grouped - every series
+ * Series and chassis left visible by the filters.
+ * @param {EtkSeriesGroups} grouped
  * @param {string} type - 'auto' | 'moto'
  * @param {string} brand - 'BMW' | 'MINI'
  * @param {string} scope - 'main' | 'classic'
@@ -157,11 +145,9 @@ function etkVisibleSeries(grouped, type, brand, scope) {
 }
 
 /**
- * Newest introduction year across every body / model of a chassis -- a
- * stand-in for end-of-build, so the Year list can run past the last per-model
- * introduction date.
- * @param {Record<string, Record<string, EtkVehicleRow[]>>} bodies - the chassis node of the vehicle tree
- * @returns {number} the year, or 0 when no row carries one
+ * Newest introduction year in a chassis, a stand-in for end of build.
+ * @param {Record<string, Record<string, EtkVehicleRow[]>>} bodies - chassis node
+ * @returns {number} 0 when none
  */
 function etkMaxIntroYear(bodies) {
   let max = 0;
@@ -176,23 +162,17 @@ function etkMaxIntroYear(bodies) {
   return max;
 }
 
-/** @type {Map<string, number>|null} memoised end-of-build years */
+/** @type {Map<string, number>|null} */
 let etkProdEndCache = null;
 
 /**
- * Each variant's real end-of-build year, taken from the VIN index. vehicles.json
- * carries only an introduction date, so etkMaxIntroYear is a chassis-wide
- * stand-in that runs every variant to the same year -- too long for a model
- * that stopped early (an M3 CSL built only in 2003) and too short for one that
- * outlived the newest introduction. The VIN index records every
- * production-number block with its date, so a variant's newest block is its
- * true end of build. Built once, keyed "chassis|mospid|steer".
- * @param {EtkVinIndex} idx - the loaded VIN index
- * @returns {Map<string, number>} key -> end-of-production year
+ * Each variant's end-of-build year from the VIN index.
+ * @param {EtkVinIndex} idx
+ * @returns {Map<string, number>} "chassis|mospid|steer" -> year
  */
 function etkProdEndYears(idx) {
   if (etkProdEndCache) return etkProdEndCache;
-  const byVariant = []; // variant index -> newest production year
+  const byVariant = [];
   for (const r of idx.ranges) {
     const y = +String(r[3]).slice(0, 4);
     if (y && y > (byVariant[r[2]] || 0)) byVariant[r[2]] = y;
@@ -209,13 +189,11 @@ function etkProdEndYears(idx) {
 }
 
 /**
- * The newest end-of-build year across a set of variant rows, for the Year
- * list's upper bound. Falls back to the chassis-wide stand-in until the VIN
- * index is loaded, or for any variant it does not cover.
- * @param {EtkVehicleRow[]} vs - the filtered variant rows ([steer,gear,date,mospid])
- * @param {string} chassis - the chassis code
- * @param {Map<string, number>|null} prodEnds - the loaded end-of-build map, or null
- * @param {number} fallback - the chassis-wide stand-in (etkMaxIntroYear)
+ * Newest end-of-build year across variant rows, else the fallback.
+ * @param {EtkVehicleRow[]} vs - [steer,gear,date,mospid] rows
+ * @param {string} chassis
+ * @param {Map<string, number>|null} prodEnds
+ * @param {number} fallback
  * @returns {number}
  */
 function etkVariantEndYear(vs, chassis, prodEnds, fallback) {
@@ -228,17 +206,11 @@ function etkVariantEndYear(vs, chassis, prodEnds, fallback) {
   return end || fallback;
 }
 
-// The dates in the data are each variant's INTRODUCTION date, not the model
-// years it was sold. So a car whose build year sits between two intro dates
-// (a 2005 E46 325i, say) had no exact row and its year went missing from the
-// list. List every year from the first intro to the chassis's end of build,
-// and map each to the variant "in force" then (newest intro <= that year).
 /**
- * Expand introduction years into every sellable year, each mapped to the
- * introduction year of the variant in force then.
- * @param {string[]} introYears - distinct introduction years, sorted ascending
- * @param {number} maxYear - the chassis's end-of-build stand-in
- * @returns {{ years: string[], byYear: Record<string, string>|null }} byYear is null when there were no intro years
+ * Every build year, each mapped to the introduction year in force then.
+ * @param {string[]} introYears - sorted ascending
+ * @param {number} maxYear - end of build
+ * @returns {{ years: string[], byYear: Record<string, string>|null }}
  */
 function etkYearsInForce(introYears, maxYear) {
   if (!introYears.length) return { years: introYears, byYear: null };
@@ -248,7 +220,6 @@ function etkYearsInForce(introYears, maxYear) {
   const byYear = {};
   for (let y = lo; y <= hi; y++) {
     const ys = String(y);
-    // the newest intro-year at or before y -- the variant valid that year
     const inForce = introYears.filter((iy) => +iy <= y).pop();
     if (inForce) {
       years.push(ys);
@@ -259,11 +230,8 @@ function etkYearsInForce(introYears, maxYear) {
 }
 
 /**
- * ETK's lower group box, "Identification by attributes", 1:1 with the
- * terminal: a Brand / Prod. type / Catalogue filter row, then [Series* |
- * chassis] [Body* + car image] [Model* with Steering / Gearbox / Year / Month
- * in a 2x2 beneath it], go-arrow bottom right. Each pick fills the next pane.
- * @param {EtkIdentifyOpts} opts - section overrides (the gate and its message)
+ * The "Identification by attributes" box.
+ * @param {EtkIdentifyOpts} opts
  * @param {(hit: EtkVinHit) => void} onResolve - opens the picked vehicle
  * @returns {HTMLFieldSetElement}
  */
@@ -277,8 +245,6 @@ export function etkAttributeSelector(opts, onResolve) {
   const filters = etkAttrFilters();
   idCard.appendChild(filters.el);
 
-  // the ETK cascade's list boxes use the shared control (ui/listbox.js),
-  // focusable for keyboard navigation
   const listBox = () => makeListBox({ focusable: true });
   const lbSeries = listBox();
   const lbChassis = listBox();
@@ -292,14 +258,10 @@ export function etkAttributeSelector(opts, onResolve) {
     s.disabled = true;
   });
 
-  // ETK's positioning: [Series | Chassis] paired on the left, then Body (with a
-  // vehicle thumbnail beneath it), then Model on the right with the Steering /
-  // Transmission / Year dropdowns tucked underneath the Model column.
   const lists = document.createElement('div');
   lists.className = 'etk-idlists';
 
-  // left block: Series + chassis sitting flush together (ETK labels only the
-  // Series pane; the chassis pane is its unlabelled expansion)
+  // Only Series is labelled.
   const leftBlock = document.createElement('div');
   leftBlock.className = 'etk-idpair';
   leftBlock.append(
@@ -307,7 +269,6 @@ export function etkAttributeSelector(opts, onResolve) {
     etkLabelledCol(' ', lbChassis, 'etk-idcol-chassis')
   );
 
-  // middle block: Body, with the car image beneath it
   const midBlock = document.createElement('div');
   midBlock.className = 'etk-idmid';
   const thumb = document.createElement('div');
@@ -315,8 +276,6 @@ export function etkAttributeSelector(opts, onResolve) {
   thumb.hidden = true;
   midBlock.append(etkLabelledCol('Body*', lbBody), thumb);
 
-  // right block: Model on top, the 2x2 dropdowns beneath it (ETK's Steering |
-  // Gearbox on the first row, Year | Month on the second)
   const rightBlock = document.createElement('div');
   rightBlock.className = 'etk-idright';
   const drops = document.createElement('div');
@@ -346,23 +305,23 @@ export function etkAttributeSelector(opts, onResolve) {
 
   idCard.append(lists, foot);
 
-  /** @type {EtkVehicleTree|null} the loaded vehicles.json */
+  /** @type {EtkVehicleTree|null} */
   let veh = null;
   /** @type {EtkSeriesGroups|null} */
   let grouped = null;
-  /** @type {EtkVinHit|null} the vehicle the current picks resolve to */
+  /** @type {EtkVinHit|null} */
   let picked = null;
-  let chassisMaxYear = 0; // newest intro-year anywhere in the chassis
-  /** @type {Map<string, number>|null} per-variant end-of-build from the VIN index */
+  let chassisMaxYear = 0;
+  /** @type {Map<string, number>|null} */
   let prodEnds = null;
   const state = {
     series: null,
     chassis: null,
     body: null,
     model: null,
-    /** @type {Record<string, string[]>} series -> chassis codes after the filters */
+    /** @type {Record<string, string[]>} */
     codesBySeries: {},
-    /** @type {EtkVehicleRow[]} the picked model's rows */
+    /** @type {EtkVehicleRow[]} */
     variants: [],
   };
 
@@ -376,8 +335,8 @@ export function etkAttributeSelector(opts, onResolve) {
     });
   }
 
-  // ---- the Brand / Prod. type / Catalogue filters narrow the Series pane ----
-  /** Refill the Series pane from the filters and clear everything after it. */
+  // ---- filters ----
+  /** Refill Series from the filters and clear the rest. */
   function refreshSeries() {
     if (!grouped) return;
     const out = etkVisibleSeries(
@@ -400,7 +359,6 @@ export function etkAttributeSelector(opts, onResolve) {
   }
   filters.onChange(refreshSeries);
 
-  // Series picked -> fill Chassis
   lbSeries.onpick = (series) => {
     state.series = series;
     state.chassis = state.body = state.model = null;
@@ -417,11 +375,10 @@ export function etkAttributeSelector(opts, onResolve) {
     idHint.textContent = 'Pick a chassis.';
   };
 
-  // swap the placeholder silhouette for the real ETK car photo when we have
-  // one for this chassis+body (thumbs.json indexes what shipped)
   /**
-   * @param {string|null} ch - chassis code
-   * @param {string|null} body - body code
+   * Show the car photo, else the silhouette.
+   * @param {string|null} ch
+   * @param {string|null} body
    */
   function setThumb(ch, body) {
     const url = etkThumbUrl(ch, body);
@@ -434,7 +391,6 @@ export function etkAttributeSelector(opts, onResolve) {
     }
   }
 
-  // Chassis picked -> fill Body
   lbChassis.onpick = (ch) => {
     state.chassis = ch;
     state.body = state.model = null;
@@ -442,14 +398,11 @@ export function etkAttributeSelector(opts, onResolve) {
     resetDrops();
     thumb.hidden = false;
     setThumb(null, null);
-    // the upper bound for the (expanded) Year dropdown, since no explicit end
-    // date exists
     chassisMaxYear = etkMaxIntroYear(veh[ch]);
     const bodies = Object.keys(veh[ch]);
     lbBody.setItems(bodies.map((b) => ({ key: b, label: bodyLabel(b) })));
     idHint.textContent = 'Pick a body style.';
   };
-  // Body picked -> fill Model (and show that body's car photo)
   lbBody.onpick = (body) => {
     state.body = body;
     state.model = null;
@@ -459,11 +412,10 @@ export function etkAttributeSelector(opts, onResolve) {
     lbModel.setItems(models.map((m) => ({ key: m, label: m })));
     idHint.textContent = 'Pick a model.';
   };
-  // Model picked -> fill the Steering / Gearbox / Year / Month dropdowns
   lbModel.onpick = (model) => {
     state.model = model;
     resetDrops();
-    const variants = veh[state.chassis][state.body][model]; // [[steer,gear,date,mospid]]
+    const variants = veh[state.chassis][state.body][model];
     state.variants = variants;
     const steers = [...new Set(variants.map((v) => v[0]))].filter(Boolean);
     selSteer.setOptions(
@@ -529,7 +481,6 @@ export function etkAttributeSelector(opts, onResolve) {
     selMonth.setDisabledEmpty();
     selMonth.disabled = true;
     const yearPick = etkSelValue(selYear);
-    // resolve the displayed year to the intro-year of the variant in force
     const introYear =
       yearPick && selYear._byYear ? selYear._byYear[yearPick] : yearPick;
     const vs = selYear._vs.filter(
@@ -549,10 +500,7 @@ export function etkAttributeSelector(opts, onResolve) {
   };
   selMonth.onchange = recompute;
 
-  // pick the most specific variant the current filters allow; show the go
-  // arrow once a vehicle resolves (with "All values" left alone it takes the
-  // first match, same as the terminal's behaviour).
-  /** Resolve the current picks to a vehicle and show / hide the go arrow. */
+  /** Resolve the picks to the first matching vehicle and show the go arrow. */
   function recompute() {
     let vs = state.variants || [];
     const steer = etkSelValue(selSteer);
@@ -560,7 +508,6 @@ export function etkAttributeSelector(opts, onResolve) {
     const gear = etkSelValue(selGear);
     if (gear) vs = vs.filter((v) => v[1] === gear);
     const yearSel = etkSelValue(selYear);
-    // displayed year -> the intro-year of the variant in force (see selGear.onchange)
     const year =
       yearSel && selYear._byYear ? selYear._byYear[yearSel] : yearSel;
     if (year) vs = vs.filter((v) => etkYearOf(v[2]) === year);
@@ -589,7 +536,7 @@ export function etkAttributeSelector(opts, onResolve) {
 
   idOpen.onclick = async () => {
     if (!picked) return;
-    // the section may not cover this manually-picked chassis (wiring)
+    // The section may not cover this chassis.
     const canOpen = opts.resolvable
       ? await opts.resolvable(picked.chassis)
       : true;
@@ -602,24 +549,19 @@ export function etkAttributeSelector(opts, onResolve) {
     onResolve(picked);
   };
 
-  // populate the Series pane once vehicles.json is in hand (car photos load
-  // alongside; missing thumbs just leave the silhouette)
   (async () => {
     try {
       loadEtkThumbs();
       veh = await loadVehicles();
       grouped = groupBySeries(veh);
       refreshSeries();
-      // The Year list needs each variant's real end of build, which lives in
-      // the VIN index (vehicles.json has only intro dates). Pull it in the
-      // background so it never blocks the picker; until it lands the list uses
-      // the chassis-wide stand-in, and once it does a shown list is rebuilt.
+      // End-of-build years load in the background; rebuild the Year list then.
       loadVinIndex()
         .then((idx) => {
           prodEnds = etkProdEndYears(idx);
           if (state.model && !selGear.disabled) selGear.onchange();
         })
-        .catch(() => {}); // optional here: the stand-in still works without it
+        .catch(() => {});
     } catch (e) {
       idHint.textContent = String(e.message || e);
     }

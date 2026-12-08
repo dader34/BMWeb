@@ -1,33 +1,19 @@
 /**
- * @file The pages the ISTA layout draws itself: the VIN start page, Read Out
- * Vehicle Data, the four-column Vehicle details, Vehicle equipment, the
- * session list, and the honest greyed page for a tab the real tool has that
- * this build cannot fill.
+ * @file Pages the ISTA layout draws itself: VIN, Read Out Vehicle Data,
+ * Vehicle details and equipment, the session list, and greyed pages.
  *
- * NOTHING HERE READS THE CAR ON ARRIVAL. Every page below draws from what is
- * already known -- the Garage's saved columns, the parts catalogue's decode
- * of a VIN, the cable's own port label -- and a read starts only when a
- * button on the page is pressed. That is the rule the real tool follows and
- * the one that keeps a tab from waking a car nobody asked it to touch.
- *
- * A GREYED PAGE STILL DRAWS ITS LAYOUT. The tool has tabs this build has no
- * data for (fault patterns, the measures plan, programming). Leaving them out
- * would make the chrome read as broken; drawing an empty white page would
- * make it read as failed. So each one draws the real layout -- its headings,
- * its empty bordered table, its Attention box -- with the honest reason
- * written in it. The technician sees the tab they expect, and sees exactly
- * why it has nothing in it.
+ * Nothing reads the car on arrival; a read starts only on a button press.
  */
 
 /* exported istaPageVin istaPageReadout istaPageActive istaPageGrey
    istaRealDetails istaRealEquipment */
 
-/** A VIN is 17 characters, or the 7-character production number alone. */
+/** A full VIN, or its last 7 characters. */
 const ISTA_VIN_RE = /^(?:[A-HJ-NPR-Z0-9]{17}|[A-Z0-9]{7})$/;
 
 /**
  * Is this a VIN the shell will act on?
- * @param {string} v - what was typed
+ * @param {string} v
  * @returns {boolean}
  */
 function istaVinOk(v) {
@@ -39,28 +25,23 @@ function istaVinOk(v) {
 }
 
 /**
- * A value, or the tool's "-" placeholder.
- * @param {*} v - the value
+ * A value, or "-".
+ * @param {*} v
  * @returns {string} HTML-escaped text
  */
 function istaVal(v) {
   return v == null || v === '' ? '-' : esc(String(v));
 }
 
-// ---- Operations / New / VIN ------------------------------------------------
+// ---- Operations / New / VIN ----
 
 /**
- * The VIN start page: the centred input, and under it the Garage table.
- *
- * The Garage table is OURS, not the real tool's -- it has a dealer's order
- * system where we have the cars this machine has already seen. It sits in
- * the same place and speaks the same table language, so it reads as part of
- * the page rather than as a bolt-on.
- * @param {HTMLElement} host - where to draw
+ * The VIN start page: the input and the Garage's cars.
+ * @param {HTMLElement} host
  * @param {object} ctx - the shell's callbacks
  * @param {(car: object|null, vin: string) => void} ctx.open - open a vehicle
- * @param {(fn: (ok: boolean) => void) => void} ctx.onValid - tell the bottom
- *   bar whether Open operation should be live
+ * @param {(fn: (ok: boolean) => void) => void} ctx.onValid - whether Open
+ *   operation is live
  * @returns {void}
  */
 function istaPageVin(host, ctx) {
@@ -106,8 +87,7 @@ function istaPageVin(host, ctx) {
   };
 
   box.oninput = () => {
-    // typing is a different intent from picking: clear the row selection so
-    // the two cannot disagree about which car Open operation means
+    // Typing clears the picked row.
     if (picked) {
       picked = null;
       host.querySelectorAll('tbody tr.sel').forEach((r) => {
@@ -137,24 +117,17 @@ function istaPageVin(host, ctx) {
     };
   });
 
-  // the shell's Open operation button asks for these when it fires
+  // read by the Open operation button
   host._istaPick = () => ({ car: picked, vin: box.value });
   sync();
   if (box.focus) box.focus();
 }
 
-// ---- Operations / New / Read Out Vehicle Data ------------------------------
+// ---- Operations / New / Read Out Vehicle Data ----
 
 /**
- * Read Out Vehicle Data: the two instruction lines and the connection
- * manager, with one row for the cable this machine has.
- *
- * The row's fields are the ones the cable can actually answer. Device ID is
- * its port label, Type is the interface this app speaks, State says whether
- * it is open. Colour, VIN and KL15 are the tool's columns for a workshop
- * full of networked interfaces and stay "-" here: inventing a colour code
- * for a USB cable would be decoration pretending to be data.
- * @param {HTMLElement} host - where to draw
+ * Read Out Vehicle Data: instructions and a connection manager row for the cable.
+ * @param {HTMLElement} host
  * @param {object} ctx - the shell's callbacks
  * @returns {Promise<void>}
  */
@@ -180,7 +153,6 @@ async function istaPageReadout(host, ctx) {
     `</div></div></div>`;
 
   const tb = host.querySelector('#ista-conn-rows');
-  // the cable's own label, and whether the engine says it is open
   let label = '';
   let connected = false;
   let kl15 = '';
@@ -191,7 +163,7 @@ async function istaPageReadout(host, ctx) {
     if (st.ignition === true && st.battery != null && !st.derived)
       kl15 = Number(st.battery).toFixed(1);
   } catch (e) {
-    /* no engine: the row still draws, as "not connected" */
+    /* no engine: draw as not connected */
   }
   if (!host.isConnected) return;
   if (!label && typeof webBus === 'object' && webBus && webBus.connected)
@@ -206,13 +178,13 @@ async function istaPageReadout(host, ctx) {
     `<td>${connected ? 'Connected' : 'Free'}</td></tr>`;
 }
 
-// ---- Operations / Active ---------------------------------------------------
+// ---- Operations / Active ----
 
 /**
  * The session list: the vehicle this shell is open on.
- * @param {HTMLElement} host - where to draw
+ * @param {HTMLElement} host
  * @param {object|null} car - the picked GarageCar
- * @param {string} chassis - the chassis id
+ * @param {string} chassis
  * @returns {void}
  */
 function istaPageActive(host, car, chassis) {
@@ -236,16 +208,16 @@ function istaPageActive(host, car, chassis) {
     `</div>`;
 }
 
-// ---- a tab the real tool has that this build cannot fill -------------------
+// ---- Greyed page ----
 
 /**
- * A greyed page: the real layout, with the honest reason written in it.
- * @param {HTMLElement} host - where to draw
- * @param {string} title - the tab's name
- * @param {string} why - why it has nothing in it
- * @param {object} [shape] - the layout to draw under the reason
- * @param {string[]} [shape.cols] - an empty table with these column heads
- * @param {string} [shape.attention] - an Attention box with this text
+ * A greyed page: the real layout, with the reason written in it.
+ * @param {HTMLElement} host
+ * @param {string} title
+ * @param {string} why
+ * @param {object} [shape] - the layout under the reason
+ * @param {string[]} [shape.cols] - empty table column heads
+ * @param {string} [shape.attention] - Attention box text
  * @returns {void}
  */
 function istaPageGrey(host, title, why, shape) {
@@ -266,26 +238,14 @@ function istaPageGrey(host, title, why, shape) {
     `</div>`;
 }
 
-// ---- Vehicle details, the four-column grid ---------------------------------
+// ---- Vehicle details ----
 
 /**
- * The four columns of Vehicle details, in the tool's own order.
- *
- * The order is not alphabetical and not grouped by source: it is the order
- * the real tool uses, which a technician reads by position. Each entry is
- * [label, value, warn].
- *
- * THE TRIANGLE IS NOT "THIS CAME FROM THE VIN". The frames settle it: on a
- * fully decoded E46 the tool draws exactly one triangle, on Sales
- * designation, and none on Series, Engine, Body or Production date -- all of
- * which the VIN gave it. It marks the field the tool could not resolve at
- * all, so that is what it marks here: a flagged field whose value is still
- * missing. Flagging every VIN-derived field instead covers the grid in
- * triangles and makes the one that matters invisible.
+ * The four columns of Vehicle details, in ISTA's order.
  * @param {object|null} car - the picked GarageCar
  * @param {object|null} etk - the VIN decode
- * @param {object} read - what a read found: {km, fa, vin}
- * @returns {Array<Array<Array>>} four columns of [label, value, fromVin]
+ * @param {object} read - {km, fa, vin}
+ * @returns {Array<Array<Array>>} four columns of [label, value, warn]
  */
 function istaDetailColumns(car, etk, read) {
   const e = etk || {};
@@ -300,8 +260,7 @@ function istaDetailColumns(car, etk, read) {
       : prod.length >= 6
         ? `${mo}/${yr}`
         : '';
-  // the same ASCII / series / gearbox / market rules as the header line, so
-  // the two cannot disagree about the car they are describing
+  // Same formatting as the header line.
   const asc = (v) => (typeof istaAscii === 'function' ? istaAscii(v) : v);
   const body = asc(
     typeof bodyLabel === 'function' ? bodyLabel(e.body || c.body) : e.body
@@ -313,13 +272,12 @@ function istaDetailColumns(car, etk, read) {
   const gear = typeof istaGearbox === 'function' ? istaGearbox(e, c) : '';
   const market = typeof istaMarket === 'function' ? istaMarket(e, c) : '';
   const steer = e.steer === 'R' ? 'RL' : e.steer === 'L' ? 'LL' : '';
-  // the four-character type key: the VIN index's own model id (BN53), which
-  // is what the tool prints under Model code
+  // four-character type key, e.g. BN53
   const typeKey = String(e.mospid || e.typ || (read.fa && read.fa.typ) || '')
     .toUpperCase()
     .slice(0, 4);
   const km = typeof istaKm === 'function' ? istaKm(read.km) : '';
-  // the fields the tool flags when it has no value for them
+  // fields that get a warning triangle when empty
   const flagged = new Set(['Sales designation']);
   const f = (label, value) => [label, value, flagged.has(label) && !value];
   return [
@@ -366,19 +324,16 @@ function istaDetailColumns(car, etk, read) {
 }
 
 /**
- * Vehicle details, in the tool's four-column layout.
- * @param {HTMLElement} host - where to draw
+ * Vehicle details, in four columns.
+ * @param {HTMLElement} host
  * @param {object|null} car - the picked GarageCar
  * @param {object|null} etk - the VIN decode
- * @param {object} read - what a read found, or {} for none
+ * @param {object} read - what a read found, or {}
  * @returns {void}
  */
 function istaRealDetails(host, car, etk, read) {
   const cols = istaDetailColumns(car, etk, read || {});
   const warn = `<span class="irdet-warn">${istaRealIcon('warn')}</span>`;
-  // the triangle marks the flagged field the tool could not resolve, so it
-  // rides on the EMPTY one: gating it on a value would hide the only case
-  // it exists for
   const field = ([label, value, flag]) =>
     `<div class="irdet-f">` +
     `<div class="irdet-l">${esc(label)}` +
@@ -391,7 +346,7 @@ function istaRealDetails(host, car, etk, read) {
     cols
       .map((col, i) => {
         const fields = col.map(field).join('');
-        // the Technical actions mini table hangs off the first column
+        // Technical actions table under the first column
         const extra =
           i === 0
             ? `<div class="irdet-sub">Technical actions:</div>` +
@@ -411,14 +366,13 @@ function istaRealDetails(host, car, etk, read) {
     `</div>`;
 }
 
-// ---- Vehicle equipment -----------------------------------------------------
+// ---- Vehicle equipment ----
 
 /**
- * Vehicle equipment, in the tool's layout: the activation-code header, the
- * Retrofit heading, then the option list.
- * @param {HTMLElement} host - where to draw
- * @param {string[]} codes - the SA codes the build record carries
- * @param {(code: string) => string} nameOf - the catalogue name for a code
+ * Vehicle equipment: activation codes, Retrofit, then the option list.
+ * @param {HTMLElement} host
+ * @param {string[]} codes - SA codes from the build record
+ * @param {(code: string) => string} nameOf - catalogue name for a code
  * @returns {void}
  */
 function istaRealEquipment(host, codes, nameOf) {

@@ -1,16 +1,7 @@
 /**
- * @file XDF engine, piece 5 of 6: <XDFCHECKSUM> verify / apply.
- *
- * calctype 0 -- the only method present in the definitions we carry -- is a
- * plain 16-bit sum of every byte in [datastart, datastart+datasize), stored
- * big-endian at storeaddress. Verified against paired stock BINs across four
- * independent definitions (DME 402/403/405, DME 413/M3), so this is measured
- * behaviour rather than an assumption.
- *
- * Any other calctype is reported as unsupported rather than guessed at: a
- * wrong checksum written into an image is a brick, not a cosmetic error.
- *
- * Adds to the shared `window.XDF` namespace; see xml.js for the load order.
+ * @file XDF checksums: verify and apply <XDFCHECKSUM> regions. Only
+ * calctype 0 (16-bit big-endian byte sum) is supported; others are reported
+ * as unsupported, never guessed. Adds to `window.XDF`.
  */
 
 (function (root) {
@@ -20,15 +11,15 @@
 
   /**
    * @typedef {Object} ChecksumReport
-   * @property {boolean} supported - False for an unknown calctype; NOT a pass.
+   * @property {boolean} supported - False for an unknown calctype; not a pass.
    * @property {number} storeaddress
-   * @property {number|null} stored - The value the image holds.
-   * @property {number|null} computed - The value the region sums to.
-   * @property {boolean} ok - stored === computed.
-   * @property {boolean} [written] - Set by applyChecksumRegion after a write.
+   * @property {number|null} stored
+   * @property {number|null} computed
+   * @property {boolean} ok
+   * @property {boolean} [written]
    */
 
-  /** The only calctype implemented: a 16-bit big-endian sum. */
+  /** 16-bit big-endian sum. */
   const CHECKSUM_SUM16 = 0;
 
   /**
@@ -36,7 +27,7 @@
    * @param {XdfChecksumRegion} region
    * @param {Uint8Array} buffer
    * @returns {{ value: number, start: number, end: number }|null} null when
-   *   the region is empty or runs past the image.
+   *   empty or out of range.
    */
   function computeChecksumRegion(region, buffer) {
     const start = region.datastart;
@@ -50,9 +41,7 @@
   }
 
   /**
-   * Compare a region's stored checksum with the computed one. `supported:
-   * false` means an unknown calctype -- the caller must NOT treat that as a
-   * pass.
+   * Compare a region's stored and computed checksum.
    * @param {XdfChecksumRegion} region
    * @param {Uint8Array} buffer
    * @returns {ChecksumReport}
@@ -71,13 +60,13 @@
     const at = region.storeaddress;
     if (at < 0 || at + 2 > buffer.length) return base;
     base.computed = c.value;
-    base.stored = (buffer[at] << 8) | buffer[at + 1]; // big-endian
+    base.stored = (buffer[at] << 8) | buffer[at + 1];
     base.ok = base.stored === base.computed;
     return base;
   }
 
   /**
-   * Verify every region of a checksum item, in document order.
+   * Verify every region of a checksum item.
    * @param {XdfChecksum} item
    * @param {Uint8Array} buffer
    * @returns {ChecksumReport[]}
@@ -87,8 +76,7 @@
   }
 
   /**
-   * Write the computed checksum back. Mutates `buffer` in place; a region
-   * with an unsupported calctype is left untouched and reported as such.
+   * Write the computed checksum into `buffer`; unsupported regions are left alone.
    * @param {XdfChecksumRegion} region
    * @param {Uint8Array} buffer
    * @returns {ChecksumReport}

@@ -1,34 +1,13 @@
 #!/usr/bin/env node
 /**
- * @file Concatenate the renderer's classic script files in index.html order.
+ * @file Concatenate the renderer's scripts into one bundle, in index.html's order.
+ *
+ *   node scripts/build/bundle-renderer.mjs [srcdir] [outfile] [--minify] [--split]
+ *
+ * --split moves the parts in chunks.json into bundle-<name>.js, loaded on the
+ * first call to one of their entry functions.
+ * --minify adds a source map; top-level names are kept, since HTML handlers use them.
  */
-// Bundle the renderer's classic <script> files into ONE file, in the exact
-// order index.html loads them. The renderer still shares one global scope (the
-// full ESM migration is a later step), so this is a faithful concatenation, not
-// a module bundle: same globals, same order, identical behaviour -- but 50+
-// <script> tags collapse to one, and the offline exporter no longer needs its
-// hand-maintained OFFLINE_SHELL mirror.
-//
-//   node scripts/build/bundle-renderer.mjs [srcdir] [outfile] [--minify] [--split]
-//
-// --split (the deployed site) leaves the parts named in chunks.json out of
-// the bundle and writes each as bundle-<name>.js beside it, loaded the first
-// time one of its entry functions is called: the bundle carries a stub of
-// that name which loads the part, whose own declaration then replaces it.
-// A stub marked "noop" just returns (the part cannot be running yet); its
-// body is not empty, or the minifier deletes the calls to it.
-//
-// --minify (the deployed site) shrinks it with esbuild and writes
-// <outfile>.map beside it. Top-level names are kept as they are -- the files
-// share one global scope, and the router and the HTML's handlers look them
-// up by name -- and no helper is added at the top level; only locals,
-// whitespace and syntax shrink. Stack traces map back through the .map to
-// the concatenated bundle, whose ==== labels name each file.
-//
-// The order is read FROM index.html (its <script src> sequence), so the bundle
-// can never drift from what the page loads -- index.html stays the single source
-// of truth for load order. vendor/ and any data/*.js that index.html pulls are
-// included verbatim just like the app's own files.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,10 +21,7 @@ const SRC = pos[0] || join(ROOT, 'app/renderer');
 const OUT = pos[1] || join(SRC, 'bundle.js');
 
 const html = readFileSync(join(SRC, 'index.html'), 'utf8');
-// every <script src="..."></script> in document order (local srcs only).
-// version.js is excluded: it is injected separately into <head> to set
-// window.BMWEB_VERSION before anything reads it, and stays its own tag (see
-// bundle-index.mjs) rather than being folded into the bundle.
+// local scripts in order, except version.js
 const srcs = [...html.matchAll(/<script\s+src="([^"]+)"><\/script>/g)]
   .map((m) => m[1])
   .filter((s) => !/^https?:\/\//.test(s) && s !== 'version.js');
@@ -76,8 +52,7 @@ function concat(list, head) {
       console.error(`bundle: missing ${rel}`);
       process.exit(1);
     }
-    // wrap each file so a stray missing semicolon at EOF can't fuse two
-    // files, and label it for stack traces
+    // a leading ; keeps files from fusing; the label helps stack traces
     parts.push(`\n;/* ==== ${rel} ==== */\n${code}\n`);
   }
   return parts.join('');
@@ -110,8 +85,7 @@ function loaderCode() {
     for (const [fn, how] of Object.entries(spec.entries))
       out.push(
         how === 'noop'
-          ? // not an empty body: the minifier deletes calls to an empty
-            // function, so the part's own declaration would never be reached
+          ? // non-empty body, or the minifier drops the calls
             `function ${fn}() {\n  return __bmwebChunks.__noop;\n}`
           : `function ${fn}(...args) {\n` +
               `  const stub = ${fn};\n` +
@@ -121,8 +95,7 @@ function loaderCode() {
               '  });\n' +
               '}'
       );
-  // warm the parts into the worker's cache once the app has settled, so an
-  // offline session still has them
+  // prefetch the parts later so they are cached for offline use
   out.push(
     'setTimeout(() => {',
     "  if (typeof fetch !== 'function' || (navigator.connection && navigator.connection.saveData)) return;",
@@ -148,7 +121,7 @@ async function emit(out, code) {
   const r = await transform(code, {
     loader: 'js',
     minify: true,
-    // as written: no lowering, so no helpers are added at the top level
+    // no lowering, so no top-level helpers
     target: 'esnext',
     sourcemap: 'external',
     sourcefile: basename(out).replace(/\.js$/, '.src.js'),
