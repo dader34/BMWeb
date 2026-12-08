@@ -1,9 +1,11 @@
 // Tool32 on the x86 engine, headless: Microsoft's Visual Basic runtime
-// starts, Tool32's own code runs and it registers its main window class.
+// starts, Tool32's own code runs, asks the EDIABAS interface for its
+// settings and puts its main window on the screen.
 //
 // Needs the real files in data/tool32/ (none are in the repo; the test
 // skips without them):
-//   Tool32.exe TOOL32.ini MSFLXGRD.OCX Richtx32.ocx XTRACT32.DLL   EDIABAS\Bin
+//   Tool32.exe TOOL32.ini apivb32.dll XTRACT32.DLL                 EDIABAS\Bin
+//   MSFLXGRD.OCX Richtx32.ocx                                      EDIABAS\Bin
 //   msvbvm60.dll oleaut32.dll olepro32.dll asycfilt.dll            vbrun60sp6
 //
 //   node tools/verify/test_tool32_boot.js [trace]
@@ -13,19 +15,18 @@ const vm = require('vm');
 
 const DIR = path.join(__dirname, '../../data/tool32');
 const RENDERER = path.join(__dirname, '../../app/renderer');
-const NEED = {
-  'Tool32.exe': 'C:\\EDIABAS\\BIN',
-  'XTRACT32.DLL': 'C:\\EDIABAS\\BIN',
-  'MSFLXGRD.OCX': 'C:\\WINDOWS\\SYSTEM32',
-  'Richtx32.ocx': 'C:\\WINDOWS\\SYSTEM32',
-  'msvbvm60.dll': 'C:\\WINDOWS\\SYSTEM32',
-  'oleaut32.dll': 'C:\\WINDOWS\\SYSTEM32',
-  'olepro32.dll': 'C:\\WINDOWS\\SYSTEM32',
-  'asycfilt.dll': 'C:\\WINDOWS\\SYSTEM32',
-};
-const missing = Object.keys(NEED).filter(
-  (n) => !fs.existsSync(path.join(DIR, n))
-);
+const NEED = [
+  'Tool32.exe',
+  'apivb32.dll',
+  'XTRACT32.DLL',
+  'MSFLXGRD.OCX',
+  'Richtx32.ocx',
+  'msvbvm60.dll',
+  'oleaut32.dll',
+  'olepro32.dll',
+  'asycfilt.dll',
+];
+const missing = NEED.filter((n) => !fs.existsSync(path.join(DIR, n)));
 if (missing.length) {
   console.log(`SKIP: no data/tool32/${missing[0]}`);
   process.exit(0);
@@ -68,19 +69,18 @@ for (const f of [
   'runtime',
   'ole32',
   'user-more',
+  'mdi',
   'process',
   'display',
 ])
   load(`screens/scanner/win32/${f}.js`);
+load('screens/tool32-program/api32.js');
+load('screens/tool32-program/machine.js');
 
 globalThis.T32 = {
   files: Object.fromEntries(
-    Object.keys(NEED).map((n) => [
-      n,
-      new Uint8Array(fs.readFileSync(path.join(DIR, n))),
-    ])
+    NEED.map((n) => [n, new Uint8Array(fs.readFileSync(path.join(DIR, n)))])
   ),
-  dirs: NEED,
   ini: fs.existsSync(path.join(DIR, 'TOOL32.ini'))
     ? new Uint8Array(fs.readFileSync(path.join(DIR, 'TOOL32.ini')))
     : null,
@@ -88,26 +88,14 @@ globalThis.T32 = {
 };
 
 vm.runInThisContext(`(async () => {
-  const L = WIN_PROGRAM_LAYOUT;
-  const EXE = 'C:\\\\EDIABAS\\\\BIN\\\\TOOL32.EXE';
-  const host = new Win32Host(new Win32Engine());
-  const exeFile = new PeFile(T32.files['Tool32.exe'], 'Tool32.exe');
-  win32Install(host, {
-    runtime: true,
-    base: exeFile.preferredBase,
-    exePath: EXE,
-    imageSize: exeFile.imageSize,
-    resourceRva: exeFile.dir(PE_DIR.resources).rva,
+  const asked = [];
+  const { host, run } = tool32Machine(T32.files, {
+    ini: T32.ini,
+    job: async (call) => {
+      asked.push(call.ecu + ' ' + call.job);
+      throw new Error('SYS-0005: OBJECT FILE NOT FOUND');
+    },
   });
-  win32Loader(host, { files: T32.files, dllLo: L.dllLo, dllHi: L.dllHi });
-  for (const d of ['C:\\\\EDIABAS', 'C:\\\\EDIABAS\\\\BIN', 'C:\\\\EDIABAS\\\\ECU'])
-    host.files.mkdir(d);
-  host.files.cwd = 'C:\\\\EDIABAS\\\\BIN';
-  for (const [n, b] of Object.entries(T32.files))
-    host.files.writeFile(T32.dirs[n] + '\\\\' + n.toUpperCase(), b);
-  if (T32.ini) host.files.writeFile('C:\\\\EDIABAS\\\\BIN\\\\TOOL32.INI', T32.ini);
-  const exe = win32LoadExe(host, 'Tool32.exe', EXE);
-  win32Boot(host);
   const where = (a) => {
     for (const mod of new Set(host.modules.values()))
       if (mod.base && a >= mod.base && a < mod.base + mod.size)
@@ -120,41 +108,61 @@ vm.runInThisContext(`(async () => {
       log.push(api.dll + '!' + api.name + '(' + args.map((x) => x.toString(16)).join(',') + ') <- ' + where(ret));
       if (log.length > 60) log.shift();
     };
-  // the runtime removes its classes again on the way out
-  const classes = new Set();
-  const register = host.wm.registerClass.bind(host.wm);
-  host.wm.registerClass = (c) => {
-    classes.add(c.name);
-    return register(c);
-  };
   const boxes = [];
   host.onMessageBox = (text, caption) => {
     boxes.push(caption + ': ' + text.trim());
     return 1;
   };
-  host.define('host', {
-    boot: [
-      0,
-      function* () {
-        yield* this.attachPending();
-        return yield this.callback(exe.entry, []);
-      },
-    ],
-  });
+  const main = () =>
+    [...host.wm.windows.values()].find(
+      (w) => w.cls && w.cls.name === 'ThunderRT6MDIForm'
+    );
+  // the program is up once its main window shows and it waits for input
   let fault = null;
-  try {
-    await win32Run(host, host.procAddress('host', 'boot'), { stop: L.stop, slice: 5e6 });
-  } catch (e) {
-    fault = e;
-  }
+  let ended = false;
+  const up = new Promise((done) => {
+    const t = setInterval(() => {
+      const w = main();
+      const waiting = host.wm.waiters.length > 0;
+      if (ended || fault || (w && w.style & 0x10000000 && waiting)) {
+        clearInterval(t);
+        done();
+      }
+    }, 50);
+  });
+  run().then(
+    () => (ended = true),
+    (e) => (fault = e)
+  );
+  const limit = setTimeout(() => {
+    console.log('FAIL: Tool32 was not up after 5 minutes');
+    process.exit(1);
+  }, 300000);
+  await up;
+  clearTimeout(limit);
   if (T32.trace) console.log(log.join('\\n'));
   for (const b of boxes) console.log('message box:', b);
   if (fault)
     console.log('stopped: ' + fault.message + ' at ' + where((fault.eip ?? host.cpu.eip) >>> 0));
   console.log(host.cpu.steps + ' instructions, ' + host.calls + ' Windows calls');
-  if (!classes.has('ThunderRT6MDIForm')) {
-    console.log('FAIL: Tool32 did not register its main window class');
+  const fail = (why) => {
+    console.log('FAIL: ' + why);
     process.exit(1);
-  }
+  };
+  const w = main();
+  if (fault || ended || !w) fail('Tool32 did not stay up with its main window');
+  if (!/^EDIABAS Toolset 32/.test(w.text)) fail('main window title: ' + w.text);
+  const kinds = {};
+  for (const c of host.wm.descendants(w))
+    kinds[c.cls.name] = (kinds[c.cls.name] || 0) + 1;
+  if (!kinds.MDIClient) fail('no MDI client window');
+  if ((kinds.ThunderRT6CommandButton || 0) < 10) fail('toolbar buttons missing');
+  // the picture in the middle of the empty workspace was decoded and drawn
+  const s = host.screen;
+  const seen = new Set();
+  for (let y = 300; y < 600; y += 7)
+    for (let x = 250; x < 800; x += 7) seen.add(s.px[y * s.w + x]);
+  if (seen.size < 200) fail('workspace picture not drawn (' + seen.size + ' colours)');
   console.log('PASS');
+  process.exit(0);
 })()`);

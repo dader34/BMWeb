@@ -689,6 +689,543 @@ function win32UserMore(host) {
       },
     ],
   });
+  // ---- windows and messages
+  const wm_ = wm;
+  const W = (h) => wm_.win(h);
+  const putMsg = (p, q) => {
+    m.w32(p, q.hwnd);
+    m.w32(p + 4, q.msg);
+    m.w32(p + 8, q.wp);
+    m.w32(p + 12, q.lp);
+    m.w32(p + 16, q.time);
+    m.w32(p + 20, q.pt.x);
+    m.w32(p + 24, q.pt.y);
+  };
+  const helpIds = new Map();
+  /** Region of a window still to paint, in its client coordinates. */
+  const updateRects = (w) => (w.upd || []).map((r) => ({ ...r }));
+  host.define('user32.dll', {
+    GetMessageA: [
+      4,
+      function* (p, h, lo, hi) {
+        for (;;) {
+          const q = yield* wm_.take(h, lo, hi, true);
+          if (q) {
+            putMsg(p, q);
+            for (const hk of wm_.hooks.filter((x) => x.type === 3))
+              yield this.callback(hk.proc, [0, 1, p]);
+            return q.msg === 0x12 ? 0 : 1;
+          }
+          if (this.onGetMessageIdle && this.onGetMessageIdle()) {
+            putMsg(p, {
+              hwnd: 0,
+              msg: 0x12,
+              wp: 0,
+              lp: 0,
+              time: 0,
+              pt: { x: 0, y: 0 },
+            });
+            return 0;
+          }
+          yield wm_.waitAny();
+        }
+      },
+    ],
+    GetQueueStatus: [0 + 1, () => 0],
+    MsgWaitForMultipleObjects: [
+      5,
+      function* (n, handles, all, ms) {
+        const q = yield* wm_.take(0, 0, 0, false);
+        if (q) return n;
+        if (!ms) return 0x102;
+        yield wm_.waitAny();
+        return n;
+      },
+    ],
+    WaitForInputIdle: [2, () => 0],
+    PostThreadMessageA: [
+      4,
+      (thread, msg, wp, lp) => {
+        wm_.post(0, msg, wp, lp);
+        return 1;
+      },
+    ],
+    IsWindowUnicode: [1, () => 0],
+    SetWindowContextHelpId: [
+      2,
+      (h, id) => {
+        helpIds.set(h, id);
+        return 1;
+      },
+    ],
+    GetWindowContextHelpId: [1, (h) => helpIds.get(h) || 0],
+    MoveWindow: [
+      6,
+      function* (h, x, y, cx, cy, repaint) {
+        const w = W(h);
+        if (!w) return err(1400);
+        yield* wm_.setPos(
+          w,
+          0,
+          x | 0,
+          y | 0,
+          cx | 0,
+          cy | 0,
+          SWP.noZOrder | SWP.noActivate | (repaint ? 0 : SWP.noRedraw)
+        );
+        return 1;
+      },
+    ],
+    BringWindowToTop: [
+      1,
+      function* (h) {
+        const w = W(h);
+        if (!w) return err(1400);
+        yield* wm_.setPos(w, 0, 0, 0, 0, 0, SWP.noMove | SWP.noSize);
+        return 1;
+      },
+    ],
+    SetParent: [
+      2,
+      (h, np) => {
+        const w = W(h);
+        const to = np ? W(np) : wm_.desktop;
+        if (!w || !to) return 0;
+        const old = w.parent;
+        const i = old.children.indexOf(w);
+        if (i >= 0) old.children.splice(i, 1);
+        w.parent = to;
+        to.children.unshift(w);
+        wm_.changed();
+        wm_.invalidate(to, null, true, true);
+        if (old !== wm_.desktop) wm_.invalidate(old, null, true, true);
+        return old === wm_.desktop ? 0 : old.hwnd;
+      },
+    ],
+    GetWindowTextLengthA: [
+      1,
+      function* (h) {
+        const w = W(h);
+        return w ? yield* wm_.send(w, WM.GETTEXTLENGTH, 0, 0) : 0;
+      },
+    ],
+    AdjustWindowRect: [
+      3,
+      function (p, style, menu) {
+        return host.apis
+          .get('user32.dll!AdjustWindowRectEx')
+          .fn.call(this, p, style, menu, 0);
+      },
+    ],
+    GetUpdateRgn: [
+      3,
+      (h, rgn) => {
+        const w = W(h);
+        const o = host.obj(rgn, 'rgn');
+        if (!w || !o) return 0;
+        o.rects = updateRects(w);
+        return !o.rects.length ? 1 : o.rects.length === 1 ? 2 : 3;
+      },
+    ],
+    InvalidateRgn: [
+      3,
+      (h, rgn, erase) => {
+        const w = W(h);
+        if (!w) return 0;
+        const o = rgn ? host.obj(rgn, 'rgn') : null;
+        if (!o) wm_.invalidate(w, null, !!erase, !(w.style & WS.clipChildren));
+        else
+          for (const r of o.rects)
+            wm_.invalidate(w, r, !!erase, !(w.style & WS.clipChildren));
+        return 1;
+      },
+    ],
+    ValidateRgn: [
+      2,
+      (h) => {
+        const w = W(h);
+        if (w) wm_.validate(w, null);
+        return 1;
+      },
+    ],
+    SetWindowRgn: [3, () => 1],
+    GetWindowRgn: [2, () => 0],
+    WindowFromDC: [
+      1,
+      (h) => {
+        const dc = host.obj(h, 'dc');
+        return dc && dc.hwnd ? dc.hwnd : 0;
+      },
+    ],
+    ChildWindowFromPointEx: [
+      4,
+      (h, x, y) => {
+        const w = W(h);
+        if (!w) return 0;
+        const c = wm_.childAt(w, x | 0, y | 0);
+        return c ? c.hwnd : h;
+      },
+    ],
+    FindWindowW: [2, () => 0],
+    AttachThreadInput: [3, () => 1],
+    GetAsyncKeyState: [1, (vk) => (wm_.keys[vk & 0xff] & 0x80 ? 0x8000 : 0)],
+    GetCaretBlinkTime: [0, () => 530],
+    SetCaretBlinkTime: [1, () => 1],
+    GetDialogBaseUnits: [0, () => (16 << 16) | 8],
+    SetCursorPos: [2, () => 1],
+    ClipCursor: [1, () => 1],
+    keybd_event: [4, () => 0],
+    VkKeyScanA: [1, (c) => c & 0xff],
+    VkKeyScanW: [1, (c) => c & 0xff],
+    ToAscii: [5, () => 0],
+    IsClipboardFormatAvailable: [
+      1,
+      (f) => (host.clipboard && host.clipboard.data.has(f) ? 1 : 0),
+    ],
+    GetClipboardFormatNameA: [
+      3,
+      (f, buf, n) => {
+        const name = host.atoms.name(f);
+        return name === null ? 0 : host.putStr(buf, name, n);
+      },
+    ],
+    CountClipboardFormats: [
+      0,
+      () => (host.clipboard ? host.clipboard.data.size : 0),
+    ],
+    GetClipboardOwner: [0, () => 0],
+    SubtractRect: [
+      3,
+      (out, a, b) => {
+        const left = rgnMinusRect([rect(a)], rect(b));
+        const box = rgnBox(left) || { l: 0, t: 0, r: 0, b: 0 };
+        putRect(out, box);
+        return left.length ? 1 : 0;
+      },
+    ],
+    CopyRect: [
+      2,
+      (d, s2) => {
+        putRect(d, rect(s2));
+        return 1;
+      },
+    ],
+    SetRectEmpty: [
+      1,
+      (p) => {
+        putRect(p, { l: 0, t: 0, r: 0, b: 0 });
+        return 1;
+      },
+    ],
+    // ---- accelerators: kept, and matched by the program's own code
+    CreateAcceleratorTableA: [
+      2,
+      (p, n) =>
+        host.newHandle({
+          kind: 'accel',
+          keys: Array.from({ length: n }, (_, i) => ({
+            flags: m.r8(p + 6 * i),
+            key: m.r16(p + 6 * i + 2),
+            cmd: m.r16(p + 6 * i + 4),
+          })),
+        }),
+    ],
+    CopyAcceleratorTableA: [
+      3,
+      (h, out, n) => {
+        const t = host.obj(h, 'accel');
+        if (!t) return 0;
+        if (!out) return t.keys.length;
+        t.keys.slice(0, n).forEach((k, i) => {
+          m.w8(out + 6 * i, k.flags);
+          m.w16(out + 6 * i + 2, k.key);
+          m.w16(out + 6 * i + 4, k.cmd);
+        });
+        return Math.min(n, t.keys.length);
+      },
+    ],
+    DestroyAcceleratorTable: [1, (h) => (host.closeHandle(h) ? 1 : 0)],
+    LoadAcceleratorsA: [2, () => 0],
+    TranslateAcceleratorA: [
+      3,
+      function* (h, table, msgp) {
+        const t = host.obj(table, 'accel');
+        const w = W(h);
+        const msg = m.r32(msgp + 4);
+        if (!t || !w || (msg !== 0x100 && msg !== 0x104)) return 0;
+        const vk = m.r32(msgp + 8) & 0xffff;
+        const down = (k) => !!(wm_.keys[k] & 0x80);
+        for (const k of t.keys) {
+          if (!(k.flags & 1) || k.key !== vk) continue;
+          if (!!(k.flags & 4) !== down(0x10)) continue;
+          if (!!(k.flags & 8) !== down(0x11)) continue;
+          if (!!(k.flags & 0x10) !== down(0x12)) continue;
+          yield* wm_.send(w, WM.COMMAND, (1 << 16) | k.cmd, 0);
+          return 1;
+        }
+        return 0;
+      },
+    ],
+    // ---- messages by another name
+    SendMessageW: [
+      4,
+      function* (h, msg, wp, lp) {
+        return yield* host.apis
+          .get('user32.dll!SendMessageA')
+          .fn.call(this, h, msg, wp, lp);
+      },
+    ],
+    PostMessageW: [
+      4,
+      function (h, msg, wp, lp) {
+        return host.apis
+          .get('user32.dll!PostMessageA')
+          .fn.call(this, h, msg, wp, lp);
+      },
+    ],
+    PeekMessageW: [
+      5,
+      function* (p, h, lo, hi, flags) {
+        return yield* host.apis
+          .get('user32.dll!PeekMessageA')
+          .fn.call(this, p, h, lo, hi, flags);
+      },
+    ],
+    GetMessageW: [
+      4,
+      function* (p, h, lo, hi) {
+        return yield* host.apis
+          .get('user32.dll!GetMessageA')
+          .fn.call(this, p, h, lo, hi);
+      },
+    ],
+    DispatchMessageW: [
+      1,
+      function* (p) {
+        return yield* host.apis
+          .get('user32.dll!DispatchMessageA')
+          .fn.call(this, p);
+      },
+    ],
+    IsDialogMessageA: [2, () => 0],
+    SetMenuDefaultItem: [3, () => 1],
+    DragDetect: [3, () => 0],
+    GetMenuItemRect: [4, () => 0],
+    FlashWindow: [2, () => 0],
+    GetInputState: [0, () => 0],
+    SetWindowsHookExW: [
+      4,
+      function (type, proc, inst, thread) {
+        return host.apis
+          .get('user32.dll!SetWindowsHookExA')
+          .fn.call(this, type, proc, inst, thread);
+      },
+    ],
+  });
+  host.define('shell32.dll', {
+    DragAcceptFiles: [2, () => 0],
+    DragFinish: [1, () => 0],
+    DragQueryFileA: [4, () => 0],
+  });
+  host.define('comdlg32.dll', { CommDlgExtendedError: [0, () => 0] });
+  host.define('gdi32.dll', {
+    GetTextMetricsW: [
+      2,
+      function (h, out) {
+        const a = host.heap.alloc(64);
+        const ok = gapi('GetTextMetricsA').call(this, h, a);
+        if (ok) {
+          m.move(out, a, 44);
+          for (let i = 0; i < 4; i++) m.w16(out + 44 + 2 * i, m.r8(a + 44 + i));
+          for (let i = 0; i < 5; i++) m.w8(out + 52 + i, m.r8(a + 48 + i));
+        }
+        host.heap.free(a);
+        return ok;
+      },
+    ],
+    GetTextFaceW: [
+      3,
+      (h, n, buf) => {
+        const dc = D(h);
+        const f = dc && host.obj(dc.font, 'font');
+        const name = (f && f.lf && f.lf.face) || 'MS Sans Serif';
+        if (!buf) return name.length + 1;
+        return host.putWStr(buf, name, n) + 1;
+      },
+    ],
+    GetTextExtentPoint32W: [
+      4,
+      function (h, s, n, out) {
+        const a = host.heap.alloc(n + 1);
+        for (let i = 0; i < n; i++) {
+          const b = charToCp1252(m.r16(s + 2 * i));
+          m.w8(a + i, b < 0 ? 0x3f : b);
+        }
+        const r = gapi('GetTextExtentPoint32A').call(this, h, a, n, out);
+        host.heap.free(a);
+        return r;
+      },
+    ],
+    ExtTextOutW: [
+      8,
+      function (h, x, y, opts, rc, s, n, dx) {
+        const a = host.heap.alloc(n + 1);
+        for (let i = 0; i < n; i++) {
+          const b = charToCp1252(m.r16(s + 2 * i));
+          m.w8(a + i, b < 0 ? 0x3f : b);
+        }
+        const r = gapi('ExtTextOutA').call(this, h, x, y, opts, rc, a, n, dx);
+        host.heap.free(a);
+        return r;
+      },
+    ],
+    EnumFontFamiliesExA: [5, () => 1],
+    EnumFontFamiliesA: [4, () => 1],
+    EnumFontsA: [4, () => 1],
+  });
+  host.define('user32.dll', {
+    BeginDeferWindowPos: [1, () => host.newHandle({ kind: 'dwp', moves: [] })],
+    DeferWindowPos: [
+      8,
+      (h, hwnd, after, x, y, cx, cy, flags) => {
+        const d = host.obj(h, 'dwp');
+        if (!d) return 0;
+        d.moves.push([hwnd, after >>> 0, x | 0, y | 0, cx | 0, cy | 0, flags]);
+        return h;
+      },
+    ],
+    EndDeferWindowPos: [
+      1,
+      function* (h) {
+        const d = host.obj(h, 'dwp');
+        if (!d) return 0;
+        host.closeHandle(h);
+        for (const [hwnd, ...rest] of d.moves) {
+          const w = W(hwnd);
+          if (w) yield* wm_.setPos(w, ...rest);
+        }
+        return 1;
+      },
+    ],
+  });
+
+  // ---- menus: the older calls, on top of InsertMenu
+  const call = (name) => host.apis.get(`user32.dll!${name}`).fn;
+  host.define('user32.dll', {
+    AppendMenuA: [
+      4,
+      function (h, flags, id, p) {
+        return call('InsertMenuA').call(
+          this,
+          h,
+          0xffffffff,
+          flags | 0x400,
+          id,
+          p
+        );
+      },
+    ],
+    ModifyMenuA: [
+      5,
+      function (h, pos, flags, id, p) {
+        const f = host.menus.find(h, pos, !!(flags & 0x400));
+        if (!f) return 0;
+        const it = f.item;
+        const kind = flags & (0x800 | 0x4 | 0x100);
+        it.type = flags & (0x800 | 0x4 | 0x100 | 0x40 | 0x20 | 0x4000 | 0x200);
+        it.state = flags & (1 | 2 | 8 | 0x1000);
+        it.id = flags & 0x10 ? 0 : id;
+        it.sub = flags & 0x10 ? id : 0;
+        if (!kind) it.text = p ? this.str(p) : '';
+        else if (flags & 0x100) it.data = p;
+        for (const w of host.wm.windows.values())
+          if (w.menu === h && !(w.style & 0x40000000))
+            host.user.ncPaint(w, host.wm.active === w);
+        return 1;
+      },
+    ],
+    LoadMenuA: [2, () => 0],
+    DrawTextExA: [
+      6,
+      function (h, p, n, rect, format) {
+        return call('DrawTextA').call(this, h, p, n, rect, format);
+      },
+    ],
+    TabbedTextOutA: [8, () => 0],
+    GetTabbedTextExtentA: [5, () => 0],
+    CreateCursor: [7, () => 0],
+    // dialogs from templates and DDE conversations: not offered
+    CreateDialogParamA: [5, () => 0],
+    CreateDialogIndirectParamA: [5, () => 0],
+    DialogBoxParamA: [5, () => -1],
+    EndDialog: [2, () => 0],
+    CheckDlgButton: [3, () => 0],
+    IsDlgButtonChecked: [2, () => 0],
+    GetDlgItemInt: [4, () => 0],
+    SetDlgItemInt: [4, () => 0],
+    GetDlgItemTextA: [4, () => 0],
+    SetDlgItemTextA: [3, () => 0],
+    SendDlgItemMessageA: [5, () => 0],
+    GetNextDlgTabItem: [3, () => 0],
+    DdeInitializeA: [4, () => 0x4006],
+    DdeUninitialize: [1, () => 1],
+    DdeNameService: [4, () => 0],
+    DdeConnect: [4, () => 0],
+    DdeDisconnect: [1, () => 1],
+    DdeClientTransaction: [8, () => 0],
+    DdeAbandonTransaction: [3, () => 1],
+    DdeCreateStringHandleA: [3, () => 0],
+    DdeFreeStringHandle: [2, () => 1],
+    DdeCmpStringHandles: [2, () => 0],
+    DdeQueryStringA: [5, () => 0],
+    DdeCreateDataHandle: [7, () => 0],
+    DdeFreeDataHandle: [1, () => 1],
+    DdeGetData: [4, () => 0],
+    DdeGetLastError: [1, () => 0x4006],
+    DdePostAdvise: [3, () => 0],
+    DdeQueryConvInfo: [3, () => 0],
+    DdeSetUserHandle: [3, () => 0],
+  });
+  const shape = (n) => [
+    n,
+    function (h, l, t, r, b) {
+      return host.apis.get('gdi32.dll!Rectangle').fn.call(this, h, l, t, r, b);
+    },
+  ];
+  host.define('gdi32.dll', {
+    RoundRect: shape(7),
+    Ellipse: shape(5),
+    Arc: [9, () => 1],
+    Pie: [9, () => 1],
+    BeginPath: [1, () => 0],
+    EndPath: [1, () => 0],
+    WidenPath: [1, () => 0],
+    PathToRegion: [1, () => 0],
+    ExtCreateRegion: [3, () => 0],
+    SetBitmapBits: [3, () => 0],
+    Escape: [5, () => 0],
+    AbortDoc: [1, () => -1],
+    ResetDCA: [2, (h) => h],
+    // metafiles: not recorded
+    CreateMetaFileA: [1, () => 0],
+    CloseMetaFile: [1, () => 0],
+    CopyMetaFileA: [2, () => 0],
+    DeleteMetaFile: [1, () => 1],
+    EnumMetaFile: [4, () => 0],
+    PlayMetaFile: [2, () => 0],
+    PlayMetaFileRecord: [4, () => 0],
+    GetMetaFileBitsEx: [3, () => 0],
+    SetMetaFileBitsEx: [2, () => 0],
+    CreateEnhMetaFileA: [4, () => 0],
+    CloseEnhMetaFile: [1, () => 0],
+  });
+  host.define('kernel32.dll', {
+    CreateProcessA: [10, () => 0],
+    CreateProcessW: [10, () => 0],
+    WinExec: [2, () => 2],
+    GetExitCodeProcess: [2, () => 0],
+    SetLocalTime: [1, () => 1],
+  });
 }
 
 if (typeof module !== 'undefined' && module.exports)

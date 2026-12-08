@@ -145,6 +145,7 @@ function win32Install(host, opts = {}) {
     opts.runtime && typeof win32Runtime === 'function' && win32Runtime,
     opts.runtime && typeof win32Ole32 === 'function' && win32Ole32,
     opts.runtime && typeof win32UserMore === 'function' && win32UserMore,
+    opts.runtime && typeof win32Mdi === 'function' && win32Mdi,
   ])
     if (install) install(host, opts);
 }

@@ -1,0 +1,117 @@
+/**
+ * @file Puts the original Tool32 together on the x86 engine: the program,
+ * Microsoft's Visual Basic runtime and the two controls it draws with are
+ * the real files, run as they are; Windows and the EDIABAS programming
+ * interface are BMWeb's.
+ */
+/* exported tool32Machine, TOOL32_FILES, TOOL32_DIRS, TOOL32_EXE, TOOL32_INI */
+
+/** Folder of Tool32 and EDIABAS on the program's disk. */
+const TOOL32_DIRS = {
+  bin: 'C:\\EDIABAS\\BIN',
+  ecu: 'C:\\EDIABAS\\ECU',
+  system: 'C:\\WINDOWS\\SYSTEM32',
+};
+/** The program's file. */
+const TOOL32_EXE = `${TOOL32_DIRS.bin}\\TOOL32.EXE`;
+/** Its settings file. */
+const TOOL32_INI = `${TOOL32_DIRS.bin}\\TOOL32.INI`;
+
+/**
+ * The real files the program runs from, by name: the folder each sits in
+ * and whether it registers controls.
+ */
+const TOOL32_FILES = {
+  'Tool32.exe': { dir: 'bin' },
+  'apivb32.dll': { dir: 'bin' },
+  'XTRACT32.DLL': { dir: 'bin' },
+  'MSFLXGRD.OCX': { dir: 'system', controls: true },
+  'RICHTX32.OCX': { dir: 'system', controls: true },
+  'msvbvm60.dll': { dir: 'system' },
+  'oleaut32.dll': { dir: 'system' },
+  'olepro32.dll': { dir: 'system' },
+  'asycfilt.dll': { dir: 'system' },
+};
+
+/**
+ * Build the machine and load the program; nothing runs yet.
+ * @param {Object<string, Uint8Array>} files - The real files, by the names
+ *   in TOOL32_FILES (any letter case).
+ * @param {{job: ApiJobFn, ini?: Uint8Array, look?: string, config?: object, onBreak?: () => void}} opts
+ * @returns {{host: Win32Host, start: number, run: (opts?: object) => Promise<number>}}
+ *   `start` is the address to run from; `run` runs the program to its end.
+ * @throws {Error} A file is missing.
+ */
+function tool32Machine(files, opts) {
+  const byName = new Map(
+    Object.entries(files).map(([n, b]) => [n.toUpperCase(), b])
+  );
+  const have = {};
+  for (const name of Object.keys(TOOL32_FILES)) {
+    const bytes = byName.get(name.toUpperCase());
+    if (!bytes) throw new Error(`Tool32 needs ${name}`);
+    have[name] = bytes;
+  }
+  const L = WIN_PROGRAM_LAYOUT;
+  const host = new Win32Host(new Win32Engine());
+  const exeFile = new PeFile(have['Tool32.exe'], 'Tool32.exe');
+  win32Install(host, {
+    runtime: true,
+    base: exeFile.preferredBase,
+    exePath: TOOL32_EXE,
+    imageSize: exeFile.imageSize,
+    resourceRva: exeFile.dir(PE_DIR.resources).rva,
+    look: opts.look,
+  });
+  win32Api32(host, {
+    job: opts.job,
+    config: opts.config,
+    onBreak: opts.onBreak,
+  });
+  win32Loader(host, { files: have, dllLo: L.dllLo, dllHi: L.dllHi });
+  for (const d of [
+    'C:\\EDIABAS',
+    TOOL32_DIRS.bin,
+    TOOL32_DIRS.ecu,
+    'C:\\EDIABAS\\SIM',
+    'C:\\EDIABAS\\TRACE',
+    'C:\\TEMP',
+  ])
+    host.files.mkdir(d);
+  host.files.cwd = TOOL32_DIRS.bin;
+  for (const [name, bytes] of Object.entries(have))
+    host.files.writeFile(
+      `${TOOL32_DIRS[TOOL32_FILES[name].dir]}\\${name.toUpperCase()}`,
+      bytes
+    );
+  if (opts.ini) host.files.writeFile(TOOL32_INI, opts.ini);
+  const exe = win32LoadExe(host, 'Tool32.exe', TOOL32_EXE);
+  win32Boot(host);
+  host.define('tool32', {
+    // libraries start, the controls enter themselves in the registry as
+    // their setup would have, then the program runs
+    boot: [
+      0,
+      function* () {
+        yield* this.attachPending();
+        for (const [name, f] of Object.entries(TOOL32_FILES)) {
+          if (!f.controls) continue;
+          const mod = yield* this.loadLibrary(name.toLowerCase());
+          const reg = mod && this.exportAddress(mod, 'DllRegisterServer');
+          if (reg) yield this.callback(reg, []);
+        }
+        return yield this.callback(exe.entry, []);
+      },
+    ],
+  });
+  const start = host.procAddress('tool32', 'boot');
+  return {
+    host,
+    start,
+    run: (run = {}) =>
+      win32Run(host, start, { stop: L.stop, slice: 5e6, ...run }),
+  };
+}
+
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { tool32Machine, TOOL32_FILES, TOOL32_DIRS };

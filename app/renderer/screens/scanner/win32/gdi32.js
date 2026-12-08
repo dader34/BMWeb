@@ -467,8 +467,17 @@ class Win32Gdi {
     const code = (rop >>> 16) & 0xff;
     const uses = rop3Uses(code);
     const d0 = this.toSurf(dst, x, y, x + w, y + h);
-    const flipX = w < 0 !== sw < 0;
-    const flipY = h < 0 !== sh < 0;
+    // mirrored when the two rectangles run opposite ways on their devices
+    // (a mapping mode with a negative extent turns a rectangle over)
+    const turned = (dc, a, b, c, d) => {
+      const p = this.toDev(dc, a, b);
+      const q = this.toDev(dc, a + c, b + d);
+      return { x: q.x < p.x, y: q.y < p.y };
+    };
+    const dt = turned(dst, x, y, w, h);
+    const st = src ? turned(src, sx, sy, sw, sh) : dt;
+    const flipX = dt.x !== st.x;
+    const flipY = dt.y !== st.y;
     let ss = null;
     let s0 = null;
     if (uses.src) {

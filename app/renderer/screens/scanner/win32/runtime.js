@@ -1070,6 +1070,46 @@ function win32Runtime(host) {
     ],
   });
 
+  // ---- file mappings: a view is a copy; writes to it are not carried back
+  host.define('kernel32.dll', {
+    CreateFileMappingA: [
+      6,
+      function (h, sa, protect, sizeHi, sizeLo) {
+        const f = (h | 0) === -1 ? null : fileOf(h);
+        if ((h | 0) !== -1 && !f) return fail(6);
+        return ok(
+          this.newHandle({
+            kind: 'mapping',
+            file: f,
+            size: f ? f.size : sizeLo,
+          })
+        );
+      },
+    ],
+    MapViewOfFile: [
+      5,
+      function (h, access, offHi, offLo, n) {
+        const mp = this.obj(h, 'mapping');
+        if (!mp) return fail(6);
+        const len = n || Math.max(0, mp.size - offLo);
+        const p = this.heap.alloc(Math.max(len, 1));
+        if (mp.file)
+          m.write(
+            p,
+            mp.file.data.subarray(offLo, Math.min(offLo + len, mp.file.size))
+          );
+        return ok(p);
+      },
+    ],
+    UnmapViewOfFile: [
+      1,
+      function (p) {
+        this.heap.free(p);
+        return 1;
+      },
+    ],
+  });
+
   host.define('advapi32.dll', {
     InitializeSecurityDescriptor: [2, () => 1],
     SetSecurityDescriptorDacl: [4, () => 1],
@@ -1086,6 +1126,93 @@ function win32Runtime(host) {
         return 1;
       },
     ],
+  });
+
+  // ---- version information, read from a mapped file's own resources
+  const verRes = (path) => {
+    const want = libName(path);
+    for (const mod of mods()) {
+      if (libName(mod.path || mod.name || '') !== want) continue;
+      const res = host.resFor(mod.base);
+      const e = res ? res.find(16, 1) : 0;
+      return e ? resData(e) : null;
+    }
+    return null;
+  };
+  const verNode = (at) => {
+    const len = m.r16(at);
+    let p = at + 6;
+    let key = '';
+    for (let c; (c = m.r16(p)); p += 2) key += String.fromCharCode(c);
+    const value = (p + 2 + 3) & ~3;
+    const valueLen = m.r16(at + 2);
+    const text = m.r16(at + 4) === 1;
+    return {
+      key,
+      value,
+      valueLen,
+      text,
+      end: at + len,
+      kids: (value + (text ? valueLen * 2 : valueLen) + 3) & ~3,
+    };
+  };
+  const verInfo = (wide) =>
+    function (path, handle, size, buf) {
+      const r = verRes(wide ? this.wstr(path) : this.str(path));
+      if (!r) return fail(1813);
+      const n = Math.min(r.size, size);
+      for (let i = 0; i < n; i++) m.w8(buf + i, m.r8(r.at + i));
+      return 1;
+    };
+  const verSize = (wide) =>
+    function (path, handle) {
+      const r = verRes(wide ? this.wstr(path) : this.str(path));
+      if (handle) m.w32(handle, 0);
+      return r ? ok(r.size) : fail(1813);
+    };
+  const verQuery = (wide) =>
+    function (block, sub, pbuf, plen) {
+      const parts = (wide ? this.wstr(sub) : this.str(sub))
+        .split('\\')
+        .filter(Boolean);
+      let node = verNode(block);
+      for (const part of parts) {
+        let found = null;
+        for (let at = node.kids; at + 6 <= node.end;) {
+          const kid = verNode(at);
+          if (kid.end <= at) break;
+          if (kid.key.toLowerCase() === part.toLowerCase()) {
+            found = kid;
+            break;
+          }
+          at = (kid.end + 3) & ~3;
+        }
+        if (!found) {
+          m.w32(pbuf, 0);
+          if (plen) m.w32(plen, 0);
+          return 0;
+        }
+        node = found;
+      }
+      let at = node.value;
+      let len = node.valueLen;
+      if (node.text && !wide) {
+        const s = this.wstr(node.value);
+        at = this.heap.alloc(s.length + 1);
+        aput(at, s);
+        len = s.length + 1;
+      }
+      m.w32(pbuf, at);
+      if (plen) m.w32(plen, len);
+      return 1;
+    };
+  host.define('version.dll', {
+    GetFileVersionInfoSizeA: [2, verSize(false)],
+    GetFileVersionInfoSizeW: [2, verSize(true)],
+    GetFileVersionInfoA: [4, verInfo(false)],
+    GetFileVersionInfoW: [4, verInfo(true)],
+    VerQueryValueA: [4, verQuery(false)],
+    VerQueryValueW: [4, verQuery(true)],
   });
 }
 
