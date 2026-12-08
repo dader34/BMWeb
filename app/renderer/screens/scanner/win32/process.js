@@ -125,6 +125,7 @@ function win32Install(host, opts = {}) {
     if (f.dirty) host.files.writeFile(f.path, f.data.slice(0, f.size));
     f.dirty = false;
   };
+  if (typeof win32Look === 'function') win32Look(host, opts.look);
   for (const install of [
     typeof win32Kernel32 === 'function' && win32Kernel32,
     typeof win32Gdi32 === 'function' && win32Gdi32,

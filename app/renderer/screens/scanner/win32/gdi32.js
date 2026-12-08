@@ -475,8 +475,12 @@ class Win32Gdi {
       if (!src) return 0;
       ss = this.surface(src);
       if (!ss) return 0;
-      // the page may swap what a picture shows (host.blitFilter)
-      if (this.host.blitFilter) ss = this.host.blitFilter(ss) || ss;
+      // the page may swap what a picture shows, or leave it out (host.blitFilter)
+      if (this.host.blitFilter) {
+        const swap = this.host.blitFilter(ss);
+        if (swap === false) return 1;
+        ss = swap || ss;
+      }
       s0 = this.toSurf(src, sx, sy, sx + sw, sy + sh);
     }
     const pat = uses.pat ? this.brushFn(dst, dst.brush) || solidColor(0) : null;

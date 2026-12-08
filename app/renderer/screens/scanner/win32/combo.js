@@ -178,12 +178,29 @@ function win32ComboBoxClass(kit) {
       off ? WM.CTLCOLORSTATIC : WM.CTLCOLOREDIT
     );
     draw.fillRect(dc, { l: 0, t: 0, r: cw, b: ch }, brush);
-    const btn = { l: cw - COMBO_BUTTON, t: 0, r: cw, b: ch };
+    const modern = kit.host.modern;
+    const btn = modern
+      ? { l: cw - COMBO_BUTTON, t: 1, r: cw - 1, b: ch - 1 }
+      : { l: cw - COMBO_BUTTON, t: 0, r: cw, b: ch };
     draw.frameControl(dc, btn, 3, 5 | (s.list ? 0x200 : 0) | (off ? 0x100 : 0));
+    if (modern)
+      modern.roundFrame(
+        dc,
+        { l: 0, t: 0, r: cw, b: ch },
+        WIN_MODERN.radius,
+        WIN_MODERN.line
+      );
     if (s.edit) return;
     const rc = { l: 1, t: 1, r: btn.l - 1, b: ch - 1 };
     const lit = wm.focus === w && !s.list;
-    if (lit) draw.fillColor(dc, rc.l, rc.t, rc.r, rc.b, draw.sysColor(13));
+    if (lit && modern)
+      modern.roundRect(
+        dc,
+        { l: rc.l + 1, t: rc.t + 1, r: rc.r, b: rc.b - 1 },
+        3,
+        draw.sysColor(13)
+      );
+    else if (lit) draw.fillColor(dc, rc.l, rc.t, rc.r, rc.b, draw.sysColor(13));
     dc.textColor = off
       ? draw.sysColor(17)
       : lit

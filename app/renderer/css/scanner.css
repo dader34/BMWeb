@@ -5,6 +5,10 @@
 body.scn-page #layout-toggle {
   display: none;
 }
+/* the original program follows the switch: classic or modern look */
+body.scn-program-page #layout-toggle {
+  display: inline-flex;
+}
 
 /* ---- classic ---- */
 .scn-win {
@@ -722,6 +726,7 @@ body.scn-page #layout-toggle {
   align-items: center;
   min-height: calc(100vh - 180px);
 }
+
 .scn-program-window {
   position: relative;
   flex: none;
@@ -757,7 +762,10 @@ body.scn-page #layout-toggle {
   box-shadow:
     inset 1px 1px 0 #fff,
     inset -1px -1px 0 #808080;
-  font: 11px Tahoma, Verdana, sans-serif;
+  font:
+    11px Tahoma,
+    Verdana,
+    sans-serif;
   color: #000;
 }
 .scn-program-note-title {
@@ -771,4 +779,39 @@ body.scn-page #layout-toggle {
   padding: 22px 12px 26px;
   text-align: center;
   font-size: 12px;
+}
+/* full screen (the window's maximise button): the program scaled to fit */
+.scn-program.scn-program-full {
+  min-height: 0;
+  background: radial-gradient(circle at 50% 40%, #1a212b, #090c10 70%);
+}
+.scn-program-full .scn-program-window {
+  transform-origin: center;
+}
+.scn-program-full .scn-program-screen {
+  image-rendering: auto;
+}
+/* the modern look: a soft shadow under the main window's round corners */
+.scn-program-window.scn-program-modern {
+  border-radius: 8px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+.scn-program-note.scn-program-modern {
+  padding: 0;
+  background: #f3f3f3;
+  border: 1px solid #bcbcbc;
+  border-radius: 8px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  font:
+    12px 'Segoe UI',
+    system-ui,
+    sans-serif;
+  color: #1a1a1a;
+}
+.scn-program-modern .scn-program-note-title {
+  margin: 0;
+  padding: 7px 10px;
+  background: none;
+  color: #1a1a1a;
+  font-weight: normal;
 }

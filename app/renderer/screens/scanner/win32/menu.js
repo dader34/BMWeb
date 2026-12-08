@@ -150,7 +150,15 @@ class Win32Menus {
   /** Paint a menu bar into a window DC (window coordinates). */
   paintBar(dc, w, bar) {
     const draw = this.user.draw;
-    draw.fillColor(dc, bar.l, bar.t, bar.r, bar.b, draw.sysColor(4));
+    const modern = this.host.modern;
+    draw.fillColor(
+      dc,
+      bar.l,
+      bar.t,
+      bar.r,
+      bar.b,
+      draw.sysColor(modern ? 30 : 4)
+    );
     const s = this.session;
     const oldFont = dc.font;
     dc.font = this.user.menuFont;
@@ -158,8 +166,14 @@ class Win32Menus {
     for (const b of this.barLayout(w, bar)) {
       const it = b.item;
       const sel = s && s.barWin === w && s.barIndex === b.index;
-      if (sel) draw.edge(dc, b.rc, s.open ? 2 : 4, 15);
-      const off = sel && s.open ? 1 : 0;
+      if (sel && modern)
+        modern.menuHighlight(
+          dc,
+          { l: b.rc.l, t: b.rc.t + 1, r: b.rc.r, b: b.rc.b - 1 },
+          s.open
+        );
+      else if (sel) draw.edge(dc, b.rc, s.open ? 2 : 4, 15);
+      const off = sel && s.open && !modern ? 1 : 0;
       const rc = {
         l: b.rc.l + off,
         t: b.rc.t + off,
@@ -167,7 +181,8 @@ class Win32Menus {
         b: b.rc.b + off,
       };
       const grey = it.state & (MF.grayed | MF.disabled);
-      if (grey) {
+      if (grey && modern) dc.textColor = draw.sysColor(17);
+      else if (grey) {
         dc.textColor = draw.sysColor(20);
         draw.text(
           dc,
@@ -237,8 +252,12 @@ class Win32Menus {
     const dc = host.obj(hdc, 'dc');
     const st = w.ctl;
     const lay = st.layout;
-    draw.fillColor(dc, 0, 0, w.w, w.h, draw.sysColor(4));
-    draw.edge(dc, { l: 0, t: 0, r: w.w, b: w.h }, 5, 15);
+    const modern = host.modern;
+    if (modern) modern.popup(dc, w.w, w.h);
+    else {
+      draw.fillColor(dc, 0, 0, w.w, w.h, draw.sysColor(4));
+      draw.edge(dc, { l: 0, t: 0, r: w.w, b: w.h }, 5, 15);
+    }
     dc.font = this.user.menuFont;
     dc.bkMode = 1;
     const m = host.mem;
@@ -247,6 +266,11 @@ class Win32Menus {
       const rc = row.rc;
       const sel = st.sel === row.index;
       const grey = it.state & (MF.grayed | MF.disabled);
+      if (it.type & MF.separator && modern) {
+        const y = rc.t + 3;
+        draw.fillColor(dc, rc.l + 4, y, rc.r - 4, y + 1, WIN_MODERN.softLine);
+        continue;
+      }
       if (it.type & MF.separator) {
         const y = rc.t + 3;
         draw.fillColor(dc, rc.l + 1, y, rc.r - 1, y + 1, draw.sysColor(16));
@@ -278,7 +302,15 @@ class Win32Menus {
         host.heap.free(dis);
         continue;
       }
-      if (sel) draw.fillColor(dc, rc.l, rc.t, rc.r, rc.b, draw.sysColor(13));
+      if (sel && modern)
+        modern.menuHighlight(dc, {
+          l: rc.l + 1,
+          t: rc.t,
+          r: rc.r - 1,
+          b: rc.b,
+        });
+      else if (sel)
+        draw.fillColor(dc, rc.l, rc.t, rc.r, rc.b, draw.sysColor(13));
       const lb = this.label(it);
       const textRc = { l: rc.l + 19, t: rc.t, r: rc.r - 16, b: rc.b };
       const paintText = (color, d) => {
@@ -307,20 +339,43 @@ class Win32Menus {
             0x26 | 0x800
           );
       };
-      if (grey && !sel) {
+      if (modern) paintText(draw.sysColor(grey ? 17 : 7), 0);
+      else if (grey && !sel) {
         paintText(draw.sysColor(20), 1);
         paintText(draw.sysColor(16), 0);
       } else
         paintText(grey ? draw.sysColor(16) : draw.sysColor(sel ? 14 : 7), 0);
-      const glyphColor = draw.sysColor(sel ? 14 : grey ? 16 : 7);
-      if (it.state & MF.checked)
+      const glyphColor = modern
+        ? draw.sysColor(grey ? 17 : 7)
+        : draw.sysColor(sel ? 14 : grey ? 16 : 7);
+      if (it.state & MF.checked && modern) {
+        const gb = { l: rc.l + 3, t: rc.t + ((rc.b - rc.t - 13) >> 1) };
+        gb.r = gb.l + 13;
+        gb.b = gb.t + 13;
+        if (it.type & 0x200)
+          modern.roundRect(
+            dc,
+            { l: gb.l + 4, t: gb.t + 4, r: gb.r - 4, b: gb.b - 4 },
+            2.5,
+            glyphColor
+          );
+        else modern.tick(dc, gb, glyphColor);
+      } else if (it.state & MF.checked)
         draw.glyph(
           dc,
           it.type & 0x200 ? 'bullet' : 'check',
           { l: rc.l, t: rc.t, r: rc.l + 19, b: rc.b },
           glyphColor
         );
-      if (it.sub)
+      if (it.sub && modern)
+        modern.arrowGlyph(
+          dc,
+          { l: rc.r - 16, t: rc.t, r: rc.r, b: rc.b },
+          'right',
+          glyphColor,
+          3
+        );
+      else if (it.sub)
         draw.glyph(
           dc,
           'right',

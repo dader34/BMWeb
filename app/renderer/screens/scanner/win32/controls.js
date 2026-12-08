@@ -129,6 +129,13 @@ class Win32ControlKit {
   /** Text with a grey embossed look for disabled controls. */
   text(dc, str, rc, fmt, disabled) {
     if (!disabled) return this.draw.text(dc, str, rc, fmt);
+    if (this.host.modern) {
+      const old = dc.textColor;
+      dc.textColor = this.draw.sysColor(17);
+      const r = this.draw.text(dc, str, rc, fmt);
+      dc.textColor = old;
+      return r;
+    }
     const old = dc.textColor;
     dc.textColor = this.draw.sysColor(20);
     this.draw.text(
@@ -254,6 +261,29 @@ function win32ButtonClass(kit) {
     );
     dc.bkMode = 1;
     const str = w.text;
+    if (pushLike && kit.host.modern && !(w.style & BS.flat)) {
+      const pushed =
+        s.state & BST.pushed ||
+        (w.style & BS.pushLike && s.state & BST.checked);
+      dc.textColor = kit.host.modern.button(dc, rc, {
+        pushed,
+        def: t === BS.defPush,
+        disabled,
+      });
+      const inner = { l: 4, t: 2, r: cw - 4, b: ch - 2 };
+      if (str) {
+        const fmt = textFormat(w, t);
+        draw.text(dc, str, placeText(dc, w, str, inner, fmt), fmt & ~3);
+      }
+      if (focused && kit.cues())
+        kit.host.modern.roundFrame(
+          dc,
+          { l: 1, t: 1, r: cw - 1, b: ch - 1 },
+          WIN_MODERN.radius,
+          WIN_MODERN.ink
+        );
+      return;
+    }
     if (pushLike) {
       let r = { ...rc };
       if (t === BS.defPush) {
@@ -311,7 +341,8 @@ function win32ButtonClass(kit) {
       const tm = kit.host.fonts.metrics(kit.host.obj(dc.font, 'font').lf);
       draw.fillRect(dc, rc, brush);
       const frame = { l: 0, t: (tm.height >> 1) - 1, r: cw, b: ch };
-      draw.edge(dc, frame, 6, 15);
+      if (kit.host.modern) kit.host.modern.group(dc, frame);
+      else draw.edge(dc, frame, 6, 15);
       if (str) {
         const calc = draw.text(
           dc,

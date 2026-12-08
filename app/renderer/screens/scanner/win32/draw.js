@@ -182,6 +182,8 @@ class Win32Draw {
    * @param {number} flags - BF_* bits
    */
   edge(dc, rc, edge, flags) {
+    if (this.host.modern && !(flags & 0xc000))
+      return this.host.modern.edge(dc, rc, edge, flags);
     let { l, t, r, b } = rc;
     const soft = flags & 0x1000;
     const e = edge & 0xf;
@@ -251,6 +253,10 @@ class Win32Draw {
 
   /** A push button frame, raised or pushed. */
   buttonFrame(dc, rc, pushed, flat) {
+    if (this.host.modern && !flat) {
+      this.host.modern.button(dc, rc, { pushed });
+      return;
+    }
     if (flat) {
       this.edge(dc, rc, pushed ? 2 : 4, 0x800 | 15);
       return;
@@ -275,6 +281,55 @@ class Win32Draw {
     const flat = state & 0x4000;
     const mono = state & 0x8000;
     const kind = state & 0xff;
+    const modern = this.host.modern;
+    if (modern && !mono) {
+      const box = (n) => {
+        const size = Math.min(rc.r - rc.l, rc.b - rc.t, n);
+        const l = rc.l + ((rc.r - rc.l - size) >> 1);
+        const t = rc.t + ((rc.b - rc.t - size) >> 1);
+        return { l, t, r: l + size, b: t + size };
+      };
+      if (type === 4 && kind & 0x10) {
+        modern.button(dc, rc, {
+          pushed: pushed || checked,
+          disabled: inactive,
+        });
+        return 1;
+      }
+      if (type === 4) {
+        const st = {
+          checked,
+          indet: (kind & 0xf) === 8 || (kind & 0xf) === 9,
+          disabled: inactive,
+          pushed,
+        };
+        if ((kind & 0xf) === 4 || (kind & 0xf) === 6)
+          modern.radio(dc, box(13), st);
+        else modern.check(dc, box(13), st);
+        return 1;
+      }
+      if (type === 3 && kind !== 8) {
+        const dir =
+          ['up', 'down', 'left', 'right', 'down', 'down'][kind] || 'down';
+        // a drop-down's button sits on the white of its box
+        modern.arrow(dc, rc, dir, { pushed, inactive, window: kind === 5 });
+        return 1;
+      }
+      if (type === 1) {
+        const g = ['close', 'min', 'max', 'restore', 'help'][kind] || 'close';
+        modern.captionButton(dc, rc, g, { pushed, inactive });
+        return 1;
+      }
+      if (type === 2) {
+        const color = this.sysColor(inactive ? 17 : 7);
+        if (kind === 1) modern.tick(dc, box(13), color);
+        else if (kind === 2) {
+          const b = box(6);
+          modern.roundRect(dc, b, 3, color);
+        } else modern.arrowGlyph(dc, rc, 'right', color, 3);
+        return 1;
+      }
+    }
     if (type === 4) {
       if (kind & 0x10) {
         this.buttonFrame(dc, rc, pushed || checked, flat);
