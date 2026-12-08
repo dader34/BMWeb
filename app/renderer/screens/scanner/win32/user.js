@@ -968,8 +968,8 @@ class Win32User {
     this.ncPaint(w, true);
     yield* wm.setCapture(w);
     let result = false;
-    // eslint-disable-next-line require-yield
     yield* this.modal(
+      // eslint-disable-next-line require-yield
       function* (msg) {
         if (msg.msg === WM.MOUSEMOVE || msg.msg === WM.LBUTTONUP) {
           const inside = this.hitTest(w, msg.pt.x, msg.pt.y) === ht;
