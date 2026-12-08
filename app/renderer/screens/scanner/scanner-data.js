@@ -1,40 +1,32 @@
 /**
- * @file BMWeb Scanner, data and pure logic: the module table, how each
- * identification answer becomes a row, and the scan log in the reference
- * scanner's own layout.
- *
- * The reference is BMW Scanner 1.4.0.7 (P.A.Soft), read out of a memory dump
- * of the running program (notes: ~/Desktop/BMW Stuff/PASoft-ghidra/
- * live-dump-2026-11-09/NOTES.md). Everything here is plain functions over
- * bytes, so tools/verify/test_scanner.js can hold it to the reference's
- * output without a cable.
+ * @file Scanner module table, identification parsing and scan log layout.
+ * Plain functions over bytes, no DOM.
  */
 
-/* exported scannerClearWaitMs, SCANNER_MODULES, SCANNER_EXTRA_MODULES, scannerUnits, SCANNER_FLAG, scannerTriesKwp, scannerKwpOnly, scannerParseDs2Ident, scannerParseKwpIdent, scannerLogLine, scannerLogHeader, scannerErrorsLine, scannerLog, SCANNER_RULE */
+/* exported SCANNER_MODULES, SCANNER_EXTRA_MODULES, scannerUnits, SCANNER_FLAG, scannerTriesKwp, scannerKwpOnly, scannerParseDs2Ident, scannerParseKwpIdent, scannerLogLine, scannerLogHeader, scannerErrorsLine, scannerLog, SCANNER_RULE */
 
 /**
- * One module the reference scanner knows. Order matters: the scan walks this
- * list top to bottom and the log keeps that order, which is the reference's
- * own table order (DME, EGS, EWS, ABS, ... as its logs show).
+ * One scanned module; table order is scan and log order.
  * @typedef {object} ScannerModule
- * @property {string} name - The short name the log prints ("DME", "A/C").
- * @property {string} desc - The full name.
- * @property {number} address - The DS2 / KWP target address.
- * @property {number} flags - The reference's protocol flags (SCANNER_FLAG).
+ * @property {string} name - short name in the log
+ * @property {string} desc
+ * @property {number} address - DS2 / KWP address
+ * @property {number} flags - SCANNER_FLAG bits
  */
 
 /**
- * The reference's per-module flags that decide how a module is asked.
- * kwpOnly: identified in KWP2000 only (transfer box, Valvetronic);
- * kwpFallback: asked in KWP2000 when DS2 gets no answer (DME, EGS, ABS, SRS
- * on later cars); modeOne: the reference's own request form (EDC), not yet
- * reproduced here.
+ * How a module is asked: KWP2000 when DS2 is silent, KWP2000 only, KWP2000
+ * also at its DS2 address, or a special request form (unsupported).
  */
-const SCANNER_FLAG = { kwpFallback: 0x128, kwpOnly: 0x40, modeOne: 0x400 };
+const SCANNER_FLAG = {
+  kwpFallback: 0x128,
+  kwpOnly: 0x40,
+  kwpAtDs2: 0x10,
+  modeOne: 0x400,
+};
 
 /**
- * The reference's 61 modules, in its table order, with its addresses and
- * flags (read from the running program's module records).
+ * The module table, in scan order.
  * @type {ScannerModule[]}
  */
 const SCANNER_MODULES = [
@@ -242,21 +234,8 @@ const SCANNER_MODULES = [
 ];
 
 /**
- * Units the reference's table does not have, asked after it.
- *
- * These are the diagnostic addresses the E46 control unit tree carries that
- * no row above reaches (the whole-car scan the Garage used to run walked
- * that tree; this list is what it read and the reference never asked). The
- * reference has no record for them, so nothing is known about how each one
- * talks: every unit is asked in DS2 and then in KWP2000, and read with the
- * default procedures.
- *
- * A name the reference already uses for another address carries its own
- * address ("DME10"), so nothing keyed by a reference name -- its clear
- * procedure, its fault-list layout -- is applied to a unit it was never
- * captured on. The description stays the plain one: these are the same
- * kind of unit at the address another generation uses (KOMBI at 0D is the
- * instrument cluster of the cars before the IKE's 80).
+ * Extra addresses asked after the table, in DS2 then KWP2000. Names carry
+ * the address so no per-name handling applies.
  * @type {ScannerModule[]}
  */
 const SCANNER_EXTRA_MODULES = [
@@ -279,14 +258,13 @@ const SCANNER_EXTRA_MODULES = [
 ].map(([name, desc, address]) => ({ name, desc, address, flags: 0x020 }));
 
 /**
- * Every unit a scan asks, in order: the reference's table, then the units
- * it does not have.
+ * Every unit a scan asks, in order.
  * @returns {ScannerModule[]}
  */
 const scannerUnits = () => [...SCANNER_MODULES, ...SCANNER_EXTRA_MODULES];
 
 /**
- * Does the module get a KWP2000 identification when DS2 stays silent?
+ * Whether the module is asked in KWP2000 when DS2 is silent.
  * @param {ScannerModule} m
  * @returns {boolean}
  */
@@ -294,7 +272,7 @@ const scannerTriesKwp = (m) =>
   (m.flags & (SCANNER_FLAG.kwpFallback | SCANNER_FLAG.kwpOnly)) !== 0;
 
 /**
- * Is the module identified in KWP2000 only?
+ * Whether the module is asked in KWP2000 only.
  * @param {ScannerModule} m
  * @returns {boolean}
  */
@@ -304,10 +282,8 @@ const scannerKwpOnly = (m) => (m.flags & SCANNER_FLAG.kwpOnly) !== 0;
 const hex2 = (b) => (b & 0xff).toString(16).toUpperCase().padStart(2, '0');
 
 /**
- * A BMW part number from its four BCD bytes, the way the reference prints
- * it: the eight digits less the first, grouped 1.3.3 ("F6 94 08 77" ->
- * "6.940.877").
- * @param {ArrayLike<number>} b - Four bytes.
+ * A part number from four BCD bytes ("F6 94 08 77" -> "6.940.877").
+ * @param {ArrayLike<number>} b
  * @returns {string}
  */
 function scannerPartNumber(b) {
@@ -318,30 +294,24 @@ function scannerPartNumber(b) {
 /**
  * One identified module's row.
  * @typedef {object} ScannerIdent
- * @property {string} part - BMW part number ("6.940.877").
- * @property {string} hw - Hardware number.
- * @property {string} sw - Software number ("x.x.x" when the module gives none).
- * @property {string} ci - Coding index.
- * @property {string} di - Diagnostic index.
- * @property {string} bi - Bus index.
- * @property {string} date - Production date ("28/04" DS2, "01.05" KWP2000).
- * @property {boolean} kwp - Identified over KWP2000 (the log's '*').
+ * @property {string} part - "6.940.877"
+ * @property {string} hw - hardware number
+ * @property {string} sw - software number, "x.x.x" if none
+ * @property {string} ci - coding index
+ * @property {string} di - diagnostic index
+ * @property {string} bi - bus index
+ * @property {string} date - "28/04" DS2, "01.05" KWP2000
+ * @property {boolean} kwp - answered over KWP2000
  */
 
 /**
- * A DS2 identification answer as the reference reads it (0x6B9E8E): address,
- * length, A0, part number in bytes 3-6, hardware 7, coding index 8,
- * diagnostic index 9, bus index 10, week and year 11-12, supplier 13,
- * software 14.
- * @param {ArrayLike<number>} r - The whole answer frame.
- * @returns {ScannerIdent|null} Null for a refusal or a frame too short.
+ * Parse a DS2 identification answer.
+ * @param {ArrayLike<number>} r - whole frame
+ * @returns {ScannerIdent|null} null for a refusal or short frame
  */
 function scannerParseDs2Ident(r) {
   if (!r || r.length < 15 || r[2] !== 0xa0) return null;
-  // the long form (the GS20's 2E-byte answer): the same fields as ASCII
-  // text, as the reference reads it past length 18h -- "7552700 29 00 10
-  // 60 36 05 ..." prints 7.552.700, hw 29, ci 00, di 10, bi 60, 36/05 and
-  // the software number at character 29 ("90")
+  // Longer answers carry the same fields as ASCII text.
   if (r[1] > 0x18) {
     const a = String.fromCharCode(...Array.from(r).slice(3, -1));
     if (/^\d{7}[0-9A-F]{12}/.test(a)) {
@@ -370,18 +340,8 @@ function scannerParseDs2Ident(r) {
 }
 
 /**
- * A KWP2000 identification answer (B8 F1 xx len 5A 80 ...), the way the
- * reference prints it. Checked against its own log for the same answers
- * from the E46 capture:
- *   DME  b8 f1 12 1f 5a 80 00 00 07 56 13 82 00 00 00 11 31 43 20 05 01 ..
- *        -> 7.561.382  00  x.x.x  00  0011  3143  01.05
- *   DSC  b8 f1 29 1f 5a 80 00 00 06 76 54 52 01 12 00 06 00 06 20 04 07 ..
- *        -> 6.765.452  01  ...    12  0006  0006  07.04
- * Part number as BCD in bytes 8-11 (the DS2 rule), hardware 12, coding
- * index 13, diagnostic and bus index as byte pairs 14-15 and 16-17, the
- * date as week (20) and year (19). The software column comes from a later
- * read the reference makes; "x.x.x" until it is reproduced.
- * @param {ArrayLike<number>} r - The whole answer frame.
+ * Parse a KWP2000 identification answer (5A 80); software is not read.
+ * @param {ArrayLike<number>} r - whole frame
  * @returns {ScannerIdent|null}
  */
 function scannerParseKwpIdent(r) {
@@ -398,22 +358,21 @@ function scannerParseKwpIdent(r) {
   };
 }
 
-/** The reference log's rule line: 123 dashes. */
+/** The log's rule line. */
 const SCANNER_RULE = '-'.repeat(123);
 
-/** Left-pad a cell to its column. */
+/** Pad a cell to its column width; null prints "-". */
 const col = (s, w) => String(s == null ? '-' : s).padEnd(w);
 
 /**
- * The scan table's header, character for character the reference's.
+ * The scan table's header.
  * @returns {string}
  */
 const scannerLogHeader = () =>
   'Unit      BMWTNR     HW  SW-FSW       CI  DI    BI/VI  Date    Odometer    VIN                ADFG     Algorithm';
 
 /**
- * The unit cell: the name, a '*' for a KWP2000 answer, padded to six, then
- * the arrow -- "DME*  ->  ", "EGS   ->  ".
+ * The unit cell: name, '*' for KWP2000, then the arrow ("DME*  ->  ").
  * @param {string} name
  * @param {boolean} kwp
  * @returns {string}
@@ -421,10 +380,9 @@ const scannerLogHeader = () =>
 const unitCell = (name, kwp) => col(name + (kwp ? '*' : ''), 6) + '->  ';
 
 /**
- * One module's line of the scan table, in the reference's column widths.
- * Odometer, VIN, ADFG and Algorithm print "-" until they are read.
- * @param {string} name - The module's short name.
- * @param {ScannerIdent} id - Its identification.
+ * One module's line of the scan table; unread fields print "-".
+ * @param {string} name
+ * @param {ScannerIdent} id
  * @param {{odometer?: string, vin?: string, adfg?: string, algorithm?: string}} [extra]
  * @returns {string}
  */
@@ -456,12 +414,11 @@ function scannerLogLine(name, id, extra = {}) {
 }
 
 /**
- * One module's line of the error table: "1 error", "no errors", "3 errors",
- * with " / ..." for the shadow memory when it was read.
+ * One module's line of the error table, with shadow memory when read.
  * @param {string} name
  * @param {ScannerIdent} id
- * @param {number|null} errors - Stored faults, null when unread.
- * @param {number|null} [shadow] - Shadow-memory entries, null when unread.
+ * @param {number|null} errors - null when unread
+ * @param {number|null} [shadow] - null when unread
  * @returns {string}
  */
 function scannerErrorsLine(name, id, errors, shadow = null, after) {
@@ -492,32 +449,8 @@ function scannerErrorsLine(name, id, errors, shadow = null, after) {
 }
 
 /**
- * How long the reference waits after clearing a module (0x6C19DC): two
- * seconds for every module, plus the module's own settle time -- three
- * seconds for the engine and gearbox, climate, sound processor and airbag
- * units, half a second for ABS, 0.3 s for the light module, one second for
- * a KWP2000 module.
- * @param {ScannerModule} m
- * @param {boolean} kwp - The module answered in KWP2000.
- * @returns {number} Milliseconds.
- */
-function scannerClearWaitMs(m, kwp) {
-  const own = kwp
-    ? 1000
-    : ['DME', 'DME2', 'EGS', 'A/C', 'DSP', 'SRS'].includes(m.name)
-      ? 3000
-      : m.name === 'ABS'
-        ? 500
-        : m.name === 'LCM'
-          ? 300
-          : 0;
-  return own + 2000;
-}
-
-/**
- * The whole scan log, sections and rules as the reference writes them, with
- * CRLF line ends.
- * @param {{title: string, clear?: boolean, rows: {module: ScannerModule, id: ScannerIdent, errors: number|null, shadow?: number|null, after?: number|null, extra?: object}[]}} scan
+ * The whole scan log, CRLF line ends.
+ * @param {{title: string, clear?: boolean, rows: {module: ScannerModule, name?: string, id: ScannerIdent, errors: number|null, shadow?: number|null, after?: number|null, extra?: object}[]}} scan
  * @returns {string}
  */
 function scannerLog(scan) {
@@ -534,7 +467,7 @@ function scannerLog(scan) {
     SCANNER_RULE,
   ];
   for (const r of scan.rows)
-    L.push(scannerLogLine(r.module.name, r.id, r.extra));
+    L.push(scannerLogLine(r.name || r.module.name, r.id, r.extra));
   L.push(
     '',
     '',
@@ -547,7 +480,7 @@ function scannerLog(scan) {
   for (const r of scan.rows)
     L.push(
       scannerErrorsLine(
-        r.module.name,
+        r.name || r.module.name,
         r.id,
         r.errors,
         r.shadow,
@@ -555,12 +488,11 @@ function scannerLog(scan) {
       )
     );
   if (clear) {
-    // what went over the line for each unit (BMWeb's own section, not the
-    // reference's): the counts, the clear and the read after it
+    // What was sent to each unit for the clear.
     L.push('', '', ' # CLEAR DETAILS', SCANNER_RULE);
     for (const r of scan.rows)
       if (r.trace && r.trace.length)
-        L.push(r.module.name, ...r.trace.map((t) => '    ' + t), '');
+        L.push(r.name || r.module.name, ...r.trace.map((t) => '    ' + t), '');
   }
   L.push('', '', ' # SCAN END', SCANNER_RULE, '');
   return L.join('\r\n');
@@ -582,6 +514,5 @@ if (typeof module !== 'undefined' && module.exports) {
     scannerLogLine,
     scannerErrorsLine,
     scannerLog,
-    scannerClearWaitMs,
   };
 }

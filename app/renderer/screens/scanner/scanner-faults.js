@@ -1,36 +1,18 @@
 /**
- * @file BMWeb Scanner: the reference scanner's "Errors" window (TForm33 in
- * BMW Scanner 1.4.0.7) -- a unit's fault memory and shadow memory, each
- * fault as "code [ dec ]", its text, and the red / yellow marker for
- * "currently present" / "currently not present".
- *
- * Where each piece comes from:
- *  - the reads and the reply layouts: the reference's own telegrams on the
- *    E46 (USB capture, capture-frames.txt), module by module below;
- *  - the texts and the markers: the reference's own text routine
- *    (0x5B2618 / 0x5B26A0), run over its memory dump for every code and
- *    parameter of the variants its identification gave that car
- *    (core/generated/scanner-fault-texts.js);
- *  - the rows: its list filler 0x5B2E74 -- faults, or "no errors"; then,
- *    for a unit with a shadow memory, a blank row, "Shadow:" and its faults.
+ * @file Scanner's Errors window: a unit's fault and shadow memory, with
+ * texts and present / not present markers.
  */
 
 /* exported SCANNER_FAULT_READ, scannerReadFaultList, scannerFaultText, scannerFaultCode, scannerErrorsWindow */
 
 /**
- * How the reference reads each unit's fault list, as its adapter put it on
- * the line (capture) and as it parsed the answers (the oracle's codes and
- * parameters for the same answers):
- *   kwp      KWP2000 18 02 FF FF: count at byte 5, then code hi, code lo,
- *            status in threes
- *   blocks   DS2 04 00 count, then 04 n for each fault: code at byte 4,
- *            parameter at byte 5 (shadow: 14 00 / 14 n the same way)
- *   list     DS2 04 00 count, then one 04 01 answer with all the faults from
- *            byte 4, `size` bytes each, code at `code`, parameter at `param`
- *            (shadow: 14 00 / 14 01 the same way)
- *   inline   the 04 00 answer itself carries the faults (ZKE: from byte 6)
- *   lcm      eight blocks 04 01 .. 04 08 of pairs, which the reference files
- *            as the light module's shadow memory
+ * How each unit's fault list is read:
+ *   kwp     KWP2000 18 02 FF FF
+ *   blocks  DS2 count, then one read per fault
+ *   list    DS2 count, then one read with all faults (`size` bytes each)
+ *   inline  the count answer carries the faults from this byte
+ *   lcm     eight blocks, filed as shadow memory
+ * Shadow memory uses service 14 instead of 04.
  * @type {Object<string, object>}
  */
 const SCANNER_FAULT_READ = {
@@ -57,12 +39,12 @@ const SCANNER_FAULT_READ = {
  */
 
 /**
- * Read a unit's faults the reference's way.
+ * Read a unit's fault and shadow lists.
  * @param {ScannerLink} link
  * @param {ScannerModule} m
- * @param {{kwp: boolean, raw: number[]|null}} found - How it identified.
+ * @param {{kwp: boolean, raw: number[]|null}} found - how it identified
  * @returns {Promise<{errors: ScannerFault[]|null, shadow: ScannerFault[]|null}>}
- *   null for a list the unit does not have or did not give.
+ *   null for a list not available
  */
 async function scannerReadFaultList(link, m, found) {
   const how = SCANNER_FAULT_READ[m.name] || {
@@ -90,7 +72,10 @@ async function scannerReadFaultList(link, m, found) {
   if (how.kwp || found.kwp) {
     let r;
     try {
-      r = await link.kwp(scannerKwpAddress(m), [0x18, 0x02, 0xff, 0xff]);
+      r = await link.kwp(
+        found.kwp && found.addr != null ? found.addr : scannerKwpAddress(m),
+        [0x18, 0x02, 0xff, 0xff]
+      );
     } catch (e) {
       r = null;
     }
@@ -153,8 +138,7 @@ async function scannerReadFaultList(link, m, found) {
 }
 
 /**
- * The code column: two hex digits and the decimal in three for a one-byte
- * code, four and five for a two-byte one -- "32 [ 050 ]", "27C3 [ 10179 ]".
+ * The code column: "32 [ 050 ]", "27C3 [ 10179 ]".
  * @param {number} code
  * @returns {string}
  */
@@ -169,11 +153,8 @@ function scannerFaultCode(code) {
 }
 
 /**
- * The text and marker the reference gives a fault: its table text (or its
- * own "Error number XX" for a code it has none for), the parameter's added
- * wording joined with ", ", and the marker -- 2 currently present (red),
- * 1 currently not present (yellow).
- * @param {string} unit - The module's short name.
+ * A fault's text and marker (2 present, 1 not present).
+ * @param {string} unit - short name
  * @param {number} code
  * @param {number} param
  * @param {boolean} [shadow]
@@ -207,10 +188,8 @@ function scannerFaultText(unit, code, param, shadow = false) {
 }
 
 /**
- * The reference's Errors window for one unit: the rows of its list filler,
- * and its three buttons -- Read errors (read again), Clear errors (that
- * unit's own clear, then read again), Close.
- * @param {HTMLElement} win - The scanner window the dialog sits in.
+ * The Errors window for one unit, with Read, Clear (then re-read) and Close.
+ * @param {HTMLElement} win - parent window
  * @param {ScannerModule} m
  * @param {{kwp: boolean, raw: number[]|null}} found
  * @param {{read: () => Promise<{errors: ScannerFault[]|null, shadow: ScannerFault[]|null}>,

@@ -1,0 +1,710 @@
+/**
+ * @file Runs the original BMW Scanner 1.4.0.9 program in the Scanner
+ * screen: its own code on the x86 engine, its windows on a canvas, its
+ * cable through WebUSB, or a K+DCAN cable standing in for it.
+ *
+ * - The program pack carries the program and its registry values; the
+ *   values are never logged.
+ * - Once the screen has been opened, later visits start the program in the
+ *   background after the app has loaded.
+ * - Without the pack, BMWeb's own scanner is shown.
+ * - While the program holds the cable, BMWeb's own PA Soft link is closed.
+ */
+
+/* exported scannerProgram, showScannerProgram, ScannerProgramCable, ScannerProgramKline */
+
+/** The program pack's path under the data root. */
+const SCANNER_PROGRAM_REL = 'scanner/program-1.4.0.9.bin.gz';
+/** Set once the screen has been opened, so later visits start it early. */
+const SCANNER_PROGRAM_USED = 'bmweb.scanner.program.used';
+/** The program's registry key. */
+const SCANNER_PROGRAM_KEY = 'HKEY_CURRENT_USER\\Software\\PASoft\\BMWScannerV14x';
+/** Window class of the program's main window. */
+const SCANNER_PROGRAM_MAIN = 'TForm1';
+/** Instructions between yields to the page: while starting unseen, and while on screen. */
+const SCANNER_PROGRAM_SLICE = { background: 300000, shown: 2000000 };
+/** Wait after page load before starting in the background. */
+const SCANNER_PROGRAM_START_MS = 2500;
+/**
+ * The program's texts as BMWeb shows them.
+ * @param {string} s
+ * @returns {string}
+ */
+const scannerProgramText = (s) =>
+  s
+    .replace(/BMW Scanner/g, 'BMWeb Scanner')
+    .replace(/\s*-\s*P\.A\.Soft, \d{4}(\s*-\s*http:\/\/www\.bmw-scanner\.com\/?)?/g, '')
+    .replace(/P\.A\.Soft/g, 'BMWeb');
+
+/** Words the cable answers itself with its "done" frame: handshake, bus timing, start-up setting. */
+const SCANNER_PROGRAM_CABLE_WORDS = [0xa77a, 0x83f0, 0xb318];
+
+/** Size of the maker's logo the unit windows show while they work. */
+const SCANNER_PROGRAM_LOGO = { w: 238, h: 62 };
+
+/** Plain stand-ins for the logo, by the surface they replace. */
+const scannerProgramBlanks = new WeakMap();
+
+/**
+ * The program's pictures as BMWeb shows them: the maker's logo becomes its
+ * own grey background.
+ * @param {object} s - a surface about to be drawn
+ * @returns {object|null} what to draw instead, or null for the surface itself
+ */
+function scannerProgramPicture(s) {
+  if (s.w !== SCANNER_PROGRAM_LOGO.w || s.h !== SCANNER_PROGRAM_LOGO.h || s.mono) return null;
+  let blank = scannerProgramBlanks.get(s);
+  if (!blank) {
+    blank = new RgbSurface(s.w, s.h);
+    blank.px.fill(s.get(0, 0) & 0xffffff);
+    scannerProgramBlanks.set(s, blank);
+  }
+  return blank;
+}
+
+/** Quiet time after the program's last write to a file it is saving, before the download. */
+const SCANNER_PROGRAM_SAVE_SETTLE_MS = 400;
+
+/** Name the program asks the cable driver for. */
+const SCANNER_PROGRAM_CABLE_NAME = 'BMW Scanner V14x';
+
+/** One open cable for the program: raw bytes over the FT232R. */
+class ScannerProgramPort {
+  /** @param {USBDevice} dev */
+  constructor(dev) {
+    this.dev = dev;
+    this.rx = [];
+    this.waiter = null;
+    this.reading = false;
+  }
+
+  /** Claim the cable and start collecting what it sends. */
+  async start() {
+    const dev = this.dev;
+    if (dev.opened) {
+      try {
+        await dev.close();
+      } catch {
+        // closed already
+      }
+    }
+    await dev.open();
+    if (dev.configuration === null) await dev.selectConfiguration(1);
+    await dev.claimInterface(0);
+    await dev.selectAlternateInterface(0, 0);
+    await this.ctrl(FTDI_REQ.reset, FTDI_RESET.sio);
+    await this.ctrl(FTDI_REQ.latency, 2);
+    await this.ctrl(FTDI_REQ.flowCtrl, 0);
+    this.reading = true;
+    this.done = (async () => {
+      while (this.reading) {
+        let r;
+        try {
+          r = await dev.transferIn(PASOFT_EP_IN, PASOFT_PACKET * 8);
+        } catch {
+          break;
+        }
+        if (!r || !r.data) continue;
+        const bytes = ftdiStripStatus(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength));
+        for (const b of bytes) this.rx.push(b);
+        if (bytes.length && this.waiter) this.waiter();
+      }
+      this.reading = false;
+    })();
+  }
+
+  /** @private */
+  ctrl(request, value, index = 0) {
+    return this.dev.controlTransferOut({ requestType: 'vendor', recipient: 'device', request, value, index }, new Uint8Array(0));
+  }
+
+  write(bytes) {
+    return this.dev.transferOut(PASOFT_EP_OUT, bytes);
+  }
+
+  /**
+   * Up to `n` bytes: at once if they are here, else after waiting at most `ms`.
+   * @param {number} n
+   * @param {number} ms
+   * @returns {Uint8Array|Promise<Uint8Array>}
+   */
+  read(n, ms) {
+    const take = () => Uint8Array.from(this.rx.splice(0, n));
+    if (this.rx.length >= n || !(ms > 0)) return take();
+    return new Promise((resolve) => {
+      const end = () => {
+        clearTimeout(timer);
+        this.waiter = null;
+        resolve(take());
+      };
+      const timer = setTimeout(end, ms);
+      this.waiter = () => {
+        if (this.rx.length >= n) end();
+      };
+    });
+  }
+
+  available() {
+    return this.rx.length;
+  }
+
+  setBaud(baud) {
+    const v = ftdiBaudValue(baud);
+    return this.ctrl(FTDI_REQ.baud, v.value, v.index);
+  }
+
+  setLine({ bits, stop, parity }) {
+    const code = { none: 0, odd: 1, even: 2, mark: 3, space: 4 }[parity] || 0;
+    return this.ctrl(FTDI_REQ.data, bits | (code << 8) | ((stop === 2 ? 2 : 0) << 11));
+  }
+
+  setDtr(on) {
+    return this.ctrl(FTDI_REQ.modemCtrl, on ? 0x0101 : 0x0100);
+  }
+
+  setRts(on) {
+    return this.ctrl(FTDI_REQ.modemCtrl, on ? 0x0202 : 0x0200);
+  }
+
+  async purge(rx, tx) {
+    if (rx) {
+      await this.ctrl(FTDI_REQ.reset, FTDI_RESET.purgeRx);
+      this.rx.length = 0;
+    }
+    if (tx) await this.ctrl(FTDI_REQ.reset, FTDI_RESET.purgeTx);
+  }
+
+  async close() {
+    this.reading = false;
+    try {
+      await this.dev.releaseInterface(0);
+    } catch {
+      // gone already
+    }
+    try {
+      await this.dev.close();
+    } catch {
+      // gone already
+    }
+  }
+}
+
+/**
+ * A stand-in for the PA Soft cable on a K+DCAN cable: it takes the
+ * program's command words and sends the bus telegram each one stands for.
+ *
+ * - A word with no known telegram is not sent; the program sees no answer.
+ * - The connect handshake is answered here, from the program's own settings.
+ */
+class ScannerProgramKline {
+  /**
+   * @param {Uint8Array|null} licence - the program's licence value
+   * @param {ScannerLink} link - telegrams over the K+DCAN cable
+   */
+  constructor(licence, link) {
+    this.licence = licence;
+    this.link = link;
+    this.rx = [];
+    this.waiter = null;
+    this.frame = [];
+    this.key = 0;
+    this.dtr = false;
+    this.busy = Promise.resolve();
+  }
+
+  /** @private The 27 bytes the cable sends after a DTR pulse. */
+  hello() {
+    const plain = new Uint8Array(PASOFT_HELLO_LEN);
+    for (let i = 0; i < 8; i++) plain[1 + i] = 0x30 + i;
+    if (this.licence) for (let i = 0; i < 16; i++) plain[10 + i] = this.licence[i] ^ 0x99;
+    const raw = new Uint8Array(PASOFT_HELLO_LEN);
+    raw[0] = 0x5a;
+    let x = raw[0];
+    for (let i = 1; i < PASOFT_HELLO_LEN - 1; i++) x ^= raw[i] = plain[i] ^ raw[0];
+    raw[PASOFT_HELLO_LEN - 1] = x;
+    return raw;
+  }
+
+  /** @private */
+  push(bytes) {
+    for (const b of bytes) this.rx.push(b & 0xff);
+    if (this.waiter) this.waiter();
+  }
+
+  /** @private Bytes with their XOR checksum on the end, unless it is there already. */
+  static summed(bytes) {
+    let x = 0;
+    for (const b of bytes) x ^= b;
+    return x ? [...bytes, x] : [...bytes];
+  }
+
+  /**
+   * @private A unit's answer as the cable passes it on: always with an XOR
+   * checksum. A KWP2000 answer comes off the bus with an added-up one, which
+   * is replaced.
+   */
+  static answer(bytes, kwp) {
+    let body = [...bytes];
+    if (kwp && body.length > 1) {
+      let sum = 0;
+      for (let i = 0; i < body.length - 1; i++) sum = (sum + body[i]) & 0xff;
+      if (sum === body[body.length - 1]) body = body.slice(0, -1);
+    }
+    return ScannerProgramKline.summed(body);
+  }
+
+  write(bytes) {
+    for (const b of bytes) {
+      this.frame.push((b ^ this.key) & 0xff);
+      this.key = (this.key - PASOFT_KEY_STEP) & 0xff;
+      // [length][word hi][word lo][address][payload...][sum]
+      if (this.frame.length === this.frame[0] + 2) {
+        const f = this.frame;
+        this.frame = [];
+        this.busy = this.busy.then(() => this.command(f)).catch(() => {});
+      }
+    }
+  }
+
+  /** @private Carry out one command frame. */
+  async command(f) {
+    const word = (f[1] << 8) | f[2];
+    const addr = f[3];
+    const payload = f.slice(4, -1);
+    // after a restart the cable takes nothing but the handshake, and says so
+    if (word === PASOFT_CMD.hello) this.ready = true;
+    else if (!this.ready) return this.push([0x7a, 0x07, 0x7a, 0x07, 0x7a, 0x07, 0x7d]);
+    if (SCANNER_PROGRAM_CABLE_WORDS.includes(word)) return this.push([0x77, 0x07, 0x77, 0x07, 0x77, 0x07, 0x70]);
+    const t = scannerWordTelegram(word, payload);
+    if (!t) return;
+    const kwp = t.kind === 'kwp';
+    const echo = ScannerProgramKline.summed(kwp ? [0xb8, addr, 0xf1, t.pl.length, ...t.pl] : [addr, t.pl.length + 3, ...t.pl]);
+    let reply = null;
+    try {
+      reply = await (kwp ? this.link.kwp(addr, t.pl) : this.link.ds2(addr, t.pl));
+    } catch {
+      // no answer
+    }
+    // only an answer from the unit asked counts; the request is echoed only with one,
+    // so a silent unit reads as absent
+    const from = kwp ? reply && reply[2] : reply && reply[0];
+    if (!reply || !reply.length || from !== addr || (kwp && reply[1] === addr)) return;
+    this.push(echo);
+    this.push(ScannerProgramKline.answer(reply, kwp));
+  }
+
+  read(n, ms) {
+    const take = () => Uint8Array.from(this.rx.splice(0, n));
+    if (this.rx.length >= n || !(ms > 0)) return take();
+    return new Promise((resolve) => {
+      const end = () => {
+        clearTimeout(timer);
+        this.waiter = null;
+        resolve(take());
+      };
+      const timer = setTimeout(end, ms);
+      this.waiter = () => {
+        if (this.rx.length >= n) end();
+      };
+    });
+  }
+
+  available() {
+    return this.rx.length;
+  }
+
+  setDtr(on) {
+    // the falling edge restarts the cable
+    if (this.dtr && !on) {
+      this.ready = false;
+      this.frame = [];
+      this.rx.length = 0;
+      const hello = this.hello();
+      this.key = hello[0];
+      this.push(hello);
+    }
+    this.dtr = on;
+  }
+
+  purge(rx) {
+    if (rx) this.rx.length = 0;
+  }
+
+  setBaud() {}
+  setLine() {}
+  setRts() {}
+  close() {}
+}
+
+/** The PA Soft cables this browser may use, as the program's cable driver sees them. */
+class ScannerProgramCable {
+  /** @param {Uint8Array|null} licence - the program's licence value, for the K+DCAN stand-in */
+  constructor(licence) {
+    this.licence = licence;
+    /** @type {USBDevice[]} */
+    this.list = [];
+    const usb = typeof navigator !== 'undefined' ? navigator.usb : null;
+    if (!usb) return;
+    usb.addEventListener('connect', () => this.refresh());
+    usb.addEventListener('disconnect', () => this.refresh());
+    if (typeof window !== 'undefined') window.addEventListener('bmweb-cable', () => this.refresh());
+    this.refresh();
+  }
+
+  /** Re-read the cables the user has allowed. */
+  async refresh() {
+    try {
+      const devs = await navigator.usb.getDevices();
+      this.list = devs.filter((d) => d.vendorId === PASOFT_USB.vendorId && d.productId === PASOFT_USB.productId);
+    } catch {
+      this.list = [];
+    }
+  }
+
+  /** Whether a K+DCAN cable stands in: one is connected and no PA Soft cable is. */
+  kline() {
+    return !this.list.length && typeof webBus !== 'undefined' && !!webBus && !!webBus.connected;
+  }
+
+  devices() {
+    if (this.kline()) return [{ serial: 'KDCAN', description: SCANNER_PROGRAM_CABLE_NAME, location: 1 }];
+    return this.list.map((d, i) => ({ serial: d.serialNumber || `PA${i}`, description: SCANNER_PROGRAM_CABLE_NAME, location: i + 1 }));
+  }
+
+  /**
+   * Open a cable for the program, closing BMWeb's own link to it first.
+   * @param {number} index
+   * @returns {Promise<ScannerProgramPort|null>}
+   */
+  async open(index) {
+    if (this.kline()) return index === 0 ? new ScannerProgramKline(this.licence, scannerProcLink(webBusRawExchange, withBusLock)) : null;
+    const dev = this.list[index];
+    if (!dev) return null;
+    if (typeof pasoftCable !== 'undefined' && pasoftCable.connected) await pasoftCable.disconnect(false);
+    const port = new ScannerProgramPort(dev);
+    await port.start();
+    return port;
+  }
+}
+
+/** The running program: one per page. */
+class ScannerProgram {
+  constructor() {
+    /** 'off', 'loading', 'starting', 'running' or 'failed' */
+    this.state = 'off';
+    /** why it failed, for the screen */
+    this.error = '';
+    this.host = null;
+    this.display = null;
+    this.canvas = null;
+    this.run = { slice: SCANNER_PROGRAM_SLICE.background };
+    this.started = null;
+    /** called when `state` changes */
+    this.onState = null;
+    /** called when Esc is pressed in the program */
+    this.onEscape = null;
+  }
+
+  /** Whether the screen has been opened here before. */
+  used() {
+    try {
+      return localStorage.getItem(SCANNER_PROGRAM_USED) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  /** @private */
+  set(state, error = '') {
+    this.state = state;
+    this.error = error;
+    if (this.onState) this.onState();
+  }
+
+  /** Start the program once; later calls return the same promise. */
+  start() {
+    if (!this.started) this.started = this.boot().catch((e) => this.set('failed', String((e && e.message) || e)));
+    return this.started;
+  }
+
+  /** @private */
+  async boot() {
+    this.set('loading');
+    const gz = await hfFetchFirst(SCANNER_PROGRAM_REL, { as: 'bytes' });
+    if (!gz) throw new Error('the program pack is not available');
+    const pack = fflate.gunzipSync(gz);
+    const headLen = new DataView(pack.buffer, pack.byteOffset, 4).getUint32(0, true);
+    const head = JSON.parse(new TextDecoder().decode(pack.subarray(4, 4 + headLen)));
+    const image = pack.subarray(4 + headLen);
+    this.set('starting');
+    RgbSurface.scale = Math.min(3, Math.max(1, Math.round(window.devicePixelRatio || 1)));
+    const engine = new ScannerEngine(image, { wholeProgram: true });
+    const host = new Win32Host(engine);
+    const createCanvas = (w, h) => {
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      return c;
+    };
+    const tail = Uint8Array.from(head.exe.tail.match(/../g), (h) => parseInt(h, 16));
+    // the protector creates this mutex before the program starts
+    win32Install(host, { image: engine.image, fonts: { createCanvas }, namedObjects: [['aisiyou', 'mutex']], exeFile: { size: head.exe.size, tail } });
+    host.bind(head.imports);
+    win32Boot(host);
+    for (const [name, v] of Object.entries(head.settings || {}))
+      host.registry.set(SCANNER_PROGRAM_KEY, name, v.type, Uint8Array.from(v.hex.match(/../g) || [], (h) => parseInt(h, 16)));
+    const licence = head.settings && head.settings.Status;
+    host.ftdi = new ScannerProgramCable(licence ? Uint8Array.from(licence.hex.match(/../g), (h) => parseInt(h, 16)) : null);
+    host.onShellExecute = (req) => this.open(req);
+    host.onFileDialog = (req) => (req.save ? this.saveAs(req) : this.pickFile(req));
+    host.files.onChange = (full) => this.written(full);
+    host.textFilter = scannerProgramText;
+    host.blitFilter = scannerProgramPicture;
+    this.host = host;
+    win32Run(host, head.entry, this.run).then(
+      () => this.set('off'),
+      (e) => this.set('failed', String((e && e.message) || e))
+    );
+    const main = await this.mainWindow();
+    if (main) {
+      this.kit = scannerProgramExtend(host);
+      // closing the main window would end the program; leaving the screen is the way out
+      main.noClose = true;
+      main.ncDirty = true;
+      host.wm.wake();
+    }
+    if (this.state === 'starting') this.set('running');
+  }
+
+  /**
+   * The program's Save dialog: it writes to its own disk under the name it
+   * suggests, and the file is then handed to the browser to download.
+   * @param {{file: string, dir: string, defExt: string}} req
+   * @returns {{path: string}}
+   * @private
+   */
+  saveAs(req) {
+    const name = (req.file || 'file').replace(/^.*[\\/]/, '') + (req.defExt && !/\.[^.]+$/.test(req.file || '') ? `.${req.defExt}` : '');
+    const path = `${req.dir || 'C:\\BMWScan140'}\\${name}`;
+    this.saving = { full: this.host.files.full(path).toUpperCase(), name, timer: 0 };
+    return { path };
+  }
+
+  /** @private A file the program wrote; a file it is saving goes to the browser once it settles. */
+  written(full) {
+    const s = this.saving;
+    if (!s || full.toUpperCase() !== s.full) return;
+    clearTimeout(s.timer);
+    s.timer = setTimeout(() => {
+      if (this.saving !== s) return;
+      this.saving = null;
+      const data = this.host.files.readFile(full);
+      if (!data) return;
+      const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = s.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }, SCANNER_PROGRAM_SAVE_SETTLE_MS);
+  }
+
+  /**
+   * The program's Open dialog: the browser's file picker; the chosen file
+   * is put on the program's disk and its path given back.
+   * @param {{filters: {spec: string}[], dir: string}} req
+   * @returns {Promise<{path: string}|null>}
+   * @private
+   */
+  pickFile(req) {
+    return new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      const exts = req.filters.flatMap((f) => f.spec.split(';')).map((x) => x.trim().replace(/^\*/, '')).filter((x) => /^\.\w+$/.test(x));
+      if (exts.length) input.accept = exts.join(',');
+      let done = false;
+      const finish = (v) => {
+        if (done) return;
+        done = true;
+        input.remove();
+        resolve(v);
+      };
+      input.addEventListener('cancel', () => finish(null));
+      input.addEventListener('change', async () => {
+        const file = input.files && input.files[0];
+        if (!file) return finish(null);
+        const path = `${req.dir || 'C:\\BMWScan140'}\\${file.name.replace(/[\\/:*?"<>|]/g, '_')}`;
+        this.host.files.writeFile(path, new Uint8Array(await file.arrayBuffer()));
+        finish({ path });
+      });
+      input.style.display = 'none';
+      document.body.appendChild(input);
+      input.click();
+    });
+  }
+
+  /**
+   * Open what the program asks Windows to open: a web address in a new
+   * tab, a text file from its disk in a reader.
+   * @param {{file: string}} req
+   * @returns {number} 0, or the Windows error number
+   * @private
+   */
+  open(req) {
+    if (/^(https?:|mailto:)/i.test(req.file)) {
+      window.open(req.file, '_blank', 'noopener');
+      return 0;
+    }
+    const data = this.host.files.readFile(req.file);
+    if (!data) return 2;
+    const name = req.file.slice(req.file.lastIndexOf('\\') + 1);
+    const pre = document.createElement('pre');
+    pre.className = 'wkfp-logview';
+    pre.textContent = scannerProgramText(new TextDecoder('windows-1252').decode(data)) || '(empty)';
+    const win = this.canvas && this.canvas.parentElement;
+    if (win) wkfpDialog(win, { title: name, cls: 'wkfp-log-dlg', body: pre, buttons: ['OK'] }).then(() => this.canvas.focus());
+    return 0;
+  }
+
+  /** @private The program's main window once it is on screen. */
+  mainWindow() {
+    return new Promise((resolve) => {
+      const look = () => {
+        if (this.state === 'failed' || this.state === 'off') return resolve(null);
+        const wm = this.host.wm;
+        const w = wm && wm.desktop.children.find((x) => x.cls.name === SCANNER_PROGRAM_MAIN && wm.visible(x));
+        if (w) resolve(w);
+        else setTimeout(look, 100);
+      };
+      look();
+    });
+  }
+
+  /**
+   * Put the program's windows in an element. The canvas is made once and
+   * moved to wherever it is shown.
+   * @param {HTMLElement} el
+   */
+  attach(el) {
+    if (!this.canvas) {
+      const wm = this.host.wm;
+      const main = wm.desktop.children.find((x) => x.cls.name === SCANNER_PROGRAM_MAIN);
+      const at = main ? wm.windowRect(main) : { l: 0, t: 0 };
+      this.canvas = document.createElement('canvas');
+      this.canvas.className = 'scn-program-screen';
+      this.display = new Win32Display(this.host, this.canvas, { x: at.l, y: at.t, clearDesktop: true });
+      // Esc leaves the screen; no key typed into the program is one of the app's shortcuts
+      this.display.onKey = (e) => {
+        if (e.key !== 'Escape') return false;
+        if (e.type === 'keydown' && this.onEscape) this.onEscape();
+        return true;
+      };
+      for (const type of ['keydown', 'keyup']) this.canvas.addEventListener(type, (e) => e.stopPropagation());
+    }
+    // the element takes the main window's size, so centring it centres the window
+    const main = this.host.wm.desktop.children.find((x) => x.cls.name === SCANNER_PROGRAM_MAIN);
+    if (main) {
+      el.style.width = `${main.w}px`;
+      el.style.height = `${main.h}px`;
+    }
+    el.appendChild(this.canvas);
+    this.display.full = true;
+    this.display.schedule();
+    this.canvas.focus();
+  }
+
+  /** Run faster while on screen, gentler when not. */
+  shown(on) {
+    this.run.slice = on ? SCANNER_PROGRAM_SLICE.shown : SCANNER_PROGRAM_SLICE.background;
+  }
+}
+
+const scannerProgram = new ScannerProgram();
+
+/**
+ * Show the Scanner screen with the original program in it.
+ * @returns {void}
+ */
+function showScannerProgram() {
+  lastScreen = showScannerProgram;
+  setCrumbs([{ label: 'Vehicles', fn: showChassis }, { label: 'Apps', fn: showApps }, { label: 'BMWeb Scanner' }]);
+  document.body.classList.add('apps-section', 'scn-page');
+  sbLeft.textContent = 'scanner';
+  view.innerHTML = '';
+  const leave = () => {
+    scannerProgram.onState = null;
+    scannerProgram.shown(false);
+    showApps();
+  };
+  setActions([
+    { key: 'Escape', keyLabel: 'Esc', label: 'Back', kind: 'back', fn: leave },
+    {
+      key: 'b',
+      label: "BMWeb's scanner",
+      fn: () => {
+        scannerProgram.onState = null;
+        scannerProgram.shown(false);
+        showScanner({ classic: true });
+      },
+    },
+  ]);
+  const wrap = document.createElement('div');
+  wrap.className = 'scn-program';
+  const box = document.createElement('div');
+  box.className = 'scn-program-window';
+  wrap.appendChild(box);
+  view.appendChild(wrap);
+
+  // a message window drawn like the program's own dialogs
+  const note = (text) => {
+    box.style.width = '';
+    box.style.height = '';
+    box.innerHTML = `
+      <div class="scn-program-note" role="status">
+        <div class="scn-program-note-title">BMWeb Scanner</div>
+        <div class="scn-program-note-body">${esc(text)}</div>
+      </div>`;
+  };
+  const classic = () => {
+    scannerProgram.onState = null;
+    scannerProgram.shown(false);
+    showScanner({ classic: true });
+  };
+  const paint = () => {
+    if (!box.isConnected) return;
+    const p = scannerProgram;
+    if (p.state === 'running') {
+      box.innerHTML = '';
+      p.shown(true);
+      p.attach(box);
+    } else if (p.state === 'failed') {
+      // a program that was running and stopped says why; one that never started gives way to BMWeb's scanner
+      if (p.canvas) note(`BMWeb Scanner stopped: ${p.error}. Reload the page to start it again.`);
+      else classic();
+    }
+    else if (p.state === 'off' && p.started) note('BMWeb Scanner has closed. Reload the page to start it again.');
+    else note('Loading...');
+  };
+  try {
+    localStorage.setItem(SCANNER_PROGRAM_USED, '1');
+  } catch {
+    // storage blocked
+  }
+  scannerProgram.onState = paint;
+  scannerProgram.onEscape = leave;
+  scannerProgram.shown(true);
+  scannerProgram.start();
+  paint();
+}
+
+// Start unseen once the app has settled, for users who have opened the screen before.
+if (typeof window !== 'undefined' && typeof document !== 'undefined')
+  window.addEventListener('load', () => {
+    setTimeout(() => {
+      if (scannerProgram.used()) scannerProgram.start();
+    }, SCANNER_PROGRAM_START_MS);
+  });
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { SCANNER_PROGRAM_REL, ScannerProgramKline, ScannerProgramCable };

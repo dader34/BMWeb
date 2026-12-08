@@ -1,31 +1,21 @@
 /**
- * @file BMWeb Scanner: the reference scanner's full car scan (BMW Scanner
- * 1.4.0.7), rebuilt on BMWeb's own cable.
- *
- * The reference walks its module table in order, identifies each module
- * (DS2 identification, KWP2000 for the modules it flags), reads the fault
- * memory of every module that answered, and writes one log. This does the
- * same over a plain K+DCAN cable: the identification goes straight down the
- * wire (no SGBD), the way the reference's adapter sends it; the fault count
- * comes from the module's own FS_LESEN until the reference's fault read is
- * reproduced byte for byte.
- *
- * Data and formatting live in scanner-data.js; this file is the wire and
- * the screen.
+ * @file BMWeb Scanner: a full car scan modelled on BMW Scanner 1.4.0.9.
+ * Identifies each module with raw telegrams (no SGBD), reads its fault
+ * counts and writes one log. Data and formatting live in scanner-data.js.
  */
 
 /* exported showScanner */
 
-/** The identification line parameters (scanner-proc.js holds them all). */
+/** Identification line parameters. */
 const scannerDs2Comm = () => ({ ...SCANNER_COMM.ds2Ident });
 const scannerKwpComm = () => ({ ...SCANNER_COMM.kwpIdent });
 
 /**
- * Identify one module, holding the bus for the whole question so nothing
- * else talks between the DS2 try and the KWP2000 one.
+ * Identify one module over DS2, then KWP2000, holding the bus throughout.
+ * A unit flagged for it is also asked in KWP2000 at its DS2 address.
  * @param {ScannerModule} m
- * @returns {Promise<{id: ScannerIdent, raw: number[]}|null>} Null when the
- *   module did not answer either way.
+ * @returns {Promise<{id: ScannerIdent, raw: number[], addr: number}|null>}
+ *   Null if silent; `addr` is the address that answered.
  */
 function scannerIdentify(m) {
   const pa = scannerPasoft();
@@ -38,21 +28,23 @@ function scannerIdentify(m) {
           scannerDs2Comm()
         );
         const id = scannerParseDs2Ident(r);
-        if (id) return { id, raw: Array.from(r) };
+        if (id) return { id, raw: Array.from(r), addr: m.address };
       } catch (e) {
-        // silence: the module is not there, or speaks KWP2000
+        // absent, or KWP2000 only
       }
     }
     if (scannerTriesKwp(m)) {
-      try {
-        const r = await webBusRawExchange(
-          [0xb8, scannerKwpAddress(m), 0xf1, 0x02, 0x1a, 0x80],
-          scannerKwpComm()
-        );
-        const id = scannerParseKwpIdent(r);
-        if (id) return { id, raw: Array.from(r) };
-      } catch (e) {
-        // silent in KWP2000 as well
+      for (const addr of scannerKwpAddresses(m)) {
+        try {
+          const r = await webBusRawExchange(
+            [0xb8, addr, 0xf1, 0x02, 0x1a, 0x80],
+            scannerKwpComm()
+          );
+          const id = scannerParseKwpIdent(r);
+          if (id) return { id, raw: Array.from(r), addr };
+        } catch (e) {
+          // silent
+        }
       }
     }
     return null;
@@ -60,8 +52,19 @@ function scannerIdentify(m) {
 }
 
 /**
- * The PA Soft cable when it is the cable to use: connected, and no K+DCAN
- * cable beside it (that one can do everything, so it wins).
+ * KWP2000 addresses to ask a unit at, in order.
+ * @param {ScannerModule} m
+ * @returns {number[]}
+ */
+function scannerKwpAddresses(m) {
+  const own = scannerKwpAddress(m);
+  return m.flags & SCANNER_FLAG.kwpAtDs2 && own !== m.address
+    ? [own, m.address]
+    : [own];
+}
+
+/**
+ * The PA Soft cable, if connected and no K+DCAN cable is.
  * @returns {PasoftCable|null}
  */
 function scannerPasoft() {
@@ -70,13 +73,11 @@ function scannerPasoft() {
   return pasoftCable.connected ? pasoftCable : null;
 }
 
-/** Modules PA Soft sets up the bus for with its slow timing (0x6B9395). */
+/** Modules PA Soft talks to with slow bus timing. */
 const SCANNER_PASOFT_SLOW = ['DME', 'DME2', 'SRS', 'TEL', 'SBE', 'URS'];
 
 /**
- * Identify one module through the PA Soft cable: its adapter's own words,
- * 46F1 (DS2 00) and 06F3 (KWP 1A 80). The module's answer comes back, not
- * the bus echo, so the same parsers read it.
+ * Identify one module through the PA Soft cable's own adapter commands.
  * @param {PasoftCable} pa
  * @param {ScannerModule} m
  * @returns {Promise<{id: ScannerIdent, raw: number[]}|null>}
@@ -87,22 +88,21 @@ function scannerIdentifyPasoft(pa, m) {
     if (!scannerKwpOnly(m)) {
       const r = await port.identifyDs2(m.address, slow);
       const id = r.status === 'ok' && scannerParseDs2Ident(r.reply);
-      if (id) return { id, raw: Array.from(r.reply) };
+      if (id) return { id, raw: Array.from(r.reply), addr: m.address };
     }
     if (scannerTriesKwp(m)) {
-      const r = await port.identifyKwp(scannerKwpAddress(m));
-      const id = r.status === 'ok' && scannerParseKwpIdent(r.reply);
-      if (id) return { id, raw: Array.from(r.reply) };
+      for (const addr of scannerKwpAddresses(m)) {
+        const r = await port.identifyKwp(addr);
+        const id = r.status === 'ok' && scannerParseKwpIdent(r.reply);
+        if (id) return { id, raw: Array.from(r.reply), addr };
+      }
     }
     return null;
   });
 }
 
 /**
- * The one link everything after identification sends through: BMWeb's own
- * cable with raw telegrams, or the reference's cable with its adapter's word
- * for each (scannerPasoftLink). With `rec`, every telegram and its answer
- * (or error) is written down.
+ * The telegram link over whichever cable is connected; logs to `rec` if given.
  * @param {string[]} [rec]
  * @returns {ScannerLink}
  */
@@ -125,10 +125,28 @@ const scannerLink = (rec) => {
       throw e;
     }
   };
-  return { ...base, ds2: noted('DS2', base.ds2), kwp: noted('KWP', base.kwp) };
+  const out = {
+    ...base,
+    ds2: noted('DS2', base.ds2),
+    kwp: noted('KWP', base.kwp),
+  };
+  if (base.word)
+    out.word = async (w, addr, payload, mode) => {
+      const pl = payload.length ? ' ' + hex(payload) : '';
+      const what = `word ${w.toString(16).padStart(4, '0')} ${hex([addr])}:${pl}`;
+      try {
+        const r = await base.word(w, addr, payload, mode);
+        rec.push(`${what}  ->  ${r && r.length ? hex(r) : '(empty)'}`);
+        return r;
+      } catch (e) {
+        rec.push(`${what}  ->  ${(e && e.message) || e}`);
+        throw e;
+      }
+    };
+  return out;
 };
 
-/** The tool buttons' glyphs (css/scanner.css), by tool id. */
+/** Tool button glyphs by tool id. */
 const SCANNER_GLYPH = {
   ident: 'car-ident',
   page1: 'page-1',
@@ -142,9 +160,7 @@ const SCANNER_GLYPH = {
 };
 
 /**
- * The fault and shadow-memory counts, read the reference's way: DS2 04 00
- * and 14 00, KWP2000 18 02 FF FF (scanner-proc.js), on either cable. Null
- * for a count the module did not give.
+ * Read the fault and shadow-memory counts; null where not given.
  * @param {ScannerModule} m
  * @param {{kwp: boolean, raw: number[]|null}} found - How it identified.
  * @returns {Promise<{errors: number|null, shadow: number|null}>}
@@ -158,8 +174,7 @@ async function scannerCounts(m, found, rec) {
 }
 
 /**
- * Clear one module's fault memory the reference's way (scannerClearProc),
- * then read its count again.
+ * Clear one module's fault memory, then re-read its count.
  * @param {ScannerModule} m
  * @param {{kwp: boolean, raw: number[]|null}} found - How it identified.
  * @param {string[]} [rec] - Telegram log.
@@ -176,18 +191,26 @@ async function scannerClearFaults(m, found, rec) {
 }
 
 /**
- * The cable a scan runs over (scanner-scan.js): whichever is connected,
- * through the functions above.
+ * Scan I/O over the connected cable.
  * @returns {ScannerScanIo}
  */
 const scannerCableIo = () => ({
   identify: scannerIdentify,
+  algorithm: async (m, found) => {
+    try {
+      return await scannerAlgorithm(m, found, (word, addr) =>
+        scannerSendWord(scannerLink(), addr, word)
+      );
+    } catch (e) {
+      return 0;
+    }
+  },
   counts: scannerCounts,
   faultList: (m, found) => scannerReadFaultList(scannerLink(), m, found),
   clearFaults: scannerClearFaults,
 });
 
-/** The log's title line, the reference's layout with this app's name. */
+/** The log's title line. */
 function scannerTitle() {
   const left = `${typeof APP_NAME === 'string' ? APP_NAME : 'BMWeb'} Scanner`;
   const right = `Time: ${new Date().toLocaleString('en-US')}`;
@@ -196,12 +219,11 @@ function scannerTitle() {
   );
 }
 
-/** Rows on one page of the unit grid, as the reference draws them. */
+/** Rows per grid page. */
 const SCANNER_PAGE_ROWS = 20;
 
 /**
- * The modules on a page: twenty per page in table order, the last page
- * holding what is left (page 1 is DME .. BMBT, as the reference shows it).
+ * The modules on a page; the last page holds the rest.
  * @param {number} page - 1-based.
  * @returns {ScannerModule[]}
  */
@@ -214,17 +236,14 @@ function scannerPage(page) {
 }
 
 /**
- * The modules the grid and the scan walk: the reference's table less the
- * second DME, which it keeps off its pages (its page 1 runs DME, EGS, EWS
- * ... BMBT) -- sixty units on three pages of twenty -- and then the units
- * it does not have (SCANNER_EXTRA_MODULES), on a page of their own.
+ * The modules the grid and scan walk (all but the second DME).
  * @returns {ScannerModule[]}
  */
 const scannerGridModules = () =>
   scannerUnits().filter((m) => m.name !== 'DME2');
 
 /**
- * The page a module sits on.
+ * A module's page.
  * @param {ScannerModule} m
  * @returns {number}
  */
@@ -234,62 +253,57 @@ const scannerPageOf = (m) =>
     Math.floor(scannerGridModules().indexOf(m) / SCANNER_PAGE_ROWS) + 1
   );
 
-/** @returns {number} How many pages the table fills. */
+/** @returns {number} */
 const scannerPageCount = () =>
   Math.max(1, Math.ceil(scannerGridModules().length / SCANNER_PAGE_ROWS));
 
 /**
- * What a module's second cell says once it is identified: the part number,
- * then hardware and software, the way the reference words it.
+ * Ident cell text: part number, hardware and software.
  * @param {ScannerIdent} id
  * @returns {string}
  */
 const scannerIdentText = (id) => `${id.part}   hw: ${id.hw}  sw: ${id.sw}`;
 
 /**
- * A fault count the way the reference's grid prints it.
+ * Fault count text.
  * @param {number|null|undefined} n
  * @returns {string}
  */
 const scannerCountText = (n) =>
   n == null ? '' : n === 0 ? 'no errors' : n === 1 ? '1 error' : `${n} errors`;
 
-/** The running scan's token; leaving the screen or a new scan bumps it. */
+/** Scan token; bumped to cancel the running scan. */
 let _scannerToken = 0;
 
-/**
- * What the scanner keeps between visits: the page shown and what each
- * module answered (by name), so leaving and coming back keeps the grid.
- */
+/** Scanner state kept between visits. */
 const scannerLive = {
   page: 1,
   /** @type {Map<string, {id: ScannerIdent|null, raw: number[]|null, errors: number|null, state: string}>} */
   results: new Map(),
   log: '',
   running: false,
-  /** The grid moves with the scan until the user picks a page. */
+  /** Grid follows the scan until the user picks a page. */
   follow: true,
 };
 
 /**
- * The BMWeb Scanner screen: the reference's main window -- tool buttons on
- * the left, the unit grid on the right, one page of twenty units at a time,
- * every unit listed before anything is asked.
- *
- * Opened for a Garage car (its Fault scan or its Identification), every
- * reading scan of the visit also reads the units' fault lists and is filed
- * against that car, and Back returns to its page.
+ * Show the scanner screen; for a Garage car, scans are saved to it.
  * @param {object} [opts]
- * @param {GarageCar} [opts.car] - The Garage car the scans are kept against.
+ * @param {GarageCar} [opts.car] - Garage car to save scans to.
  * @param {boolean} [opts.scan] - Start a scan at once.
  * @param {boolean} [opts.ident] - Start Car ident at once.
  * @returns {void}
  */
 function showScanner(opts) {
+  // The original program runs here unless it failed to start or a Garage car is being scanned.
+  if (
+    !(opts && (opts.car || opts.scan || opts.ident || opts.classic)) &&
+    typeof scannerProgram !== 'undefined' &&
+    (scannerProgram.state !== 'failed' || scannerProgram.canvas)
+  )
+    return showScannerProgram();
   const car = (opts && opts.car) || null;
-  // coming back to the screen redraws it; it does not scan again. The plain
-  // Scanner is routed by its own name (#scanner); for a Garage car the
-  // address carries the car, set below
+  // Coming back redraws without scanning again.
   lastScreen = car ? () => showScanner({ car }) : showScanner;
   setCrumbs(
     car
@@ -309,8 +323,7 @@ function showScanner(opts) {
     garageRouteSet(`scanner/${car.id}`);
   document.body.classList.add('apps-section', 'scn-page');
   sbLeft.textContent = 'scanner';
-  // the reference data pack (layouts, texts, glyphs): fetched once, in the
-  // background; the windows that need it wait for it themselves
+  // Window layouts and texts, fetched once in the background.
   scannerAssetsLoad();
   view.innerHTML = '';
   const leave = () => {
@@ -323,7 +336,7 @@ function showScanner(opts) {
     { key: 'Escape', keyLabel: 'Esc', label: 'Back', kind: 'back', fn: leave },
   ]);
 
-  // the reference's window only: no modern skin, whatever the layout setting
+  // Classic window only, whatever the setting.
   const modern = false;
   const TIP = "Tip : double-click on unit's name to explore it";
   const win = document.createElement('div');
@@ -357,8 +370,8 @@ function showScanner(opts) {
     (typeof webBus !== 'undefined' && webBus && webBus.connected) ||
     !!scannerPasoft();
 
-  // ---- the unit grid ---------------------------------------------------------
-  /** @type {Map<string, HTMLElement>} the row of each module on the page */
+  // ---- unit grid ----
+  /** @type {Map<string, HTMLElement>} row per module on the page */
   const rows = new Map();
   function paintGrid() {
     const grid = $('scn-grid');
@@ -389,10 +402,7 @@ function showScanner(opts) {
     const errCell = row.querySelector('.scn-err');
     const shadowCell = row.querySelector('.scn-shadow');
     row.classList.toggle('scn-busy', !!r && r.state === 'asking');
-    // the row's colours are the reference's: green for a unit that answered
-    // and has no faults (one whose count was read, and is zero), blue for
-    // one that answered KWP2000, grey for one that did not answer, the
-    // window's own colour until it has been asked
+    // Green: no faults; blue: KWP2000; grey: no answer.
     const faults = !r
       ? null
       : r.after !== undefined && r.errors
@@ -427,10 +437,10 @@ function showScanner(opts) {
       : '';
     errCell.classList.toggle('scn-bad', !!faults);
     row.querySelector('.scn-name').textContent =
-      m.name + (r.id && r.id.kwp ? '*' : '');
+      scannerUnitLabel(m, r.alg) + (r.id && r.id.kwp ? '*' : '');
   }
 
-  // ---- the tool buttons and the menus ----------------------------------------
+  // ---- tool buttons and menus ----
   const tools = () => [
     {
       id: 'ident',
@@ -481,9 +491,10 @@ function showScanner(opts) {
       const glyph = SCANNER_GLYPH[t.id];
       if (glyph) b.classList.add('scn-has-glyph', 'scn-ico-' + glyph);
       b.title = t.label;
-      b.innerHTML = glyph
-        ? `<span class="scn-glyph"></span><span class="scn-label">${esc(t.label)}</span>`
-        : `<span class="scn-icon">${t.icon}</span><span class="scn-label">${esc(t.label)}</span>`;
+      // the icon shows until the glyph pictures have loaded
+      b.innerHTML =
+        (glyph ? '<span class="scn-glyph"></span>' : '') +
+        `<span class="scn-icon">${t.icon}</span><span class="scn-label">${esc(t.label)}</span>`;
       b.onclick = () => t.fn();
       box.appendChild(b);
     }
@@ -512,7 +523,15 @@ function showScanner(opts) {
       ]),
     ],
     ['View log', [['Scan log', !!scannerLive.log, viewLog]]],
-    ['Help', [['About', true, about]]],
+    [
+      'Help',
+      [
+        ['About', true, about],
+        ...(typeof showScannerProgram === 'function'
+          ? [['Original BMW Scanner…', !scannerLive.running, showScannerProgram]]
+          : []),
+      ],
+    ],
   ];
   let openMenu = null;
   const closeMenu = () => {
@@ -555,7 +574,7 @@ function showScanner(opts) {
   }
   win.addEventListener('click', closeMenu);
 
-  // ---- actions -----------------------------------------------------------------
+  // ---- actions ----
   const message = (kind, text, buttons, title) =>
     wkfpMessage(win, kind, text, buttons, title);
 
@@ -580,11 +599,7 @@ function showScanner(opts) {
     paintTools();
   }
 
-  /**
-   * Car ident: the reference's prompt, then what its car identification
-   * reads -- the FA, VIN and odometer of the IKE and the LCM -- shown in its
-   * "Information about car and ZCS/FA coding" window (scanner-carinfo.js).
-   */
+  /** Read and show the car's FA, VIN and odometer from the IKE and LCM. */
   async function carIdent() {
     if (!(await needCable())) return;
     await scannerAssetsLoad();
@@ -632,32 +647,19 @@ function showScanner(opts) {
   }
 
   /**
-   * The reference's scan, unit by unit down the pages: identify, read the
-   * fault count, and -- for Clear DTC, which is the same scan in clear mode
-   * (0x6C5DEC runs 0x6C3850 with its flag set) -- clear every unit that has
-   * faults, wait the unit's settle time, and read it again for the log's
-   * ERRORS AFTER CLEAR column. Clear DTC starts at once, as the reference's
-   * does; Stop ends either between units.
+   * Scan every unit for its fault count; with `clear`, also clear and re-read.
    * @param {boolean} [clear]
    */
   async function scan(clear = false) {
     if (!(await needCable())) return;
-    if (clear && scannerPasoft()) {
-      await message(
-        'warn',
-        'Clear DTC is not available on the BMW Scanner (PA Soft) cable yet. Use Scan! to read the fault counts, or connect a K+DCAN cable to clear.'
-      );
-      return;
-    }
     const alive = begin();
     const title = scannerTitle();
     const started = Date.now();
     const list = scannerGridModules();
     const verb = clear ? 'Clear DTC' : 'Scanning';
-    // a reading scan for a Garage car is kept: it needs the faults
-    // themselves, not only their counts
+    // A Garage car's scan is saved, so it reads the full fault lists.
     const keep = !!car && !clear;
-    /** What the Garage is handed: units read to the end, and the silent. */
+    /** Units read fully, and the silent ones, for the Garage. */
     const read = [];
     const silent = [];
     const { answered, cleared, error } = await scannerScanUnits({
@@ -668,7 +670,6 @@ function showScanner(opts) {
       io: scannerCableIo(),
       on: (phase, m, r, i) => {
         if (phase === 'ask') {
-          // the grid follows the scan until the user picks a page
           const page = scannerPageOf(m);
           if (scannerLive.follow && page !== scannerLive.page) {
             scannerLive.page = page;
@@ -696,7 +697,6 @@ function showScanner(opts) {
         } else if (phase === 'clearing') {
           setStatus(`Clear DTC: clearing ${m.name}…`);
         } else if (phase === 'done' && alive()) {
-          // (a unit the stop cut short is left out rather than half filed)
           read.push(r);
         }
         paintRow(m);
@@ -708,6 +708,7 @@ function showScanner(opts) {
       clear,
       rows: answered.map((r) => ({
         module: r.module,
+        name: scannerUnitLabel(r.module, r.alg),
         id: r.id,
         errors: r.errors,
         shadow: r.shadow == null ? null : r.shadow,
@@ -732,17 +733,16 @@ function showScanner(opts) {
   }
 
   /**
-   * File a scan against the Garage car this visit is for, and say so after
-   * the scan's own status.
-   * @param {ScannerUnitResult[]} read - The units read to the end.
-   * @param {ScannerModule[]} silent - The units that did not answer.
-   * @param {boolean} stopped - The scan was stopped before its end.
+   * Save a scan to the Garage car and say so.
+   * @param {ScannerUnitResult[]} read
+   * @param {ScannerModule[]} silent
+   * @param {boolean} stopped
    */
   async function keepInGarage(read, silent, stopped) {
     const said = $('scn-status') ? $('scn-status').textContent : '';
     const report = await scannerGarageReport(car.chassis, read, silent);
     const kept = garageAddScan(car.id, { report }, { chassis: car.chassis });
-    // the reader may have left, or started another scan, while it was filed
+    // The user may have left or rescanned meanwhile.
     if (!kept || !win.isConnected || scannerLive.running) return;
     setStatus(
       `${said} ${stopped ? 'What was read is kept' : 'Kept'} in the Garage against ${garageCarLabel(car)}.`
@@ -795,10 +795,9 @@ function showScanner(opts) {
   }
 
   /**
-   * The reference's Errors window for one unit (double-click on its errors
-   * cell): its fault list read the reference's way, its texts and markers.
+   * Open a unit's fault list window.
    * @param {ScannerModule} m
-   * @param {HTMLElement} [where] - Where it opens (over a Unit info window).
+   * @param {HTMLElement} [where] - Parent window.
    */
   async function errorsWindow(m, where = win) {
     const r = scannerLive.results.get(m.name);
@@ -830,7 +829,7 @@ function showScanner(opts) {
   }
 
   /**
-   * The reference's Unit info window (double-click on a unit's name).
+   * Open a unit's info window.
    * @param {ScannerModule} m
    */
   async function explore(m) {
@@ -865,10 +864,8 @@ function showScanner(opts) {
   else if (opts && opts.ident) whenCableIsUp(carIdent);
 
   /**
-   * Start what the screen was opened for, once the cable has had its chance
-   * to come up: right after a page load it is still reconnecting, and a
-   * read started then would only say there is none.
-   * @param {() => void} start - The scan, or Car ident.
+   * Run `start` once the cable has reconnected.
+   * @param {() => void} start
    */
   async function whenCableIsUp(start) {
     if (typeof window !== 'undefined' && window.cableReady)

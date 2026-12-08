@@ -1,35 +1,22 @@
 /**
- * @file BMWeb Scanner: the reference scanner's read-only unit functions
- * (BMW Scanner 1.4.0.7), each as its handler does it -- what is asked, in
- * what order, and how the answer is laid out.
- *
- *   Steering wheel angle (LEW)  0x5F734C: identify, then word A651; answer
- *                               bytes 3..6 are the four values, shown as
- *                               plain decimals, asked again until OK
- *   Crash data buffer (SRS)     0x5F0294: word A3A8 with the block number,
- *                               blocks 1..8; each answer's data bytes from
- *                               byte 4 on, in hex, one line a block
- *
- * The reference asks with adapter words: its cable turns each into the
- * telegram. The telegrams of these words have not been seen on the bus, so
- * they go only over the reference's own cable, which knows them
- * (ScannerEepromLink.word); on any other cable the function says so.
+ * @file Scanner's read-only unit functions: steering wheel angle and the
+ * airbag crash data buffer. PA Soft cable only.
  */
 
 /* exported SCANNER_READ_WORD, scannerWordLink, scannerSteeringAngle, scannerCrashData */
 
-/** The adapter words of the read-only functions. */
+/** PA Soft command words of the read-only functions. */
 const SCANNER_READ_WORD = {
   steeringAngle: 0xa651,
   crashData: 0xa3a8,
 };
 
-/** The crash data buffer's blocks, as the reference asks them. */
+/** Crash data buffer blocks. */
 const SCANNER_CRASH_BLOCKS = [1, 2, 3, 4, 5, 6, 7, 8];
 
 /**
- * The error of a function no cable in hand can ask.
- * @param {string} what - The function, as its button names it.
+ * The error for a function the connected cable cannot run.
+ * @param {string} what - button name
  * @returns {Error & {unsupported: boolean}}
  */
 function scannerNeedsReferenceCable(what) {
@@ -42,9 +29,9 @@ function scannerNeedsReferenceCable(what) {
 }
 
 /**
- * The link's adapter-word sender, or the error that says there is none.
+ * The link's command-word sender; throws when it has none.
  * @param {ScannerEepromLink} link
- * @param {string} what - The function, as its button names it.
+ * @param {string} what - button name
  * @returns {(word: number, addr: number, payload: number[]) => Promise<number[]|null>}
  */
 function scannerWordLink(link, what) {
@@ -53,7 +40,7 @@ function scannerWordLink(link, what) {
 }
 
 /**
- * The reference's "Connection error with <unit>" (nothing came back).
+ * The error when a unit gives no answer.
  * @param {ScannerModule} m
  * @returns {Error}
  */
@@ -63,10 +50,9 @@ const scannerConnectionError = (m) =>
 /**
  * One reading of the steering-angle sensor's four values.
  * @param {ScannerEepromLink} link
- * @param {ScannerModule} m - The LEW.
+ * @param {ScannerModule} m - the LEW
  * @returns {Promise<{relative: number, absolute: number, constant1: number,
- *   constant2: number}|null>} Null when the unit answered but refused (the
- *   reference then leaves the values as they were).
+ *   constant2: number}|null>} null when refused
  */
 async function scannerSteeringAngle(link, m) {
   const word = scannerWordLink(link, 'Steering wheel angle');
@@ -89,10 +75,9 @@ async function scannerSteeringAngle(link, m) {
 }
 
 /**
- * The airbag unit's crash data buffer, as the reference shows it: a heading,
- * then a line of hex bytes for every block the unit gave.
+ * The airbag crash data buffer as text, one hex line per block.
  * @param {ScannerEepromLink} link
- * @param {ScannerModule} m - The SRS.
+ * @param {ScannerModule} m - the SRS
  * @returns {Promise<string>}
  */
 async function scannerCrashData(link, m) {
@@ -102,9 +87,8 @@ async function scannerCrashData(link, m) {
   for (const block of SCANNER_CRASH_BLOCKS) {
     const r = await word(SCANNER_READ_WORD.crashData, m.address, [block]);
     if (!r || !r.length) throw scannerConnectionError(m);
-    // a refusal, or an answer with no data in it, leaves no line
     if (r[2] !== 0xa0 || r[1] < 6) continue;
-    // from byte 4 to the last before the checksum
+    // Data bytes, without the checksum.
     for (const b of r.slice(4, r[1] - 1)) text += hex(b) + ' ';
     text += '\r\n';
   }

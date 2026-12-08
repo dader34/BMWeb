@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// BMWeb Scanner's Unit info windows (app/renderer/screens/scanner/
-// scanner-vcl.js, scanner-unit.js): every one of the reference's forms
-// draws, the alignment follows the VCL's rules, each unit opens the form
-// BMW Scanner 1.4.0.7 gives it, and the identification panels carry the
-// scan's answer.
-//
-// Run: node tools/verify/test_scanner_unit.js
+// Checks the Scanner's Unit info windows draw and match the reference tool.
 const assert = require('assert');
 
 // a small DOM: enough for the renderer to build its tree
@@ -148,8 +142,7 @@ const zf = unit.scannerUnitFields(
 assert.strictEqual(zf.PanelFGSTNR, '-');
 assert.strictEqual(zf.PanelAlgo, 'ZKE5 S12');
 
-// the button table: every name is a real button of that form with the
-// caption its action expects, and no button with such a caption is missed
+// the button table matches the forms' buttons by caption, both ways
 const CAPTION = {
   ok: /^OK$/,
   errors: /^Errors? \.\.\.$/,
@@ -157,6 +150,8 @@ const CAPTION = {
   writeEeprom: /^Write EEPROM$/,
   steeringAngle: /^Steering wheel angle$/,
   srsReprogramming: /^Reprogramming$/,
+  bluetooth: /^Bluetooth settings$/,
+  reprogramming: /^Reprogramming$/,
 };
 // "Reprogramming" is on every unit's window; only the airbag unit's is built
 const ONLY_ON = { srsReprogramming: 'TForm10' };
@@ -188,8 +183,7 @@ for (const cls of new Set([
   }
 }
 
-// the "Please wait ..." window: its form is in the pack, and the light
-// follows each telegram the reference's way
+// the "Please wait ..." window and its light
 {
   const { ctl } = vcl.scannerRenderForm(SCANNER_FORMS.TForm98);
   for (const name of ['Panel1', 'PanelLight', 'Button1'])

@@ -1,31 +1,18 @@
 /**
- * @file BMWeb Scanner: Car ident's "Information about car and ZCS/FA coding"
- * window, the reference scanner's TForm15 (BMW Scanner 1.4.0.7).
- *
- * What it reads is what the reference read in the USB capture of its car
- * identification on an E46 (capture-frames.txt):
- *   IKE  02 02 (VIN), 02 01 (odometer), 06 03 00 hi lo 10 from 0x00C2 in
- *        twelve steps of 0x10 (the FA, 384 bytes)
- *   LCM  02 00 (VIN and odometer), 15 00 .. 15 11 (the FA, 16 bytes each)
- * How it decodes and looks up the FA is the reference's own code: the
- * 6-bit decoder at 0x5B9014 and the type-key / option lookup at 0x5BB3A8,
- * over its tables (core/generated/scanner-fa-tables.js).
+ * @file Scanner's car information and ZCS/FA coding window: reads VIN,
+ * odometer and vehicle order (FA) from the IKE and LCM over DS2, and decodes
+ * the FA with the pack's type-key and option tables.
  */
 
 /* exported scannerFaDecode, scannerFaLookup, scannerReadCarInfo, scannerCarInfoBody, scannerParseVin, scannerParseOdometer */
 
 /**
- * The reference's FA decoder (0x5B9014): byte 0 is skipped, the bytes up to
- * the first 00 become a bit string padded with eight zeros, read six bits
- * at a time -- "1xxxxx" is '@'+x (letters), "01xxxx" is '0'+x (digits),
- * "00xxxx" ends a group. Fields: chassis, time criterion, type key, paint,
- * upholstery (four characters each), three seven-character fields, four
- * bits, then the three-character option codes, then the four-character
- * sections that follow a '4' or '<' marker.
- * @param {ArrayLike<number>} raw - The FA as read (IKE or LCM).
+ * Decode a raw FA: six-bit characters ("1xxxxx" '@'+x, "01xxxx" '0'+x,
+ * "00xxxx" ends a group) after byte 0, up to the first 00.
+ * @param {ArrayLike<number>} raw - from IKE or LCM
  * @returns {{chassis: string, time: string, typeKey: string, paint: string,
- *   upholstery: string, options: string[], words: string[]}|null} Null for a
- *   buffer that does not decode.
+ *   upholstery: string, options: string[], words: string[]}|null} null when it
+ *   does not decode
  */
 function scannerFaDecode(raw) {
   const b = Array.from(raw || []);
@@ -115,11 +102,8 @@ function scannerFaDecode(raw) {
 }
 
 /**
- * The reference's lookup (0x5BB3A8): the type key in its table (rows
- * without a ZCS key: the FA cars), giving series, body, model, engine and
- * gearbox -- "Unknown" gearbox reads "Manual", and option 205 makes it
- * "Automatic" -- and the options the FA carries, in the order of the
- * series' option table, with their texts.
+ * Look up the type key (series, body, model, engine, gearbox) and the FA's
+ * option texts; option 205 means automatic.
  * @param {ReturnType<typeof scannerFaDecode>} fa
  * @param {typeof SCANNER_FA_TABLES} [tables]
  * @returns {{chassis: string, body: string, model: string, engine: string,
@@ -154,10 +138,9 @@ function scannerFaLookup(fa, tables) {
 const bcd2 = (b) => (b >> 4).toString(16) + (b & 15).toString(16);
 
 /**
- * A VIN as the IKE (02 02) and the LCM (02 00) answer it: two letters, then
- * five digits as BCD ("41 42 12 34 50" -> "AB12345").
- * @param {ArrayLike<number>} r - The answer frame.
- * @param {number} at - Offset of the first letter.
+ * A VIN from an IKE or LCM answer: two letters, then five BCD digits.
+ * @param {ArrayLike<number>} r
+ * @param {number} at - offset of the first letter
  * @returns {string|null}
  */
 function scannerParseVin(r, at) {
@@ -170,12 +153,10 @@ function scannerParseVin(r, at) {
 }
 
 /**
- * The odometer: the IKE's 02 01 answer carries it as BCD ("12 34 56" ->
- * 123456 km), the LCM's 02 00 answer as a 16-bit count of hundreds of
- * kilometres after its VIN ("04 D2" -> 123400 km).
- * @param {ArrayLike<number>} r - The answer frame.
+ * The odometer: BCD km from the IKE, hundreds of km from the LCM.
+ * @param {ArrayLike<number>} r
  * @param {'ike'|'lcm'} from
- * @returns {string|null} "123456 km", or null.
+ * @returns {string|null} "123456 km"
  */
 function scannerParseOdometer(r, from) {
   if (!r) return null;
@@ -189,10 +170,9 @@ function scannerParseOdometer(r, from) {
 }
 
 /**
- * Read what the window shows, the reference's telegrams in its order.
+ * Read the window's data from the IKE and LCM.
  * @param {{ds2: (addr: number, payload: number[]) => Promise<number[]|null>}} link
- * @returns {Promise<{ike: object|null, lcm: object|null}>} Per module: the
- *   raw FA, its decoding and lookup, VIN and odometer; null when silent.
+ * @returns {Promise<{ike: object|null, lcm: object|null}>} null when silent
  */
 async function scannerReadCarInfo(link) {
   const ask = async (addr, payload) => {
@@ -204,7 +184,7 @@ async function scannerReadCarInfo(link) {
     }
   };
   const out = { ike: null, lcm: null };
-  // IKE: VIN, odometer, then the FA in twelve 32-byte reads
+  // IKE: VIN, odometer, then the FA in twelve reads.
   const ikeVin = await ask(0x80, [0x02, 0x02]);
   if (ikeVin) {
     const odo = await ask(0x80, [0x02, 0x01]);
@@ -228,7 +208,7 @@ async function scannerReadCarInfo(link) {
       scannerParseOdometer(odo, 'ike')
     );
   }
-  // LCM: VIN and odometer together, then the FA sixteen bytes at a time
+  // LCM: VIN and odometer together, then the FA.
   const lcmId = await ask(0xd0, [0x02, 0x00]);
   if (lcmId) {
     const fa = [];
@@ -247,7 +227,7 @@ async function scannerReadCarInfo(link) {
 }
 
 /**
- * @param {number[]} fa - Raw FA bytes.
+ * @param {number[]} fa - raw
  * @param {string|null} vin
  * @param {string|null} odometer
  * @returns {object}
@@ -258,9 +238,8 @@ function scannerCarInfoModule(fa, vin, odometer) {
 }
 
 /**
- * The window's body: car information, the FA header and the options, IKE
- * and LCM side by side; a value the two disagree on is marked, as the
- * reference draws it red (its VIN compared on the last seven characters).
+ * The window's body: IKE and LCM side by side, differing values marked
+ * (VIN compared on its last seven characters).
  * @param {{ike: object|null, lcm: object|null}} info
  * @returns {HTMLElement}
  */
