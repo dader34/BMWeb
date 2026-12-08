@@ -187,12 +187,7 @@ function shell({ here, title, description, tab, heading, tagline, body }) {
     <title>${title}</title>
     <meta name="description" content="${escapeAttr(description)}" />
     ${favicon}
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap"
-      rel="stylesheet"
-    />
+    <link rel="stylesheet" href="../fonts/fonts.css" />
     <link rel="stylesheet" href="wiki.css" />
     <script src="search-index.js" defer></script>
     <script src="wiki.js" defer></script>

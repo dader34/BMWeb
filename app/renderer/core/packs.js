@@ -1,18 +1,39 @@
 /**
- * @file Reads offline-build packs (`bmwebPacks` global): near-duplicate
- * files laid end to end in one zstd frame, with an index of offsets and
- * CRC-32s. Made by scripts/build/pack_offline.py; the hosted site skips them.
- * Every member is CRC-checked, so a decompressor fault throws.
+ * @file Reading BMWeb's PACKS: many files stored once and compressed
+ * together, as an offline build carries its data. Published as the
+ * `bmwebPacks` global.
+ *
+ * WHY PACKS. The data is thousands of files that are near-copies of one
+ * another (an ECU and its variants, a wiring diagram across model years),
+ * and the same file repeated under every car that has it. A zip compresses
+ * each file alone and sees none of that: the chassis archives were 486 MB of
+ * a 1 GB download and held 4,108 ECU files of which 1,442 were distinct.
+ * A pack is those files laid end to end, like beside like, as ONE zstd
+ * frame with a 32 MB window, so a file costs only what is new in it.
+ * scripts/build/pack_offline.py makes them; the hosted site does not use
+ * them (a hosted reader fetches one car, and a pack is a slice of every car).
+ *
+ * A PACK IS A PLAIN .zst FILE. What is in it is said by the index beside
+ * it: each member's pack, offset, length and CRC-32.
+ *
+ * EVERY MEMBER IS CHECKED. `member` compares what it took out against the
+ * CRC-32 the index recorded and throws rather than return something else.
+ * The decompressor is third-party code with a known limit
+ * (vendor/fzstd.js); the check is what makes a wrong byte an error
+ * instead of a wrong answer.
+ *
+ * app/renderer/core/*.js style: browser global, no imports; dual-exported
+ * for require() so a headless test can drive it.
  */
 
 (function (root) {
   'use strict';
 
-  /** @type {Uint32Array|null} */
+  /** The CRC-32 table, made on first use. @type {Uint32Array|null} */
   let table = null;
   /**
-   * CRC-32 (zlib).
-   * @param {Uint8Array} bytes
+   * CRC-32 (the zlib one) of some bytes.
+   * @param {Uint8Array} bytes - What to sum.
    * @returns {number} Unsigned.
    */
   function crc32(bytes) {
@@ -32,11 +53,18 @@
   }
 
   /**
-   * A reader over one folder of packs, keeping the last few unpacked.
-   * @param {object} o
-   * @param {(name: string) => Promise<Uint8Array>} o.fetchPack - A pack's bytes by file name.
-   * @param {(z: Uint8Array) => Uint8Array} o.decompress - zstd.
-   * @param {number} [o.keep=2] - Unpacked packs to hold (32 MB each).
+   * A reader over one folder of packs.
+   *
+   * A pack is unpacked whole to read one member, so the last two are kept:
+   * what is read next is usually beside what was read last. `keep` bounds
+   * the memory: a pack is 32 MB unpacked, and there is a reader per kind
+   * of data (ECUs, ISTA, wiring, documents, plain files).
+   * @param {object} o - How to read.
+   * @param {(name: string) => Promise<Uint8Array>} o.fetchPack - A pack's
+   *   bytes, by its file name. Rejects when it cannot be had.
+   * @param {(z: Uint8Array) => Uint8Array} o.decompress - zstd
+   *   (fzstd.decompress).
+   * @param {number} [o.keep=2] - How many unpacked packs to hold.
    * @returns {{member: (name: string, rawLength: number, at: number[]) =>
    *   Promise<Uint8Array>}}
    */
@@ -69,12 +97,13 @@
     };
 
     /**
-     * One member's bytes (a copy).
-     * @param {string} name - Pack file name.
-     * @param {number} rawLength - Unpacked length, from the index.
-     * @param {number[]} at - [offset, length, crc32].
+     * One member, as its own bytes (a copy: it does not pin the pack).
+     * @param {string} name - The pack's file name.
+     * @param {number} rawLength - The pack's unpacked length, from the index.
+     * @param {number[]} at - [offset, length, crc32] within the pack.
      * @returns {Promise<Uint8Array>}
-     * @throws {Error} When unreadable or the CRC does not match.
+     * @throws {Error} When the pack cannot be read, or the member is not
+     *   the bytes that were packed.
      */
     const member = async (name, rawLength, at) => {
       const raw = await unpacked(name, rawLength);
@@ -92,7 +121,10 @@
   }
 
   /**
-   * Whether this build may carry packs (offline builds, or BMWEB_PACKS in development).
+   * Whether this build may carry packs at all. Only an offline build does
+   * (its offline.js sets BMWEB_OFFLINE); the hosted site is never asked,
+   * or every visit would cost it a 404 per kind of pack. BMWEB_PACKS is the
+   * same switch for a development copy.
    * @returns {boolean}
    */
   function wanted() {
@@ -100,23 +132,30 @@
   }
 
   /**
-   * A folder of packed archives (former zips), read member by member.
+   * A folder of packed ARCHIVES: what were zip files of many members (a
+   * car's ISTA bundle, its wiring archive), now each member once in the
+   * folder's packs, with a list per archive saying where its members are.
+   * A member is read when it is asked for; nothing is unzipped up front.
    *
-   *   <dir>/index.json    {"packs", "raw", "archives": {"E46.ista": [list file, length, crc32]}}
+   *   <dir>/index.json    {"packs", "raw", "archives": {"E46.ista":
+   *                        [list file, its length, its crc32]}}
    *   <dir>/E46.idx.zst   {"<member>": [pack, offset, length, crc32, gz?]}
    *
-   * @param {object} o
-   * @param {string} o.dir - Folder URL, no trailing slash.
-   * @param {(url: string) => Promise<Response>} o.fetch
+   * `gz` marks a member that was gzipped in the archive and is kept as
+   * what it unzips to.
+   * @param {object} o - How to read.
+   * @param {string} o.dir - The folder's URL, no trailing slash.
+   * @param {(url: string) => Promise<Response>} o.fetch - A fetch that
+   *   reaches the files.
    * @param {(z: Uint8Array) => Uint8Array} o.decompress - zstd.
-   * @param {number} [o.keep]
+   * @param {number} [o.keep] - Unpacked packs to hold (see reader).
    * @returns {{has: (archive: string) => Promise<boolean>,
    *   members: (archive: string) => Promise<string[]|undefined>,
    *   file: (archive: string, member: string) =>
-   *     Promise<{bytes: Uint8Array, gz: boolean}|null|undefined>,
-   *   zip: (archive: string, fflate: any) => Promise<Uint8Array|undefined>}}
-   *   undefined when the archive is not packed; `file` null for a missing
-   *   member; `zip` rebuilds the original archive.
+   *     Promise<{bytes: Uint8Array, gz: boolean}|null|undefined>}}
+   *   `file` and `members` answer undefined when this build does not pack
+   *   that archive (so the caller reads it the old way), and `file` null
+   *   when it does and the archive has no such member.
    */
   function archives(o) {
     /** @type {Promise<{index: any, read: {member: Function}}|null>|null} */
@@ -189,38 +228,17 @@
         );
         return { bytes, gz: !!at[4] };
       },
-      async zip(archive, fflate) {
-        const st = await open();
-        if (!st || !st.index.archives[archive]) return undefined;
-        const l = await list(st, archive);
-        // pack order, so each pack is unpacked once
-        const names = Object.keys(l).sort(
-          (a, b) => l[a][0] - l[b][0] || l[a][1] - l[b][1]
-        );
-        const files = {};
-        for (const name of names) {
-          const at = l[name];
-          const bytes = await st.read.member(
-            st.index.packs[at[0]],
-            st.index.raw[at[0]],
-            at.slice(1, 4)
-          );
-          // gzipped members stored, plain ones deflated
-          files[name] = at[4]
-            ? [fflate.gzipSync(bytes, { level: 6 }), { level: 0 }]
-            : [bytes, { level: 6 }];
-        }
-        return fflate.zipSync(files);
-      },
     };
   }
 
-  /** One archives reader per folder URL. */
+  /** Folders of packed archives, by URL: one reader (and its held packs) each. */
   const folders = new Map();
   /**
-   * The shared archives reader for a folder.
-   * @param {string} dir - Folder URL, no trailing slash.
-   * @param {(url: string) => Promise<Response>} fetch
+   * The reader over one folder of packed archives, made once per folder so
+   * that every caller shares the packs it holds unpacked.
+   * @param {string} dir - The folder's URL, no trailing slash.
+   * @param {(url: string) => Promise<Response>} fetch - A fetch that reaches
+   *   the files.
    * @param {(z: Uint8Array) => Uint8Array} decompress - zstd.
    * @returns {ReturnType<typeof archives>}
    */

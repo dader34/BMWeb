@@ -331,8 +331,6 @@ try {
       istaFile: (id, rel) => vm.runInContext('istaBundleFile', ctx)(id, rel),
       loadChassis: (id) => vm.runInContext('loadChassis', ctx)(id, realFetch),
       loadEcu: (sgbd) => vm.runInContext('loadEcu', ctx)(sgbd, realFetch),
-      archive: (id) => vm.runInContext('webChassisArchive', ctx)(id),
-      packed: (id) => vm.runInContext('webChassisPacked', ctx)(id),
     };
   };
   const unzstd = (z) => new Uint8Array(zlib.zstdDecompressSync(z));
@@ -419,30 +417,6 @@ try {
       /unpacked to \d+ bytes, not its/
     );
     ok('a pack that unpacks wrong is refused, not used');
-
-    // the exporter's .chassis, made from the packs
-    const exporter = page(built, { BMWEB_OFFLINE: true }, unzstd);
-    assert.strictEqual(await exporter.packed('a'), true);
-    assert.strictEqual(await exporter.packed('ZZZ'), false);
-    const made = fflate.unzipSync(await exporter.archive('A'));
-    assert.deepStrictEqual(
-      JSON.parse(new TextDecoder().decode(made['config.json'])),
-      sources.A.config
-    );
-    for (const [sgbd, files] of Object.entries(sources.A.ecus)) {
-      const inner = fflate.unzipSync(made[`ecu/${sgbd}.ecu`]);
-      assert.deepStrictEqual(
-        Object.keys(inner).sort(),
-        Object.keys(files).sort()
-      );
-      for (const [name, bytes] of Object.entries(files))
-        assert.ok(
-          Buffer.from(inner[name]).equals(Buffer.from(bytes)),
-          `${sgbd}/${name}`
-        );
-    }
-    assert.strictEqual(await page(site, {}, unzstd).archive('A'), null);
-    ok('a .chassis made from the packs holds what the original held');
 
     // ---- the ISTA bundles ----------------------------------------------------
     {
@@ -676,11 +650,7 @@ try {
           'doc/D1.html',
           'img/p.png',
         ]);
-        const docs = await wiring.wiringFetchArchive(
-          'docs/W1.docs',
-          null,
-          'no docs'
-        );
+        const docs = await wiring.wiringFetchArchive('docs/W1.docs', 'no docs');
         await wiring.wiringNeed(docs, ['docs/42.json', 'docs/43.json']);
         return {
           has: await wiring.hasWiring('W1'),
@@ -704,29 +674,6 @@ try {
       ok(
         'a packed wiring or document archive gives each document the archive gave'
       );
-
-      // the exporter's archive, made whole again from the packs
-      globalThis.BMWEB_OFFLINE = true;
-      globalThis.webRealFetch = folder(built);
-      const whole = fflate.unzipSync(
-        await globalThis.dataPackedFolder('wiring').zip('W1.wiring', fflate)
-      );
-      assert.deepStrictEqual(
-        Object.keys(whole).sort(),
-        Object.keys(wiringFiles).sort()
-      );
-      for (const [name, bytes] of Object.entries(wiringFiles)) {
-        const a = name.endsWith('.svgz')
-          ? fflate.gunzipSync(whole[name])
-          : whole[name];
-        const b = name.endsWith('.svgz') ? fflate.gunzipSync(bytes) : bytes;
-        assert.ok(Buffer.from(a).equals(Buffer.from(b)), name);
-      }
-      assert.strictEqual(
-        await globalThis.dataPackedFolder('wiring').zip('NOPE.wiring', fflate),
-        undefined
-      );
-      ok('a wiring archive made from the packs holds what the original held');
     }
 
     // ---- the parts catalogue -------------------------------------------------

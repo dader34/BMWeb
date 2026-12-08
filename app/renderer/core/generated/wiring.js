@@ -56,10 +56,6 @@ var wiring = (() => {
   var webBase = () => (typeof WEB_BASE === "string" ? WEB_BASE : "");
   var chassisTag = (id) =>
     typeof CHASSIS_TAG === "object" && CHASSIS_TAG ? CHASSIS_TAG[id] || "" : "";
-  var inlineWiring = () =>
-    typeof BMWEB_WIRING === "object" && BMWEB_WIRING ? BMWEB_WIRING : null;
-  var inlineDocs = () =>
-    typeof BMWEB_DOCS === "object" && BMWEB_DOCS ? BMWEB_DOCS : null;
   var packedFolder = (folder) =>
     typeof g.dataPackedFolder === "function"
       ? g.dataPackedFolder(folder)
@@ -150,12 +146,6 @@ var wiring = (() => {
     const base = webBase();
     return `${base}/data/${path}`;
   }
-  function wiringBase64Bytes(b64) {
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return bytes;
-  }
   function wiringPacked(path) {
     const cut = path.indexOf("/");
     const reader = cut > 0 ? packedFolder(path.slice(0, cut)) : null;
@@ -177,25 +167,20 @@ var wiring = (() => {
       }
     }
   }
-  async function wiringFetchArchive(path, inline, missing) {
-    let bytes;
-    if (inline) {
-      bytes = wiringBase64Bytes(inline);
-    } else {
-      const packed = wiringPacked(path);
-      if (packed && (await packed.reader.has(packed.name))) {
-        const tree2 = await packed.reader.file(packed.name, "tree.json");
-        if (!tree2) throw new Error(missing);
-        return {
-          tree: JSON.parse(new TextDecoder().decode(tree2.bytes)),
-          files: /* @__PURE__ */ new Map(),
-          packed,
-        };
-      }
-      const r = await wiringRealFetch()(wiringDataUrl(path));
-      if (!r.ok) throw new Error(missing);
-      bytes = new Uint8Array(await r.arrayBuffer());
+  async function wiringFetchArchive(path, missing) {
+    const packed = wiringPacked(path);
+    if (packed && (await packed.reader.has(packed.name))) {
+      const tree2 = await packed.reader.file(packed.name, "tree.json");
+      if (!tree2) throw new Error(missing);
+      return {
+        tree: JSON.parse(new TextDecoder().decode(tree2.bytes)),
+        files: /* @__PURE__ */ new Map(),
+        packed,
+      };
     }
+    const r = await wiringRealFetch()(wiringDataUrl(path));
+    if (!r.ok) throw new Error(missing);
+    const bytes = new Uint8Array(await r.arrayBuffer());
     const unzipped = fflate.unzipSync(bytes);
     const tree = JSON.parse(new TextDecoder().decode(unzipped["tree.json"]));
     return { tree, files: new Map(Object.entries(unzipped)) };
@@ -215,10 +200,8 @@ var wiring = (() => {
   async function loadWiring(chassisId) {
     const id = chassisId.toUpperCase();
     if (WIRING_CACHE.has(id)) return WIRING_CACHE.get(id);
-    const inline = (inlineWiring() || {})[id] || null;
     const data = await wiringFetchArchive(
       `wiring/${id}.wiring`,
-      inline,
       `no wiring data shipped for ${dispChassis(id)}`,
     );
     WIRING_CACHE.set(id, data);
@@ -227,7 +210,6 @@ var wiring = (() => {
   async function hasWiring(chassisId) {
     const id = chassisId.toUpperCase();
     if (WIRING_CACHE.has(id)) return true;
-    if (inlineWiring()) return !!inlineWiring()[id];
     return wiringDataExists(`wiring/${id}.wiring`);
   }
   function wiringDoc(data, docId) {
@@ -577,10 +559,8 @@ var wiring = (() => {
   async function loadDocs(chassisId) {
     const id = chassisId.toUpperCase();
     if (DOCS_CACHE.has(id)) return DOCS_CACHE.get(id);
-    const inline = (inlineDocs() || {})[id] || null;
     const data = await wiringFetchArchive(
       `docs/${id}.docs`,
-      inline,
       `no reference documents shipped for ${dispChassis(id)}`,
     );
     DOCS_CACHE.set(id, data);

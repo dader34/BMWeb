@@ -798,17 +798,12 @@ function renderChecks() {
     path.join(ROOT, 'app', 'renderer', 'index.html'),
     'utf8'
   );
-  const off = fs.readFileSync(
-    path.join(ROOT, 'app', 'renderer', 'core', 'offline-export.js'),
-    'utf8'
-  );
   for (const f of [
     'screens/techdata/data.js',
     'screens/techdata/render.js',
     'screens/techdata/screen.js',
   ]) {
     assert.ok(html.includes(f), `index.html loads ${f}`);
-    assert.ok(off.includes(f), `OFFLINE_SHELL carries ${f}`);
   }
   const model = fs.readFileSync(
     path.join(ROOT, 'app', 'renderer', 'screens', 'ista', 'model.js'),

@@ -1,50 +1,59 @@
 /**
- * @file ISTA reference documents (.docs archives): loading, category split
- * and rendering helpers for the Wiring & Documents screen.
+ * @file Reference documents, from BMW's own ISTA diagnostic database. Each
+ * .docs archive (tools/ista_docs_import.py) packs one car's text documents --
+ * repair instructions, pin assignments, installation locations, connector
+ * views, functional descriptions, technical data, torques and more -- as
+ * parsed typed-block JSON, grouped into ISTA's component tree.
+ *
+ * These documents live inside the merged Wiring & Documents screen, reached
+ * by its Components / Repair category toggle. This piece provides the data
+ * access, the category split and the rendering helpers that screen calls; it
+ * has no screen of its own.
  */
 
-import { dispChassis, fflate, inlineDocs, renderTpChapter } from './shell.mjs';
+import { dispChassis, fflate, renderTpChapter } from './shell.mjs';
 import { wiringFetchArchive } from './archive.mjs';
 
 /**
- * One ISTA document in the tree.
+ * One ISTA document as the archive's tree lists it.
  * @typedef {Object} DocsEntry
- * @property {string | number} id
- * @property {string} title
- * @property {string} type - A DOCS_TYPE_LABEL key.
- * @property {WiringApplicabilityRule} [a] - Embedded applicability.
+ * @property {string | number} id - document id (the archive member docs/<id>.json)
+ * @property {string} title - document title
+ * @property {string} type - ISTA INFOTYPE, a DOCS_TYPE_LABEL key
+ * @property {WiringApplicabilityRule} [a] - embedded applicability (engines / bodies)
  */
 
 /**
- * A folder of the component tree.
+ * One node of the ISTA component tree: folders hold documents and children.
  * @typedef {Object} DocsTreeNode
- * @property {string} name - '' at the root.
- * @property {DocsTreeNode[]} [children]
- * @property {DocsEntry[]} [docs]
+ * @property {string} name - folder name ('' at the root)
+ * @property {DocsTreeNode[]} [children] - sub-folders
+ * @property {DocsEntry[]} [docs] - documents filed directly here
  */
 
 /**
  * A loaded .docs archive.
  * @typedef {Object} DocsArchive
- * @property {DocsTreeNode} tree
- * @property {Map<string, Uint8Array>} files
+ * @property {DocsTreeNode} tree - the root of ISTA's component tree
+ * @property {Map<string, Uint8Array>} files - every archive member by path
  */
 
 /**
- * A search hit with its folder path.
+ * A search hit: a document plus the folder path above it.
  * @typedef {DocsEntry & {trail: string[]}} DocsIndexEntry
  */
 
 /**
- * Screen categories: 'diagrams' is the wiring tree; the others split ISTA documents.
+ * The document categories the merged screen offers. 'diagrams' is the WDS
+ * tree; the other two split the ISTA documents by type.
  * @typedef {'diagrams' | 'components' | 'repair'} WiringCategory
  */
 
-/** @type {Map<string, DocsArchive>} chassis -> archive */
+/** @type {Map<string, DocsArchive>} chassis -> loaded archive */
 export const DOCS_CACHE = new Map();
 
 /**
- * Document type -> label.
+ * Document-type badges: ISTA INFOTYPE -> label.
  * @type {Object<string, string>}
  */
 export const DOCS_TYPE_LABEL = {
@@ -70,7 +79,7 @@ export const DOCS_TYPE_LABEL = {
 };
 
 /**
- * Document type -> wiring kind, for the dot colour.
+ * ISTA INFOTYPE -> the wiring tree kind whose dot colour it borrows.
  * @type {Object<string, string>}
  */
 export const DOCS_TYPE_KIND = {
@@ -96,14 +105,16 @@ export const DOCS_TYPE_KIND = {
 };
 
 /**
- * Types in the Components category; Repair is the rest.
+ * The document types the Components category shows (pin assignments,
+ * connector views, installation locations, functional descriptions); Repair
+ * is everything else.
  * @type {Set<string>}
  */
 export const DOCS_COMPONENT_TYPES = new Set(['PIB', 'STA', 'EBO', 'FUB']);
 
 /**
- * Label for a document type.
- * @param {string} type
+ * Human label for an ISTA document type; the raw type when unknown.
+ * @param {string} type - ISTA INFOTYPE
  * @returns {string}
  */
 export function docsTypeLabel(type) {
@@ -111,8 +122,8 @@ export function docsTypeLabel(type) {
 }
 
 /**
- * Wiring kind for a document type.
- * @param {string} type
+ * The wiring tree kind (dot colour) for an ISTA document type.
+ * @param {string} type - ISTA INFOTYPE
  * @returns {string}
  */
 export function docsTypeKind(type) {
@@ -120,17 +131,15 @@ export function docsTypeKind(type) {
 }
 
 /**
- * Load a car's .docs archive once.
- * @param {string} chassisId - Any case.
+ * Load one car's .docs archive, once.
+ * @param {string} chassisId - chassis code, any case
  * @returns {Promise<DocsArchive>}
  */
 export async function loadDocs(chassisId) {
   const id = chassisId.toUpperCase();
   if (DOCS_CACHE.has(id)) return DOCS_CACHE.get(id);
-  const inline = (inlineDocs() || {})[id] || null;
   const data = await wiringFetchArchive(
     `docs/${id}.docs`,
-    inline,
     `no reference documents shipped for ${dispChassis(id)}`
   );
   DOCS_CACHE.set(id, data);
@@ -138,9 +147,10 @@ export async function loadDocs(chassisId) {
 }
 
 /**
- * A parsed document body, or null.
- * @param {DocsArchive} data
- * @param {string | number} docId
+ * One document body, inflated + parsed from the archive. Null when the
+ * member is missing or unreadable.
+ * @param {DocsArchive} data - the loaded archive
+ * @param {string | number} docId - document id
  * @returns {{chapters?: any[]} | null}
  */
 export function docsDoc(data, docId) {
@@ -154,8 +164,10 @@ export function docsDoc(data, docId) {
 }
 
 /**
- * One chapter as HTML.
- * @param {any} ch
+ * One chapter -> HTML: heading, then its typed blocks. Uses the shared
+ * typed-block renderer (ui/typed-block.js); `breaks:true` keeps a HINT title
+ * + its sub-lines as separate lines, which document bodies rely on.
+ * @param {any} ch - a parsed chapter
  * @returns {string}
  */
 export function docsChapterHtml(ch) {
@@ -163,21 +175,21 @@ export function docsChapterHtml(ch) {
 }
 
 /**
- * The type filter for a category.
+ * The type filter for a document category.
  * @param {WiringCategory} cat - 'components' or 'repair'
  * @returns {(type: string) => boolean}
  */
 export function docsCategoryKeep(cat) {
   return cat === 'components'
     ? (t) => DOCS_COMPONENT_TYPES.has(t)
-    : (t) => !DOCS_COMPONENT_TYPES.has(t);
+    : (t) => !DOCS_COMPONENT_TYPES.has(t); // repair = everything else
 }
 
 /**
- * A copy of the tree with only kept types and no empty branches.
- * @param {DocsTreeNode} node
- * @param {(type: string) => boolean} keep
- * @returns {DocsTreeNode | null}
+ * Filter a docs tree to one category's types, dropping empty branches.
+ * @param {DocsTreeNode} node - subtree root
+ * @param {(type: string) => boolean} keep - which document types stay
+ * @returns {DocsTreeNode | null} the pruned copy, or null when nothing is left
  */
 export function docsPruneTree(node, keep) {
   const docs = (node.docs || []).filter((d) => keep(d.type));
@@ -192,8 +204,8 @@ export function docsPruneTree(node, keep) {
 }
 
 /**
- * Documents in a subtree.
- * @param {DocsTreeNode} node
+ * How many documents a subtree holds.
+ * @param {DocsTreeNode} node - subtree root
  * @returns {number}
  */
 export function docsCount(node) {
@@ -203,9 +215,10 @@ export function docsCount(node) {
 }
 
 /**
- * Every kept document with its folder path, for search.
- * @param {DocsTreeNode | null | undefined} tree
- * @param {(type: string) => boolean} keep
+ * Flatten a docs tree for search: every document of the kept types with the
+ * folder path above it.
+ * @param {DocsTreeNode | null | undefined} tree - the archive's root, or null before it loads
+ * @param {(type: string) => boolean} keep - which document types stay
  * @returns {DocsIndexEntry[]}
  */
 export function docsFlatIndex(tree, keep) {
@@ -222,9 +235,9 @@ export function docsFlatIndex(tree, keep) {
 }
 
 /**
- * Find a document by id.
- * @param {DocsTreeNode} node
- * @param {string | number} docId
+ * Find a document anywhere in a docs tree by id.
+ * @param {DocsTreeNode} node - subtree root
+ * @param {string | number} docId - document id
  * @returns {DocsEntry | null}
  */
 export function docsFindById(node, docId) {
@@ -237,8 +250,9 @@ export function docsFindById(node, docId) {
 }
 
 /**
- * A tab entry for an ISTA document, keyed "d:<id>".
- * @param {DocsEntry} d
+ * A tab entry for an ISTA doc: keyed by "d:<id>" so it never collides with a
+ * WDS SP doc id, and carrying what the doc renderer + persistence need.
+ * @param {DocsEntry} d - the document
  * @returns {WiringTabEntry}
  */
 export function docsTabEntry(d) {
@@ -252,10 +266,10 @@ export function docsTabEntry(d) {
 }
 
 /**
- * Rebuild an ISTA document tab entry from its id.
- * @param {string} docId
- * @param {string} name
- * @param {string} kind - Document type, or ''.
+ * Rebuild an ISTA doc tab entry from its persisted form or a deep link.
+ * @param {string} docId - the bare document id
+ * @param {string} name - title to show (recovered from the tree when known)
+ * @param {string} kind - ISTA INFOTYPE, or '' when unknown
  * @returns {WiringTabEntry}
  */
 export function docsTabEntryById(docId, name, kind) {

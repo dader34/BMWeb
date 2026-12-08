@@ -359,8 +359,10 @@ for (const v of VARIANTS) {
       `  blocks a page from reading its own data files unless you grant access to\n` +
       `  the folder. Chrome and Edge support this; Safari and Firefox do not, so\n` +
       `  on those use the HTTP-server option above.\n\n` +
-      `Nothing in this build fetches from the internet. A K+DCAN cable talks to\n` +
-      `the car through the browser (Web Serial, Chrome or Edge).\n\n` +
+      `Diagnostics, coding, fault lookup and everything listed below work with no\n` +
+      `internet. When one is there, the ISTA repair manual and the wiring\n` +
+      `photographs are fetched as you open them. A K+DCAN cable talks to the car\n` +
+      `through the browser (Web Serial, Chrome or Edge).\n\n` +
       `This build includes:\n` +
       `  - full diagnostics (every shipped SGBD), coding, fault memory\n` +
       `  - fault code lookup with English descriptions and ISTA test plans\n` +
