@@ -67,6 +67,15 @@ function win32Dialogs(host) {
           case WM.CLOSE:
             if (dlg.onCommand) yield* dlg.onCommand(2, 0, 0);
             return 0;
+          case WM.CTLCOLORSTATIC: {
+            // a read-only text box shown white, as a text viewer has it
+            const dc = host.obj(wp, 'dc');
+            if (dlg.white && lp === dlg.white.hwnd && dc) {
+              dc.bkColor = 0xffffff;
+              return host.gdi.stock[0];
+            }
+            break;
+          }
           case WM.ACTIVATE:
             if (wp & 0xffff && dlg.focus && !dlg.focus.destroyed) {
               yield* wm.setFocus(dlg.focus);
@@ -385,6 +394,136 @@ function win32Dialogs(host) {
       },
     ],
   });
+
+  /**
+   * A text file in a window of its own, with Save... and OK. It does not
+   * block the program. Yields.
+   * @param {{title: string, text: string, owner?: number, onSave?: () => void}} o
+   */
+  host.textWindow = function* (o) {
+    const font = host.newHandle({
+      kind: 'font',
+      lf: {
+        height: -12,
+        width: 0,
+        escapement: 0,
+        weight: 400,
+        italic: 0,
+        underline: 0,
+        strike: 0,
+        charset: 0,
+        pitch: 1,
+        face: 'Courier New',
+      },
+    });
+    const margin = 11;
+    const bw = 75;
+    const bh = 23;
+    const clientW = 620;
+    const clientH = 400;
+    const style = WS.popup | WS.caption | WS.sysMenu | WS.clipSiblings;
+    const ex = WS_EX.windowEdge;
+    const f = user.frame({
+      style,
+      ex,
+      menu: 0,
+      scroll: [{ shown: false }, { shown: false }],
+    });
+    const ww = clientW + 2 * (f.b + f.edge);
+    const wh = clientH + 2 * (f.b + f.edge) + f.caption;
+    let ownerWin = o.owner ? wm.win(o.owner) : null;
+    if (ownerWin) ownerWin = wm.topLevel(ownerWin);
+    const around =
+      ownerWin && wm.visible(ownerWin)
+        ? wm.windowRect(ownerWin)
+        : { l: 0, t: 0, r: wm.screen.w, b: wm.screen.h };
+    const d = yield* wm.create({
+      ex,
+      cls: '#32770',
+      name: o.title,
+      style,
+      x: Math.max(
+        0,
+        Math.min(wm.screen.w - ww, (around.l + around.r - ww) >> 1)
+      ),
+      y: Math.max(
+        0,
+        Math.min(wm.screen.h - wh, (around.t + around.b - wh) >> 1)
+      ),
+      w: ww,
+      h: wh,
+      parent: ownerWin ? ownerWin.hwnd : 0,
+      menu: 0,
+      inst: 0,
+      param: 0,
+      namePtr: 0,
+      clsPtr: 0,
+    });
+    if (!d) return 0;
+    d.dlg = {};
+    const by = clientH - margin - bh;
+    const box = yield* create(
+      'Edit',
+      o.text.replace(/\r?\n/g, '\r\n'),
+      WS.child |
+        WS.visible |
+        WS.tabStop |
+        WS.vscroll |
+        WS.hscroll |
+        WS.border |
+        ES.multiline |
+        ES.readOnly |
+        0x40 |
+        0x80,
+      margin,
+      margin,
+      clientW - 2 * margin,
+      by - 2 * margin,
+      d,
+      100
+    );
+    box.font = font;
+    d.dlg.white = box;
+    const buttons = [
+      [3, '&Save...', !!o.onSave],
+      [1, 'OK', true],
+    ].filter(([, , on]) => on);
+    const made = [];
+    for (let i = 0; i < buttons.length; i++) {
+      const [id, name] = buttons[i];
+      const b = yield* create(
+        'Button',
+        name,
+        WS.child | WS.visible | WS.tabStop | (id === 1 ? 1 : 0),
+        clientW -
+          margin -
+          (buttons.length - i) * bw -
+          (buttons.length - 1 - i) * 6,
+        by,
+        bw,
+        bh,
+        d,
+        id
+      );
+      b.font = user.menuFont;
+      made.push(b);
+    }
+    d.dlg.focus = made[made.length - 1];
+    d.dlg.defButton = made[made.length - 1];
+    d.dlg.onCommand = function* (id) {
+      if (id === 3) {
+        if (o.onSave) o.onSave();
+        return;
+      }
+      if (id !== 1 && id !== 2) return;
+      if (!d.destroyed) yield* wm.destroy(d);
+      host.closeHandle(font);
+    };
+    yield* wm.show(d, 5);
+    yield* wm.activate(d, 1);
+    yield* wm.setFocus(d.dlg.focus);
+    return d.hwnd;
+  };
 }
 
 if (typeof module !== 'undefined' && module.exports)

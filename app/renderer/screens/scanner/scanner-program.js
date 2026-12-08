@@ -46,6 +46,24 @@ const SCANNER_PROGRAM_CABLE_WORDS = [0xa77a, 0x83f0, 0xb318];
 /** Size of the maker's logo the unit windows show while they work. */
 const SCANNER_PROGRAM_LOGO = { w: 238, h: 62 };
 
+/**
+ * Hand a file to the browser to download.
+ * @param {string} name
+ * @param {Uint8Array} data
+ */
+function scannerProgramDownload(name, data) {
+  const url = URL.createObjectURL(
+    new Blob([data], { type: 'application/octet-stream' })
+  );
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
 /** Plain stand-ins for the logo, by the surface they replace. */
 const scannerProgramBlanks = new WeakMap();
 
@@ -659,17 +677,7 @@ class ScannerProgram {
       if (this.saving !== s) return;
       this.saving = null;
       const data = this.host.files.readFile(full);
-      if (!data) return;
-      const url = URL.createObjectURL(
-        new Blob([data], { type: 'application/octet-stream' })
-      );
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = s.name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      if (data) scannerProgramDownload(s.name, data);
     }, SCANNER_PROGRAM_SAVE_SETTLE_MS);
   }
 
@@ -728,20 +736,18 @@ class ScannerProgram {
     const data = this.host.files.readFile(req.file);
     if (!data) return 2;
     const name = req.file.slice(req.file.lastIndexOf('\\') + 1);
-    const pre = document.createElement('pre');
-    pre.className = 'wkfp-logview';
-    pre.textContent =
-      scannerProgramText(new TextDecoder('windows-1252').decode(data)) ||
-      '(empty)';
-    const win = this.canvas && this.canvas.parentElement;
-    if (win)
-      wkfpDialog(win, {
-        title: name,
-        cls: 'wkfp-log-dlg',
-        body: pre,
-        buttons: ['OK'],
-      }).then(() => this.canvas.focus());
-    return 0;
+    const text = scannerProgramText(
+      new TextDecoder('windows-1252').decode(data)
+    );
+    // saved as shown, in the program's own code page
+    const bytes = Uint8Array.from(
+      [...text].map((c) => charToCp1252(c.charCodeAt(0)) & 0xff)
+    );
+    return {
+      title: name,
+      text,
+      onSave: () => scannerProgramDownload(name, bytes),
+    };
   }
 
   /** @private The program's main window once it is on screen. */

@@ -68,9 +68,10 @@ function win32Shell(host) {
   host.define('shell32.dll', {
     ShellExecuteA: [
       6,
-      function (hwnd, verb, file, params) {
+      function* (hwnd, verb, file, params) {
         const f = file ? this.str(file) : '';
-        // the page opens it and may answer with an error number (2: not found)
+        // the page opens it and answers with an error number (2: not found),
+        // or with a text to show in a window of its own
         const r = this.onShellExecute
           ? this.onShellExecute({
               verb: verb ? this.str(verb) : 'open',
@@ -78,6 +79,10 @@ function win32Shell(host) {
               params: params ? this.str(params) : '',
             })
           : 0;
+        if (r && typeof r === 'object') {
+          yield* this.textWindow({ ...r, owner: hwnd });
+          return 42;
+        }
         return r || 42;
       },
     ],
