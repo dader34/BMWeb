@@ -487,12 +487,43 @@ class Win32Windows {
    * @param {Win32Window} w
    * @param {{client?: boolean, clipChildren?: boolean, clipSiblings?: boolean}} o
    */
+  /**
+   * Corner pixels a top-level window leaves to what is under it, in the
+   * modern look, where windows have round corners. Screen rectangles.
+   */
+  corners(w) {
+    if (!this.host.modern || w.parent !== this.desktop || w.style & WS.maximize)
+      return [];
+    const R = WIN_MODERN.windowRadius;
+    const rc = this.windowRect(w);
+    if (rc.r - rc.l < 2 * R || rc.b - rc.t < 2 * R) return [];
+    const out = [];
+    winModernCornerCut(R).forEach((e, i) => {
+      if (!e) return;
+      out.push(
+        { l: rc.l, t: rc.t + i, r: rc.l + e, b: rc.t + i + 1 },
+        { l: rc.r - e, t: rc.t + i, r: rc.r, b: rc.t + i + 1 },
+        { l: rc.l, t: rc.b - 1 - i, r: rc.l + e, b: rc.b - i },
+        { l: rc.r - e, t: rc.b - 1 - i, r: rc.r, b: rc.b - i }
+      );
+    });
+    return out;
+  }
+
+  /** The screen pixels a top-level window covers: its rectangle less its corners. */
+  shapeOf(w) {
+    let rgn = [this.windowRect(w)];
+    for (const c of this.corners(w)) rgn = rgnMinusRect(rgn, c);
+    return rgn;
+  }
+
   visRegion(w, o = {}) {
     if (w === this.desktop) {
       let rgn = [{ l: 0, t: 0, r: this.screen.w, b: this.screen.h }];
       if (o.clipChildren)
         for (const c of w.children)
-          if (c.style & WS.visible) rgn = rgnMinusRect(rgn, this.windowRect(c));
+          if (c.style & WS.visible)
+            for (const p of this.shapeOf(c)) rgn = rgnMinusRect(rgn, p);
       return rgn;
     }
     if (!this.visible(w)) return [];
@@ -500,19 +531,20 @@ class Win32Windows {
     for (let a = w; a.parent && a.parent !== this.desktop; a = a.parent)
       rgn = rgnAndRect(rgn, this.clientRect(a.parent));
     rgn = rgnAndRect(rgn, { l: 0, t: 0, r: this.screen.w, b: this.screen.h });
+    for (const c of this.corners(this.topLevel(w))) rgn = rgnMinusRect(rgn, c);
     for (let a = w; a.parent; a = a.parent) {
       const top = a.parent === this.desktop;
       if (!top && !(a.style & WS.clipSiblings) && !(a === w && o.clipSiblings))
         continue;
       for (const s of a.parent.children) {
         if (s === a) break;
-        const part =
+        const parts =
           s.style & WS.visible && !s.destroyed
             ? top
-              ? this.windowRect(s)
-              : rcAnd(this.windowRect(s), this.clientRect(a.parent))
-            : null;
-        if (part) rgn = rgnMinusRect(rgn, part);
+              ? this.shapeOf(s)
+              : [rcAnd(this.windowRect(s), this.clientRect(a.parent))]
+            : [];
+        for (const part of parts) if (part) rgn = rgnMinusRect(rgn, part);
       }
       if (!rgn.length) break;
     }

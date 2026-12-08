@@ -17,6 +17,13 @@
 const SCANNER_PROGRAM_REL = 'scanner/program-1.4.0.9.bin.gz';
 /** Set once the screen has been opened, so later visits start it early. */
 const SCANNER_PROGRAM_USED = 'bmweb.scanner.program.used';
+/** Where the settings the user changes in the program are kept in the browser. */
+const SCANNER_PROGRAM_SETTINGS = 'bmweb.scanner.program.settings';
+/** The program's settings file on its disk, and where the browser keeps a copy. */
+const SCANNER_PROGRAM_INI = {
+  path: 'C:\\BMWScan140\\bmwscan.ini',
+  store: 'bmweb.scanner.program.ini',
+};
 /** The program's registry key. */
 const SCANNER_PROGRAM_KEY =
   'HKEY_CURRENT_USER\\Software\\PASoft\\BMWScannerV14x';
@@ -46,6 +53,85 @@ const SCANNER_PROGRAM_CABLE_WORDS = [0xa77a, 0x83f0, 0xb318];
 /** Size of the maker's logo the unit windows show while they work. */
 const SCANNER_PROGRAM_LOGO = { w: 238, h: 62 };
 
+/** The program's own registry values, apart from the licence: {path, name, type, hex}[]. */
+function scannerProgramSettings(reg) {
+  const root = SCANNER_PROGRAM_KEY.toUpperCase();
+  const out = [];
+  for (const [path, key] of reg.keys) {
+    if (path !== root && !path.startsWith(`${root}\\`)) continue;
+    for (const v of key.values.values()) {
+      if (path === root && v.name.toUpperCase() === 'STATUS') continue;
+      out.push({
+        path: key.name,
+        name: v.name,
+        type: v.type,
+        hex: Array.from(v.data, (b) => b.toString(16).padStart(2, '0')).join(
+          ''
+        ),
+      });
+    }
+  }
+  return out;
+}
+
+/** Put back the settings the user changed last time, over the bundled ones. */
+function scannerProgramLoadSettings(reg) {
+  let saved;
+  try {
+    saved = JSON.parse(localStorage.getItem(SCANNER_PROGRAM_SETTINGS) || '[]');
+  } catch {
+    return;
+  }
+  const root = SCANNER_PROGRAM_KEY.toUpperCase();
+  for (const v of Array.isArray(saved) ? saved : []) {
+    const path = String(v.path || '');
+    const up = path.toUpperCase();
+    if (up !== root && !up.startsWith(`${root}\\`)) continue;
+    if (up === root && String(v.name).toUpperCase() === 'STATUS') continue;
+    reg.set(
+      path,
+      String(v.name || ''),
+      v.type | 0,
+      Uint8Array.from(String(v.hex).match(/../g) || [], (h) => parseInt(h, 16))
+    );
+  }
+}
+
+const scannerProgramKeepTimers = new Map();
+/**
+ * Store a value in the browser shortly after the program last changed it;
+ * its writes come in bursts.
+ * @param {string} store - localStorage key
+ * @param {() => string} value
+ */
+function scannerProgramKeep(store, value) {
+  clearTimeout(scannerProgramKeepTimers.get(store));
+  scannerProgramKeepTimers.set(
+    store,
+    setTimeout(() => {
+      try {
+        localStorage.setItem(store, value());
+      } catch {
+        // storage full or off: the settings last until the page closes
+      }
+    }, 300)
+  );
+}
+
+/** Keep the program's registry values once it changes them. */
+function scannerProgramSaveSettings(reg) {
+  scannerProgramKeep(SCANNER_PROGRAM_SETTINGS, () =>
+    JSON.stringify(scannerProgramSettings(reg))
+  );
+}
+
+/** The look the program is drawn in: classic with the app's classic layout, else modern. */
+function scannerProgramLook() {
+  return typeof inpaScreensNow === 'function' && inpaScreensNow() === 'on'
+    ? 'classic'
+    : 'modern';
+}
+
 /**
  * Hand a file to the browser to download.
  * @param {string} name
@@ -64,29 +150,18 @@ function scannerProgramDownload(name, data) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-/** Plain stand-ins for the logo, by the surface they replace. */
-const scannerProgramBlanks = new WeakMap();
-
 /**
- * The program's pictures as BMWeb shows them: the maker's logo becomes its
- * own grey background.
+ * The program's pictures as BMWeb shows them: the maker's logo is left out,
+ * so the panel behind it shows.
  * @param {object} s - a surface about to be drawn
- * @returns {object|null} what to draw instead, or null for the surface itself
+ * @returns {false|null} false to leave it out, null to draw it
  */
 function scannerProgramPicture(s) {
-  if (
-    s.w !== SCANNER_PROGRAM_LOGO.w ||
-    s.h !== SCANNER_PROGRAM_LOGO.h ||
-    s.mono
-  )
-    return null;
-  let blank = scannerProgramBlanks.get(s);
-  if (!blank) {
-    blank = new RgbSurface(s.w, s.h);
-    blank.px.fill(s.get(0, 0) & 0xffffff);
-    scannerProgramBlanks.set(s, blank);
-  }
-  return blank;
+  return s.w === SCANNER_PROGRAM_LOGO.w &&
+    s.h === SCANNER_PROGRAM_LOGO.h &&
+    !s.mono
+    ? false
+    : null;
 }
 
 /** The BMWeb logo as the program's icon: a diamond like the original's. */
@@ -609,6 +684,7 @@ class ScannerProgram {
       fonts: { createCanvas },
       namedObjects: [['aisiyou', 'mutex']],
       exeFile: { size: head.exe.size, tail },
+      look: scannerProgramLook(),
     });
     host.bind(head.imports);
     win32Boot(host);
@@ -619,6 +695,8 @@ class ScannerProgram {
         v.type,
         Uint8Array.from(v.hex.match(/../g) || [], (h) => parseInt(h, 16))
       );
+    scannerProgramLoadSettings(host.registry);
+    host.registry.onChange = () => scannerProgramSaveSettings(host.registry);
     const licence = head.settings && head.settings.Status;
     host.ftdi = new ScannerProgramCable(
       licence
@@ -628,7 +706,21 @@ class ScannerProgram {
     host.onShellExecute = (req) => this.open(req);
     host.onFileDialog = (req) =>
       req.save ? this.saveAs(req) : this.pickFile(req);
-    host.files.onChange = (full) => this.written(full);
+    const ini = localStorage.getItem(SCANNER_PROGRAM_INI.store);
+    if (ini)
+      host.files.writeFile(
+        SCANNER_PROGRAM_INI.path,
+        new TextEncoder().encode(ini)
+      );
+    host.files.onChange = (full) => {
+      this.written(full);
+      if (full.toUpperCase() === SCANNER_PROGRAM_INI.path.toUpperCase())
+        scannerProgramKeep(SCANNER_PROGRAM_INI.store, () =>
+          new TextDecoder().decode(
+            host.files.readFile(full) || new Uint8Array(0)
+          )
+        );
+    };
     host.textFilter = scannerProgramText;
     host.blitFilter = scannerProgramPicture;
     host.iconFilter = scannerProgramIcon;
@@ -642,6 +734,8 @@ class ScannerProgram {
       this.kit = scannerProgramExtend(host);
       // closing the main window would end the program; leaving the screen is the way out
       main.noClose = true;
+      // the maximise button shows the program full screen, scaled to fit
+      main.onZoom = (on) => this.fullScreen(on);
       main.ncDirty = true;
       host.wm.wake();
     }
@@ -750,6 +844,56 @@ class ScannerProgram {
     };
   }
 
+  /**
+   * Show the program full screen, scaled to fit, or back on the page.
+   * @param {boolean} on
+   */
+  fullScreen(on) {
+    const wrap = this.canvas && this.canvas.closest('.scn-program');
+    if (!wrap || !wrap.requestFullscreen) return;
+    if (on && document.fullscreenElement !== wrap)
+      wrap.requestFullscreen().catch(() => {});
+    else if (!on && document.fullscreenElement) document.exitFullscreen();
+  }
+
+  /** @private Follow the browser's full screen: the window's button and the scale. */
+  fitFullScreen() {
+    const wrap = this.canvas && this.canvas.closest('.scn-program');
+    const box = this.canvas && this.canvas.parentElement;
+    const host = this.host;
+    if (!wrap || !box || !host) return;
+    const full = document.fullscreenElement === wrap;
+    wrap.classList.toggle('scn-program-full', full);
+    box.style.transform = '';
+    if (full) {
+      const k = Math.min(
+        (window.innerWidth * 0.94) / box.offsetWidth,
+        (window.innerHeight * 0.94) / box.offsetHeight
+      );
+      box.style.transform = `scale(${k})`;
+    }
+    const main = host.wm.desktop.children.find(
+      (x) => x.cls.name === SCANNER_PROGRAM_MAIN
+    );
+    if (main && !!main.zoomed !== full) {
+      main.zoomed = full;
+      host.user.ncPaint(main, host.wm.active === main);
+    }
+  }
+
+  /**
+   * Redraw the running program in another look.
+   * @param {string} look - 'modern' or 'classic'
+   */
+  setLook(look) {
+    if (!this.host) return;
+    win32SwitchLook(this.host, look);
+    if (this.display) {
+      this.display.full = true;
+      this.display.schedule();
+    }
+  }
+
   /** @private The program's main window once it is on screen. */
   mainWindow() {
     return new Promise((resolve) => {
@@ -782,17 +926,25 @@ class ScannerProgram {
       );
       const at = main ? wm.windowRect(main) : { l: 0, t: 0 };
       this.canvas = document.createElement('canvas');
+      document.addEventListener('fullscreenchange', () => this.fitFullScreen());
+      window.addEventListener('resize', () => {
+        if (document.fullscreenElement) this.fitFullScreen();
+      });
       this.canvas.className = 'scn-program-screen';
       this.display = new Win32Display(this.host, this.canvas, {
         x: at.l,
         y: at.t,
         clearDesktop: true,
       });
-      // Esc leaves the screen; no key typed into the program is one of the app's shortcuts
+      // Esc leaves full screen, else the screen; no key typed into the program is one of the app's shortcuts
       this.display.onKey = (e) => {
         // F1 opens About, which is taken out of the Help menu
         if (e.key === 'F1') return true;
         if (e.key !== 'Escape') return false;
+        if (document.fullscreenElement) {
+          if (e.type === 'keydown') document.exitFullscreen();
+          return true;
+        }
         if (e.type === 'keydown' && this.onEscape) this.onEscape();
         return true;
       };
@@ -834,7 +986,8 @@ function showScannerProgram() {
     { label: 'Apps', fn: showApps },
     { label: 'BMWeb Scanner' },
   ]);
-  document.body.classList.add('apps-section', 'scn-page');
+  scannerProgram.setLook(scannerProgramLook());
+  document.body.classList.add('apps-section', 'scn-page', 'scn-program-page');
   sbLeft.textContent = 'scanner';
   view.innerHTML = '';
   const leave = () => {
@@ -857,7 +1010,7 @@ function showScannerProgram() {
   const wrap = document.createElement('div');
   wrap.className = 'scn-program';
   const box = document.createElement('div');
-  box.className = 'scn-program-window';
+  box.className = `scn-program-window${scannerProgramLook() === 'modern' ? ' scn-program-modern' : ''}`;
   wrap.appendChild(box);
   view.appendChild(wrap);
 
@@ -866,7 +1019,7 @@ function showScannerProgram() {
     box.style.width = '';
     box.style.height = '';
     box.innerHTML = `
-      <div class="scn-program-note" role="status">
+      <div class="scn-program-note${scannerProgramLook() === 'modern' ? ' scn-program-modern' : ''}" role="status">
         <div class="scn-program-note-title">BMWeb Scanner</div>
         <div class="scn-program-note-body">${esc(text)}</div>
       </div>`;

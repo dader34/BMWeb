@@ -184,7 +184,7 @@ function setCrumbs(items) {
   // Clear the body classes screens set for themselves.
   document.body.classList.remove('wds-nofkeys');
   document.body.classList.remove('apps-section');
-  document.body.classList.remove('scn-page');
+  document.body.classList.remove('scn-page', 'scn-program-page');
   document.body.classList.remove(
     'fb-screen-on',
     'fb-classic-on',

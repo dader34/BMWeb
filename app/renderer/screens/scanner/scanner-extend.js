@@ -536,6 +536,11 @@ function scannerProgramPage4Button(kit, onClick) {
   const win = () => kit.windowOf(panel);
   /** the picture as the buttons are drawn now and greyed, made from the program's own */
   const pictures = { up: null, grey: null };
+  // copied again after a change of look
+  (kit.host.onLook = kit.host.onLook || []).push(() => {
+    pictures.up = null;
+    pictures.grey = null;
+  });
   /** Build the picture once the buttons it copies from are painted and uncovered. */
   const pixels = (grey = false) => {
     const kind = grey ? 'grey' : 'up';
@@ -621,7 +626,29 @@ function scannerProgramHelp(kit) {
   kit.removeMenuItem('Help', /^About us/);
 }
 
-const SCANNER_PROGRAM_EXTENSIONS = [scannerProgramPage4, scannerProgramHelp];
+/**
+ * Scanner: switch between the modern and the classic look, the same
+ * setting as the app's Classic / Modern switch.
+ * @param {ScannerProgramKit} kit
+ */
+function scannerProgramLookItem(kit) {
+  const classic = () => !kit.host.modern;
+  kit.addMenuItem('Scanner', {
+    label: 'Classic look',
+    after: /^Settings/,
+    checked: classic,
+    onClick: () => {
+      if (typeof setScreenLayout === 'function')
+        setScreenLayout(classic() ? 'off' : 'on');
+    },
+  });
+}
+
+const SCANNER_PROGRAM_EXTENSIONS = [
+  scannerProgramPage4,
+  scannerProgramHelp,
+  scannerProgramLookItem,
+];
 
 /**
  * Apply every extension to a running program.

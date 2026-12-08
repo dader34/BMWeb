@@ -197,7 +197,7 @@ class Win32Display {
     let wins = this.clear
       ? this.wm.desktop.children
           .filter((w) => this.wm.visible(w))
-          .map((w) => this.wm.windowRect(w))
+          .flatMap((w) => this.wm.shapeOf(w))
       : null;
     // nothing to clear when one window covers all that changed
     if (wins && wins.some((w) => l >= w.l && r <= w.r && t >= w.t && b <= w.b))
@@ -222,6 +222,7 @@ class Win32Display {
         }
       }
     }
+    if (this.clear && this.host.modern) this.roundCorners(l, t, r, b);
     if (caret) {
       const c = {
         l: Math.max(caret.l, ox),
@@ -346,9 +347,51 @@ class Win32Display {
       },
       { passive: false }
     );
+    /** Press and release keys in order, the first ones held around the last: [vk, char?][]. */
+    const chord = (keys) => {
+      const press = (vk, char, type) =>
+        wm.input({
+          type,
+          vk,
+          char: char || null,
+          extended: vk >= 0x21 && vk <= 0x28,
+          alt: false,
+        });
+      for (const [vk, char] of keys) press(vk, char, 'keydown');
+      for (const [vk] of [...keys].reverse()) press(vk, null, 'keyup');
+    };
+    /** Mac editing shortcuts, as the Windows keys that do the same. */
+    const macKeys = {
+      a: [[0x11], [0x41, '\x01']],
+      c: [[0x11], [0x43, '\x03']],
+      v: [[0x11], [0x56, '\x16']],
+      x: [[0x11], [0x58, '\x18']],
+      arrowleft: [[0x24]],
+      arrowright: [[0x23]],
+      arrowup: [[0x11], [0x24]],
+      arrowdown: [[0x11], [0x23]],
+    };
     const key = (type) => (e) => {
       // the page may keep a key for itself (this.onKey returns true)
       if (this.onKey && this.onKey(e)) return;
+      if (e.metaKey && !e.ctrlKey && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'backspace') {
+          // delete back to the start of the line
+          if (type === 'keydown') {
+            chord([[0x10], [0x24]]);
+            chord([[0x08, '\b']]);
+          }
+          e.preventDefault();
+          return;
+        }
+        const keys = macKeys[k];
+        if (keys && !(e.shiftKey && k.length === 1)) {
+          if (type === 'keydown') chord(e.shiftKey ? [[0x10], ...keys] : keys);
+          e.preventDefault();
+          return;
+        }
+      }
       // the browser keeps its own shortcuts: Cmd combinations and reload
       if (
         e.metaKey ||
@@ -388,6 +431,60 @@ class Win32Display {
     };
     c.addEventListener('keydown', key('keydown'));
     c.addEventListener('keyup', key('keyup'));
+  }
+
+  /**
+   * Smooth the round corners of top-level windows in the modern look: the
+   * window's edge colour over what shows beneath, by how much of each
+   * sharper pixel the curve covers. Lowest window first.
+   */
+  roundCorners(l, t, r, b) {
+    const wm = this.wm;
+    const tops = wm.desktop.children.filter((w) => wm.visible(w));
+    const R = WIN_MODERN.windowRadius;
+    const { ox, oy, k } = this;
+    const out = this.view;
+    const VW = this.vw * k;
+    const fc = WIN_MODERN.frame;
+    for (let i = tops.length - 1; i >= 0; i--) {
+      const cuts = wm.corners(tops[i]);
+      if (!cuts.length) continue;
+      const rc = wm.windowRect(tops[i]);
+      const above = tops.slice(0, i).flatMap((a) => wm.shapeOf(a));
+      for (const c of cuts)
+        for (let y = Math.max(c.t, t, oy); y < Math.min(c.b, b); y++)
+          for (let x = Math.max(c.l, l, ox); x < Math.min(c.r, r); x++) {
+            if (above.some((a) => x >= a.l && x < a.r && y >= a.t && y < a.b))
+              continue;
+            for (let dy = 0; dy < k; dy++)
+              for (let dx = 0; dx < k; dx++) {
+                const d = winModernRoundDist(
+                  x + (dx + 0.5) / k,
+                  y + (dy + 0.5) / k,
+                  rc,
+                  R
+                );
+                const cov = Math.min(1, Math.max(0, 0.5 - d * k));
+                if (cov <= 0) continue;
+                const at = (y - oy) * k * VW + (x - ox) * k + dy * VW + dx;
+                const u = out[at];
+                const ua = (u >>> 24) / 255;
+                const a = cov + ua * (1 - cov);
+                const ch = (s) =>
+                  Math.round(
+                    (((fc >> s) & 0xff) * cov +
+                      ((u >> s) & 0xff) * ua * (1 - cov)) /
+                      a
+                  );
+                out[at] =
+                  ((Math.round(a * 255) << 24) |
+                    ch(0) |
+                    (ch(8) << 8) |
+                    (ch(16) << 16)) >>>
+                  0;
+              }
+          }
+    }
   }
 
   /** Stop drawing and listening. */

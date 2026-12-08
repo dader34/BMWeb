@@ -60,7 +60,7 @@ class Win32User {
         height: -11,
         width: 0,
         escapement: 0,
-        weight: 700,
+        weight: host.modern ? 400 : 700,
         italic: 0,
         underline: 0,
         strike: 0,
@@ -232,13 +232,21 @@ class Win32User {
         b: inner.t + f.caption - 1,
       };
       const cap = out.caption;
-      const bw = f.caption === 16 ? 12 : 16;
-      const bh = f.caption === 16 ? 10 : 14;
-      const top = cap.t + 2;
-      let x = cap.r - 2;
+      // the modern look has wide buttons the caption's full height
+      const modern = !!this.host.modern;
+      const bw = modern
+        ? f.caption === 16
+          ? 22
+          : 30
+        : f.caption === 16
+          ? 12
+          : 16;
+      const bh = modern ? cap.b - cap.t : f.caption === 16 ? 10 : 14;
+      const top = modern ? cap.t : cap.t + 2;
+      let x = modern ? cap.r : cap.r - 2;
       if (w.style & WS.sysMenu) {
         out.close = { l: x - bw, t: top, r: x, b: top + bh };
-        x -= bw + 2;
+        x -= modern ? bw : bw + 2;
         if (
           w.style & (WS.minimizeBox | WS.maximizeBox) &&
           !(w.ex & WS_EX.toolWindow)
@@ -330,7 +338,8 @@ class Win32User {
     const L = this.layout(w);
     const f = L.f;
     let rc = { l: 0, t: 0, r: w.w, b: w.h };
-    if (f.b) {
+    if (f.b && this.host.modern) this.host.modern.frame(dc, rc, f.b);
+    else if (f.b) {
       if (w.style & WS.thickFrame || f.b === 3) {
         rc = draw.edge(dc, rc, 5, 15);
         const n = f.b - 2;
@@ -423,7 +432,7 @@ class Win32User {
       this.track && this.track.hwnd === w.hwnd && this.track.inside
         ? this.track.part
         : null;
-    const maxed = w.style & WS.maximize;
+    const maxed = this.zoomed(w);
     if (L.close)
       draw.frameControl(
         dc,
@@ -438,7 +447,7 @@ class Win32User {
         1,
         (maxed ? 3 : 2) |
           (pressed === 'max' ? 0x200 : 0) |
-          (w.style & WS.maximizeBox ? 0 : 0x100)
+          (this.canZoom(w) ? 0 : 0x100)
       );
     if (L.min)
       draw.frameControl(
@@ -500,6 +509,33 @@ class Win32User {
     const a2 = vert
       ? { l: rc.l, t: rc.b - 16, r: rc.r, b: rc.b }
       : { l: rc.r - 16, t: rc.t, r: rc.r, b: rc.b };
+    const modern = this.host.modern;
+    if (modern) {
+      const t = this.thumb(info, len);
+      const on = t.size && !disabled && info.max > info.min;
+      modern.arrow(dc, a1, vert ? 'up' : 'left', {
+        pushed: pressed === 'line-',
+        inactive: !on || info.disabled & 1,
+        track: true,
+      });
+      modern.arrow(dc, a2, vert ? 'down' : 'right', {
+        pushed: pressed === 'line+',
+        inactive: !on || info.disabled & 2,
+        track: true,
+      });
+      const track = vert
+        ? { l: rc.l, t: rc.t + 16, r: rc.r, b: rc.b - 16 }
+        : { l: rc.l + 16, t: rc.t, r: rc.r - 16, b: rc.b };
+      const thumb = !on
+        ? null
+        : vert
+          ? { l: rc.l, t: rc.t + t.pos, r: rc.r, b: rc.t + t.pos + t.size }
+          : { l: rc.l + t.pos, t: rc.t, r: rc.l + t.pos + t.size, b: rc.b };
+      modern.scrollBar(dc, rc, track, thumb, vert, {
+        pushed: pressed === 'thumb',
+      });
+      return;
+    }
     draw.frameControl(
       dc,
       a1,
@@ -719,11 +755,11 @@ class Win32User {
         // a quick second click on a scroll bar is another click
         if (wp === HT.vscroll || wp === HT.hscroll)
           return yield* this.ncButtonDown(w, wp, lp);
-        if (wp === HT.caption && w.style & WS.maximizeBox)
+        if (wp === HT.caption && this.canZoom(w))
           yield* wm.send(
             w,
             WM.SYSCOMMAND,
-            w.style & WS.maximize ? SC.restore : SC.maximize,
+            this.zoomed(w) ? SC.restore : SC.maximize,
             lp
           );
         return 0;
@@ -805,6 +841,16 @@ class Win32User {
 
   // ---- system commands and tracking ---------------------------------------------
 
+  /** Whether a window's maximise button works: its style, or the page zooms it. */
+  canZoom(w) {
+    return !!(w.style & WS.maximizeBox || w.onZoom);
+  }
+
+  /** Whether a window is maximised, or zoomed by the page (w.zoomed). */
+  zoomed(w) {
+    return !!(w.style & WS.maximize || w.zoomed);
+  }
+
   /** @private WM_SYSCOMMAND. Yields. */
   *sysCommand(w, cmd, lp) {
     const wm = this.wm;
@@ -815,10 +861,10 @@ class Win32User {
         yield* wm.send(w, WM.CLOSE, 0, 0);
         return 0;
       case SC.maximize:
-        yield* wm.show(w, 3);
-        return 0;
       case SC.restore:
-        yield* wm.show(w, 9);
+        // the page may zoom a window its own way (w.onZoom)
+        if (w.onZoom) w.onZoom(cmd === SC.maximize);
+        else yield* wm.show(w, cmd === SC.maximize ? 3 : 9);
         return 0;
       case SC.minimize:
         if (this.host.onMinimize) this.host.onMinimize(w);
@@ -851,7 +897,7 @@ class Win32User {
         const part =
           ht === HT.close ? 'close' : ht === HT.minButton ? 'min' : 'max';
         if (part === 'close' && w.noClose) return 0;
-        if (part === 'max' && !(w.style & WS.maximizeBox)) return 0;
+        if (part === 'max' && !this.canZoom(w)) return 0;
         if (part === 'min' && !(w.style & WS.minimizeBox)) return 0;
         const ok = yield* this.trackButton(w, part, ht);
         if (!ok) return 0;
@@ -860,7 +906,7 @@ class Win32User {
             ? SC.close
             : part === 'min'
               ? SC.minimize
-              : w.style & WS.maximize
+              : this.zoomed(w)
                 ? SC.restore
                 : SC.maximize;
         yield* wm.send(w, WM.SYSCOMMAND, cmd, lp);
