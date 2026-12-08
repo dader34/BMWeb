@@ -1792,17 +1792,14 @@ const I = loadClassic('screens/ista/');
   delete global.envPairs;
 }
 
-// ---- Class is blank because the classification is not in the wire data ----
-// Parity, not a gap: the real tool leaves this column empty too (ISTA
-// 4.30.30 walkthrough, 5:51-6:12). The check holds the REASON in the file,
-// so the next person does not re-investigate it from the fault read.
+// The blank Class column says why it is blank, as in ISTA.
 {
   const src = fs.readFileSync(
     path.join(ROOT, 'app', 'renderer', 'screens', 'ista', 'faults.js'),
     'utf8'
   );
   assert.ok(
-    /CLASS IS EMPTY IN THE REAL TOOL TOO/.test(src),
+    /Class is blank, as in ISTA/.test(src),
     'the Class column says why it is blank'
   );
   assert.ok(
