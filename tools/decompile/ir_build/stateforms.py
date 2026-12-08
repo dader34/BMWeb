@@ -1,28 +1,10 @@
-"""Decode a write/edit state machine into the little form it really is.
+"""Decode write/edit state machines into forms, statically.
 
-A menu key that setstates into a state machine hands off to a proc whose
-whole job is to stage an EEPROM/IDENT write: load a global into a dialog var,
-prompt for it, commit the answer back, and -- on the final key -- join the
-staged slots with ";" and send them. INPA drops all of that, so the write
-key reads as a dead one and the "Change: ..." keys as "not decoded".
-
-Reading the proc recovers three shapes:
-
-  - the WRITE proc's argument order and separator (state_proc -> argOrder),
-  - each CHANGE proc's edited field and the caption it prompts with
-    (state_proc -> fields), gathered file-wide into a slot -> caption map so
-    the write form can name each slot by the Change proc that fills it,
-  - a "Set default values" key whose body is a plain run of slot copies
-    (inline_copy), reloading the edit buffer from the read-back slots.
-
-Execution cannot reach these fields -- the machine yields at its first prompt
-and the VM stops -- so the bytecode is walked statically, the same way the
-prior static decoder did.
+Recovers a write proc's argument order, each Change proc's edited fields and
+captions, and "Set default values" keys that copy slots.
 """
 
-# the hex/int entry dialogs a Change proc opens. Each takes a run of
-# caption/limit strings and commits its answer(s) into a global slot with a
-# `store` right after the call. inputhex is one field, input2hex is two.
+# entry dialogs: opcode -> (name, number of answers stored after the call)
 _INPUT_DIALOGS = {
     0x41: ("inputhex", 1),      # (out, title, caption, min, max)
     0x45: ("input2hex", 2),     # (out, out, title, cap1, cap2, mn1, mx1, ...)
@@ -33,16 +15,10 @@ _INPUT_DIALOGS = {
 
 
 def state_proc(body):
-    """What a Change / write state proc does: its fields and assembled arg.
+    """A Change/write state proc's fields and assembled argument.
 
     Returns {"fields": [{"slot", "title", "caption", "min", "max", "dialog"}],
-    "argOrder": [slot, ...], "sep": ";"} with only the parts a given proc
-    holds, or None when it neither prompts nor assembles an argument.
-
-    Each field binds to the slot it writes by the commit `store` that follows
-    its input call -- the reliable anchor, since the caption strings sit in
-    the call frame just before it. The write proc's argument is the last
-    add-chain of slots stored into a global; a ";"-joined chain wins.
+    "argOrder": [slot, ...], "sep": ";"} with only the parts present, or None.
     """
     out = {"fields": []}
     frame_strs = []
@@ -112,12 +88,7 @@ def state_proc(body):
 
 
 def _commit_field(out, slot, pending, committed):
-    """Record one dialog answer as a field, reading its caption from the frame.
-
-    inputhex frames as [title, caption, min, max]; input2hex as
-    [title, cap1, cap2, mn1, mx1, mn2, mx2]. The caption is what INPA prints
-    over the entry box, i.e. what the field means (BMW part number, Supplier).
-    """
+    """Record one dialog answer as a field, with its caption from the frame."""
     caps = pending[2]
     if pending[0] in ("input2hex", "input2hexnum"):
         cap = caps[2 + committed] if len(caps) > 3 + committed else ""
@@ -135,11 +106,7 @@ def _commit_field(out, slot, pending, committed):
 
 
 def inline_copy(item_body):
-    """A "Set default values" key: `var a -> store b` pairs, no dialog or call.
-
-    INPA reloads the edit buffer from the read-back slots this way. Returns
-    [[src, dst], ...] or None when the body is anything but a plain copy.
-    """
+    """[[src, dst], ...] if the body is only global-to-global copies, else None."""
     pairs, src = [], None
     for t in item_body:
         op = t["op"]
@@ -154,12 +121,7 @@ def inline_copy(item_body):
 
 
 def slot_captions(procs):
-    """{slot -> field} across every state proc: what each edit slot means.
-
-    The write proc names its argument slots but not what they hold; the Change
-    proc that fills each slot does, via the caption it prompts with. First
-    Change proc to fill a slot wins.
-    """
+    """{slot -> field} across every state proc; first wins."""
     slot_field = {}
     for body in procs.values():
         form = state_proc(body)

@@ -1,8 +1,5 @@
 #!/usr/bin/env node
-// A decoded VIN lands on the catalogue variant it names, and the caption says
-// when the CAR was built, not when its type key was introduced.
-//
-//   node tools/verify/test_etk_identify.mjs
+// Checks a VIN picks its catalogue variant and the caption shows the build date.
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,7 +11,7 @@ const ok = (m) => {
   passed++;
   if (process.env.V) console.log('  ok', m);
 };
-// the shell the module reads through screens/etk/shell.mjs, as globals
+// globals the module reads via shell.mjs
 Object.assign(globalThis, {
   esc: (s) => String(s),
   document: {
@@ -41,8 +38,7 @@ const ctx = {
   etkVinSummary,
 };
 
-// the E46 325i variants as the bundle lists them: four type keys of the same
-// model, introduced on different months
+// E46 325i variants with different introduction months
 const variants = [
   {
     key: 'AN37',
@@ -101,8 +97,7 @@ const hit = {
   prod: '200409',
 };
 
-// THE VIN NAMES THE TYPE KEY: characters 4 to 7 are ET37, and that is the
-// variant, whatever the model-and-body tiers would have picked
+// the VIN's type key (characters 4-7) decides
 assert.strictEqual(ctx.etkMatchVariant(variants, hit), 2);
 assert.strictEqual(
   ctx.etkMatchVariant(variants, { ...hit, vin: 'WBAAZ96010NJ87379' }),
@@ -111,8 +106,7 @@ assert.strictEqual(
 );
 ok("a full VIN's type key picks the variant outright");
 
-// without a full VIN the tiers still work, nearest introduction before the
-// build month
+// without a full VIN: nearest introduction before the build month
 assert.strictEqual(
   ctx.etkMatchVariant(variants, { ...hit, vin: undefined }),
   2,
@@ -131,8 +125,6 @@ assert.strictEqual(
 assert.strictEqual(ctx.etkMatchVariant([], hit), -1);
 ok('without a type key the model tiers and the nearest introduction decide');
 
-// THE CAPTION SAYS WHEN THE CAR WAS BUILT. The variant's own date is its
-// introduction; beside a 2004 car "10/2001" read as the car's year.
 assert.strictEqual(
   ctx.etkVariantLabel(variants[2]),
   '325i M54 · Lim · M54 · LHD · 10/2001'
@@ -157,8 +149,7 @@ assert.strictEqual(
 );
 ok("the caption names the car's build month, not the type key's introduction");
 
-// the picker draws its rows from its own text, so the pre-selected row must
-// carry the car's caption or the picker still reads "10/2001" over a 2004 car
+// the pre-selected picker row must use the car's caption
 const cat = fs.readFileSync(
   path.join(ROOT, 'screens', 'etk', 'catalogue.mjs'),
   'utf8'

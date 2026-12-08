@@ -1,23 +1,19 @@
 /**
- * @file A small argument parser: long flags, short aliases, repeatable
- * flags, `--` to end options. Written here rather than pulled in because
- * the package promises zero runtime dependencies and six commands need
- * nothing more than this.
+ * @file A small command-line argument parser.
  */
 
-/** What a flag accepts. `list` may repeat (`-I a -I b`). */
+/** What a flag accepts; `list` may repeat. */
 export type FlagKind = 'bool' | 'string' | 'number' | 'list';
 
-/** One flag the command understands. */
 export interface FlagSpec {
   kind: FlagKind;
-  /** a one-letter alias, used as `-x value` */
+  /** one-letter alias */
   alias?: string;
-  /** what --help prints beside it */
+  /** --help text */
   help?: string;
 }
 
-/** The flags a command accepts, by their long name. */
+/** Flags by long name. */
 export type FlagSpecs = Record<string, FlagSpec>;
 
 /** Parsed values by long name; lists come back as arrays. */
@@ -26,25 +22,19 @@ export type FlagValues = Record<
   string | number | boolean | string[] | undefined
 >;
 
-/** The result: everything that was not a flag, and the flags. */
 export interface ParsedArgs {
   positional: string[];
   flags: FlagValues;
 }
 
-/** An error the user can act on: printed as one line, exit code 1. */
+/** A user-facing error: printed as one line, exit code 1. */
 export class CliError extends Error {}
 
 /**
- * Parse argv against a spec.
- *
- * `--flag value`, `--flag=value` and `-x value` are accepted; a bool flag
- * takes no value (`--json`). An unknown flag is an error rather than a
- * silent positional, because a typo like `--chasis` would otherwise become
- * a search term.
+ * Parse argv against a spec; an unknown flag is an error.
  * @param argv - the arguments after the command name
- * @param spec - the flags this command accepts
- * @returns the positionals and the flag values
+ * @param spec
+ * @returns
  */
 export function parseArgs(argv: string[], spec: FlagSpecs): ParsedArgs {
   const positional: string[] = [];
@@ -54,9 +44,9 @@ export function parseArgs(argv: string[], spec: FlagSpecs): ParsedArgs {
     if (s.alias) byAlias.set(s.alias, name);
 
   /**
-   * Store one value under a flag, converting to the declared kind.
+   * Store one value under a flag, converted to its kind.
    * @param name - the long name
-   * @param raw - the value as typed, or null for a bare bool
+   * @param raw - null for a bare bool
    */
   const set = (name: string, raw: string | null): void => {
     const s = spec[name];
@@ -107,7 +97,6 @@ export function parseArgs(argv: string[], spec: FlagSpecs): ParsedArgs {
       const name = byAlias.get(a[1] as string);
       if (!name) throw new CliError(`unknown option ${a.slice(0, 2)}`);
       const s = spec[name] as FlagSpec;
-      // `-Idir` and `-I dir` both mean the same thing
       if (a.length > 2) set(name, a.slice(2));
       else if (s.kind === 'bool') set(name, null);
       else {
@@ -124,9 +113,9 @@ export function parseArgs(argv: string[], spec: FlagSpecs): ParsedArgs {
 }
 
 /**
- * The option lines of a command's help, aligned.
- * @param spec - the flags
- * @returns lines, without a trailing newline
+ * The aligned option lines of a command's help.
+ * @param spec
+ * @returns
  */
 export function helpLines(spec: FlagSpecs): string[] {
   const rows = Object.entries(spec).map(([name, s]) => {

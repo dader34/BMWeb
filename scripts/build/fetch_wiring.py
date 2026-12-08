@@ -4,13 +4,8 @@
     python3 scripts/build/fetch_wiring.py <dataset> <dist>/data/wiring
 
 One .wiring per covered chassis, from the dataset's wiring/ folder. The
-archives there are COMPLETE: diagrams, descriptions and the photographs, about
-1 GB together. A Pages site may hold 1 GB in all, so the photographs (img/,
-~85% of the bytes) are dropped here and the build ships diagrams and text,
-~150 MB. Pass --photos to keep them.
-
-Standard library only, and no token: fifteen files is nowhere near the
-anonymous rate limit.
+photographs (img/, most of the bytes) are dropped to fit a Pages site; pass
+--photos to keep them. Standard library only, no token needed.
 """
 import json
 import os

@@ -1,19 +1,11 @@
 /**
- * @file BMWeb Scanner: draws the reference scanner's Delphi forms
- * (core/generated/scanner-forms.js) the way the VCL drew them on Windows --
- * every control at its own Left/Top/Width/Height, Align honoured, VCL's
- * defaults where the form leaves a property out (a TPanel is raised, a
- * TEdit sunken and white, a TGroupBox etched with its caption on the line).
- *
- * The renderer only draws. scannerOpenForm hosts a form in a dialog over the
- * scanner window and hands back every control by its component name, so a
- * window's own code binds its buttons and fills its panels by the names the
- * reference uses (PanelBMWTNR, Button7, ...).
+ * @file Draws the scanner's Delphi (VCL) form layouts as HTML, with VCL
+ * defaults for missing properties, and hosts them as dialogs.
  */
 
 /* exported scannerRenderForm, scannerOpenForm, scannerVclColor, scannerPleaseWait, scannerLitLink */
 
-/** The VCL's named colours the forms use. */
+/** VCL named colours. */
 const SCANNER_VCL_COLORS = {
   clBtnFace: '#f0f0f0',
   clWindow: '#ffffff',
@@ -62,12 +54,11 @@ const SCANNER_VCL_HIDDEN = new Set([
 ]);
 
 /**
- * Lay the aligned children out the VCL's way: alTop and alBottom take bands
- * off the parent's client area in order, alLeft and alRight then, and
- * alClient gets what is left.
- * @param {object[]} kids - The child nodes.
- * @param {number} w - Client width.
- * @param {number} h - Client height.
+ * Lay out aligned children as the VCL does: top, bottom, left, right, then
+ * client takes the rest.
+ * @param {object[]} kids
+ * @param {number} w - client width
+ * @param {number} h - client height
  * @returns {Map<object, {l: number, t: number, w: number, h: number}>}
  */
 function scannerVclAlign(kids, w, h) {
@@ -105,9 +96,9 @@ function scannerVclAlign(kids, w, h) {
 
 /**
  * Draw one form.
- * @param {object} form - A SCANNER_FORMS entry.
- * @returns {{el: HTMLElement, ctl: Object<string, HTMLElement>}} The form's
- *   client area and its controls by component name.
+ * @param {object} form - a SCANNER_FORMS entry
+ * @returns {{el: HTMLElement, ctl: Object<string, HTMLElement>}} client area,
+ *   and controls by component name
  */
 function scannerRenderForm(form) {
   const ctl = {};
@@ -285,7 +276,7 @@ function scannerRenderForm(form) {
         el.textContent = caption;
         break;
       default:
-        // THexEditor, TImage and anything else: an empty well in its place
+        // Anything else: an empty box.
         if (bg) el.style.background = bg;
         break;
     }
@@ -330,16 +321,14 @@ function scannerRenderForm(form) {
 }
 
 /**
- * Open one of the reference's forms as a dialog over the whole app.
- * @param {HTMLElement} win - The scanner window (its screen owns the form).
- * @param {string} cls - The form's class (TForm8, ...).
+ * Open a form as a dialog over the whole app.
+ * @param {HTMLElement} win - the scanner window
+ * @param {string} cls - form class
  * @param {(ctl: Object<string, HTMLElement>, close: () => void,
  *   layer: HTMLElement) => ({canClose?: () => boolean, cancel?: () => void}|void)} [bind] -
- *   Fills the form and wires its controls; `close` closes it; `layer` is
- *   where its own dialogs go, over it. It may hand back `canClose` (false
- *   keeps the form open, e.g. while it writes) and `cancel` (stop the work
- *   in hand: the app is leaving the screen).
- * @returns {Promise<void>} Resolves when the form is closed.
+ *   wires the controls; may return `canClose` (false keeps it open) and
+ *   `cancel` (called when leaving the screen)
+ * @returns {Promise<void>} resolves when closed
  */
 async function scannerOpenForm(win, cls, bind) {
   const form =
@@ -351,7 +340,7 @@ async function scannerOpenForm(win, cls, bind) {
   const wrap = document.createElement('div');
   wrap.className = 'vcl-host';
   wrap.appendChild(el);
-  // over the whole app, not inside the scanner window, so it is never cut
+  // Over the whole app, so it is never clipped.
   const layer = document.createElement('div');
   layer.className = 'vcl-layer';
   document.body.appendChild(layer);
@@ -369,7 +358,7 @@ async function scannerOpenForm(win, cls, bind) {
     },
   });
   if (bind) hooks = bind(ctl, () => closer && closer(), layer) || null;
-  // the app moving to another screen stops the form's work and closes it
+  // Leaving the screen stops the work and closes the form.
   const away = () => {
     leaving = true;
     if (hooks && hooks.cancel) hooks.cancel();
@@ -384,13 +373,7 @@ async function scannerOpenForm(win, cls, bind) {
   }
 }
 
-/**
- * What the light of the "Please wait ..." window shows, as the reference's
- * cable transaction sets it after every telegram (0x6CD1E4, through the
- * form's own 0x5FDFE4): the unit answered and took it, the unit answered
- * with a refusal, or nothing came back. The form opens with it off
- * (FormActivate, 0x5FDFC8).
- */
+/** The "Please wait" light per telegram result (VCL colours). */
 const SCANNER_WAIT_LIGHT = {
   ok: 0x00f000,
   refused: 0x00f0f0,
@@ -399,16 +382,11 @@ const SCANNER_WAIT_LIGHT = {
 };
 
 /**
- * The reference's "Please wait ..." window (TForm98), up while a unit is
- * read or written: one line saying what is being done, a light for how the
- * last telegram went, and Cancel.
- *
- * Cancel (and the window's X, and Escape) does not close it: it asks the
- * work to stop, as the reference's sets a flag its loops look at
- * (Button1Click, 0x5FDFC0), and the work closes the window when it ends.
- * @param {HTMLElement} win - The window the work belongs to.
- * @param {string} text - What is being done.
- * @param {() => void} onCancel - The user asked the work to stop.
+ * The "Please wait" window: a status line, a light, and Cancel, which asks
+ * the work to stop; only the work closes it.
+ * @param {HTMLElement} win
+ * @param {string} text
+ * @param {() => void} onCancel
  * @returns {{say: (text: string) => void,
  *   light: (state: keyof typeof SCANNER_WAIT_LIGHT) => void,
  *   close: () => void}}
@@ -436,7 +414,7 @@ function scannerPleaseWait(win, text, onCancel) {
     shut = close;
     line = ctl.Panel1 && ctl.Panel1.querySelector(':scope > .vcl-caption');
     lamp = ctl.PanelLight || null;
-    // the frame's design-time name is not something the reference shows
+    // Hide the frame's design-time caption.
     const frame =
       ctl.Panel2 && ctl.Panel2.querySelector(':scope > .vcl-caption');
     if (frame) frame.textContent = '';
@@ -451,15 +429,14 @@ function scannerPleaseWait(win, text, onCancel) {
       cancel: onCancel,
     };
   }).catch(() => {
-    // no such form in the pack: the work runs without the window
+    // No form in the pack: run without the window.
   });
   return api;
 }
 
 /**
- * A link whose every telegram sets the light of a "Please wait ..." window,
- * the reference's way: green for an answer the unit took (A0), yellow for
- * one it refused, red when nothing came back.
+ * A link that sets the "Please wait" light per telegram: green accepted,
+ * yellow refused, red silent.
  * @param {ScannerLink} link
  * @param {{light: (state: string) => void}} wait
  * @returns {ScannerLink}

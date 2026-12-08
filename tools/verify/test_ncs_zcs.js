@@ -1,26 +1,6 @@
 #!/usr/bin/env node
-// ZCS_SCHREIBEN / ZCS_LOESCHEN: BMW's own cluster script writing the central
-// coding key, against a simulated late E46 cluster.
-//
-// NCS Expert does not hold the ZCS write logic itself. The cluster's coding
-// script (A_KMB46) routes ZCS_SCHREIBEN and ZCS_LOESCHEN to the same proc as
-// SG_CODIEREN (Cod), which asks the host for the "ZCS" group's data
-// (CDHGetGrpDataFromCbd) and writes it with C_S_AUFTRAG. The host -- NCS's
-// C layer, here core/coding/dispatch-host.js -- is what lays the key into
-// that group, from its system data GM/SA/VN_SCHLUESSEL.
-//
-// WHAT THIS PROVES
-//   1. ZCS_SCHREIBEN with a key in system data writes that key's 20-byte
-//      region (GM 4+check, SA 8+check, VN 5+check) at the cluster's ZCS group
-//      (368), and nothing outside the group.
-//   2. ZCS_LOESCHEN writes the blank key the script itself sets
-//      (FFFFFFFFP / FFFF..E / FFFFFFFFFFF).
-//   3. The check characters are BMW's: the blank key's P, E, F come out of
-//      our mod-36 exactly as the script spells them.
-//
-//   node tools/verify/test_ncs_zcs.js
-//
-// Needs the generated data; skips when it is not on disk.
+// Checks ZCS_SCHREIBEN / ZCS_LOESCHEN on a simulated E46 cluster write only
+// the ZCS group. Skips without the generated data.
 
 const fs = require('fs');
 const path = require('path');
@@ -56,8 +36,7 @@ require(path.join(ROOT, 'app/renderer/core/coding/dispatch.js'));
 const W = require(path.join(ROOT, 'app/renderer/core/coding/write.js'));
 const { loadBestvm } = require('./load_bestvm.js');
 
-// The simulated late cluster: DS2 at 0x80, coding memory read/written in
-// 2-byte words (as test_coding_dispatch.js's).
+// A simulated cluster: DS2 at 0x80, coding memory in 2-byte words.
 function cluster(mem) {
   const log = [];
   const ds2 = (body) => {
@@ -148,8 +127,7 @@ function cluster(mem) {
     for (let i = 0; i < mem.length; i++) mem[i] = (i * 37 + 11) & 0xff;
     return mem;
   };
-  // As the NCS screen asks for it: the image the module should hold, i.e.
-  // what it holds with the key laid into the ZCS group.
+  // The image with the key laid into the ZCS group.
   const withKey = (mem, gm, sa, vn) =>
     Array.from(
       E.buildZcsRegion(gm, sa, vn, zcsGroup.start, Uint8Array.from(mem))
@@ -214,8 +192,7 @@ function cluster(mem) {
       String(got) === String(want),
       'the cluster now holds the given key at 368..387'
     );
-    // After the key, BMW's script writes the cluster's CHECKSUM function (the
-    // byte just before the group, 366); nothing else may move.
+    // Only the key and the CHECKSUM byte may change.
     const checksum = cabd.fields.find((f) => f.name === 'CHECKSUM');
     const stray = outside(before, mem).filter(
       (a) => !(checksum && a === checksum.word)

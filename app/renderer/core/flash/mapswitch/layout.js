@@ -1,10 +1,11 @@
 /**
- * @file Map switch builder: laying the extra maps out in the free flash, as 1 KB blocks (generation 4) or as chunks with the single values switched at their load sites (generation 6).
+ * @file Map switch: lays the extra maps out in free flash, as 1 KB blocks or
+ * as 256-byte chunks with single values switched at their load sites.
  */
 
 /* exported msRuns, msUpperSites, msRewriteUpper, msSensorSitesState, msLayout, msEraseMapAreas, msWriteLayout, msHeaderMapCount, msTableFrom, msMapFromTable, msTableRanges, msStoredMaps, msScanSites, msSitePlan, msSiteAreaLength, msWriteSites, msReadSites, msRestoreSites, msChunkLayout, msWriteChunkLayout, msChunkTableFrom, msHeaderIsChunks, msMapFromChunkTable */
 
-// ---- laying the maps out in blocks (generation 4) --------------------------------------------------
+// ---- block layout ----
 /** The 1 KB blocks in which two calibrations differ. */
 function msDifferingBlocks(map1, mapN) {
   const out = [];
@@ -32,7 +33,7 @@ function msRuns(blocks) {
   return runs;
 }
 
-/** Free 1 KB slots one by one: block number (flash offset / 1 KB) -> the pool it is in, in block order. */
+/** Free 1 KB slots: block number -> its pool. */
 class MsFreeBlocks {
   constructor() {
     this.free = new Map();
@@ -40,7 +41,7 @@ class MsFreeBlocks {
   add(start, end, pool) {
     for (let b = start; b < end; b++) this.free.set(b, pool);
   }
-  /** What is still free, as ranges for the runs that need consecutive slots. */
+  /** What is still free, as ranges. */
   pieces() {
     const out = new MsSlots();
     let start = -1;
@@ -57,7 +58,7 @@ class MsFreeBlocks {
   }
 }
 
-/** Free 1 KB slots as a sorted list of {start, end} block numbers (flash offset / 1 KB). */
+/** Free slots as sorted {start, end} ranges. */
 class MsSlots {
   constructor() {
     this.ranges = [];
@@ -70,7 +71,7 @@ class MsSlots {
   get free() {
     return this.ranges.reduce((n, r) => n + r.end - r.start, 0);
   }
-  /** The first range with room for `n` consecutive slots, taken from its start; -1 when none. */
+  /** Take `n` slots from the first range that fits; -1 when none. */
   takeFirst(n) {
     for (const r of this.ranges) {
       if (r.end - r.start >= n) {
@@ -82,7 +83,7 @@ class MsSlots {
     }
     return -1;
   }
-  /** The smallest range with room for `n` consecutive slots, taken from its start; -1 when none. */
+  /** Take `n` slots from the smallest range that fits; -1 when none. */
   takeBest(n) {
     let best = null;
     for (const r of this.ranges)
@@ -99,7 +100,7 @@ class MsSlots {
   }
 }
 
-/** The addis rX, r2, 1 still in the code, as [image, offset]. */
+/** The `addis rX, r2, 1` left in the code, as [image, offset]. */
 function msUpperSites(flash, mpc) {
   const out = [];
   for (const [which, start, end] of MS_UPPER_CODE) {
@@ -111,7 +112,7 @@ function msUpperSites(flash, mpc) {
   return out;
 }
 
-/** Rewrite every addis rX, r2, 1 left to lis rX, 0xFFE5, and the two sensor-table readers; returns how many. */
+/** Point upper-half calibration reads and the sensor-table readers at map 1; returns how many. */
 function msRewriteUpper(result) {
   const sites = msUpperSites(result.flash, result.mpc);
   for (const [which, at] of sites) {
@@ -135,7 +136,7 @@ function msRewriteUpper(result) {
   return n;
 }
 
-/** Whether the sensor-table readers are as stock, as rewritten, or neither (null). */
+/** 'stock', 'rewritten' or null for the sensor-table readers. */
 function msSensorSitesState(mpc) {
   let stock = 0;
   let done = 0;
@@ -149,8 +150,7 @@ function msSensorSitesState(mpc) {
 }
 
 /**
- * Where every block of every extra map goes. `maps` are the calibrations of
- * maps 2..N. Blocks are flash offsets / 1 KB.
+ * Where every block of maps 2..N goes.
  * @returns {{ok: boolean, reason: string|null, maps: object[], blocksTotal: number, blocksUsed: number, blocksFree: number}}
  */
 function msLayout(map1, maps) {
@@ -174,22 +174,14 @@ function msLayout(map1, maps) {
   };
   const plans = [];
   for (let i = 0; i < maps.length; i++) {
-    // the blocks this map must carry: what differs, with its neighbours. A
-    // table whose pointer is in the block before may run into a changed
-    // block, so that block is carried and redirected too; and a table in a
-    // changed block may run into the next, so that one is carried after it
-    // (but not redirected: tables starting in it are whole in map 1)
+    // carry differing blocks plus their neighbours, as tables may span them
     const differing = new Set(msDifferingBlocks(map1, maps[i]));
     const redirected = new Set(differing);
     for (const b of differing) if (b > 0) redirected.add(b - 1);
     const carried = new Set(redirected);
     for (const b of differing) if (b + 1 < MS_BLOCK_COUNT) carried.add(b + 1);
     const runs = msRuns(carried);
-    // the window: the r2 blocks, at their own offsets from a base the
-    // program gets r2 from, and with them any run of carried blocks that
-    // meets one, so that a table there still reads whole. An r2 block that
-    // does not differ is only in the window for the reads through r2; its
-    // table entry stays map 1's, and it carries no neighbours
+    // the r2 window: the r2 blocks plus any carried run touching one
     const meetsWindow = (r) =>
       MS_R2_BLOCKS.some((b) => b >= r.first && b <= r.last);
     const window = new Set(MS_R2_BLOCKS);
@@ -205,10 +197,7 @@ function msLayout(map1, maps) {
         .sort((x, y) => y.last - y.first - (x.last - x.first)),
     });
   }
-  // The windows go first, each at the lowest base whose slots are all free
-  // in one pool. The r2 blocks are 0-6, 0x12 and 0x15-0x17, so a window has
-  // gaps the next one's blocks fall into: at offsets 0, 7, 31, 38, 62 and
-  // 69 six of them take 93 KB, not 150, and need no 25 KB in one piece.
+  // windows first, each at the lowest base that fits in one pool
   for (const p of plans) {
     let base = -1;
     for (const [b0, pool] of slots.free) {
@@ -263,7 +252,7 @@ function msLayout(map1, maps) {
   return out;
 }
 
-/** Erase everything a generation 4 build writes into the external flash (the pools cover the earlier full copy too). */
+/** Erase every map area in the external flash. */
 function msEraseMapAreas(flash) {
   for (const [start, end] of MS_POOLS) flash.fill(0xff, start, end);
   flash.fill(
@@ -273,7 +262,7 @@ function msEraseMapAreas(flash) {
   );
 }
 
-/** Write the header, the block tables and the blocks of a layout into `flash`. */
+/** Write the header, block tables and blocks. */
 function msWriteLayout(flash, maps, layout) {
   const h = MS_HEADER;
   flash.fill(0xff, h, h + MS_TABLE_STRIDE);
@@ -300,7 +289,7 @@ function msHeaderMapCount(area) {
   return n >= MS_MIN_MAPS && n <= MS_MAX_MAPS ? n : null;
 }
 
-/** The block table of map `index` from the header-and-tables area. */
+/** Map `index`'s block table. */
 function msTableFrom(area, index) {
   const table = new Uint16Array(MS_TABLE_ENTRIES);
   for (let e = 0; e < MS_TABLE_ENTRIES; e++)
@@ -308,7 +297,7 @@ function msTableFrom(area, index) {
   return table;
 }
 
-/** Map `index` rebuilt from map 1 and the blocks its table names, read from `blockAt(flashOffset)`. */
+/** Rebuild a map from map 1 and the blocks its table names. */
 function msMapFromTable(map1, table, blockAt) {
   const cal = Uint8Array.from(map1);
   for (let b = 0; b < MS_BLOCK_COUNT; b++) {
@@ -320,7 +309,7 @@ function msMapFromTable(map1, table, blockAt) {
   return cal;
 }
 
-/** The flash ranges holding the blocks a table names, consecutive ones merged: [{start, end}] (end exclusive). */
+/** The flash ranges holding a table's blocks, merged: [{start, end}). */
 function msTableRanges(table) {
   const blocks = [];
   for (let b = 0; b < MS_BLOCK_COUNT; b++)
@@ -331,7 +320,7 @@ function msTableRanges(table) {
   }));
 }
 
-/** The maps 2..N stored in a pair, as calibrations; null when the pair is not read as a build. */
+/** Maps 2..N stored in a pair, or null when it carries no build. */
 function msStoredMaps(flash, mpc) {
   if (!flash || flash.length !== MAPSWITCH_FULL_FLASH_LENGTH) return null;
   const v = msVersionOf(mpc);
@@ -376,12 +365,8 @@ function msStoredMaps(flash, mpc) {
   return maps;
 }
 
-// ---- generation 6: the single values switch at their load sites, the tables as chunks ---------
-/**
- * Whether a word is a plausible PowerPC instruction: the primary opcode is
- * one the program uses, and for the extended-opcode forms the extension too.
- * Data words seldom are, so a run of them around a site tells code from data.
- */
+// ---- chunk layout with load sites ----
+/** Opcodes the program uses, to tell code from data. */
 const MS_VALID_OPS = new Set([
   7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28,
   29, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
@@ -418,12 +403,8 @@ function msIsCodeAround(image, at, start, end) {
 }
 
 /**
- * Every load of a calibration value through r2 or a register derived from
- * it (addis rX, r2, 0/1 and lis rX, 0xFFE4/0xFFE5 set a base, addi rX, rB, d
- * moves one), within a straight run of code: branches end the tracking.
- * Returns {sites: Map<calOffset, [{image, at, word, rt, size}]>, uncovered: Set<calOffset>}
- * where `uncovered` holds offsets read in ways a stub cannot take over
- * (update forms, floats, r0 as the destination).
+ * Every load of a calibration value through r2 or a register derived from it.
+ * `uncovered` holds offsets read in ways a stub can't take over.
  */
 function msScanSites(flash, mpc) {
   const sites = new Map();
@@ -445,7 +426,7 @@ function msScanSites(flash, mpc) {
       const ra = (w >>> 16) & 31;
       const d = msS16ToNumber(w & 0xffff);
       if (op === 16 || op === 18 || op === 19) {
-        // a branch: nothing survives it but r2 (r13 is never a base)
+        // only r2 survives a branch
         bases.clear();
         bases.set(2, MS_R2_LOW);
         continue;
@@ -498,7 +479,6 @@ function msScanSites(flash, mpc) {
                   : 1;
         for (let k = 0; k < n; k++) uncovered.add(bases.get(ra) + d + k);
       }
-      // the registers this instruction writes stop being bases
       for (const reg of msWrittenGprs(w)) if (reg !== 2) bases.delete(reg);
       if (setBase && setBase[0] !== 2) bases.set(setBase[0], setBase[1]);
     }
@@ -518,7 +498,7 @@ const MS_PATCHED_ADDRESSES = new Set([
 function msS16ToNumber(v) {
   return v & 0x8000 ? v - 0x10000 : v;
 }
-/** The general registers an instruction writes (approximately: enough to stop trusting a base). */
+/** The general registers an instruction writes, roughly. */
 function msWrittenGprs(w) {
   const op = w >>> 26;
   const rt = (w >>> 21) & 31;
@@ -557,14 +537,13 @@ function msWrittenGprs(w) {
 }
 
 /**
- * The stub a patched load site branches to: the value for the selected map
- * from the site's values, same load width and sign as the stock instruction.
+ * The stub a patched load site branches to: loads the selected map's value.
  * @returns {number[]} five words
  */
 function msSiteStub(site, valuesAt) {
   const rt = site.rt;
   const words = [Lbz(rt, msOff(MS_RAM_FLAG), 13)];
-  // the index (flag bits 4-6) times the value size, nothing else of the flag byte
+  // map index times value size
   if (site.size === 1) words.push(Rlwinm(rt, rt, 28, 29, 31));
   else if (site.size === 2) words.push(Rlwinm(rt, rt, 29, 28, 30));
   else words.push(Rlwinm(rt, rt, 30, 27, 29));
@@ -576,15 +555,13 @@ function msSiteStub(site, valuesAt) {
 }
 
 /**
- * The site directory at MS_SITES, as the builder writes it and the readers
- * (here and on the emulator / car side) parse it:
+ * Plan the switched single values and their sites. Site directory format:
  *   'SITE' | u32 scalars | u32 sites | u32 end (flash offset after the stubs)
  *   scalar: u32 (size << 24 | offset) | values[8 * size], padded to 4
  *   site:   u32 address (MPC, or 0xFFFxxxxx) | u32 stock word | u32 stub (flash offset) | u32 scalar index
  *   stubs:  5 words each
  */
 function msSitePlan(scan, map1, maps) {
-  // which bytes differ in any map, and which of those a site covers
   const differing = new Set();
   for (const cal of maps)
     for (let i = 0; i < MAPSWITCH_CAL_LENGTH; i++)
@@ -617,7 +594,7 @@ function msSitePlan(scan, map1, maps) {
       for (let k = 0; k < site.size; k++) covered.add(off + k);
     }
   }
-  // what no site covers is table data (or read some other way): those chunks are stored
+  // bytes no site covers are stored as chunks
   const chunks = new Set();
   const unswitchable = [];
   for (const b of differing) {
@@ -637,7 +614,7 @@ function msSiteAreaLength(plan) {
 }
 const msPad4 = (n) => (n + 3) & ~3;
 
-/** Write the directory and the stubs; patch the sites. Returns the flash offset after the stubs. */
+/** Write the directory and stubs and patch the sites; returns the offset after the stubs. */
 function msWriteSites(result, plan) {
   const flash = result.flash;
   let at = MS_SITES;
@@ -678,9 +655,8 @@ function msWriteSites(result, plan) {
   return end;
 }
 
-/** The directory as written: {scalars: [{offset, size, values}], sites: [{address, stock, stub, scalar}], end} or null. */
+/** Parse the site directory (`area` starts at MS_SITES), or null. */
 function msReadSites(area) {
-  // `area` starts at MS_SITES
   if (!area || area.length < 16 || msReadAscii(area, 0, 4) !== MS_SITES_MAGIC)
     return null;
   const nScalars = msRead32(area, 4);
@@ -717,7 +693,7 @@ function msReadSites(area) {
   return { scalars, sites, end, length: at + 20 * nSites };
 }
 
-/** Put the stock instructions back at a build's patched sites, from its directory. */
+/** Put the stock instructions back at a build's patched sites. */
 function msRestoreSites(result) {
   const dir = msReadSites(result.flash.subarray(MS_SITES, MS_POOLS[0][1]));
   if (!dir) return 0;
@@ -729,7 +705,7 @@ function msRestoreSites(result) {
   return dir.sites.length;
 }
 
-/** The chunk layout of maps 2..N: like the block layout, at 256 bytes, with no window. */
+/** Where every chunk of maps 2..N goes. */
 function msChunkLayout(map1, maps, plan, poolStart) {
   const slots = new MsSlots();
   slots.add(poolStart / MS_CHUNK, MS_POOLS[0][1] / MS_CHUNK);
@@ -738,10 +714,7 @@ function msChunkLayout(map1, maps, plan, poolStart) {
   const out = { ok: true, reason: null, maps: [], chunksTotal, chunksUsed: 0 };
   for (let i = 0; i < maps.length; i++) {
     const cal = maps[i];
-    // the chunks this map must carry: what differs (less the bytes its
-    // sites switch), the MS_TABLE_REACH before each (a table whose pointer
-    // is there may run into it: redirected too) and the MS_TABLE_REACH after
-    // (a table in it may run on: carried, not redirected)
+    // carry differing chunks plus MS_TABLE_REACH neighbours each side
     const differing = new Set();
     for (const c of plan.chunks) {
       for (let k = c * MS_CHUNK; k < (c + 1) * MS_CHUNK; k++)
@@ -790,7 +763,7 @@ function msChunkLayout(map1, maps, plan, poolStart) {
   return out;
 }
 
-/** Write the header, the chunk tables and the chunks (the site area is already there). */
+/** Write the header, chunk tables and chunks. */
 function msWriteChunkLayout(flash, maps, layout, sitesEnd) {
   const h = MS_HEADER;
   flash.fill(0xff, h, h + MS_CHUNK_TABLE_STRIDE);
@@ -812,7 +785,7 @@ function msWriteChunkLayout(flash, maps, layout, sitesEnd) {
   }
 }
 
-/** The chunk table of map `index` from the header-and-tables area (MS_HEADER up). */
+/** Map `index`'s chunk table. */
 function msChunkTableFrom(area, index) {
   const table = new Uint16Array(MS_CHUNK_TABLE_ENTRIES);
   for (let e = 0; e < MS_CHUNK_TABLE_ENTRIES; e++)
@@ -824,7 +797,7 @@ const msHeaderIsChunks = (area) =>
   area.length > MS_HEADER_LAYOUT &&
   area[MS_HEADER_LAYOUT] === MS_SITE_GEN;
 
-/** Map `index` from map 1, its chunk table and its scalar values: chunks read through `chunkAt(flashOffset)`. */
+/** Rebuild a map from map 1, its chunks and its single values. */
 function msMapFromChunkTable(map1, table, dir, index, chunkAt) {
   const cal = Uint8Array.from(map1);
   for (let c = 0; c < MS_CHUNK_COUNT; c++) {

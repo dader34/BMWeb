@@ -1,57 +1,45 @@
 /**
- * @file The pre-write coding backup store. Published as the `CodingBackup`
- * global, with `saveCodingBackup` / `listCodingBackups` also on the root.
- *
- * The bytes an ECU held before we wrote are the ONLY way back from a bad
- * write, and they exist for exactly one moment: after the read, before the
- * transmit. Persist them there or they are gone. Kept deliberately dumb --
- * append-only, newest first, capped -- because the one job it has is to
- * still be there after a write goes wrong.
+ * @file Saves a module's coding data before each write, newest first,
+ * capped. Published as the `CodingBackup` global.
  */
 
 /**
  * One stored backup.
  * @typedef {Object} BackupRecord
- * @property {string} sgbd - the module.
- * @property {string} netto - the netto as uppercase hex.
+ * @property {string} sgbd
+ * @property {string} netto - Uppercase hex.
  * @property {string} at - ISO timestamp.
- * @property {string|null} chassis - chassis id, when known.
- * @property {number|null} ci - coding index, when known.
- * @property {string|null} note - free text ("pre-write (coding)").
+ * @property {string|null} chassis
+ * @property {number|null} ci - Coding index.
+ * @property {string|null} note
  */
 
 (function (root) {
   'use strict';
 
-  /** localStorage key of the backup list. */
   const BACKUP_KEY = 'bmweb.coding.backups';
-  /** Most backups kept; older ones fall off the end. */
   const BACKUP_MAX = 50;
 
   /**
-   * The storage backend, or null when unavailable (private mode, disabled).
-   * @returns {Storage|null} localStorage or null.
+   * localStorage, or null when unavailable.
+   * @returns {Storage|null}
    */
   function backupStore() {
     try {
       if (typeof localStorage !== 'undefined') return localStorage;
     } catch (e) {
-      /* private mode / disabled: fall through */
+      /* unavailable */
     }
     return null;
   }
 
   /**
-   * Persist a module's current netto before a write. NEVER throws: a backup
-   * failure must not abort a write the user already confirmed, so it returns
-   * null and the caller decides. The caller is what surfaces "unbacked" to
-   * the user.
-   * @param {string} sgbd - the module.
-   * @param {string} nettoHex - the netto as read (separators ignored).
+   * Save a module's coding data before a write. Never throws; returns null
+   * so the caller can warn that the write is unbacked.
+   * @param {string} sgbd
+   * @param {string} nettoHex - Separators ignored.
    * @param {{now?: Date, chassis?: string|null, ci?: number|null, note?: string|null}} [meta]
-   *   - timestamp override and provenance.
-   * @returns {BackupRecord|null} the stored record, or null when there is no
-   *   storage, no netto, or the store refused.
+   * @returns {BackupRecord|null}
    */
   function saveCodingBackup(sgbd, nettoHex, meta = {}) {
     const store = backupStore();
@@ -75,14 +63,14 @@
       store.setItem(BACKUP_KEY, JSON.stringify(list.slice(0, BACKUP_MAX)));
       return rec;
     } catch (e) {
-      return null; // quota, serialisation, whatever: never block the write
+      return null; // never block the write
     }
   }
 
   /**
-   * Every stored backup, newest first.
-   * @param {string} [sgbd] - only this module's backups, when given.
-   * @returns {BackupRecord[]} the backups (empty when storage is missing).
+   * Stored backups, newest first.
+   * @param {string} [sgbd] - Filter to one module.
+   * @returns {BackupRecord[]}
    */
   function listCodingBackups(sgbd) {
     const store = backupStore();

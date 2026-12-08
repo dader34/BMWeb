@@ -1,23 +1,5 @@
-// The .IPO writer: bytes in, the same bytes out.
-//
-// core/ipofile/encode.js is the inverse of the reader. The proof that it is a
-// real writer and not a plausible one is reproduction: decode a shipped .IPO
-// into the exec the runtime runs, encode that exec, and get the original file
-// back byte for byte. Nothing about the container is then being guessed --
-// every header field, every payload byte and every block boundary came out
-// where INPA's own compiler put it.
-//
-// A source compiled from scratch cannot be checked that way (it has no
-// original), so it is checked two other ways: the bytes decode again to the
-// tokens that went in, and the repository's independent Python tooling parses
-// them as a container. Two readers that never shared code agreeing on the file
-// is what says INPA would load it too.
-//
-//   node tools/verify/test_ipo_encode.js
-//   V=1 node tools/verify/test_ipo_encode.js      # per-check output
-//   FULL=1 node tools/verify/test_ipo_encode.js   # every .IPO, not a sample
-//
-// Skips cleanly when vendor/ is absent: CI has no BMW tree.
+// Checks the .IPO writer re-encodes shipped .IPOs byte for byte and compiled sources parse in the Python reader.
+// FULL=1 checks every .IPO instead of a sample; skips without vendor/.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -42,24 +24,19 @@ global.window = global;
 const { loadClassic } = require('./lib/load_classic.js');
 const F = loadClassic('core/ipofile/');
 
-// ---- 1. the encoder's pieces ------------------------------------------------
-// Each literal type has one on-wire shape, and the two dialects disagree about
-// which byte names which type. Pinning them here means a change to the tables
-// is caught as itself rather than as a thousand corpus mismatches.
+// ---- 1. pool literals, both dialects ----
 {
   /**
    * One pool entry's bytes, as hex.
-   * @param {Array} e The entry, [typeLetter, value].
-   * @param {number} verHi The container's major version.
-   * @returns {string} The encoded bytes as lowercase hex.
+   * @param {Array} e [typeLetter, value]
+   * @param {number} verHi container major version
+   * @returns {string}
    */
   const pool = (e, verHi) => {
     const w = new F.IpofWriter();
     F.ipofWritePoolEntry(w, e, F.ipofVtTable(verHi || 5), 0);
     return Buffer.from(w.bytes()).toString('hex');
   };
-  // v5.x: bool 01, byte 02, int 03 (s16), long 04 (s32), real 05 (f64),
-  // string 06 terminated by the 0a separator
   assert.equal(pool(['b', 1]), '0101', 'a v5 bool is 01 then its byte');
   assert.equal(pool(['y', 0xab]), '02ab', 'a v5 byte is 02 then its byte');
   assert.equal(pool(['i', 0x1234]), '033412', 'a v5 int is 03 then a LE u16');
@@ -78,15 +55,12 @@ const F = loadClassic('core/ipofile/');
     '0641420a',
     'a v5 string is 06, its bytes, then the separator'
   );
-  // the v1.x dialect renumbers: string 04 where v5 says 06, int 02 where v5
-  // says 03. Encoding one with the other table writes a pool INPA cannot read.
+  // v1.x numbers the types differently
   assert.equal(pool(['s', 'AB'], 1), '0441420a', 'a v1 string is 04');
   assert.equal(pool(['i', 0x1234], 1), '023412', 'a v1 int is 02');
   ok('every literal type encodes to its documented bytes, in both dialects');
 
-  // Latin-1 is the container's text encoding: the German captions the corpus
-  // is full of ("Zurück") are single bytes, and a character with no Latin-1
-  // byte is refused rather than silently replaced with a different string.
+  // text is Latin-1; anything else is refused
   assert.equal(
     pool(['s', 'Zurück']),
     '065a7572fc636b0a',
@@ -99,9 +73,7 @@ const F = loadClassic('core/ipofile/');
   );
   ok('text is Latin-1, and what will not fit is refused');
 
-  // A whole number too big for a 16-bit int slot goes in the 32-bit one rather
-  // than wrapping. Truncating would put a different number in the file than
-  // the script pushes, which is the quietest possible way to break a program.
+  // an int past 16 bits widens to a long
   const wide = F.ipofPoolFromTokens({
     procs: { p: [{ op: 'const', n: 0, t: 'i', v: 65536 }] },
   });
@@ -118,15 +90,13 @@ const F = loadClassic('core/ipofile/');
   ok('an out-of-range int is widened rather than silently truncated');
 }
 
-// ---- 2. instruction words and inline headers --------------------------------
-// The walker decoded a (b0, b1, u16) triple per token; the encoder writes that
-// triple back. These pin the pairs that are easy to transpose.
+// ---- 2. instruction words and inline headers ----
 {
   /**
    * One token's bytes, as hex.
-   * @param {Object} t The token.
-   * @param {number} [base] The block base a jump counts from.
-   * @returns {string} The encoded bytes as lowercase hex.
+   * @param {Object} t
+   * @param {number} [base] block base for jumps
+   * @returns {string}
    */
   const tok = (t, base) => {
     const w = new F.IpofWriter();
@@ -151,8 +121,7 @@ const F = loadClassic('core/ipofile/');
   assert.equal(tok({ op: 'call', n: 0x48 }), '0c814800', 'a builtin call');
   assert.equal(tok({ op: 'calluser', n: 3 }), '0c800300', 'a user call');
   assert.equal(tok({ op: 'dllcall', n: 3 }), '0d010300', 'a dll call');
-  // a jump's target is an absolute byte offset in the exec and a dword index
-  // in the file, counted from the block it lives in
+  // jump targets: byte offset in the exec, dword index from the block in the file
   assert.equal(
     tok({ op: 'jump', to: 12 }, 0),
     '0a000300',
@@ -170,8 +139,7 @@ const F = loadClassic('core/ipofile/');
   );
   ok('every instruction token encodes to its documented word');
 
-  // A state label is not a 4-byte word: it is `%NAME \n <u32 index> 0a`,
-  // sitting where a token would.
+  // a state label is inline: `%NAME \n <u32 index> 0a`
   assert.equal(
     tok({ op: 'state', name: '%A', index: 1 }),
     '25410a010000000a',
@@ -180,10 +148,8 @@ const F = loadClassic('core/ipofile/');
   ok('a state label keeps its inline shape');
 }
 
-// ---- 3. a proc splits into the blocks the container stores -------------------
-// The walker reports a menu's ITEM as a token inside the menu; the file keeps
-// it as its own block whose header those token fields fill. Splitting is what
-// puts those bytes back.
+// ---- 3. a proc splits into container blocks ----
+// each menu ITEM is its own block in the file
 {
   const parts = F.ipofSplitSections([
     { op: 'block', dwords: 1 },
@@ -200,8 +166,7 @@ const F = loadClassic('core/ipofile/');
     ['endproc'],
     "an ITEM's block holds the tokens that follow it"
   );
-  // within a screen the first section is the SCREENFUNC and the rest are
-  // LINEFUNCs; a menu's are MENUITEMFUNCs and a machine's are STATEFUNCs
+  // sub-block types: SCREENFUNC then LINEFUNCs; MENUITEMFUNC; STATEFUNC
   assert.equal(F.ipofSubBlockType(0x01, 0), 0x21, "a screen's first is 21");
   assert.equal(F.ipofSubBlockType(0x01, 1), 0x22, 'its later ones are 22');
   assert.equal(F.ipofSubBlockType(0x02, 0), 0x24, "a menu's are 24");
@@ -209,11 +174,7 @@ const F = loadClassic('core/ipofile/');
   ok('a proc splits into the blocks the container stores it as');
 }
 
-// ---- 4. the corpus, byte for byte -------------------------------------------
-// The real proof. Every .IPO the vendor tree ships is decoded and re-encoded,
-// and the result must equal the file. A sample runs by default because the
-// sweep reads 1790 files; FULL=1 runs all of them, and the sample is taken by
-// a fixed stride so the same files are checked on every run.
+// ---- 4. the corpus, byte for byte ----
 {
   const all = fs
     .readdirSync(SGDAT)
@@ -221,8 +182,7 @@ const F = loadClassic('core/ipofile/');
     .sort();
   assert.ok(all.length > 100, `the vendor tree ships scripts (${all.length})`);
   const full = process.env.FULL === '1';
-  // a stride, not a slice: a slice would only ever check one corner of the
-  // corpus, and the dialects are not evenly spread through the names
+  // stride so the sample spans the dialects
   const stride = full ? 1 : Math.ceil(all.length / 200);
   const picked = all.filter((_, i) => i % stride === 0);
   let exact = 0;
@@ -235,7 +195,7 @@ const F = loadClassic('core/ipofile/');
     try {
       exec = F.ipofDecodeExec(data, name);
     } catch (err) {
-      // the reader's own limits, not the writer's; section 5 accounts for them
+      // reader limits; see section 5
       undecodable.push(`${name}: ${err.message}`);
       continue;
     }
@@ -260,16 +220,12 @@ const F = loadClassic('core/ipofile/');
     for (const u of undecodable) console.log('     declined:', u);
 }
 
-// ---- 5. the files the reader declines are not the writer's failure ----------
-// Four shipped files the token scan refuses are still well-formed containers,
-// and two are not .IPO files at all. Pinning them keeps an honest account of
-// the corpus: a regression that made the reader accept fewer files would show
-// up here rather than quietly shrinking section 4's sample.
+// ---- 5. files the reader declines ----
 {
   /**
-   * Whether the container reader accepts a file, and re-writes it exactly.
-   * @param {string} name The file name in SGDAT.
-   * @returns {{container: boolean, exact: boolean}} What it managed.
+   * Whether the container reader accepts a file and re-writes it exactly.
+   * @param {string} name file name in SGDAT
+   * @returns {{container: boolean, exact: boolean}}
    */
   const container = (name) => {
     const file = path.join(SGDAT, name);
@@ -283,16 +239,14 @@ const F = loadClassic('core/ipofile/');
       exact: Buffer.compare(Buffer.from(back), Buffer.from(data)) === 0,
     };
   };
-  // ELV is a library of 13 functions with no constant pool at all, so the
-  // token scan declines it -- but it IS a container, and it re-writes exactly.
+  // ELV has no constant pool, so the token scan declines it
   const elv = container('ELV.IPO');
   if (elv) {
     assert.ok(elv.container, 'ELV.IPO is a well-formed container');
     assert.ok(elv.exact, 'and it re-writes byte for byte');
     ok('a pool-less library still round-trips through the container path');
   }
-  // These three encode their whole file with every byte shifted by 0x20; they
-  // are a different container encoding, not this one, and are out of scope.
+  // a byte-shifted (0x20) dialect, out of scope
   for (const name of ['QU_TEST.IPO', 'IDQUICK.IPO', 'FSQUICK.IPO']) {
     const r = container(name);
     if (r)
@@ -304,16 +258,12 @@ const F = loadClassic('core/ipofile/');
   ok('the byte-shifted dialect is declined rather than mis-written');
 }
 
-// ---- 6. a compiled source is a file both readers agree on -------------------
-// A script compiled from source has no original to compare against, so it is
-// held to what can be checked: its bytes decode back to the tokens that went
-// in, and the repository's Python container reader -- which shares no code
-// with this one -- parses them.
+// ---- 6. a compiled source decodes here and in the Python reader ----
 {
   /**
-   * The decompiled source of one .IPO, or null when python3 cannot run.
-   * @param {string} stem The script's name.
-   * @returns {string|null} The source text.
+   * The decompiled source of one .IPO, or null without python3.
+   * @param {string} stem
+   * @returns {string|null}
    */
   const decompile = (stem) => {
     try {
@@ -349,7 +299,6 @@ const F = loadClassic('core/ipofile/');
     const bytes = F.ipofEncode(r.exec);
     assert.ok(bytes.length > 1000, 'the encoded script has real content');
 
-    // this reader, on its own output
     const again = F.ipofDecodeExec(bytes, 'MUST_EXX');
     const names = Object.keys(r.exec.procs);
     assert.equal(
@@ -359,11 +308,7 @@ const F = loadClassic('core/ipofile/');
     );
     for (const n of names)
       assert.ok(again.procs[n], `the proc "${n}" survives the round trip`);
-    // The constants a proc pushes are the ones it pushed before encoding.
-    // Values, not type letters: a whole number too big for a 16-bit int slot
-    // is stored in the 32-bit one, so it reads back `l` where the compiler
-    // said `i`. The value is the invariant that matters -- a changed value
-    // would be a different program, a widened slot is the same one.
+    // constants keep their values (an int may come back as a long)
     const consts = (procs) =>
       Object.keys(procs)
         .sort()
@@ -377,7 +322,7 @@ const F = loadClassic('core/ipofile/');
     );
     ok(`a compiled source encodes to ${bytes.length} bytes and decodes back`);
 
-    // the other reader, which shares no code with this one
+    // the independent Python reader
     const tmp = path.join(
       fs.mkdtempSync(path.join(require('os').tmpdir(), 'ipoenc-')),
       'OUT.IPO'
@@ -404,8 +349,7 @@ const F = loadClassic('core/ipofile/');
       /\.block function id=\d+ flags=0 marker=0 name="chr"/,
       'and finds the functions by name'
     );
-    // the Python codec's own read-then-write must be the identity on our file,
-    // which says the container tiles exactly with no slack anywhere
+    // the Python codec re-writes it unchanged
     const codec = execFileSync(
       'python3',
       [path.join(ROOT, 'tools', 'decompile', 'ipo_codec.py'), tmp],

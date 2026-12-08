@@ -1,20 +1,12 @@
 /**
- * @file Data logging: the chart grid -- one canvas per series, all on one
- * time axis, with a cursor that reads every chart at the same instant.
- *
- * Third piece of screens/logging/ (see store.js for the folder map).
- *
- * No chart library. The drawing is a polyline, two axis labels and a cursor,
- * which is less code than configuring a library would be, and it lets the
- * colours come from the skin: the app ships several themes (and a light one),
- * so every colour is read from the CSS custom properties at draw time rather
- * than written as a literal that would vanish on one of them.
+ * @file Data logging's chart grid: one canvas per series on a shared time
+ * axis and cursor. Colours come from the theme's CSS variables.
  */
 
 /* exported LOG_WINDOWS, logChartColors, logNiceScale, LogChartGrid */
 
 /**
- * The time windows the user can choose, newest-first on the right.
+ * The selectable time windows.
  * @type {Array<{ms: number, label: string}>}
  */
 const LOG_WINDOWS = [
@@ -24,13 +16,8 @@ const LOG_WINDOWS = [
 ];
 
 /**
- * The skin's colours, resolved now.
- *
- * A canvas cannot inherit a CSS variable, so the tokens are read off the
- * document element and handed to the drawing code. Re-read on every theme
- * change (the grid listens) so the charts follow the skin instead of staying
- * dark on a light background.
- * @param {HTMLElement} [el] - Element to resolve against; defaults to <html>.
+ * The theme's colours, resolved now for canvas use.
+ * @param {HTMLElement} [el] - defaults to <html>
  * @returns {{ink: string, dim: string, faint: string, line: string, accent: string, panel: string}}
  */
 function logChartColors(el) {
@@ -41,10 +28,9 @@ function logChartColors(el) {
       ? getComputedStyle(target)
       : null;
   /**
-   * One token, with a fallback for the case where the stylesheet has not
-   * applied yet (a canvas drawn on the first frame of a cold load).
-   * @param {string} name - Custom property name.
-   * @param {string} fallback - Value to use when unset.
+   * One CSS variable, or the fallback.
+   * @param {string} name
+   * @param {string} fallback
    * @returns {string}
    */
   const tok = (name, fallback) => {
@@ -62,17 +48,10 @@ function logChartColors(el) {
 }
 
 /**
- * A readable value range for an axis: the data's own span, padded, and never
- * zero-height.
- *
- * Auto-scaling from the values seen is the only honest default -- the shipped
- * INPA gauge declarations carry an analogout min/max for some keys, but they
- * are not served with the result schema, so a fixed range would have to be
- * guessed. A flat line (every sample equal) gets a band around it rather than
- * a zero-height box that would divide by zero.
- * @param {number} min - Smallest value seen.
- * @param {number} max - Largest value seen.
- * @returns {{lo: number, hi: number}} The axis range.
+ * An axis range: the data's span, padded, never zero-height.
+ * @param {number} min
+ * @param {number} max
+ * @returns {{lo: number, hi: number}}
  */
 function logNiceScale(min, max) {
   if (!Number.isFinite(min) || !Number.isFinite(max)) return { lo: 0, hi: 1 };
@@ -80,18 +59,15 @@ function logNiceScale(min, max) {
     const pad = Math.abs(min) > 1 ? Math.abs(min) * 0.05 : 0.5;
     return { lo: min - pad, hi: max + pad };
   }
-  const pad = (max - min) * 0.1; // headroom, so the trace never touches the frame
+  const pad = (max - min) * 0.1;
   return { lo: min - pad, hi: max + pad };
 }
 
-/**
- * The grid of charts: builds the DOM, redraws on request, and owns the
- * shared cursor.
- */
+/** The grid of charts and their shared cursor. */
 class LogChartGrid {
   /**
-   * @param {HTMLElement} host - Where the grid renders.
-   * @param {LogStore} store - The samples to draw.
+   * @param {HTMLElement} host
+   * @param {LogStore} store - the samples to draw
    */
   constructor(host, store) {
     /** @type {HTMLElement} */
@@ -102,27 +78,24 @@ class LogChartGrid {
     this.windowMs = LOG_WINDOWS[0].ms;
     /** @type {Map<string, {wrap: HTMLElement, canvas: HTMLCanvasElement, head: HTMLElement, read: HTMLElement}>} */
     this.cards = new Map();
-    /** @type {number|null} The cursor's instant, ms since epoch; null when not hovering. */
+    /** @type {number|null} The cursor's instant in ms; null when not hovering. */
     this.cursorT = null;
     this.cursorFrac = null;
-    /** @type {number} The store revision last drawn, so a frame with no new data is skipped. */
+    /** @type {number} The store revision last drawn. */
     this._drawn = -1;
     /** @type {number|null} */
     this._raf = null;
-    /** @type {boolean} Whether the run is live (a paused chart still redraws on resize). */
+    /** @type {boolean} Whether the run is live. */
     this.live = false;
     /**
-     * Called with a series id when its card's remove button is pressed; the
-     * screen owns the selection, so it decides what removal means.
+     * Called with a series id when its remove button is pressed.
      * @type {((id: string) => void)|null}
      */
     this.onRemove = null;
     /** @type {{ink: string, dim: string, faint: string, line: string, accent: string, panel: string}} */
     this.colors = logChartColors();
     /**
-     * Someone who asked for less motion gets the data, not the animation:
-     * the charts still update, but on a slower cadence rather than every
-     * frame, and nothing eases or transitions.
+     * Reduced motion: slower updates.
      * @type {boolean}
      */
     this.reduceMotion =
@@ -131,7 +104,7 @@ class LogChartGrid {
     /** @type {number} Last draw time, for the reduced-motion throttle. */
     this._lastDraw = 0;
     this._onResize = () => {
-      this._drawn = -1; // force a redraw at the new size
+      this._drawn = -1;
       this.draw();
     };
     if (typeof window !== 'undefined')
@@ -139,7 +112,7 @@ class LogChartGrid {
   }
 
   /**
-   * Build one card per declared series. Called when the selection changes.
+   * Build one card per series.
    * @returns {void}
    */
   build() {
@@ -179,16 +152,12 @@ class LogChartGrid {
   }
 
   /**
-   * A pointer over any chart sets the shared cursor instant, and every chart
-   * draws a line at it -- so the reader can line up "what was the load when
-   * the temperature spiked" across charts that were never sampled together.
-   * @param {HTMLCanvasElement} canvas - The canvas to listen on.
+   * Let a pointer over this chart set the shared cursor.
+   * @param {HTMLCanvasElement} canvas
    * @returns {void}
    */
   _wireCursor(canvas) {
-    // Where across the plot the pointer is, not which moment it was over:
-    // while logging the window slides under a pointer that is not moving,
-    // and a cursor kept as a time slid away to the left with it.
+    // store a fraction, not a time: the window slides while logging
     const toFrac = (ev) => {
       const r = canvas.getBoundingClientRect();
       return Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
@@ -207,9 +176,7 @@ class LogChartGrid {
   }
 
   /**
-   * The visible time span: the window, ending at the newest sample while
-   * live, or at the end of the data once stopped (so a paused chart does not
-   * scroll itself empty).
+   * The visible time span, ending now while live, else at the last sample.
    * @returns {{from: number, to: number}}
    */
   range() {
@@ -219,8 +186,7 @@ class LogChartGrid {
   }
 
   /**
-   * Ask for a redraw on the next frame. Coalesces: several samples landing
-   * between two frames still cost one draw.
+   * Redraw on the next frame.
    * @returns {void}
    */
   schedule() {
@@ -240,17 +206,15 @@ class LogChartGrid {
    * @returns {void}
    */
   draw() {
-    // only new samples (or an explicit invalidation) justify a repaint; while
-    // live the window itself slides, so a live run always redraws
+    // a live window slides, so it always redraws
     if (!this.live && this._drawn === this.store.revision) return;
     if (this.reduceMotion && this.live) {
       const now = Date.now();
-      if (now - this._lastDraw < 500) return; // 2 Hz is legible without motion
+      if (now - this._lastDraw < 500) return;
       this._lastDraw = now;
     }
     this._drawn = this.store.revision;
     const { from, to } = this.range();
-    // the cursor's moment follows from where the pointer is in this window
     this.cursorT =
       this.cursorFrac == null ? null : from + this.cursorFrac * (to - from);
     for (const [id, card] of this.cards) {
@@ -260,11 +224,11 @@ class LogChartGrid {
   }
 
   /**
-   * Draw one chart and update its numeric readout.
-   * @param {{canvas: HTMLCanvasElement, read: HTMLElement}} card - The card.
-   * @param {LogRing} ring - Its samples.
-   * @param {number} from - Window start.
-   * @param {number} to - Window end.
+   * Draw one chart and update its readout.
+   * @param {{canvas: HTMLCanvasElement, read: HTMLElement}} card
+   * @param {LogRing} ring - its samples
+   * @param {number} from - window start
+   * @param {number} to - window end
    * @returns {void}
    */
   _drawOne(card, ring, from, to) {
@@ -287,8 +251,7 @@ class LogChartGrid {
     const stats = ring.stats(from, to);
     const unit = ring.unit ? ` ${ring.unit}` : '';
 
-    // the frame, always: an empty chart should read as "nothing yet", not as
-    // a missing element
+    // frame, even when empty
     ctx.strokeStyle = c.line;
     ctx.lineWidth = 1;
     ctx.strokeRect(0.5, 0.5, cssW - 1, cssH - 1);
@@ -304,7 +267,7 @@ class LogChartGrid {
     const x = (t) => ((t - from) / (to - from)) * cssW;
     const y = (v) => cssH - ((v - lo) / (hi - lo)) * cssH;
 
-    // min/max guides, so the eye gets the band without a full gridwork
+    // min/max guides
     ctx.strokeStyle = c.line;
     ctx.globalAlpha = 0.35;
     ctx.beginPath();
@@ -315,7 +278,6 @@ class LogChartGrid {
     ctx.stroke();
     ctx.globalAlpha = 1;
 
-    // the trace
     ctx.strokeStyle = c.accent;
     ctx.lineWidth = 1.5;
     ctx.lineJoin = 'round';
@@ -333,13 +295,12 @@ class LogChartGrid {
     }
     ctx.stroke();
 
-    // axis extremes, drawn inside the frame so no gutter is needed
+    // axis extremes, inside the frame
     ctx.fillStyle = c.faint;
     ctx.font = '10px ui-monospace, monospace';
     ctx.fillText(this._fmt(hi), 4, 11);
     ctx.fillText(this._fmt(lo), 4, cssH - 4);
 
-    // the shared cursor
     let cursorVal = null;
     if (this.cursorT != null && this.cursorT >= from && this.cursorT <= to) {
       const cx = x(this.cursorT);
@@ -364,8 +325,6 @@ class LogChartGrid {
       `<span class="log-now">${esc(this._fmt(shown))}${esc(unit)}</span>` +
       `<span class="log-range">min ${esc(this._fmt(stats.min))} · ` +
       `max ${esc(this._fmt(stats.max))}</span>`;
-    // only when it reads differently: rebuilding these spans on every
-    // sample of every card is work, and layout, for nothing
     if (card.readHtml !== html) {
       card.readHtml = html;
       card.read.innerHTML = html;
@@ -373,9 +332,8 @@ class LogChartGrid {
   }
 
   /**
-   * Format a value for a readout: enough precision to see a change, without
-   * the float noise a raw toString would show.
-   * @param {number} v - The value.
+   * Format a value for a readout, precision by magnitude.
+   * @param {number} v
    * @returns {string}
    */
   _fmt(v) {
@@ -389,7 +347,7 @@ class LogChartGrid {
 
   /**
    * Change the visible window.
-   * @param {number} ms - The new window in ms.
+   * @param {number} ms
    * @returns {void}
    */
   setWindow(ms) {
@@ -399,7 +357,7 @@ class LogChartGrid {
   }
 
   /**
-   * Re-read the skin's colours (the theme changed) and redraw.
+   * Re-read the theme's colours and redraw.
    * @returns {void}
    */
   refreshTheme() {
@@ -424,7 +382,7 @@ class LogChartGrid {
   }
 }
 
-// node loads these pieces as modules; the browser gives them one shared scope
+// for node tests
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { LOG_WINDOWS, logChartColors, logNiceScale, LogChartGrid };
 }

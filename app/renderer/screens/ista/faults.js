@@ -1,21 +1,8 @@
 /**
- * @file Troubleshooting / Fault memory, and the fault detail dialog.
+ * @file Fault memory table, fault detail dialog and SAE code lookup.
  *
- * ISTA shows a flat TABLE of every fault on the car, whichever module it
- * came from, and that is what this draws.
- *
- * IT READS NOTHING. The table is built from the newest scan the Garage
- * already holds. A tab must never wake a car nobody asked it to touch, so
- * the read lives where ISTA puts it: the "Start vehicle test" button on
- * Vehicle details and the Control unit list. With no stored scan the table
- * is empty and the status line says 0 / 0, which is the honest answer.
- *
- * THE WIRE DATA IS NOT NORMALISED. `codes[]` in a stored scan is raw
- * EDIABAS FS_LESEN output and its fields vary by SGBD, so every row goes
- * through faultFields(c, sgbd) -- the same projection the fault screen uses
- * -- rather than reading F_* here. The fault DB is SGBD-scoped for the same
- * reason: 27C3 is an oil-level fault on one engine and something else
- * entirely on another, and the flat table cannot tell them apart.
+ * - Reads nothing from the car: the table comes from the newest Garage scan.
+ * - Fault rows and texts vary by SGBD: always go through faultFields(c, sgbd).
  */
 
 /* exported istaFaultRows istaPageFaultMemory istaFaultDialog istaPageSae
@@ -23,30 +10,9 @@
 
 /**
  * The odometer reading a fault was stored at, or ''.
- *
- * THE MILEAGE IS ITS OWN RESULT, NOT AN AMBIENT ROW. This read the freeze
- * frame -- the F_UWn_TEXT/F_UWn_WERT label/value triples -- and matched the
- * label against /km|mileage|kilometer|laufleistung/i, so it could never
- * find the reading on any module: the SGBDs that report it declare a FLAT
- * result named F_UW_KM (a bare kilometre count, '372336') alongside the
- * ambient triples, and envPairs only ever walks the triples.
- *
- * WHICH MODULES HAVE IT AT ALL. It is per-SGBD and most of an E46 does not
- * carry it. Of this car's modules, only the DME (ms450ds0: F_UW_KM, plus
- * F_KM and F_KM_STAND) and the DSC (dsc_mk60: F_UW_KM) declare a mileage
- * result, and only on FS_LESEN_DETAIL -- their plain FS_LESEN does not. The
- * cluster (kombi46r), IHKA (ihka46_3) and airbag (mrs4) declare no mileage
- * result in any fault job, so their rows are blank because the module never
- * reported it. That is the honest answer, not a missing lookup: the reading
- * is NOT taken from the cluster's odometer, because the question the column
- * asks is what the odometer said WHEN THE FAULT WAS STORED.
- *
- * The flat names are listed rather than matched by pattern so that a result
- * that merely mentions km -- F_LENKM_ENA, F_ZYKL_TIPP_BLK_CKM and the other
- * CKM coding flags on the body modules -- cannot be mistaken for one.
  * @param {object} c - the wire fault row
  * @param {Array<[string, string]>} pairs - its ambient rows, if any
- * @returns {string} the reading in km, digits only, or ''
+ * @returns {string} km digits, or ''
  */
 function istaFaultKm(c, pairs) {
   for (const k of ['F_UW_KM', 'F_KM_STAND', 'F_KM']) {
@@ -55,20 +21,15 @@ function istaFaultKm(c, pairs) {
     const digits = String(v).replace(/[^0-9]/g, '');
     if (digits) return digits;
   }
-  // a module that puts it in the freeze frame instead still counts; the
-  // label is the only handle there, so it stays a pattern
+  // Else match the freeze-frame label.
   const env = istaEnvFind(pairs, /km|mileage|kilometer|laufleistung/i);
   return env ? String(env).replace(/[^0-9]/g, '') : '';
 }
 
 /**
- * The first environment value whose label matches.
- *
- * The env rows are label/value text straight off the module, and their names
- * vary by SGBD, so a column is found by what its label says rather than by
- * a fixed result name.
+ * The first environment value whose label matches (labels vary by SGBD).
  * @param {Array<[string, string]>} pairs - the env rows
- * @param {RegExp} re - what the label should look like
+ * @param {RegExp} re
  * @returns {string} the value, or ''
  */
 function istaEnvFind(pairs, re) {
@@ -79,21 +40,17 @@ function istaEnvFind(pairs, re) {
 /**
  * One row of the fault table.
  * @typedef {object} IstaFaultRow
- * @property {string} code - the fault code, as a workshop writes it
- * @property {string} desc - what it means
- * @property {string} km - the odometer at the read, or ''
- * @property {boolean} present - is it there now?
+ * @property {string} code
+ * @property {string} desc
+ * @property {string} km - odometer, or ''
+ * @property {boolean} present
  * @property {string} sgbd - the module it came from
- * @property {string} module - that module's display name
- * @property {object} raw - the wire row, for the detail dialog
+ * @property {string} module - its display name
+ * @property {object} raw - the wire row
  */
 
 /**
  * Every fault in a stored scan, flattened across modules.
- *
- * ISTA's table is the whole car at once: a technician reads down it, not
- * module by module. The module each fault came from is carried anyway,
- * because Delete fault memory clears ONE module and has to know which.
  * @param {object|null} report - a stored scan's report
  * @returns {IstaFaultRow[]}
  */
@@ -106,8 +63,6 @@ function istaFaultRows(report) {
         typeof faultFields === 'function'
           ? faultFields(c, sgbd)
           : { code: c.F_HEX_CODE || '', name: '', present: false };
-      // the reading is the module's own F_UW_KM where it declares one, and
-      // blank where it does not -- see istaFaultKm for which modules do
       const pairs = typeof envPairs === 'function' ? envPairs(c) : [];
       const km = istaFaultKm(c, pairs);
       out.push({
@@ -127,7 +82,7 @@ function istaFaultRows(report) {
 /**
  * The newest stored scan for a car, or null.
  * @param {object|null} car - the picked GarageCar
- * @returns {object|null} the scan
+ * @returns {object|null}
  */
 function istaNewestScan(car) {
   if (!car || typeof garageScans !== 'function') return null;
@@ -137,7 +92,7 @@ function istaNewestScan(car) {
 
 /**
  * Troubleshooting / Fault memory.
- * @param {HTMLElement} host - where to draw
+ * @param {HTMLElement} host
  * @param {object} ctx - the shell's hooks
  * @param {object|null} ctx.car - the picked GarageCar
  * @param {(row: IstaFaultRow|null) => void} ctx.onPick - selection changed
@@ -157,28 +112,8 @@ function istaPageFaultMemory(host, ctx) {
         `<td>${esc(r.desc)}</td>` +
         `<td>${esc(r.km || '')}</td>` +
         `<td>${r.present ? 'yes' : 'No'}</td>` +
-        // CLASS IS EMPTY IN THE REAL TOOL TOO, so this is parity, not a gap.
-        // The walkthrough frames of ISTA 4.30.30 show the column blank on
-        // every row of a car with three faults stored (scratchpad
-        // ista-video3, 5:51-6:12).
-        //
-        // IT IS NOT IN THE WIRE DATA AT ALL. No fault job on any of this
-        // car's modules returns a classification; the nearest thing is a
-        // property of the ECU VARIANT's fault DEFINITION in ISTA's own
-        // database (XEP_FAULTCODES.WEIGHTING, keyed by ECUVARIANTID), which
-        // the car never sends.
-        //
-        // WHY THAT COLUMN IS NOT WIRED UP EITHER. WEIGHTING does reach this
-        // car -- 34 of the 38 E46 SGBDs have rows, and it is genuinely
-        // per-variant (code 190 weighs 100 on kombi46 but 50 on kombi46r).
-        // But it is a bare 25/50/75/100 and NOTHING IN ANY SHIPPED SOURCE
-        // MAPS THOSE NUMBERS TO WORDS: XEP_FAULTCLASSES is three
-        // battery-voltage context rules, XEP_REFDIAGOBJECTS' weighting
-        // limits are all zero, and the translation DBs have no
-        // Fehlergewichtung text. Rendering it would mean inventing the
-        // severity labels, and a made-up class on a fault table is worse
-        // than a blank one. RELEVANCE and SICHERHEITSRELEVANT are dead
-        // columns (SICHERHEITSRELEVANT is 0 in all 146,614 rows).
+        // Class is blank, as in ISTA: XEP_FAULTCODES.WEIGHTING is the only
+        // classification and nothing maps it to words.
         `<td>-</td></tr>`
     )
     .join('');
@@ -209,15 +144,9 @@ function istaPageFaultMemory(host, ctx) {
 
 /**
  * The fault detail dialog: Description, Details, System context.
- *
- * The three tabs are three different questions about one fault: what it
- * means, what the ECU recorded about it, and what the car was doing when it
- * was stored. Each is filled from what the scan actually carries, and says
- * "-" where the SGBD returned nothing -- a freeze frame is optional and many
- * modules ship none.
- * @param {IstaFaultRow} row - the picked fault
- * @param {{rows: IstaFaultRow[], index: number}} [nav] - the list the fault
- *   was opened from: Back and Forward step through it, as the tool's do
+ * @param {IstaFaultRow} row
+ * @param {{rows: IstaFaultRow[], index: number}} [nav] - list for Back and
+ *   Forward
  * @returns {void}
  */
 function istaFaultDialog(row, nav) {
@@ -247,8 +176,7 @@ function istaFaultDialog(row, nav) {
 
   /** The two-column Description table. */
   function descriptionHtml() {
-    // the ISTA document for this fault where the lookup data links one; its
-    // chapters are the tool's own rows, so they are shown as they come
+    // The fault's ISTA document, if linked.
     const doc =
       typeof istaTestFor === 'function' ? istaTestFor(row.desc) : null;
     const rows = [['Fault description', row.desc || '-']];
@@ -276,11 +204,9 @@ function istaFaultDialog(row, nav) {
     );
   }
 
-  /** What the ECU recorded: the fault's own counters and status. */
+  /** The fault's recorded counters and status. */
   function detailsHtml() {
-    // a fault the reader reached from the SAE box was never read off this
-    // car, so it has no recorded detail at all; saying "-" there would claim
-    // the module answered and gave nothing
+    // A code looked up in the SAE box was never read from the car.
     if (!row.sgbd)
       return (
         `<div class="irgrey-w">This fault code was looked up, not read on ` +
@@ -290,7 +216,6 @@ function istaFaultDialog(row, nav) {
     const pairs = typeof envPairs === 'function' ? envPairs(c) : [];
     const head = [
       ['Fault code', row.code || '-'],
-      // '-' for the same reason the table's Class column is: see there
       ['Fault class', '-'],
       ['Fault text', row.desc || '-'],
       [
@@ -301,10 +226,7 @@ function istaFaultDialog(row, nav) {
       ['Occurrence time [s]', istaEnvFind(pairs, /zeit|time/i) || '-'],
       ['Frequency', f.count || '-'],
     ];
-    // everything else the module returned, under the tool's own heading:
-    // an unparsed name is still a fact the module reported, and dropping the
-    // rows this build has no label for would hide exactly what a technician
-    // came here to see
+    // Everything else the module returned.
     const known = /km|mileage|kilometer|laufleistung|zeit|time/i;
     const rest = pairs.filter(([k]) => !known.test(k));
     return (
@@ -328,7 +250,7 @@ function istaFaultDialog(row, nav) {
     );
   }
 
-  /** The freeze frame: what the car was doing when it was stored. */
+  /** The freeze frame. */
   function contextHtml() {
     if (!row.sgbd)
       return (
@@ -336,9 +258,7 @@ function istaFaultDialog(row, nav) {
         `this car, so there is no ambient snapshot for it.</div>`
       );
     const pairs = typeof envPairs === 'function' ? envPairs(c) : [];
-    // the tool's eight columns, filled from whichever env rows map onto
-    // them; a module that supplies none of them still gets its own rows
-    // listed below rather than an empty page
+    // ISTA's eight columns; unmatched rows are listed below.
     const want = [
       ['Timestamp', /zeit|time|stamp/i],
       ['Mileage', /km|mileage|kilometer|laufleistung/i],
@@ -351,8 +271,6 @@ function istaFaultDialog(row, nav) {
     ];
     const mapped = want.map(([label, re]) => [
       label,
-      // Mileage is the module's own F_UW_KM where it has one; the other
-      // seven columns exist only as ambient rows, so they stay label-matched
       (label === 'Mileage' ? istaFaultKm(c, pairs) : istaEnvFind(pairs, re)) ||
         '-',
     ]);
@@ -414,8 +332,6 @@ function istaFaultDialog(row, nav) {
   }
 
   overlay.querySelector('.irfd-close').onclick = () => close();
-  // BACK AND FORWARD WALK THE FAULT LIST, not a history: the dialog was
-  // opened on one row of a table and these move to its neighbours
   const step = (sel, to) => {
     const b = overlay.querySelector(sel);
     const next = nav && nav.rows ? nav.rows[to] : null;
@@ -438,13 +354,8 @@ function istaFaultDialog(row, nav) {
 }
 
 /**
- * Troubleshooting / SAE fault code input.
- *
- * Two boxes, one table. A SAE P-code is looked back to the BMW code that
- * carries it and then to its text; a BMW code goes the other way. The
- * mapping is BMW's own (data/pcodes.js, from ISTA), and a code with several
- * variant-gated alternates lists them all rather than guessing one.
- * @param {HTMLElement} host - where to draw
+ * Troubleshooting / SAE fault code input: P-code to BMW code and back.
+ * @param {HTMLElement} host
  * @param {object} ctx - the shell's hooks
  * @returns {void}
  */
@@ -469,13 +380,7 @@ function istaPageSae(host, ctx) {
   const bmw = host.querySelector('#ista-bmw');
 
   /**
-   * The text for a code, resolved the way the Fault Lookup app resolves it.
-   *
-   * THE CAR'S OWN MODULES COME FIRST. The flat fault table collides across
-   * ECU families: 2761 is the secondary-air fault on the E46's MS45 and
-   * something else entirely on another engine, and only the SGBD's own table
-   * can tell them apart. So every module this car carries is asked in turn,
-   * and the shared table is the fallback rather than the answer.
+   * A code's text: the car's own modules first, then the shared table.
    * @param {string} code - the BMW hex code
    * @returns {{text: string, sgbd: string}} the text and which module knew it
    */
@@ -492,7 +397,7 @@ function istaPageSae(host, ctx) {
     return { text: faultName('', code, '') || '', sgbd: '' };
   };
 
-  /** Look up whatever is in the boxes and draw the rows. */
+  /** Look up both boxes and draw the rows. */
   const run = () => {
     const p = String(sae.value || '')
       .trim()
@@ -522,8 +427,7 @@ function istaPageSae(host, ctx) {
             ([a, code, text, sgbd]) =>
               `<tr><td>${esc(a)}</td><td>${esc(code)}</td>` +
               `<td>${esc(text || '-')}` +
-              // which module's table answered, when one did: the same code
-              // reads differently on another engine and the row says whose
+              // The module whose table answered.
               (sgbd ? ` <span class="irsae-of">(${esc(sgbd)})</span>` : '') +
               `</td></tr>`
           )
@@ -533,8 +437,7 @@ function istaPageSae(host, ctx) {
   };
   sae.oninput = run;
   bmw.oninput = run;
-  // the P-code table and the fault texts are separate loads; a page that
-  // opens before they land simply finds nothing until they do
+  // Rerun once the P-code table and fault texts load.
   Promise.all([
     typeof loadPcodes === 'function' ? loadPcodes() : null,
     typeof loadFaultDb === 'function' ? loadFaultDb() : null,

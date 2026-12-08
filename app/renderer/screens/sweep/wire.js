@@ -1,53 +1,31 @@
 /**
- * @file Whole-vehicle sweep: the wire helpers -- reading fault memory, the
- * detail read that enriches each entry, telling a missing job from a silent
- * bus, and the cancel token that stops a sweep when the user leaves.
- *
- * Third piece of screens/sweep/. fillFaultDetail and matchDetail are shared
- * with faults.js and the background scan.
+ * @file Whole-vehicle sweep wire helpers: fault and detail reads, telling a
+ * missing job from a silent bus, and the sweep cancel token.
  */
 
 /* exported readFaults, isMissingJob, cancelSweep, claimSweep, fillFaultDetail */
 
 /**
- * One fault entry as FS_LESEN answers it (a data set), optionally enriched
- * by FS_LESEN_DETAIL. Only the fields the sweep and the fault views read
- * are named; the ECU returns whatever its SGBD declares.
+ * A fault data set from FS_LESEN, optionally enriched by FS_LESEN_DETAIL.
  * @typedef {object} FaultEntry
- * @property {unknown} [F_HEX_CODE] - The raw fault word (byte array or
- *   dashed hex).
- * @property {string|number} [F_ORT_NR] - The fault location number.
- * @property {string} [F_ORT_TEXT] - The location text (German).
- * @property {string} [F_VORHANDEN_TEXT] - Present/stored status text.
- * @property {string} [F_SYMPTOM_TEXT] - Symptom text (DME modules).
- * @property {string} [F_PCODE_STRING] - SAE P-code, detail read only.
- * @property {string} [F_PCODE7_STRING] - Seven-character P-code variant.
- * @property {string|number} [F_HFK] - Occurrence counter.
- * @property {string|number} [F_LZ] - Logistic counter, fallback for F_HFK.
- * @property {string|number} [F_ART_ANZ] - Number of F_ARTn_TEXT entries.
+ * @property {unknown} [F_HEX_CODE] - raw fault word
+ * @property {string|number} [F_ORT_NR] - location number
+ * @property {string} [F_ORT_TEXT] - location text (German)
+ * @property {string} [F_VORHANDEN_TEXT] - present/stored text
+ * @property {string} [F_SYMPTOM_TEXT]
+ * @property {string} [F_PCODE_STRING] - detail read only
+ * @property {string} [F_PCODE7_STRING]
+ * @property {string|number} [F_HFK] - occurrence counter
+ * @property {string|number} [F_LZ] - fallback for F_HFK
+ * @property {string|number} [F_ART_ANZ] - count of F_ARTn_TEXT
  */
 
 /**
- * The argument a module's fault read wants, or '' when it wants none.
- *
- * MOST MODULES DECLARE NO ARGUMENT AND A BARE FS_LESEN IS RIGHT. Some do not.
- * E46's light switch centre (lsz_2) stores faults in EIGHT blocks and declares
- * `FS_LESEN(ALL_BLOCKS)`; called bare it answers F_ZAHL 0 -- documented as
- * "Gesamtfehler der Bloecke 1 bis 3 (schwere Fehler)" -- so a real fault
- * sitting in block 5 reads as a clean module. On a real car a CURRENT
- * "Fernlicht rechts defekt" (3A21) was invisible exactly this way, in the
- * sweep, the fault screen and INPA's own whole-car script alike.
- *
- * A declared argument's NAME is the keyword to pass (ALL_BLOCKS is both). A
- * read wanting more than one argument is left bare: nothing here can invent
- * those values, and a half-filled argument list is worse than none.
- *
- * The arguments live on their own route. /api/ecu/<s>/jobs answers a plain
- * list of NAMES with no arguments on it, and a job declaring none 404s here,
- * so a failure means "no argument", not an error.
- * @param {string} sgbd - The SGBD.
- * @param {string} [job] - The fault read (FS_LESEN unless a caller differs).
- * @returns {Promise<string>} The argument to send, or ''.
+ * The single argument a fault read declares (its name is the keyword to
+ * send), or ''. Some modules report only part of the memory without it.
+ * @param {string} sgbd
+ * @param {string} [job] - default FS_LESEN
+ * @returns {Promise<string>}
  */
 async function faultReadArg(sgbd, job) {
   const name = job || 'FS_LESEN';
@@ -65,16 +43,14 @@ async function faultReadArg(sgbd, job) {
   }
   return _faultArg.get(sgbd);
 }
-/** faultReadArg's per-SGBD cache: one lookup per module per session. */
+/** faultReadArg cache by SGBD. */
 const _faultArg = new Map();
 
 /**
- * The query for a fault read: the address group, and the argument the module
- * declares. Both are optional and independent; the router reads each on its
- * own.
- * @param {{sgbd: string, group?: string}} ecu - The module.
- * @param {string} [job] - The fault read.
- * @returns {Promise<string>} The query string, leading '?' included, or ''.
+ * Query string for a fault read (group and argument).
+ * @param {{sgbd: string, group?: string}} ecu
+ * @param {string} [job]
+ * @returns {Promise<string>} with leading '?', or ''
  */
 async function faultReadQuery(ecu, job) {
   const parts = [];
@@ -85,15 +61,10 @@ async function faultReadQuery(ecu, job) {
 }
 
 /**
- * Read fault memory. FS_LESEN is the job every fault-capable SGBD declares;
- * set 0 is the EDIABAS system summary, the rest are fault entries. This is
- * the same call faults.js and live.js make -- the old `/api/ecu/<s>/read`
- * endpoint here was a C#-server route that the web build never implemented,
- * so it 404'd and every module in the sweep reported "no response".
- * @param {string} sgbd - The SGBD.
- * @returns {Promise<FaultEntry[]>} The fault entries (sets carrying a code).
- * @throws {Error} When the wire fails -- the caller must never read that as
- *   "clean".
+ * Read fault memory with FS_LESEN.
+ * @param {string} sgbd
+ * @returns {Promise<FaultEntry[]>}
+ * @throws {Error} On wire failure; never treat it as clean.
  */
 async function readFaults(sgbd) {
   const q = await faultReadQuery({ sgbd });
@@ -102,13 +73,9 @@ async function readFaults(sgbd) {
 }
 
 /**
- * Did the request fail because the job does not exist, rather than because
- * the bus was silent? A module answering "no faults" and a module that is
- * not there both produce a short reply, so the difference has to come from
- * the transport: api() throws on a wire failure and returns sets on an
- * answer.
- * @param {unknown} e - The thrown error.
- * @returns {boolean} True for a missing route or job.
+ * Whether an error means a missing job rather than a silent bus.
+ * @param {unknown} e
+ * @returns {boolean}
  */
 const isMissingJob = (e) =>
   /404|not found|no job|unknown sgbd|no job code|no static route/i.test(
@@ -116,15 +83,13 @@ const isMissingJob = (e) =>
   );
 
 /**
- * The running sweep's token. Each sweep takes a token; navigating away or
- * starting another bumps it, and the running loop bails on its next
- * iteration -- stops hammering the K-line once the user leaves.
+ * Sweep token; bumping it stops the running sweep.
  * @type {number}
  */
 let _sweepToken = 0;
 
 /**
- * Invalidate the running sweep, if any.
+ * Stop the running sweep.
  * @returns {void}
  */
 const cancelSweep = () => {
@@ -133,7 +98,7 @@ const cancelSweep = () => {
 
 /**
  * Claim a new sweep run.
- * @returns {() => boolean} `alive`: true while this run still owns the bus.
+ * @returns {() => boolean} true while this run owns the bus
  */
 function claimSweep() {
   const token = ++_sweepToken;
@@ -141,11 +106,10 @@ function claimSweep() {
 }
 
 /**
- * Read FS_LESEN_DETAIL per fault and merge the rich fields (p-code, freq,
- * env) onto each entry in place. Keeps the short hex/loc from the base read.
- * @param {string} sgbd - The SGBD the faults were read from.
- * @param {FaultEntry[]} faults - The base entries, enriched in place.
- * @returns {Promise<void>} Resolves when every entry has been tried.
+ * Merge each fault's detail read into it, keeping the base hex and location.
+ * @param {string} sgbd
+ * @param {FaultEntry[]} faults - enriched in place
+ * @returns {Promise<void>}
  */
 async function fillFaultDetail(sgbd, faults) {
   for (const f of faults) {
@@ -167,12 +131,10 @@ async function fillFaultDetail(sgbd, faults) {
 }
 
 /**
- * Pick the detail set for fault nr. Match F_ORT_NR first; fall back to a
- * p-code/hex set only when no set has an F_ORT_NR, so wrong-fault data isn't
- * attached.
- * @param {object[]|null|undefined} sets - FS_LESEN_DETAIL's result sets.
- * @param {string|number} nr - The fault number asked for.
- * @returns {object|null} The matching set, or null.
+ * The detail set for a fault number; a code-only set only if none has a number.
+ * @param {object[]|null|undefined} sets
+ * @param {string|number} nr
+ * @returns {object|null}
  */
 function matchDetail(sets, nr) {
   const list = sets || [];

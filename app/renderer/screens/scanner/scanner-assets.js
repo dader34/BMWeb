@@ -1,51 +1,42 @@
 /**
- * @file BMWeb Scanner: the reference data pack -- the window layouts, the
- * fault texts, the option tables and the tool-button glyphs read out of BMW
- * Scanner 1.4.0.7. None of it is in this repository: it is one gzipped JSON
- * file on the dataset mirrors (core/webshim/data-fetch.js: a local copy
- * under data/ first, then each mirror), fetched the first time the scanner
- * is opened.
- *
- * Without the pack the scanner still scans, reads counts and clears; the
- * Errors window falls back to "Error number XX", Car ident shows no option
- * texts, and the Unit info windows say the layouts could not be loaded.
+ * @file Scanner data pack (window layouts, fault texts, option tables,
+ * button glyphs): one gzipped JSON from the data mirrors, loaded on first
+ * open. Without it the scanner still scans, counts and clears, with less text.
  */
 
 /* exported SCANNER_FORMS, SCANNER_FORM_IMAGES, SCANNER_FAULT_TEXTS, SCANNER_FAULT_ALPHABET, SCANNER_FA_TABLES, SCANNER_ASSETS_REL, scannerAssetsLoad, scannerAssetsApply */
 
-/** The pack's path under the dataset root. */
+/** The pack's path under the data root. */
 const SCANNER_ASSETS_REL = 'scanner/reference-1.4.0.7.json.gz';
 
-/** The 103 forms by class: {c, n, p, k} trees (scanner-vcl.js draws them). */
+/** Window layouts by class. */
 let SCANNER_FORMS = null;
-/** Glyphs and pictures of the forms: {pool: [src, w, h][], map}. */
+/** Form pictures: {pool: [src, w, h][], map}. */
 let SCANNER_FORM_IMAGES = null;
-/** Fault texts and present markers per unit (scanner-faults.js). */
+/** Fault texts and present markers per unit. */
 let SCANNER_FAULT_TEXTS = null;
 /** The alphabet the fault texts' state strings index. */
 let SCANNER_FAULT_ALPHABET = '';
-/** Type keys and option texts (scanner-carinfo.js). */
+/** Type keys and option texts. */
 let SCANNER_FA_TABLES = null;
 
 /**
- * The page buttons' picture, measured off the pack's three: a stack of
- * windows, the page's own one lit, over the caption "Page n".
+ * Geometry of the page button picture: a stack of windows over "Page n".
  */
 const SCANNER_PAGE_GLYPH = {
   width: 75,
   height: 51,
-  /** The front window, whole, in every one of the pack's pictures. */
+  /** The front window. */
   window: { x: 13, y: 13, w: 27, h: 22 },
-  /** Each window behind the front one: this far right and up. */
+  /** Offset of each window behind: right and up. */
   step: { x: 8, y: 4 },
-  /** The caption: its first row, and where its number starts and is drawn. */
+  /** Caption top row and where its number goes. */
   caption: { y: 36, numberX: 50, digitX: 53, digitY: 38 },
   ink: '#191919',
 };
 
 /**
- * Numbers the pack has no caption for, in its lettering (it stops at
- * "Page 3").
+ * Caption digits the pack lacks (it stops at 3).
  * @type {Object<number, string[]>}
  */
 const SCANNER_PAGE_DIGITS = {
@@ -63,8 +54,8 @@ const SCANNER_PAGE_DIGITS = {
 };
 
 /**
- * One of the pack's pictures, decoded.
- * @param {string} uri - Its data URI.
+ * Decode one of the pack's pictures.
+ * @param {string} uri - data URI
  * @returns {Promise<HTMLImageElement>}
  */
 function scannerGlyphImage(uri) {
@@ -76,23 +67,17 @@ function scannerGlyphImage(uri) {
   });
 }
 
-/** The selector the pack keys a page button's picture by. */
+/** The CSS selector of a page button's picture. */
 const scannerPageGlyphSelector = (n) =>
   `.scn-tool.scn-ico-page-${n} .scn-glyph`;
 
 /**
- * The page buttons' pictures for a grid with more pages than the
- * reference's three: every picture redrawn with one window per page, the
- * page's own one lit, and a picture for each page the pack has none for.
- *
- * Drawn here, from the pack's own pixels, rather than shipped: its "Page 1"
- * picture has the lit window whole and its "Page 2" an unlit one whole, so
- * any stack can be laid from the two; the caption's word comes from the
- * pack too, and only a number it never drew comes from this file.
- * @param {Object<string, string>} glyphs - The pack's pictures, by selector.
- * @param {number} pages - How many pages the grid has.
- * @returns {Promise<Object<string, string>>} Pictures by selector; empty
- *   when the pack's own three already fit, or cannot be redrawn.
+ * Redraw the page button pictures for more than three pages, from the
+ * pack's pixels.
+ * @param {Object<string, string>} glyphs - by selector
+ * @param {number} pages
+ * @returns {Promise<Object<string, string>>} by selector; empty when not needed
+ *   or not possible
  */
 async function scannerPageGlyphs(glyphs, pages) {
   const G = SCANNER_PAGE_GLYPH;
@@ -109,7 +94,7 @@ async function scannerPageGlyphs(glyphs, pages) {
     canvas.height = G.height;
     const ctx = canvas.getContext('2d');
     ctx.imageSmoothingEnabled = false;
-    // the stack, back to front: window k sits k steps behind the front one
+    // Windows back to front.
     for (let k = pages - 1; k >= 0; k--) {
       const w = G.window;
       ctx.drawImage(
@@ -124,7 +109,7 @@ async function scannerPageGlyphs(glyphs, pages) {
         w.h
       );
     }
-    // the caption: the pack's "Page", then the number
+    // Caption: "Page", then the number.
     const c = G.caption;
     const rows = G.height - c.y;
     ctx.drawImage(lit, 0, c.y, c.numberX, rows, 0, c.y, c.numberX, rows);
@@ -154,11 +139,11 @@ async function scannerPageGlyphs(glyphs, pages) {
   return out;
 }
 
-/** The one load in flight or done; null again after a failed one. */
+/** The pack load; null after a failure. */
 let _scannerAssets = null;
 
 /**
- * Take a pack into use.
+ * Use a loaded pack.
  * @param {{forms: object, formImages: object, faultTexts: object,
  *   faultAlphabet: string, faTables: object,
  *   glyphs?: Object<string, string>}} pack
@@ -170,7 +155,7 @@ function scannerAssetsApply(pack) {
   SCANNER_FAULT_ALPHABET = pack.faultAlphabet || '';
   SCANNER_FA_TABLES = pack.faTables || null;
   if (typeof document === 'undefined' || !pack.glyphs) return;
-  // the tool buttons' glyphs: one rule per button and state
+  // One CSS rule per button glyph.
   let style = document.getElementById('scn-assets');
   if (!style) {
     style = document.createElement('style');
@@ -187,22 +172,21 @@ function scannerAssetsApply(pack) {
       .map(([sel, uri]) => `${sel}{background-image:url('${uri}')}`)
       .join('\n');
   style.textContent = rules(pack.glyphs);
-  // the grid has more pages than the pack has page pictures: redraw them
-  // (after the pack's own rules, so these win)
+  document.documentElement.classList.add('scn-glyphs');
+  // Extra page pictures, added after the pack's rules so they win.
   const pages = typeof scannerPageCount === 'function' ? scannerPageCount() : 0;
   scannerPageGlyphs(pack.glyphs, pages)
     .then((drawn) => {
       style.textContent += '\n' + rules(drawn);
     })
     .catch(() => {
-      // not redrawn: the pack's three stay as they came
+      // Keep the pack's own pictures.
     });
 }
 
 /**
- * Fetch the pack once and take it into use.
- * @returns {Promise<boolean>} False when no source had it (asked again on
- *   the next call).
+ * Fetch the pack once and use it.
+ * @returns {Promise<boolean>} false when unavailable; retried on next call
  */
 function scannerAssetsLoad() {
   if (!_scannerAssets)

@@ -1,19 +1,14 @@
 /**
- * @file Tuning screen: Read tune from ECU. Reads the MS45 DME's calibration
- * -- the tune -- over the diagnostic read service and opens it in the editor
- * with the MS45 definition, so the maps show what the car holds and Save
- * writes it to disk as a backup. Nothing is written to the car, no
- * programming session is opened and the engine may be running. Tables open
- * in live mode are laid over what was read, so the image is the tune the
- * engine is using, unsaved edits included.
+ * @file Tuning screen: reads the MS45 DME's calibration and opens it in the
+ * editor. Read only; live-mode edits are laid over the result.
  */
 /* exported tnOpenReadTune */
 
-/** Bytes of calibration, read from TN_CAL_START (live-mode.js). */
+/** Calibration bytes read from TN_CAL_START. */
 const TN_TUNE_LENGTH = 0x1d000;
 
 /**
- * Minutes and seconds, for the time a read has left.
+ * Seconds as m:ss.
  * @param {number} seconds
  * @returns {string}
  */
@@ -25,8 +20,7 @@ function tnTuneClock(seconds) {
 /**
  * Ask, read the calibration, and open it in the editor.
  * @param {TuningEditor} ed
- * @param {() => void} [onRead] - Called once the tune has been read and
- *   opened (Save BIN uses it to carry on to the save it was asked for).
+ * @param {() => void} [onRead] - called after the tune opens
  * @returns {Promise<void>}
  */
 async function tnOpenReadTune(ed, onRead) {
@@ -67,13 +61,8 @@ async function tnOpenReadTune(ed, onRead) {
       if (typeof ms45ReadMemory !== 'function')
         throw new Error('the MS45 engine is not loaded');
       say('reaching the DME…');
-      // The read is 116 KB, and at the session's 9600 baud nearly all of its
-      // three minutes is bytes on the wire. The DME will run its default
-      // session at the rate the cable can carry, so the line is raised for
-      // the read and put back after it, whatever happens in between. Live
-      // mode's own traffic (cursor, gauges, link check, fault scan) stands
-      // back meanwhile: a telegram sent between the two halves of the
-      // change would go out at the wrong rate.
+      // Raise the baud rate for the read and always restore it; hold live
+      // traffic meanwhile so nothing goes out at the wrong rate.
       const liveWasBusy = tnLive.busy;
       tnLive.busy = true;
       let baud = 9600;
@@ -111,12 +100,9 @@ async function tnOpenReadTune(ed, onRead) {
           `the read stopped at ${Math.round((cal.length * 100) / TN_TUNE_LENGTH)}%. Nothing was loaded.`
         );
 
-      // the image the definition expects: the calibration at its place in
-      // the external flash, the rest absent
       const image = new Uint8Array(TN_CAL_START + TN_TUNE_LENGTH);
       image.set(cal, TN_CAL_START);
-      // tables open in live mode read from their mirrors, not from what is
-      // stored: lay them over, so this is the tune the engine is using
+      // Lay live-mode tables over the read.
       let live = 0;
       if (tnLive.armed && tnLive.lt) {
         for (const t of tnLive.lt.tables) {
@@ -138,7 +124,7 @@ async function tnOpenReadTune(ed, onRead) {
       }
 
       tnAdoptImage(image, 'ms45-tune (from ecu).bin');
-      tnLive.wholeRead = true; // every map is already in the image
+      tnLive.wholeRead = true;
       tnShowLoadedImage(ed);
       els.clear.disabled = false;
       tnBuildCoverage();

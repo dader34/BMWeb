@@ -1,28 +1,19 @@
-// The MS45 (MS45.0 / MS45.1) DME as a flashing target, in the browser.
-//
-// Ported from BMWeb-Flasher (the macOS app), itself descended from
-// terraphantm/MS45-Flasher: the checksums and RSA signatures a tune and a
-// program must carry, the EWS (immobilizer) delete, BMW's .0PA / .0DA exchange
-// files, and the KWP2000 flash sequence driven through the SGBD's own jobs
-// (webRunJob on ms450ds0): security access, erase, write, signature check,
-// reset. The screen (screens/flashing/) composes these into the Flash Tune
-// and Flash Program flows and asks every question; nothing here prompts.
-//
-// MD5 and the modular exponentiation come from core/flash/flasher.js (_md5,
-// _modPow, _bytesLEToBigInt, _bigIntToBytesLE), which loads first.
+// MS45 DME flashing: checksums, RSA signatures, EWS delete, .0PA/.0DA
+// exchange files and the KWP2000 flash sequence via the SGBD's jobs.
+// Nothing here prompts. Needs core/flash/flasher.js loaded first.
+// Ported from BMWeb-Flasher, itself descended from terraphantm/MS45-Flasher.
 /* exported MS45_SGBD, MS45_FULL_FLASH_LENGTH, MS45_MPC_LENGTH, MS45_CAL_START, MS45_CAL_LENGTH, MS45_PROGRAM_START, ms45Crc32, ms45Checksums, ewsDelete, ms45ExchangeFile, ms45Job, ms45SetJobTrace, ms45Identify, ms45ReadMemory, ms45ReadCarBytes, ms45SecurityAccess, ms45LeaveProgrammingMode, ms45RaiseBaud, ms45DefaultBaud, ms45FinishFlash, ms45Erase, ms45FlashBlock, ms45AifFields, ms45ReadAscii, ms45VerifyParameterMatch, ms45VerifyProgramMatch, ms45VerifyFlashMpcMatch, ms45LiveTuneSender, ms45ReadResetRecord, ms45ResetRecordText */
 
-/** The SGBD whose jobs drive the MS45 family. */
 const MS45_SGBD = 'ms450ds0';
 const MS45_FULL_FLASH_LENGTH = 0x100000;
 const MS45_MPC_LENGTH = 0x70000;
 const MS45_CAL_START = 0x40000;
 const MS45_CAL_LENGTH = 0x1d000;
 const MS45_PROGRAM_START = 0x60000;
-/** The external flash as the DME addresses it over the diagnostic link. */
+/** External flash base address over the diagnostic link. */
 const MS45_EXTERNAL_BASE = 0x2000000;
 
-// ---- CRC-32 (MPEG-2 form: polynomial 0x04C11DB7, not reflected) ----------------------
+// ---- CRC-32 (MPEG-2) ----
 const MS45_CRC32_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {
@@ -35,9 +26,9 @@ const MS45_CRC32_TABLE = (() => {
 })();
 
 /**
- * The checksum the DME's loader computes, continued from `initial`.
- * @param {Uint8Array} bytes - The data.
- * @param {number} initial - The running value.
+ * The DME loader's CRC-32, continued from `initial`.
+ * @param {Uint8Array} bytes
+ * @param {number} initial
  * @returns {number}
  */
 function ms45Crc32(bytes, initial) {
@@ -68,24 +59,22 @@ function _ms45PutBe32(data, at, v) {
   data[at + 3] = v & 0xff;
 }
 
-// The MS45 signing key pair, reverse-engineered from the firmware (MS45-Flasher).
+// Signing key pair.
 const MS45_SIGN_N =
   8470472580328006956677424405159809178175955696534718361218518906571634405286747173565502454089691240931470915432212928785673566143706092135925769557255439n;
 const MS45_SIGN_D =
   7260405068852577391437792347279836438436533454172615738187301919918543775959908116508429649500721130520546364846625732843778800986047617824899475327781303n;
-// The level-3 login key pair for security access.
+// Level-3 security access key pair.
 const MS45_LOGIN_N =
   8972339025878534711764289273376673716657892103603163846525142300863027035823902824753024958104010374518577719658056297243325957293507856591918471309133927n;
 const MS45_LOGIN_D =
   3845288153947943447898981117161431592853382330115641648510775271798440158210161294390718397115404567798616968157688687573437683643982238798574542074351303n;
 
 /**
- * RSA-sign an MD5 hash the way the DME checks it: the hash as a little-endian
- * number, raised to d mod n, as 64 little-endian bytes with each 4-byte word
- * byte-swapped.
- * @param {Uint8Array} hash - The 16-byte MD5.
- * @param {bigint} d - The private exponent.
- * @param {bigint} n - The modulus.
+ * RSA-sign an MD5 hash as the DME checks it.
+ * @param {Uint8Array} hash
+ * @param {bigint} d - Private exponent.
+ * @param {bigint} n - Modulus.
  * @returns {Uint8Array} 64 bytes.
  */
 function _ms45Sign(hash, d, n) {
@@ -113,10 +102,7 @@ function _ms45Concat(parts) {
   return out;
 }
 
-/**
- * A segment-table-driven CRC: the table at `tablePointer` names how many
- * segments follow and each one's start/end (absolute addresses, less `memSubtract`).
- */
+/** CRC over the segments listed at `tablePointer`. */
 function _ms45TableChecksum(binary, tablePointer, initial, memSubtract) {
   const count = _ms45Be32(binary, tablePointer);
   let crc = initial >>> 0;
@@ -141,30 +127,24 @@ function _ms45Inside(start, length, image) {
   return length > 0 && start >= 0 && start + length <= image.length;
 }
 
-/** The checksums and signatures the DME verifies. Every call returns a copy. */
+/** Checksums and signatures the DME verifies; every call returns a copy. */
 const ms45Checksums = {
   /**
-   * Why a calibration cannot be checksummed and signed, or null when it can:
-   * both are computed over the segments its header names, and a file that is
-   * not a calibration names anything. A count of four thousand million was
-   * the tab hanging after the erase; segments outside the image are a
-   * checksum of nothing, which the DME refuses once it is written. Asked
-   * before anything is erased (core/flash/flash-ops.js).
-   * @param {Uint8Array} cal - The 0x1D000-byte calibration.
+   * Why a calibration can't be checksummed and signed, or null. Check before erasing.
+   * @param {Uint8Array} cal
    * @returns {string|null}
    */
   parameterProblem(cal) {
     if (!cal || cal.length < MS45_CAL_LENGTH)
       return 'it is not a whole calibration';
-    // one checksum segment: the table's second pair would be the start
-    // value at 0x110
+    // exactly one checksum segment
     if (_ms45Be32(cal, 0x104) !== 1)
       return 'its header does not name one checksum segment';
     const from = (_ms45Be32(cal, 0x108) - 0xffe40000) >>> 0;
     const to = (_ms45Be32(cal, 0x10c) - 0xffe40000) >>> 0;
     if (to < from || !_ms45Inside(from, to - from + 1, cal))
       return 'its checksum segment lies outside the calibration';
-    // at most two signed segments: a third start would be the first length
+    // at most two signed segments
     const count = _ms45Be32(cal, 0x130);
     if (count < 1 || count > 2)
       return 'its header does not name the signed segments';
@@ -176,11 +156,9 @@ const ms45Checksums = {
     return null;
   },
   /**
-   * Why a program cannot be checksummed and signed, or null when it can (see
-   * parameterProblem): the checksum's two segments and the signed segments,
-   * each in the external image (addresses above 0xFFF00000) or the MPC.
-   * @param {Uint8Array} flash - The 1 MB external image.
-   * @param {Uint8Array} mpc - The 448 KB MPC image.
+   * Why a program can't be checksummed and signed, or null.
+   * @param {Uint8Array} flash - 1 MB external image.
+   * @param {Uint8Array} mpc - 448 KB MPC image.
    * @returns {string|null}
    */
   programProblem(flash, mpc) {
@@ -202,7 +180,7 @@ const ms45Checksums = {
       )
         return 'a checksum segment its header names lies outside the image';
     }
-    // at most three signed segments: a fourth start would be the first length
+    // at most three signed segments
     const count = _ms45Be32(flash, 0x60030);
     if (count < 1 || count > 3)
       return 'its header does not name the signed segments';
@@ -222,8 +200,8 @@ const ms45Checksums = {
     return null;
   },
   /**
-   * The calibration's CRC at 0x100, over the segments its header names.
-   * @param {Uint8Array} cal - The 0x1D000-byte calibration.
+   * Recompute the calibration's CRC.
+   * @param {Uint8Array} cal
    * @returns {Uint8Array}
    */
   correctParameterChecksums(cal) {
@@ -234,11 +212,9 @@ const ms45Checksums = {
     return out;
   },
   /**
-   * The program's two CRCs at 0x60000 and 0x60340, each over two segments
-   * that may lie in the external flash (addresses above 0xFFF00000) or the
-   * MPC.
-   * @param {Uint8Array} external - The 1 MB external image.
-   * @param {Uint8Array} mpc - The 448 KB MPC image.
+   * Recompute the program's two CRCs.
+   * @param {Uint8Array} external
+   * @param {Uint8Array} mpc
    * @returns {Uint8Array} The corrected external image.
    */
   correctProgramChecksums(external, mpc) {
@@ -259,14 +235,13 @@ const ms45Checksums = {
       _ms45PutBe32(out, storeAt, crc);
     };
     twoSegments(0x60004, 0x60008, 0x60010, 0x6000c, 0x60014, 0x60000);
-    // the second one does not appear to be used, but older programs may; the
-    // stock ranges give the same value as the first
+    // second CRC, kept for programs that may check it
     twoSegments(0x60358, 0x60348, 0x6034c, 0x60350, 0x60354, 0x60340);
     return out;
   },
   /**
-   * The calibration's RSA signature at 0x174, over the segments at 0x130.
-   * @param {Uint8Array} cal - The 0x1D000-byte calibration.
+   * Sign the calibration.
+   * @param {Uint8Array} cal
    * @returns {Uint8Array}
    */
   signParameters(cal) {
@@ -285,10 +260,9 @@ const ms45Checksums = {
     return out;
   },
   /**
-   * The program's RSA signature at 0x60074, over segments in the external
-   * flash and the MPC named at 0x60030.
-   * @param {Uint8Array} flash - The 1 MB external image.
-   * @param {Uint8Array} mpc - The 448 KB MPC image.
+   * Sign the program (segments span external flash and MPC).
+   * @param {Uint8Array} flash
+   * @param {Uint8Array} mpc
    * @returns {Uint8Array} The signed external image.
    */
   signProgram(flash, mpc) {
@@ -311,11 +285,10 @@ const ms45Checksums = {
     return out;
   },
   /**
-   * The 90-byte security-access message: MD5(userId ‖ serial ‖ seed) signed
-   * with the login key, level 3, behind the fixed EDIABAS header.
+   * The 90-byte security-access message.
    * @param {Uint8Array} userId - 4 random bytes.
-   * @param {Uint8Array} serial - The DME's 4-byte serial.
-   * @param {Uint8Array} seed - The seed the DME returned.
+   * @param {Uint8Array} serial - DME's 4-byte serial.
+   * @param {Uint8Array} seed
    * @returns {Uint8Array}
    */
   securityAccessMessage(userId, serial, seed) {
@@ -335,12 +308,8 @@ const ms45Checksums = {
   },
 };
 
-// ---- EWS (immobilizer) delete, MS45.1 program 0044570LO02S -------------------------------
-// Four functional bytes across two partitions: two error-class flags in the
-// calibration (0x48F2C / 0x48F3E, 0x10 -> 0x00) and two engine-enable bytes
-// in the program (0xDB1C7 0x01 -> 0x00, 0xDB1D3 0x3F -> 0x00). Both halves
-// must reach the car: a program-only edit cranks-no-start with EWS fault
-// P1665. Gated on the exact program version.
+// ---- EWS delete ----
+// Program 0044570LO02S only. Flash both halves (calibration and program) together.
 const EWS_EDITS = [
   [0x48f2c, 0x10, 0x00],
   [0x48f3e, 0x10, 0x00],
@@ -355,7 +324,7 @@ const ewsDelete = {
   CAL_FLAG2_OFFSET: 0x48f2c,
   CAL_FLAG3_OFFSET: 0x48f3e,
   /**
-   * @param {Uint8Array} flash - A full external image.
+   * @param {Uint8Array} flash - Full external image.
    * @returns {string|null}
    */
   readProgramVersion(flash) {
@@ -401,8 +370,8 @@ const ewsDelete = {
     return EWS_EDITS.every(([o, , d]) => flash[o] === d);
   },
   /**
-   * A copy with the delete applied across both partitions.
-   * @param {Uint8Array} flash - A full external image.
+   * A copy with the delete applied to both partitions.
+   * @param {Uint8Array} flash - Full external image.
    * @returns {Uint8Array}
    */
   apply(flash) {
@@ -438,9 +407,9 @@ const ewsDelete = {
     return stateByte === 0x00 && maskByte === 0x00;
   },
   /**
-   * Whether a calibration slice still carries the stock immobilizer flags.
-   * @param {Uint8Array} cal - A bare calibration or a full image.
-   * @param {number} calFileOffset - Where the 0x40000 partition sits in `cal`.
+   * Whether the calibration still has the stock immobilizer flags.
+   * @param {Uint8Array} cal - Bare calibration or full image.
+   * @param {number} calFileOffset - Where the calibration starts in `cal`.
    * @returns {boolean}
    */
   calibrationHasStockImmobilizer(cal, calFileOffset) {
@@ -450,8 +419,8 @@ const ewsDelete = {
     return cal[f2] === 0x10 && cal[f3] === 0x10;
   },
   /**
-   * @param {Uint8Array} cal - A bare calibration or a full image.
-   * @param {number} calFileOffset - Where the 0x40000 partition sits in `cal`.
+   * @param {Uint8Array} cal - Bare calibration or full image.
+   * @param {number} calFileOffset - Where the calibration starts in `cal`.
    * @returns {boolean}
    */
   calibrationHasDeletedImmobilizer(cal, calFileOffset) {
@@ -462,8 +431,8 @@ const ewsDelete = {
   },
   /**
    * A copy with the two immobilizer flags cleared.
-   * @param {Uint8Array} cal - A bare calibration or a full image.
-   * @param {number} calFileOffset - Where the 0x40000 partition sits in `cal`.
+   * @param {Uint8Array} cal - Bare calibration or full image.
+   * @param {number} calFileOffset - Where the calibration starts in `cal`.
    * @returns {Uint8Array}
    */
   applyCalibrationDelete(cal, calFileOffset) {
@@ -487,10 +456,10 @@ const ewsDelete = {
 };
 
 /**
- * Printable ASCII at an offset, or null when any byte is not.
- * @param {Uint8Array} data - The image.
- * @param {number} offset - Where.
- * @param {number} length - How many characters.
+ * Printable ASCII at an offset, or null.
+ * @param {Uint8Array} data
+ * @param {number} offset
+ * @param {number} length
  * @returns {string|null}
  */
 function ms45ReadAscii(data, offset, length) {
@@ -504,37 +473,32 @@ function ms45ReadAscii(data, offset, length) {
   return s;
 }
 
-// ---- BMW .0PA (program) and .0DA (data) exchange files for the MS45 ---------------------
-// Intel HEX under a commented header: every 64 KB block opens with a segment
-// record then a linear record, and they add up; the last data record of each
-// block is type 0x10. A .0PA holds the whole MPC (0x000000-0x06FFFF) and the
-// external program (0x2060000-0x20FFF3F, less a gap in its header); a .0DA
-// holds the calibration (0x2040000-0x205CFFF).
+// ---- .0PA/.0DA exchange files ----
+// Intel HEX with a header. .0PA: MPC and external program; .0DA: calibration.
 const ms45ExchangeFile = {
-  /** @param {string} name - A file name. @returns {boolean} */
+  /** @param {string} name @returns {boolean} */
   isProgramFile(name) {
     return /\.0pa$/i.test(name || '');
   },
-  /** @param {string} name - A file name. @returns {boolean} */
+  /** @param {string} name @returns {boolean} */
   isDataFile(name) {
     return /\.0da$/i.test(name || '');
   },
   /**
-   * The project token a program and its calibrations share (457O0L for
-   * 0044570LO02S): program at 0x60302 of the external image, calibration at 8.
-   * @param {Uint8Array} flash - A full external image.
+   * Project token a program shares with its calibrations (e.g. 457O0L).
+   * @param {Uint8Array} flash - Full external image.
    * @returns {string|null}
    */
   programProjectToken(flash) {
     return ms45ReadAscii(flash, 0x60302, 6);
   },
-  /** @param {Uint8Array} cal - A calibration. @returns {string|null} */
+  /** @param {Uint8Array} cal @returns {string|null} */
   calibrationProjectToken(cal) {
     return ms45ReadAscii(cal, 8, 6);
   },
   /**
-   * @param {Uint8Array} flash - A full external image.
-   * @param {Uint8Array} cal - A calibration.
+   * @param {Uint8Array} flash - Full external image.
+   * @param {Uint8Array} cal
    * @returns {boolean}
    */
   isMatchingPair(flash, cal) {
@@ -542,7 +506,7 @@ const ms45ExchangeFile = {
     return p != null && p === ms45ExchangeFile.calibrationProjectToken(cal);
   },
   /**
-   * @param {string} text - A .0PA's text (Latin-1 decoded).
+   * @param {string} text - .0PA text, Latin-1 decoded.
    * @returns {{flash: Uint8Array, mpc: Uint8Array, reference: string|null}}
    */
   decodeProgramText(text) {
@@ -590,7 +554,7 @@ const ms45ExchangeFile = {
     return { flash, mpc, reference: parsed.reference };
   },
   /**
-   * @param {string} text - A .0DA's text.
+   * @param {string} text - .0DA text.
    * @returns {{data: Uint8Array, reference: string|null}}
    */
   decodeCalibrationText(text) {
@@ -691,18 +655,18 @@ const ms45ExchangeFile = {
   },
 };
 
-// ---- file / DME agreement, as the reference flasher checks it ---------------------------
-/** @param {Uint8Array} tune - A calibration. @param {string} swRef - DATEN_REFERENZ. @returns {boolean} */
+// ---- file / DME agreement ----
+/** @param {Uint8Array} tune - Calibration. @param {string} swRef - DATEN_REFERENZ. @returns {boolean} */
 function ms45VerifyParameterMatch(tune, swRef) {
   const binref = ms45ReadAscii(tune, 0x10, 0xc);
   return !!swRef && binref != null && swRef.includes(binref);
 }
-/** @param {Uint8Array} flash - A full image. @param {string} hwRef - HARDWARE_REFERENZ. @returns {boolean} */
+/** @param {Uint8Array} flash - Full image. @param {string} hwRef - HARDWARE_REFERENZ. @returns {boolean} */
 function ms45VerifyProgramMatch(flash, hwRef) {
   const binref = ms45ReadAscii(flash, 0x6031c, 0xc);
   return !!hwRef && binref != null && binref.includes(hwRef);
 }
-/** @param {Uint8Array} flash - A full image. @param {Uint8Array} mpc - The MPC. @returns {boolean} */
+/** @param {Uint8Array} flash - Full image. @param {Uint8Array} mpc @returns {boolean} */
 function ms45VerifyFlashMpcMatch(flash, mpc) {
   const a = ms45ReadAscii(flash, 0x60310, 0xa);
   const b = ms45ReadAscii(mpc, 0x100, 0xa);
@@ -711,22 +675,22 @@ function ms45VerifyFlashMpcMatch(flash, mpc) {
   return Number(a) - Number(b) === 500;
 }
 
-// ---- jobs over the SGBD -----------------------------------------------------------------
-/** Where every job's name, argument, status and telegrams go while a session logs. */
+// ---- jobs over the SGBD ----
+/** Logger for every job while a session logs. */
 let _ms45JobTrace = null;
 
 /**
- * Route every job the engine runs to a logger (the flash log), or null.
- * @param {((job: string, argSummary: string, status: string, tx: Uint8Array|null, rx: Uint8Array|null) => void)|null} fn - The logger.
+ * Send every job to a logger (the flash log), or null.
+ * @param {((job: string, argSummary: string, status: string, tx: Uint8Array|null, rx: Uint8Array|null) => void)|null} fn
  */
 function ms45SetJobTrace(fn) {
   _ms45JobTrace = fn;
 }
 
 /**
- * A result field as text, whatever its type; '' when absent.
- * @param {{sets?: object[]}} res - A job result.
- * @param {string} field - The register name.
+ * A result field as text; '' when absent.
+ * @param {{sets?: object[]}} res
+ * @param {string} field
  * @returns {string}
  */
 function _ms45Field(res, field) {
@@ -746,9 +710,9 @@ function _ms45Field(res, field) {
 }
 
 /**
- * A result field as bytes, decoding the dashed-hex or number-array forms.
- * @param {{sets?: object[]}} res - A job result.
- * @param {string} field - The register name.
+ * A result field as bytes (dashed hex or number array).
+ * @param {{sets?: object[]}} res
+ * @param {string} field
  * @returns {Uint8Array}
  */
 function _ms45Bytes(res, field) {
@@ -772,9 +736,8 @@ function _ms45Bytes(res, field) {
 }
 
 /**
- * A binary job argument. The VM derives the arg bytes from the arg STRING
- * via CP1252, so a byte blob is passed as a Latin-1 string, one char per byte.
- * @param {Iterable<number>} bytes - The bytes.
+ * A binary job argument as a Latin-1 string.
+ * @param {Iterable<number>} bytes
  * @returns {string}
  */
 function _ms45BinArg(bytes) {
@@ -792,21 +755,10 @@ function _ms45ArgSummary(arg) {
 }
 
 /**
- * Run one job on the DME's SGBD, the way the reference flasher's ExecuteJob
- * does: a thrown error or a JOB_STATUS other than OKAY is a failure, and
- * every job (with its telegrams) goes to the trace while a session logs.
- * @param {string} job - The job name.
- * @param {string|Uint8Array} [arg] - The argument (a Uint8Array is a binary argument).
- * @returns {Promise<{ok: boolean, status: string, res: {sets?: object[]}|null, error: string|null}>}
- */
-/**
- * The job runner: on a shared car the owner's (core/webshim/job-runner.js's
- * webRunJobAnywhere), else this machine's webRunJob -- which a headless
- * test stands in for, so the choice is made per call.
+ * The job runner: the owner's on a shared car, else local (chosen per call).
  * @returns {(sgbd: string, job: string, arg: string) => Promise<{sets?: object[]}>}
  */
 function _ms45Runner() {
-  // on this machine's own cable the job's telegrams go by _ms45Wire
   if (
     typeof webBus !== 'undefined' &&
     typeof webRunJob === 'function' &&
@@ -820,18 +772,11 @@ function _ms45Runner() {
     : webRunJob;
 }
 
-// THE FIRST TELEGRAM NOBODY ANSWERS. The SGBD's INITIALISIERUNG does not know
-// which protocol the DME speaks, so it asks in BMW-FAST first (concept 271:
-// 82 12 F1 1A 80 at 115200 baud) and, when that is met with silence, again
-// in KWP2000* at 9600, which a K-line MS45 answers. The silence is waited
-// out in full, twice (the retransmit), with the cable's rate changed for it
-// and changed back: over a second and a half at the start of every session,
-// and several on the emulator. Once a DME has been seen to stay silent in
-// BMW-FAST and answer in KWP2000*, that first question is answered here, as
-// the silence it would have been, without going to the wire.
+// The SGBD tries BMW-FAST first, which an MS45 never answers; once known,
+// skip that probe instead of waiting out the silence.
 const MS45_CONCEPT_BMW_FAST = 271;
 const MS45_NOT_FAST_KEY = 'bmweb.ms45.notFast';
-/** This DME was seen to ignore BMW-FAST and answer KWP2000*. */
+/** This DME ignores BMW-FAST and answers KWP2000*. */
 let _ms45NotFast = (() => {
   try {
     return localStorage.getItem(MS45_NOT_FAST_KEY) === '1';
@@ -839,7 +784,7 @@ let _ms45NotFast = (() => {
     return false;
   }
 })();
-/** A BMW-FAST telegram went unanswered and nothing has answered since. */
+/** A BMW-FAST telegram went unanswered, nothing since. */
 let _ms45FastWentSilent = false;
 
 /**
@@ -853,15 +798,14 @@ function _ms45SetNotFast(on) {
     if (on) localStorage.setItem(MS45_NOT_FAST_KEY, '1');
     else localStorage.removeItem(MS45_NOT_FAST_KEY);
   } catch (e) {
-    // a private window: remembered for as long as the page lives
+    // private window: keep in memory only
   }
 }
 
 /**
- * One telegram of a job, to the wire -- except the BMW-FAST question to a
- * DME known not to answer it.
- * @param {number[]|Uint8Array} out - The telegram.
- * @param {{concept?: number}} comm - The wire parameters it goes by.
+ * Send one telegram, skipping BMW-FAST probes to a DME known not to answer.
+ * @param {number[]|Uint8Array} out
+ * @param {{concept?: number}} comm
  * @returns {Promise<Uint8Array|number[]>}
  */
 async function _ms45Wire(out, comm) {
@@ -878,13 +822,19 @@ async function _ms45Wire(out, comm) {
     }
     return answer;
   } catch (e) {
-    // silence, or an echo that did not come back clean at that rate
+    // silence, or a garbled echo
     if (fast && e && (e.ifh === 'IFH-0009' || e.ifh === 'IFH-0003'))
       _ms45FastWentSilent = true;
     throw e;
   }
 }
 
+/**
+ * Run one job on the DME's SGBD; ok only when JOB_STATUS is OKAY.
+ * @param {string} job
+ * @param {string|Uint8Array} [arg] - Uint8Array is binary.
+ * @returns {Promise<{ok: boolean, status: string, res: {sets?: object[]}|null, error: string|null}>}
+ */
 async function ms45Job(job, arg) {
   const text =
     arg instanceof Uint8Array
@@ -916,7 +866,7 @@ async function ms45Job(job, arg) {
   return { ok: status === 'OKAY', status, res, error: null };
 }
 
-/** The AIF results identify keeps, in the DME's own names. */
+/** AIF results identify keeps. */
 const ms45AifFields = [
   'AIF_FG_NR',
   'AIF_FG_NR_LANG',
@@ -938,45 +888,31 @@ const ms45AifFields = [
 /**
  * What identifying the DME returned.
  * @typedef {Object} Ms45Ident
- * @property {boolean} answered - Whether the DME answered at all.
+ * @property {boolean} answered
  * @property {string} vin
  * @property {string} hwRef - HARDWARE_REFERENZ.
  * @property {string} swRef - DATEN_REFERENZ.
- * @property {string} progRef - ZIF_PROGRAMM_REFERENZ, '' when not reported.
+ * @property {string} progRef - ZIF_PROGRAMM_REFERENZ, or ''.
  * @property {string} programmingStatus - FLASH_PROGRAMMIER_STATUS_TEXT.
  * @property {string} diagProtocol - DIAG_PROT_IST.
  * @property {string} type - MS45.0, MS45.1 or 'Unknown / Unsupported'.
- * @property {Object<string,string>} aif - The newest AIF entry's fields.
+ * @property {Object<string,string>} aif - Newest AIF entry's fields.
  */
 
 /**
- * Read the DME's identity: VIN and AIF entry, hardware and data references,
- * the program reference, the programming status and the diagnostic protocol.
- * @returns {Promise<Ms45Ident>}
- */
-/**
- * Identify the DME: the coding data, the references, the programming status
- * and the protocol. With `opts.raise`, the line rate goes up as soon as the
- * DME has answered once and stays up (ms45RaiseBaud): the caller reads more
- * on the same session and brings the rate back down (ms45DefaultBaud) --
- * `baud` in the result says what the session is at.
- * @param {{raise?: boolean, onSilent?: (() => Promise<boolean>)|null, afterFlash?: boolean}} [opts] - onSilent: asked once the first read goes unanswered; true ends Identify there (the caller found the DME another way). afterFlash: the DME was just restarted, a first silence is it booting.
+ * Identify the DME: coding data, references, programming status, protocol.
+ * With `opts.raise` the line rate stays raised; the caller restores it (ms45DefaultBaud).
+ * @param {{raise?: boolean, onSilent?: (() => Promise<boolean>)|null, afterFlash?: boolean}} [opts] - onSilent: called on first silence, true stops; afterFlash: DME may still be booting.
  */
 async function ms45Identify(opts = {}) {
-  // the first job after a flash's reset can land while the DME is still
-  // restarting (seen: the AIF unanswered two seconds after the reset, read
-  // fine on the next identify), so an unanswered first read is asked again
   let aifRes = await ms45Job('aif_lesen', '');
   if (!aifRes.ok && _ms45NotFast) {
-    // the BMW-FAST question was skipped on what was learned from another
-    // DME, and this one said nothing: ask it properly, from the start
+    // the skipped BMW-FAST probe may be wrong for this DME: retry from scratch
     _ms45SetNotFast(false);
     if (typeof webDropSession === 'function') webDropSession(MS45_SGBD);
     aifRes = await ms45Job('aif_lesen', '');
   }
-  // silent on KWP: the caller may know another way to ask (a DME sitting
-  // in a flasher answers nothing else), before the retry below waits out
-  // another timeout
+  // silent: let the caller try another way before the retry below
   if (!aifRes.ok && opts.onSilent && (await opts.onSilent()))
     return {
       answered: false,
@@ -991,16 +927,13 @@ async function ms45Identify(opts = {}) {
       aif: {},
       baud: 9600,
     };
-  // a DME still booting (right after a flash's reset) answers within a
-  // second or two: asked again sooner and more often than one 1.5 s wait
+  // after a flash, retry sooner and more often while the DME boots
   for (let i = 0; !aifRes.ok && i < (opts.afterFlash ? 4 : 1); i++) {
     await new Promise((resolve) =>
       setTimeout(resolve, opts.afterFlash ? 400 : 1500)
     );
     aifRes = await ms45Job('aif_lesen', '');
   }
-  // the DME has spoken: the rest of identify, and the memory reads the
-  // caller makes after it, go at the cable's rate rather than 9600
   let baud = 9600;
   if (opts.raise && aifRes.ok) {
     try {
@@ -1019,10 +952,7 @@ async function ms45Identify(opts = {}) {
     (await ms45Job('hardware_referenz_lesen', '')).res,
     'HARDWARE_REFERENZ'
   );
-  // neither the AIF nor the hardware reference: the DME is not on its
-  // program (silent, or sitting in a flasher). The four questions below
-  // would each wait out their own timeout -- tens of seconds -- before the
-  // caller can ask the flasher, so say so now
+  // no AIF and no hardware reference: not running its program, stop here
   if (!aifRes.ok && !hwRef)
     return {
       answered: false,
@@ -1041,8 +971,7 @@ async function ms45Identify(opts = {}) {
     (await ms45Job('daten_referenz_lesen', '')).res,
     'DATEN_REFERENZ'
   );
-  // the PROGRAM reference ($2503), which is what the EWS patch is tied to;
-  // DATEN_REFERENZ does not tell the two MS45.1 programs apart
+  // program reference: tells the two MS45.1 programs apart (EWS patch needs it)
   const zif = await ms45Job('ZIF_LESEN', '');
   const progRef = zif.ok ? _ms45Field(zif.res, 'ZIF_PROGRAMM_REFERENZ') : '';
   const programmingStatus = _ms45Field(
@@ -1053,9 +982,7 @@ async function ms45Identify(opts = {}) {
   if (hwRef === '0044560') type = 'MS45.0';
   if (hwRef === '0044570') type = 'MS45.1';
   const diag = await ms45Job('DIAGNOSEPROTOKOLL_LESEN', '');
-  // the hardware reference is the answer that counts; the protocol query
-  // failing on its own (a job error, not silence) is reported, not mistaken
-  // for a DME that did not speak
+  // a failed protocol query alone does not mean the DME is silent
   const answered = !!hwRef;
   const diagProtocol = diag.ok ? _ms45Field(diag.res, 'DIAG_PROT_IST') : '';
   const diagProblem = diag.ok ? '' : diag.error || diag.status || 'no answer';
@@ -1075,11 +1002,9 @@ async function ms45Identify(opts = {}) {
 }
 
 /**
- * Read memory with speicher_lesen_ascii in 254-byte chunks. Returns what was
- * read up to the first failure (the reference tool's behaviour); a caller
- * checks the length.
- * @param {number} start - First address.
- * @param {number} end - Last address, inclusive.
+ * Read memory in chunks; returns what was read before the first failure.
+ * @param {number} start
+ * @param {number} end - Inclusive.
  * @param {string} segment - ROMX (external flash) or LAR (MPC / RAM).
  * @param {{onProgress?: (pct: number) => void, abort?: AbortSignal}} [opts]
  * @returns {Promise<Uint8Array>}
@@ -1109,11 +1034,11 @@ async function ms45ReadMemory(start, end, segment, opts = {}) {
   return out;
 }
 
-/** The DME's own record of its self-resets, in RAM: the count and the last cause. */
+/** The DME's self-reset record in RAM: count and last cause. */
 const MS45_RESET_RECORD = {
-  start: 0x3fa0a2, // the cause code of the last self-reset
-  end: 0x3fa0b4, // the cause code plus 0x6d, which says the record is valid
-  count: 0x3fa0b2, // how many, plus 0x6d at the next byte
+  start: 0x3fa0a2, // last cause code
+  end: 0x3fa0b4, // cause code + 0x6d when valid
+  count: 0x3fa0b2, // count, then count + 0x6d
   check: 0x6d,
   causes: {
     1: 'the monitoring module answered wrongly',
@@ -1129,13 +1054,8 @@ const MS45_RESET_RECORD = {
 };
 
 /**
- * Read the DME's self-reset record: a DME that fails one of its own checks
- * resets itself (a deliberate machine check) and stores no fault, but
- * counts the resets in RAM with the cause of the last one, and the count
- * only decays slowly while the engine runs cleanly. A reset ordered from
- * outside (the monitoring module's hardware line) leaves no record.
- * @returns {Promise<{count: number, code?: number}|null>} null when the
- *   bytes could not be read; count 0 when nothing valid is recorded.
+ * Read the DME's self-reset record.
+ * @returns {Promise<{count: number, code?: number}|null>} null when unreadable.
  */
 async function ms45ReadResetRecord() {
   const r = MS45_RESET_RECORD;
@@ -1167,11 +1087,9 @@ function ms45ResetRecordText(r) {
 }
 
 /**
- * The bytes from start to end inclusive, or null when the read came back
- * short. Outside BMW-FAST a memory read needs security access first; it is
- * only asked for if the plain read did not work.
- * @param {number} start - First address.
- * @param {number} end - Last address, inclusive.
+ * Read a memory range, with security access only if the plain read fails.
+ * @param {number} start
+ * @param {number} end - Inclusive.
  * @param {string} segment - ROMX or LAR.
  * @param {string} diagProtocol - DIAG_PROT_IST.
  * @returns {Promise<Uint8Array|null>}
@@ -1190,10 +1108,9 @@ async function ms45ReadCarBytes(start, end, segment, diagProtocol) {
 }
 
 /**
- * Security access: serial, seed, the signed key, then programming mode (and
- * the 115200 ramp on cars that are not BMW-FAST).
+ * Security access, then programming mode.
  * @param {string} diagProtocol - DIAG_PROT_IST.
- * @param {(text: string) => void} [onStage] - Progress callback.
+ * @param {(text: string) => void} [onStage]
  * @returns {Promise<boolean>}
  */
 async function ms45SecurityAccess(diagProtocol, onStage) {
@@ -1204,8 +1121,6 @@ async function ms45SecurityAccess(diagProtocol, onStage) {
     stage('Could not read the DME serial number');
     return false;
   }
-  // the last 4 bytes of the answer's payload, whatever shape the transport
-  // hands the telegram in (flasherSerialFromReply)
   const serial = flasherSerialFromReply(
     _ms45Bytes(serialRes.res, '_TEL_ANTWORT')
   );
@@ -1241,9 +1156,6 @@ async function ms45SecurityAccess(diagProtocol, onStage) {
     return false;
   }
   if (diagProtocol !== 'BMW-FAST') {
-    // the line the Baud Test proved, when it is faster than 115200: the
-    // loader takes a rate by value (DIAGNOSE_MODE's BAUDRATE "SB", KWP
-    // 10 85 06 + 24 bits); otherwise the SGBD's list, as always
     const fast = ms45FastLineBaud();
     _ms45LineBaud = fast || flasherProgrammingBaud();
     for (const [job, arg] of ms45ProgrammingSteps(fast)) {
@@ -1260,33 +1172,21 @@ async function ms45SecurityAccess(diagProtocol, onStage) {
   return true;
 }
 
-/**
- * The rates a programming session steps down through on a marginal line.
- * Not 416667: the fast flasher carries it, but a loader session there
- * entered programming mode and then never answered its erase on the car
- * (2026-10-26, the cal left erased) -- the loader's programming mode starts
- * at the SGBD's 115200 unless a slower-than-416667 rate is remembered.
- */
+/** Rates to step down through on a bad line. Never add 416667: the loader stops answering mid-flash. */
 const MS45_LINE_STEPS = [312500, 250000, 208333, 156250, 115200];
-/** The programming session's current rate (set on entry, lowered by a step-down). */
+/** Current programming session rate. */
 let _ms45LineBaud = 115200;
 
 /**
- * The rate the stock loader's programming session starts at: always the
- * SGBD's 115200. The Baud Test's faster rate (Settings fastLineBest) is the
- * fast flasher's line; a standard program write at 250000 went unanswered
- * on the car (2026-10-28, the second block after a good first one, the
- * loader alive throughout), so the slow path keeps the rate every proven
- * flash used until it is proven at speed.
- * @returns {number} 0: the standard rate.
+ * Programming session start rate; 0 means the standard 115200. Keep 0 until a faster rate is proven.
+ * @returns {number}
  */
 function ms45FastLineBaud() {
   return 0;
 }
 
 /**
- * The jobs that put the DME (already authenticated) into programming mode
- * at a rate: the SGBD's own PC115200 list entry, or "SB" with the value.
+ * Jobs that put an authenticated DME into programming mode at a rate.
  * @param {number} baud - 0 or 115200 for the standard rate.
  * @returns {Array<[string, string]>}
  */
@@ -1307,13 +1207,10 @@ function ms45ProgrammingSteps(baud) {
 }
 
 /**
- * Between download ranges: when the line garbled two answers since `since`
- * (the transport retransmitted them), move the programming session one rate
- * down and remember it for the next flash. The loader takes a new rate in
- * programming mode between ranges (proven on the emulated loader).
- * @param {number} since - The transport's garble count at the session's start.
+ * Step the line rate down one notch after two garbled answers, and remember it.
+ * @param {number} since - Garble count to measure from.
  * @param {(s: string) => void} stage
- * @returns {Promise<number>} The garble count to measure from next.
+ * @returns {Promise<number>} Garble count to measure from next.
  */
 async function ms45MaybeStepDown(since, stage) {
   const bus = typeof webBus !== 'undefined' ? webBus : null;
@@ -1337,14 +1234,8 @@ async function ms45MaybeStepDown(since, stage) {
 }
 
 /**
- * Raise the line rate of the DEFAULT session for a long read. The DME takes
- * a rate with its session request (10 81 <rate>, no authentication) and
- * keeps answering every default-session service at it, memory reads and the
- * live-tune ops included; the calibration then reads in under a minute where
- * 9600 baud takes three. The rate is the one the cable can carry
- * (flasherProgrammingBaud: 115200, or 19200 on an adapter without parity at
- * speed). Always paired with ms45DefaultBaud, in a finally.
- * @returns {Promise<number>} The rate now in use; 9600 when it did not go up.
+ * Raise the default session's line rate for a long read. Always restore with ms45DefaultBaud in a finally.
+ * @returns {Promise<number>} Rate in use; 9600 when unchanged.
  */
 async function ms45RaiseBaud() {
   const baud =
@@ -1352,9 +1243,9 @@ async function ms45RaiseBaud() {
       ? flasherProgrammingBaud()
       : 115200;
   if (baud === 9600) return 9600;
-  if (!(await ms45Job('diagnose_mode', `DEFAULT;PC${baud}`)).ok) return 9600; // refused: nothing changed
+  if (!(await ms45Job('diagnose_mode', `DEFAULT;PC${baud}`)).ok) return 9600;
   if (!(await ms45Job('SET_PARAMETER', `;${baud}`)).ok) {
-    // the DME moved and this side did not: go and fetch it back
+    // the DME switched but we didn't: bring it back
     await ms45DefaultBaud();
     return 9600;
   }
@@ -1362,8 +1253,7 @@ async function ms45RaiseBaud() {
 }
 
 /**
- * The default session back at 9600 baud, where every other part of the app
- * expects to find the DME.
+ * Return the default session to 9600 baud.
  * @returns {Promise<boolean>}
  */
 async function ms45DefaultBaud() {
@@ -1373,7 +1263,7 @@ async function ms45DefaultBaud() {
 }
 
 /**
- * Back to the normal diagnostic session at 9600, for cars that were ramped.
+ * Back to the normal diagnostic session at 9600.
  * @param {string} diagProtocol - DIAG_PROT_IST.
  * @returns {Promise<boolean>}
  */
@@ -1384,12 +1274,9 @@ async function ms45LeaveProgrammingMode(diagProtocol) {
 }
 
 /**
- * Whether a flash job's result field reads 1, the DME's "done". The SGBD
- * answers OKAY to any positive reply -- an erase answered 71 02 00, a block
- * answered 76 .. 02 -- and puts the DME's own verdict in this field; WinKFP's
- * programming procedure (12MDS451.IPO) stops on anything but 1.
- * @param {{res: object}} r - What ms45Job returned.
- * @param {string} field - FLASH_LOESCHEN_STATUS, FLASH_SCHREIBEN_STATUS, ...
+ * Whether a flash job's status field is 1 (done); OKAY alone is not enough.
+ * @param {{res: object}} r - From ms45Job.
+ * @param {string} field
  * @returns {boolean}
  */
 function _ms45ResultIsOne(r, field) {
@@ -1397,20 +1284,12 @@ function _ms45ResultIsOne(r, field) {
 }
 
 /**
- * The post-flash sequence: drop back to normal comms, verify the signature,
- * reset the ECU. When several partitions are written in one session, each is
- * checked but only the last resets, and the last must leave the DME reporting
- * normal operation (programming status 1), as WinKFP requires; any other
- * status means the DME will stay in its boot loader.
- * @param {'Programm'|'Daten'} area - Which signature.
- * @param {boolean} resetEcu - Whether to reset at the end.
+ * After a flash: back to normal comms, check the signature, reset.
+ * @param {'Programm'|'Daten'} area
+ * @param {boolean} resetEcu - Only on the session's last partition.
  * @param {string} diagProtocol - DIAG_PROT_IST.
- * @param {(text: string) => void} [onStage] - Progress callback.
- * @param {boolean} [runSignatureCheck=true] - Pass false only when the flash
- *   plan kept the valid marks pair intact (a quick flash whose plan avoided
- *   the marks sector): the check is then vacuous -- the still-valid pair
- *   answers "nothing to check" (71 09 00), which the SGBD reports as
- *   ERROR_FLASH_SIGNATURE_CHECK.
+ * @param {(text: string) => void} [onStage]
+ * @param {boolean} [runSignatureCheck=true] - false only when the valid marks were kept.
  * @returns {Promise<boolean>}
  */
 async function ms45FinishFlash(
@@ -1439,10 +1318,7 @@ async function ms45FinishFlash(
       return false;
     }
   } else {
-    // a plan that kept the marks sector valid makes the check vacuous: the
-    // still-valid pair answers "nothing to check" (71 09 00), which the
-    // SGBD reports as an error. The DME rebooting on the new program is
-    // the verification then. (Emulator-measured; see the quick-flash plan.)
+    // kept marks fail the check; the reboot proves the program instead
     stage('Skipping signature check (the valid marks were kept)');
   }
   const after = await ms45Job('FLASH_PROGRAMMIER_STATUS_LESEN', '');
@@ -1462,13 +1338,8 @@ async function ms45FinishFlash(
 }
 
 /**
- * Reset the DME and forget its session: the module reboots out of the
- * diagnostic session the SGBD's INITIALISIERUNG opened, so the next job must
- * open it again (the reference tool does this by starting a fresh EDIABAS
- * for every operation). Without it the re-identify after a flash still
- * answers, but AIF_SCHREIBEN is refused as not supported in the active
- * diagnostic mode.
- * @returns {Promise<boolean>} Whether the reset job answered OKAY.
+ * Reset the DME and drop its session so the next job opens a fresh one.
+ * @returns {Promise<boolean>}
  */
 async function ms45Reset() {
   const ok = (await ms45Job('STEUERGERAETE_RESET', '')).ok;
@@ -1481,12 +1352,10 @@ function _ms45Le32(v) {
 }
 
 /**
- * flash_loeschen for exactly the start/length given. The DME erases only
- * that, and refuses a download to a sector that has not been erased. Done
- * only when the DME's answer (71 02 <status>) says 1.
- * @param {number} blockStart - The address as the DME sees it (0x2040000 ...).
- * @param {number} blockLength - The length.
- * @param {(text: string) => void} [onStage] - Told why, when it fails.
+ * Erase exactly this range.
+ * @param {number} blockStart - DME address (0x2040000 ...).
+ * @param {number} blockLength
+ * @param {(text: string) => void} [onStage] - Told why on failure.
  * @returns {Promise<boolean>}
  */
 async function ms45Erase(blockStart, blockLength, onStage) {
@@ -1508,23 +1377,15 @@ async function ms45Erase(blockStart, blockLength, onStage) {
   return true;
 }
 
-/** The flash_schreiben segment: the most data one KWP telegram carries. */
+/** Most data one flash_schreiben telegram carries. */
 const MS45_FLASH_SEGMENT = 0xfd;
 
 /**
- * The runs of a block worth sending: consecutive 0xFD-byte segments that are
- * not all 0xFF. An erased sector reads 0xFF, and programming 0xFF over 0xFF
- * changes nothing, so a blank segment is left out and the DME ends up with
- * the same bytes as from a full write. Each run becomes its own
- * flash_schreiben_adresse .. flash_schreiben_ende; the loader takes a
- * download at any address, odd ones included, and the DME's own checksum
- * and signature check judge the result (verified on the emulated loader).
- * Runs are relative to `toFlash`, so none can reach past the block: the
- * loader does NOT refuse a range that leaves the erased sector.
- * @param {Uint8Array} toFlash - The block's bytes.
- * @param {number} [seg=0xFD] - The segment the grid is laid on.
- * @returns {{from: number, length: number}[]} In address order, never
- *   overlapping; empty for an all-0xFF block.
+ * Runs of segments that aren't all 0xFF (erased flash already reads 0xFF).
+ * Never let a run reach past the block.
+ * @param {Uint8Array} toFlash
+ * @param {number} [seg=0xFD]
+ * @returns {{from: number, length: number}[]}
  */
 function ms45FlashRuns(toFlash, seg = MS45_FLASH_SEGMENT) {
   const runs = [];
@@ -1551,10 +1412,9 @@ function ms45FlashRuns(toFlash, seg = MS45_FLASH_SEGMENT) {
 }
 
 /**
- * The 22-byte argument of flash_schreiben_adresse / flash_schreiben_ende for
- * one download range.
- * @param {number} start - The DME address of the range's first byte.
- * @param {number} length - The range's length.
+ * Argument for flash_schreiben_adresse / flash_schreiben_ende.
+ * @param {number} start - DME address.
+ * @param {number} length
  * @returns {Uint8Array}
  */
 function _ms45RangeArg(start, length) {
@@ -1567,13 +1427,10 @@ function _ms45RangeArg(start, length) {
 }
 
 /**
- * Write a block: for each run of non-blank segments (ms45FlashRuns),
- * flash_schreiben_adresse, then flash_schreiben in 0xFD-byte segments, then
- * flash_schreiben_ende. A failed segment resets the DME. Progress counts the
- * skipped bytes as done.
- * @param {Uint8Array} toFlash - The bytes for [blockStart, blockEnd].
- * @param {number} blockStart - The DME address of the first byte.
- * @param {number} blockEnd - The DME address of the last byte.
+ * Write a block, one download range per non-blank run; a failure resets the DME.
+ * @param {Uint8Array} toFlash
+ * @param {number} blockStart - DME address.
+ * @param {number} blockEnd - DME address, inclusive.
  * @param {{onProgress?: (pct: number) => void, onStage?: (text: string) => void, onNote?: (text: string) => void, abort?: AbortSignal}} [opts]
  * @returns {Promise<boolean>}
  */
@@ -1622,7 +1479,6 @@ async function ms45FlashBlock(toFlash, blockStart, blockEnd, opts = {}) {
         Uint8Array.from([3]),
       ]);
       const r = await ms45Job('flash_schreiben', telegram);
-      // the answer is 76 <block counter> <status>: 01 programmed, 02 not
       if (!r.ok || !_ms45ResultIsOne(r, 'FLASH_SCHREIBEN_STATUS')) {
         const why = r.ok
           ? ` (write status ${_ms45Field(r.res, 'FLASH_SCHREIBEN_STATUS') || 'missing'})`
@@ -1676,17 +1532,8 @@ if (typeof window !== 'undefined') {
   });
 }
 /**
- * A send-path for the live-tune client (core/ms45/livetune.js): takes a request's
- * DATA bytes, frames them as a KWP2000* telegram (B8 12 F1 len data xor),
- * runs it on the raw wire under the bus lock with the MS45 session's comm,
- * and returns the answer's DATA bytes (the B8 F1 12 len header and the
- * trailing checksum stripped), or null when the DME said nothing.
- *
- * The client's own ops are idempotent-safe against the exchange layer's one
- * retransmission except the save, whose silence IS the success signal; the
- * client treats a null answer there as "it saved and reset".
- * @param {{waitMs?: number, wireMs?: number}} [timing] - Filled in for each
- *   telegram: how long it waited for the bus, and how long the exchange took.
+ * Send function for LiveTune: raw KWP2000 telegrams under the bus lock; null on silence.
+ * @param {{waitMs?: number, wireMs?: number}} [timing] - Filled per telegram: bus wait and wire time.
  * @returns {(data: number[]) => Promise<number[]|Uint8Array|null>}
  */
 function ms45LiveTuneSender(timing) {
@@ -1698,19 +1545,12 @@ function ms45LiveTuneSender(timing) {
   return (data, opts) => {
     const askedAt = Date.now();
     return withBusLock(async () => {
-      // where a slow telegram spent its time: queued behind someone else's
-      // use of the bus, or out on the wire
       const gotBusAt = Date.now();
       if (timing) {
         timing.waitMs = gotBusAt - askedAt;
         timing.wireMs = 0;
       }
       try {
-        // opts (optional, second arg): per-call hints forwarded to the
-        // raw transport. {noRetransmit:true} is the one triggerFire's
-        // fire-pass uses to skip the default retry-on-garbled policy
-        // (the body is up and talking 115200; waiting for a 9600 reply
-        // that never comes burns ~6 s otherwise).
         return await _ms45RawTelegram(data, opts || {});
       } finally {
         if (timing) timing.wireMs = Date.now() - gotBusAt;
@@ -1720,19 +1560,15 @@ function ms45LiveTuneSender(timing) {
 }
 
 /**
- * One raw telegram to the DME and its answer's data, on a bus this caller
- * already holds.
- * @param {number[]|Uint8Array} data - The service and its bytes.
- * @returns {Promise<number[]|Uint8Array|null>} null when the DME said nothing.
+ * One raw telegram and its answer's data; the caller holds the bus.
+ * @param {number[]|Uint8Array} data - Service and bytes.
+ * @returns {Promise<number[]|Uint8Array|null>} null on silence.
  */
 async function _ms45RawTelegram(data, opts = {}) {
   await switchSession(MS45_SGBD);
   let comm = sessionFor(MS45_SGBD).comm;
   if (!comm) {
-    // The wire parameters (framing, baud) live in the SGBD's
-    // INITIALISIERUNG, which only runs when a job does. Our raw
-    // telegrams bypass the job runner, so run one cheap real job to
-    // seed the session the first time, then read its comm back.
+    // run a cheap job to get the wire settings
     await webRunJob(MS45_SGBD, 'aif_lesen', '', {
       exchange: (out, c) => webBusRawExchange(out, c),
     });
@@ -1740,26 +1576,9 @@ async function _ms45RawTelegram(data, opts = {}) {
   }
   if (!comm) throw new Error('the MS45 session has no wire parameters yet');
   const out = [0xb8, 0x12, 0xf1, data.length, ...data];
-  // The save op (2C 6C 05) must NOT be retransmitted: its silence is the
-  // success signal (the DME folds and resets), and a resend is a second
-  // save at an already-rebooted DME with nothing open -- which resets it
-  // again and reverts the value (seen on a bench, 2026-10-11). Send it
-  // with retransmission disabled; every other op keeps the normal cover.
+  // never resend the save: a second one reverts the value
   const isSave = data[0] === 0x2c && data[1] === 0x6c && data[2] === 0x05;
-  // Callers can also tweak the sender per-telegram via an opts argument:
-  //   {noRetransmit: true}  -- used by triggerFire for the SECOND 31 FA
-  //     of the arm+fire pair (the handoff pre-empts the KWP reply on
-  //     real HW; the client reads IFH-0019 and the retries each burn ~3 s
-  //     for a reply that will never come, since the body is up at 115200
-  //     by then). Arm has the same telegram shape and must still get its
-  //     71 FA sig-verify reply at 9600, so this can't be inferred from
-  //     bytes; triggerFire passes the flag explicitly. See trigger.js
-  //     stage('Firing').
-  //   {timeout: N_ms}  -- raise the per-attempt reply budget (SGBD's
-  //     default ParTimeoutStd is 500 ms). oneclick.js's 31 08 answer
-  //     passes 3000 ms because the DME's RSA verify takes ~1.5 s; without
-  //     the override the sender re-sends 3x at 500 ms each before the
-  //     real reply lands, wasting ~1.3 s.
+  // opts: noRetransmit for telegrams with no answer; timeout to wait longer
   const noTx = !!(opts && opts.noRetransmit);
   let txComm = isSave || noTx ? { ...comm, noRetransmit: true } : comm;
   if (opts && opts.timeout) {
@@ -1769,11 +1588,11 @@ async function _ms45RawTelegram(data, opts = {}) {
   try {
     frame = await webBusRawExchange(out, txComm);
   } catch (e) {
-    if (e && e.ifh === 'IFH-0009') return null; // silence: the DME said nothing
+    if (e && e.ifh === 'IFH-0009') return null; // silence
     throw e;
   }
   if (!frame || frame.length < 5) return null;
-  // B8 F1 12 <len> <data...> <xor>: len at [3], data from [4], drop the xor
+  // B8 F1 12 <len> <data...> <xor>
   const len = frame[3];
   return frame.slice(4, 4 + len);
 }

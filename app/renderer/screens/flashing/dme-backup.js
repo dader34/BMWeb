@@ -1,30 +1,13 @@
-// Flashing/Tuning, the Fast flasher page's "Full backup": everything an
-// MS45 (MS45.1 or MS45.0) holds that a flash or a repair can lose, read in
-// ONE fast flasher session and handed over as one zip named after the car --
-//
-//   _Flash.bin            the 1 MB external flash (boot sector, tune, program)
-//   _MPC.bin              the 448 KB MPC flash
-//   _Tune_0x40000.bin     the tune, [0x40000, 0x5D000) of the external flash
-//   _AIF_0x1FB34.bin      the programming log, [0x1FB34, 0x20000)
-//   _EEPROM_4K.bin        the 4 KB serial EEPROM
-//   manifest.txt          the car, the time, and each file's size and CRC-32
-//   session.log           the session's own log (when the history kept one)
-//
-// The tune and the log are cut out of the external image this session just
-// read (every block of it checked against the body's CRC): the same bytes a
-// read of their own would return, without the wire time. The EEPROM is the
-// one store neither flash image carries, so it is read through the body's
-// EEPROM window. Nothing is written to the DME at any point.
-//
-// To put a backup back on a DME, load its _Flash.bin and _MPC.bin as Flash
-// Program's pair and run Flash Program (its own gates, its own question).
+// MS45 full backup: external flash, MPC flash and EEPROM read in one fast
+// flasher session and saved as one zip with the tune, programming log and
+// a manifest. Read only.
 /* exported fbBackupHtml, fbBackupRefresh */
 
-/** The tune and the programming log inside the external image: [start, length]. */
+/** Tune and programming log in the external image: [start, length]. */
 const FB_BACKUP_TUNE = [0x40000, 0x1d000];
 const FB_BACKUP_AIF = [0x1fb34, 0x4cc];
 
-/** The section. The button is wired in fbBackupRefresh (the page's pattern). */
+/** The section's HTML. */
 function fbBackupHtml() {
   return `
       <div class="fb-section" id="fb-backup-section">
@@ -52,14 +35,12 @@ function fbBackupWhyNot() {
   return null;
 }
 
-/** Wire once, then gate from the state (called by fbFastPaint). */
+/** Wire the button once, then enable it from the state. */
 function fbBackupRefresh() {
   const btn = fbEls['backup-run'];
   if (!btn) return;
   if (!btn.dataset.wired) {
     btn.dataset.wired = '1';
-    // autoEnter: a DME with no flasher on it is entered by the one-click
-    // first, as the ISN and EEPROM tools are
     btn.onclick = () => {
       fbShowPage('flashing');
       fbDmeGuard('Full backup', fbBackupRun, { autoEnter: true });
@@ -73,14 +54,13 @@ function fbBackupRefresh() {
 }
 
 /**
- * The zip's contents from what one session read.
+ * The zip's name and entries.
  * @param {{vin?: string, hwRef?: string, progRef?: string, swRef?: string}} car
  * @param {{flash: Uint8Array, mpc: Uint8Array, eeprom: Uint8Array}} read
  * @param {Date} when
  * @param {(bytes: Uint8Array) => number} crc32
- * @param {string} [log] - The session's log text, when there is one.
- * @returns {{name: string, files: Record<string, Uint8Array|string>}} The
- *   zip's file name and its entries (manifest.txt and session.log are text).
+ * @param {string} [log] - session log
+ * @returns {{name: string, files: Record<string, Uint8Array|string>}}
  */
 function fbBackupBundle(car, read, when, crc32, log) {
   if (!read.flash || read.flash.length !== 0x100000)
@@ -145,10 +125,7 @@ function fbBackupBundle(car, read, when, crc32, log) {
   return { name: `${who}_Full_Backup_${stamp}.zip`, files };
 }
 
-/**
- * Full backup: one fast flasher session -- the external flash, the MPC and
- * the EEPROM read, the DME restarted on its program, the zip saved.
- */
+/** Read everything in one session, restart the DME and save the zip. */
 async function fbBackupRun() {
   const why = fbBackupWhyNot();
   if (why) {
@@ -156,8 +133,7 @@ async function fbBackupRun() {
     return;
   }
   const d = fbState.dme;
-  // kept across the push's resume: a dropped connection carries on at the
-  // block that failed (ffReadArea's `keep`)
+  // Lets a dropped connection resume at the failed block.
   const resume = { ext: {}, mpc: {} };
   let read = null;
   const began = Date.now();
@@ -171,8 +147,7 @@ async function fbBackupRun() {
     note: `DME ${d.ident.hwRef} / prog ${d.ident.progRef} / ${fastFlasher.describe(d.fastFlasher)} / full backup`,
     push: async (client, cb) => {
       const t0 = Date.now();
-      // the two flash images take all but the last of the bar; the EEPROM
-      // is one 4 KB frame
+      // Flash images fill the bar to 98%.
       const r = await fastFlashWire.readImage(client, {
         ...cb,
         progress: (pct) => cb.progress(Math.floor((pct * 98) / 100)),
@@ -183,9 +158,7 @@ async function fbBackupRun() {
       const eeprom = await eepromDump.dump(client);
       cb.progress(99);
       const s = Math.round((Date.now() - t0) / 1000);
-      // kept before the restart, whose answer is not insisted on
-      // (fbDmeFastReadDone): everything is read and checked by now, and a
-      // RESET answer that is not heard used to cost the whole backup
+      // Keep the data before the restart.
       read = { flash: r.flash, mpc: r.mpc, eeprom };
       flashLog.note(
         `Full backup: ${r.flash.length + r.mpc.length + eeprom.length} bytes in ${s} s`
@@ -196,7 +169,6 @@ async function fbBackupRun() {
         'read the flash, the MPC and the EEPROM'
       );
     },
-    // a read changes nothing to identify again for
     after: async () => {},
   });
   if (!read) return;
@@ -215,10 +187,8 @@ async function fbBackupRun() {
 }
 
 /**
- * The log of the backup session that just ended, from the history (where
- * the session put it when it stopped). Empty when the history kept none --
- * a browser without storage -- and the zip then goes without it.
- * @param {number} began - When the click started, ms.
+ * The backup session's log from the history, or ''.
+ * @param {number} began - start time, ms
  * @returns {Promise<string>}
  */
 async function fbBackupSessionLog(began) {

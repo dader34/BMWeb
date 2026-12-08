@@ -2,11 +2,8 @@ import Foundation
 import WebKit
 import UniformTypeIdentifiers
 
-/// Serves the packed web app (the `Web` folder in the bundle) on
-/// `bmweb://app/...`. A custom scheme rather than file://: a file:// page
-/// cannot fetch() its own siblings in WKWebView, and the app fetches its
-/// data (chassis archives, gzipped ECU files) that way. Files are served as
-/// they are; the page decompresses .gz itself, as it does on the web.
+/// Serves the bundle's `Web` folder on `bmweb://app/...`, since a file:// page
+/// cannot fetch() its siblings in WKWebView. Files are served as-is.
 final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "bmweb"
     static let host = "app"

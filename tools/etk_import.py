@@ -1,62 +1,10 @@
 #!/usr/bin/env python3
-"""Turn BMW's ETK parts catalogue into per-chassis bundles the app can open.
+"""Pack the ETK parts catalogue (etk.sqlite) into per-chassis .etk bundles.
 
     tools/etk_import.py --db etk.sqlite [--chassis E46] --out data/etk
 
-ETK is BMW's Electronic Parts Catalogue. Its data is a TransBase database
-(dumped to etk.sqlite -- see the etk-database-extracted memory for how). The
-raw schema is 129 German-named tables; this reshapes the parts/diagrams/names
-for ONE chassis into a single .etk archive, the same shape as the .wiring
-archives the renderer already unzips (fflate): a tree.json plus the exploded-
-view images, packed per car.
-
-THE JOIN PATH (proven against the real data):
-    w_fztyp[baureihe=E46]        -> mospids (the 146 vehicle variants of an E46)
-    w_btzeilen_verbauung[mospid] -> (btnr, pos, sachnr)   which parts fit
-    w_bildtaf[btnr]              -> the diagram page (+ hg/fg group, grafikid)
-    w_hgfg[hg,fg]                -> assembly-group name (Engine, Cooling, ...)
-    w_grafik[grafikid]           -> the exploded-view image blob (JPG/PNG/TIF)
-    w_teil[sachnr] / w_ben_gk    -> part number + English name
-    w_btzeilen[btnr,pos]         -> the callout number on the diagram
-
-All display text is a `textcode` resolved through w_ben_gk filtered to English
-(ben_iso='en'). TIFs are converted to PNG so the browser can draw them.
-
-THE CALLOUT HOTSPOTS (--hotspots, <chassis>.hs.json.gz):
-    w_grafik_hs[grafikid] -> the clickable rectangles drawn over one graphic
-
-ETK ships, per graphic, the rectangle each callout number occupies on the
-drawing:
-
-    w_grafik_hs(grafikhs_grafikid, grafikhs_art, grafikhs_bildposnr,
-                grafikhs_topleft_x, grafikhs_topleft_y,
-                grafikhs_bottomright_x, grafikhs_bottomright_y)
-
-COORDINATE SPACE. The x/y values are PIXELS OF THE 'Z' RENDERING of that
-graphic, which is exactly the image this importer ships: load_grafik prefers
-grafik_art='Z' over the small 'T' thumbnail. So a rectangle maps onto the
-shipped image by dividing through img.naturalWidth/naturalHeight -- no scale
-factor, no offset. grafikhs_art is 'Z' for every row in the catalogue, which
-is consistent with that. Rows whose rectangle falls outside the image are
-dropped rather than clamped, because an out-of-range rectangle means the row
-belongs to a rendering we did not ship.
-
-THE POS KEY. grafikhs_bildposnr IS the callout number, the same value
-w_btzeilen.btzeilen_bildposnr carries and the same string this importer
-writes as each part's `pos` in tree.json (see `callouts` in build()). That is
-what joins a rectangle to its parts rows. The relation is many-to-many: one
-pos can own several rectangles (a part drawn in two places), and several
-parts can share one pos (fitment variants of the same position).
-
-WHY A SEPARATE FILE. The .etk bundles are 6.86 GB published as-is; adding a
-few kilobytes of rectangles to each would mean re-uploading all of them. The
-hotspots ride alongside as <chassis>.hs.json.gz (tens of KB), fetched through
-the same local-then-dataset path. A chassis with no file, or a diagram with
-no rectangles, keeps the plain non-interactive drawing.
-
-WHAT IS DROPPED. The 100+ condition/marketing/admin tables (w_bed_*, w_sft_*,
-w_tc_*, REACH, prices): a parts *viewer* needs the tree, the diagrams, the
-part numbers and names, and the fitment. The rest is generator plumbing.
+Each bundle is tree.json plus the diagram images; .hs, .lines and .rules
+side files are written beside it.
 """
 
 import argparse
@@ -67,10 +15,6 @@ import sqlite3
 import sys
 import zipfile
 
-# The app's chassis ids ARE ETK's baureihe codes (E46, E60, F10, ...), so no
-# mapping table is needed -- a happy accident that makes this line up with the
-# vehicle grid the renderer already shows.
-
 try:
     from PIL import Image
     HAVE_PIL = True
@@ -79,11 +23,7 @@ except ImportError:
 
 
 def chunked_in(con, sql, ids, chunk=900):
-    """Run an IN-list query in chunks of <=900 ids and yield the rows.
-
-    SQLite caps bound parameters (999 by default), and an E-chassis easily
-    references thousands of mospids/btnrs/sachnrs. `sql` carries one %s where
-    the placeholder list goes."""
+    """Run an IN-list query in chunks and yield the rows; `sql` has one %s."""
     ids = list(ids)
     for i in range(0, len(ids), chunk):
         part = ids[i:i + chunk]
@@ -92,8 +32,7 @@ def chunked_in(con, sql, ids, chunk=900):
 
 
 def resolve_names(con, iso='en'):
-    """textcode -> display text, in one dict. w_ben_gk is the text store; every
-    name in the catalogue is a code resolved here. English by default."""
+    """textcode -> display text in language `iso`."""
     names = {}
     for code, text in con.execute(
             "SELECT ben_textcode, ben_text FROM w_ben_gk WHERE ben_iso=?", (iso,)):
@@ -102,7 +41,7 @@ def resolve_names(con, iso='en'):
 
 
 def chassis_list(con):
-    """Every baureihe that looks like an app chassis (E/F/G/K/R + digits)."""
+    """Every chassis id that looks like a letter plus digits."""
     ids = []
     for (b,) in con.execute("SELECT DISTINCT baureihe_baureihe FROM w_baureihe"):
         if b and b[0] in 'EFGKIRU' and any(c.isdigit() for c in b):
@@ -111,8 +50,7 @@ def chassis_list(con):
 
 
 def to_png(blob, fmt):
-    """Diagrams are JPG/PNG/TIF. Browsers can't draw TIF, so convert those to
-    PNG; pass JPG/PNG straight through (already browser-native)."""
+    """Image as (bytes, ext) a browser can show; TIF becomes PNG."""
     fmt = (fmt or '').upper()
     if fmt in ('JPG', 'JPEG', 'PNG'):
         return blob, ('jpg' if fmt.startswith('JP') else 'png')
@@ -128,10 +66,7 @@ def to_png(blob, fmt):
 
 
 def comment_text(con, names, komm_id, cache):
-    """The English text of one ETK line comment (w_komm), as the catalogue
-    prints it: the fixed pieces plain ("For vehicles with", "and"), the named
-    pieces (an option, a package) with their sign -- "+M Sports package" is
-    with it, "-Sport Line" without."""
+    """One line comment as the catalogue prints it ("+M Sports package")."""
     if komm_id in cache:
         return cache[komm_id]
     pieces = []
@@ -150,18 +85,11 @@ def comment_text(con, names, komm_id, cache):
 
 
 def line_conditions(con, btnrs, names):
-    """(btnr, line pos) -> the validity of that parts line, or nothing.
+    """(btnr, line pos) -> that line's validity record.
 
-    THE FITMENT TABLE SAYS WHICH VEHICLE TYPES A LINE IS FOR; THE LINE ITSELF
-    SAYS WHEN AND UNDER WHAT CONDITION. w_btzeilen carries a from-month
-    (eins) and a to-month (auslf), a steering side, an automatic/manual flag,
-    a condition letter (bedkez) and the comment the catalogue prints beside
-    the line ("For vehicles with +Headlight cleaning system"). Without these
-    a 2004 car was shown the pre-facelift bumper trim next to its own.
-
-    Short keys, the same the app reads: f from, t to (both YYYYMM), s
-    steering L/R, a gearbox A/M, k the catalogue's Kat mark (+ or -), c the
-    condition letter, n the note."""
+    Keys: f from, t to (YYYYMM), s steering L/R, a gearbox A/M, k Kat mark,
+    c condition letter, n note.
+    """
     out = {}
     cache = {}
     for btnr, pos, eins, auslf, bedkez, lenkg, auto, kat, kvor, knach in chunked_in(
@@ -193,14 +121,10 @@ def line_conditions(con, btnrs, names):
 
 
 def build(con, chassis, names, out_dir, quiet=False):
-    """Pack one chassis into <chassis>.etk. Returns (diagrams, parts, bytes)
-    or None if the chassis has no data."""
-    # 1. the vehicle variants of this chassis, with their attributes. Each is a
-    # mospid+type-key row in w_fztyp: model name, body, engine, steering, gearbox,
-    # date. This drives the variant picker (ETK's Series->Body->Model drill-down).
-    variants = []          # [{mospid, key, model, body, motor, steer, gear, date}]
-    mospid_vidx = {}       # mospid -> list of variant indices (a mospid can have
-                           #           several type-keys = several variants)
+    """Pack one chassis into <chassis>.etk; returns (diagrams, parts, bytes) or None."""
+    # 1. vehicle variants
+    variants = []
+    mospid_vidx = {}       # mospid -> variant indices (one per type key)
     for mospid, key, model, body, motor, steer, gear, date in con.execute(
             "SELECT fztyp_mospid, fztyp_typschl, fztyp_erwvbez, fztyp_karosserie, "
             "fztyp_motor, fztyp_lenkung, fztyp_getriebe, fztyp_einsatz "
@@ -216,8 +140,7 @@ def build(con, chassis, names, out_dir, quiet=False):
     if not mospids:
         return None
 
-    # 2. which diagrams (btnr) this chassis's parts appear on, via fitment. Keep
-    # the mospids per (btnr,pos,sachnr) so the viewer can filter to one variant.
+    # 2. diagrams and the variants each part line fits
     btnrs = set()
     part_rows = {}   # btnr -> { (pos, sachnr): set(variant indices) }
     for btnr, pos, sachnr, mospid in chunked_in(con,
@@ -231,7 +154,7 @@ def build(con, chassis, names, out_dir, quiet=False):
     if not btnrs:
         return None
 
-    # 3. diagram metadata: group (hg/fg) + image id, per btnr
+    # 3. diagram group and image id
     btnr_list = list(btnrs)
     diagrams = {}   # btnr -> {hg, fg, grafikid, textcode}
     for btnr, hg, fg, gid, tc in chunked_in(con,
@@ -239,27 +162,23 @@ def build(con, chassis, names, out_dir, quiet=False):
             "FROM w_bildtaf WHERE bildtaf_btnr IN (%s)", btnr_list):
         diagrams[btnr] = {'hg': hg, 'fg': fg, 'grafikid': gid, 'textcode': tc}
 
-    # 4a. the line's own validity: dates, steering, gearbox, condition, note,
-    #     and the quantity when it is not 1
+    # 4a. line validity, plus quantity when not 1
     conds = line_conditions(con, btnr_list, names)
     for key, q in line_quantities(con, mospids, btnrs).items():
         conds.setdefault(key, {})['q'] = q
     sups = part_supplements(con, all_sachnr)
 
-    # 4. callout numbers per part-line (btnr,pos -> bildposnr)
+    # 4. callout numbers per line
     callouts = {}
     for btnr, pos, callout in chunked_in(con,
             "SELECT btzeilen_btnr, btzeilen_pos, btzeilen_bildposnr "
             "FROM w_btzeilen WHERE btzeilen_btnr IN (%s)", btnr_list):
         callouts[(btnr, pos)] = callout
 
-    # 5. part names: sachnr -> textcode -> English
-    # The FULL 11-digit BMW part number is main-group + subgroup + the 7-digit
-    # sachnr: teil_hauptgr(2) + teil_untergrup(2) + teil_sachnr(7). We keep the
-    # prefix so the viewer can show "11 13 7 791 531" instead of just "7791531".
+    # 5. part names and the 4-digit group prefix of the full part number
     all_sachnr = {s for rows in part_rows.values() for (_, s) in rows.keys()}
     part_name = {}
-    part_prefix = {}   # sachnr -> "1113" (hauptgr+untergrup)
+    part_prefix = {}   # sachnr -> "1113"
     if all_sachnr:
         for sachnr, tc, hg, ug in chunked_in(con,
                 "SELECT teil_sachnr, teil_textcode, teil_hauptgr, teil_untergrup "
@@ -268,17 +187,15 @@ def build(con, chassis, names, out_dir, quiet=False):
             if hg and ug:
                 part_prefix[sachnr] = f"{hg}{ug}"
 
-    # 6. group names. ETK's browse is two levels: a MAIN group (HG, "11 Engine")
-    # shown as an icon grid, then function groups (FG) under it. We keep both:
-    # the HG for the grid + icon, the FG for the sub-list.
+    # 6. main and function group names
     hg_name, fg_name = {}, {}
     for hg, fg, tc in con.execute("SELECT hgfg_hg, hgfg_fg, hgfg_textcode FROM w_hgfg"):
         fg_name[(hg, fg)] = names.get(tc, '')
-        if fg in ('00', '', None):   # the HG-level row carries the main-group name
+        if fg in ('00', '', None):   # main-group row
             hg_name[hg] = names.get(tc, '')
 
     def load_grafik(gid):
-        """Fetch one grafikid as (bytes, ext), preferring the Z (full) variant."""
+        """One image as (bytes, ext), preferring the full 'Z' rendering."""
         row = con.execute(
             "SELECT grafik_format, grafik_blob FROM w_grafik WHERE grafik_grafikid=? "
             "ORDER BY (grafik_art='Z') DESC, length(grafik_blob) DESC LIMIT 1",
@@ -287,13 +204,11 @@ def build(con, chassis, names, out_dir, quiet=False):
             return None, None
         return to_png(row[1], row[0])
 
-    # ---- assemble the tree, grouped by MAIN group (HG) for the icon grid ----
-    # tree = { chassis, variants:[...], maingroups:[ {hg, name, icon,
-    #            groups:[ {fg, name, diagrams:[ {btnr,name,img,parts:[{pos,sachnr,name,fit}]} ]} ] } ] }
-    # part 'fit' is the sorted list of variant indices it applies to (for filtering).
-    used_gids = {}   # grafikid -> (bytes, ext)  (diagram images we reference)
-    failed_gids = set()  # referenced but unusable (no blob / TIF w/o PIL / bad data)
-    icons = {}       # hg -> icon ref  (main-group tile thumbnails)
+    # ---- assemble the tree by main group ----
+    # a part's 'fit' lists the variant indices it applies to
+    used_gids = {}   # grafikid -> (bytes, ext)
+    failed_gids = set()  # referenced but unusable
+    icons = {}
     maingroups = {}
     for btnr in sorted(diagrams):
         d = diagrams[btnr]
@@ -315,12 +230,12 @@ def build(con, chassis, names, out_dir, quiet=False):
             }
             pre = part_prefix.get(sachnr)
             if pre:
-                p['pre'] = pre   # 4-digit group prefix for the full 11-digit number
+                p['pre'] = pre
             cond = conds.get((btnr, pos))
             if cond:
-                p['ln'] = [cond]   # the line's validity (see line_conditions)
+                p['ln'] = [cond]
             if sachnr in sups:
-                p['sup'] = sups[sachnr]   # the Supplement column (M8X16)
+                p['sup'] = sups[sachnr]
             parts.append(p)
         img_ref = None
         gid = d['grafikid']
@@ -330,7 +245,7 @@ def build(con, chassis, names, out_dir, quiet=False):
                 if data:
                     used_gids[gid] = (data, ext)
                 else:
-                    failed_gids.add(gid)   # ships with img:null; counted below
+                    failed_gids.add(gid)   # ships with img:null
             if gid in used_gids:
                 img_ref = f"{gid}.{used_gids[gid][1]}"
         fg['diagrams'].append({
@@ -340,7 +255,7 @@ def build(con, chassis, names, out_dir, quiet=False):
             'parts': parts,
         })
 
-    # main-group icons (the 44 BMW-car tile thumbnails), one per HG we use
+    # main-group tile icons, one per HG used
     for hg in maingroups:
         row = con.execute(
             "SELECT hgthb_grafikid FROM w_hg_thumbnail "
@@ -354,7 +269,6 @@ def build(con, chassis, names, out_dir, quiet=False):
             if gid in used_gids:
                 maingroups[hg]['icon'] = f"{gid}.{used_gids[gid][1]}"
 
-    # flatten maingroups' fg dict to a sorted list
     mg_list = []
     for hg in sorted(maingroups):
         mg = maingroups[hg]
@@ -365,23 +279,21 @@ def build(con, chassis, names, out_dir, quiet=False):
         'chassis': chassis,
         'variants': variants,
         'maingroups': mg_list,
-        # keep flat groups too for backward-compat with the current viewer
         'groups': [g for mg in mg_list for g in mg['groups']],
     }
 
-    # ---- pack the .etk archive: tree.json + img/<gid>.<ext> ----
+    # ---- pack the .etk archive ----
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, f'{chassis}.etk')
     ndiag = sum(len(g['diagrams']) for g in tree['groups'])
     nparts = sum(len(dg['parts']) for g in tree['groups'] for dg in g['diagrams'])
-    # write to a temp name and os.replace() into place: an interrupted build
-    # must not leave a truncated .etk that a later index-merge lists as valid
+    # write to a temp file so an interrupted build leaves no truncated .etk
     tmp_path = out_path + '.tmp'
     try:
         with zipfile.ZipFile(tmp_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             z.writestr('tree.json', json.dumps(tree, ensure_ascii=False, separators=(',', ':')))
             for gid, (data, ext) in used_gids.items():
-                # images are already compressed (jpg/png) -> store, don't re-deflate
+                # images are already compressed
                 z.writestr(f'img/{gid}.{ext}', data, zipfile.ZIP_STORED)
     except BaseException:
         try:
@@ -400,12 +312,7 @@ def build(con, chassis, names, out_dir, quiet=False):
 
 
 def chassis_btnrs(con, chassis):
-    """The diagrams (btnr) one chassis's bundle carries, and nothing else.
-
-    Derived exactly the way build() derives them -- the chassis's mospids from
-    w_fztyp, then the diagrams their parts are drawn on via the fitment table --
-    so the hotspot file covers the same diagram set as the .etk beside it, with
-    no orphan entries and no missing ones."""
+    """The diagrams (btnr) the chassis's bundle carries, as build() finds them."""
     mospids = [r[0] for r in con.execute(
         "SELECT fztyp_mospid FROM w_fztyp WHERE fztyp_baureihe=?", (chassis,))]
     if not mospids:
@@ -419,10 +326,7 @@ def chassis_btnrs(con, chassis):
 
 
 def line_quantities(con, mospids, btnrs):
-    """(btnr, line pos) -> the quantity the catalogue lists for that line,
-    the most common across the chassis's vehicles (it is per vehicle in the
-    fitment table and all but never differs). Only quantities other than 1
-    are returned; 1 is what a missing value means."""
+    """(btnr, line pos) -> the most common quantity, when it is not 1."""
     counts = {}
     for btnr, pos, q, mospid in chunked_in(con,
             "SELECT btzeilenv_btnr, btzeilenv_pos, btzeilenv_vmenge, btzeilenv_mospid "
@@ -440,8 +344,7 @@ def line_quantities(con, mospids, btnrs):
 
 
 def part_supplements(con, sachnrs):
-    """sachnr -> the part's name supplement ("M8X16", the size or grade that
-    tells one bolt from another), the ETK's Supplement column."""
+    """sachnr -> the part's name supplement ("M8X16")."""
     out = {}
     for sachnr, sup in chunked_in(con,
             "SELECT teil_sachnr, teil_benennzus FROM w_teil "
@@ -453,10 +356,7 @@ def part_supplements(con, sachnrs):
 
 
 def part_info(con, names, sachnrs):
-    """sachnr -> what the catalogue's Part information window shows for it
-    beyond the name: the part master (w_teil) and the tables hanging off it.
-    Only what the dump carries -- prices, stock and customs codes are the
-    dealer's own files, not the catalogue.
+    """sachnr -> the Part information window's fields; empty keys are left out.
 
         w  weight, kg                    c  the description comment ("black")
         h  1 when hazardous goods        dn the DIN/norm number
@@ -465,8 +365,7 @@ def part_info(con, names, sachnrs):
         for [[sachnr, name], ...]        replaces
         kit [[sachnr, name, qty, orderable], ...]   the parts of a set
         reach [[CAS number, substance, %, subcomponent], ...]
-
-    Keys are left out when empty, so a plain bolt is one short record."""
+    """
     def name_of(sachnr):
         tc = textcodes.get(sachnr)
         return (names.get(tc) or '').strip() if tc else ''
@@ -496,8 +395,7 @@ def part_info(con, names, sachnrs):
             rec['x'] = tausch.strip()
         if rec:
             out[sachnr] = rec
-    # the related parts need names of their own, and most are not in the
-    # chassis's bundle; resolve them in one pass at the end
+    # name the related parts in one pass
     related = {}
     rows = {}
     for old, new in chunked_in(con,
@@ -542,23 +440,13 @@ def part_info(con, names, sachnrs):
 
 
 def build_lines(con, chassis, names, out_dir, quiet=False):
-    """Write <chassis>.lines.json.gz: the validity of every parts line the
-    chassis's bundle carries, keyed the way the viewer can join it to a part
-    row (the bundle keeps the callout, not the line number):
+    """Write <chassis>.lines.json.gz: each parts line's validity, keyed by callout and part.
 
         {"v": 3, "ln": {"<btnr>": {"<callout>|<sachnr>": [{f,t,s,a,k,c,n,q}, ...]}},
          "sup": {"<sachnr>": "M8X16"}, "pt": {"<sachnr>": {...}}}
 
-    sup is the Supplement column and pt the Part information window (see
-    part_info), both per part so once per file.
-
-    A callout and part number can appear on more than one line of a diagram
-    (one window each), so the value is a list and the viewer keeps the part
-    when ANY line fits. Rides beside the published bundle like the callout
-    rectangles do; a bundle built after this carries the same records inline
-    (part.ln) and the viewer prefers those.
-
-    Returns (diagrams, lines, bytes) or None when nothing has a condition."""
+    Returns (diagrams, lines, bytes) or None when nothing has a condition.
+    """
     import gzip
     btnrs = chassis_btnrs(con, chassis)
     if not btnrs:
@@ -567,8 +455,7 @@ def build_lines(con, chassis, names, out_dir, quiet=False):
     mospids = [r[0] for r in con.execute(
         "SELECT fztyp_mospid FROM w_fztyp WHERE fztyp_baureihe=?", (chassis,))]
     qty = line_quantities(con, mospids, btnrs)
-    # the quantity rides on the line record, so a line with only a quantity
-    # gets a record too
+    # a line with only a quantity gets a record too
     for key, q in qty.items():
         conds.setdefault(key, {})['q'] = q
     if not conds:
@@ -584,12 +471,9 @@ def build_lines(con, chassis, names, out_dir, quiet=False):
     for (btnr, pos), rec in sorted(conds.items()):
         key = f"{callouts.get((btnr, pos), pos)}|{sachnr_of.get((btnr, pos), '')}"
         recs = ln.setdefault(btnr, {}).setdefault(key, [])
-        # a callout-less part is drawn on many lines with one and the same
-        # validity; one record says it
+        # keep one copy of a repeated record
         if rec not in recs:
             recs.append(rec)
-    # the Supplement column and the Part information window: per part, so
-    # once per file
     sachnrs = {s for s in sachnr_of.values() if s}
     sup = part_supplements(con, sachnrs)
     pt = part_info(con, names, sachnrs)
@@ -619,9 +503,7 @@ def build_lines(con, chassis, names, out_dir, quiet=False):
 
 
 def build_rules(con, chassis, names, out_dir, quiet=False, only_btnr=None):
-    """Write <chassis>.rules.json.gz: the catalogue's own line filter data for
-    every diagram the chassis's bundle carries -- what screens/etk/rules.js
-    evaluates the way the ETK program does (docs/etk-filter-rules.md).
+    """Write <chassis>.rules.json.gz: the line filter data for the chassis's diagrams.
 
         {"v": 1, "chassis": "E46",
          "el": {"<elemid>": [kind, code, name, group, saz, valid_from, valid_to]},
@@ -631,28 +513,13 @@ def build_rules(con, chassis, names, out_dir, quiet=False, only_btnr=None):
                         "og": [[ogid, vart, fzeile, [[vz, elemid], ...]], ...]}, ...],
              "ueber": {"B": ["D"]}, "bed": "C", "cp": [["FROM", 20060901], ...]}}}
 
-    THE LINES RIDE IN THE BUNDLE'S OWN ORDER. The bundle lists one part row
-    per catalogue line, sorted by line number then part number (see build),
-    but it replaced the line number by the callout, so a line can only be
-    named by its position: ln[i] belongs to diagram.parts[i], and carries the
-    part number so the viewer can prove the alignment before trusting it.
-    key is the rule letter plus the rule number (D, AR4); from/to are YYYYMM;
-    extras, when present, hold what differs per variant: alt (the variants
-    whose line is a wiring-harness age row), age ({variant: [art, months]}),
-    cp (the line's changepoints: [[variants|null, typ, plant, art, date, vin,
-    vin date, vin min, vin max, age], ...]).
+    ln[i] matches diagram.parts[i] in the bundle. el kinds: S option, A paint
+    or upholstery, T text. A null fit means the whole diagram.
 
-    rules are the rules the catalogue loads for the diagram: fit is the list
-    of variants (model columns) a rule applies to, null when the diagram
-    itself is under it (then every variant). el names every element the
-    rules mention: kind S (option), A (paint/upholstery) or T (text), its
-    code (S760A), name, exclusive-group id, retrofittable flag, and the
-    option's validity window (YYYYMMDD) so a car's own codes resolve by
-    build date.
-
-    Returns (diagrams, rules, bytes) or None when the chassis has no lines."""
+    Returns (diagrams, rules, bytes) or None when the chassis has no lines.
+    """
     import gzip
-    variants = []          # the type keys, in the bundle's variant order
+    variants = []          # type keys, in the bundle's variant order
     mospid_vidx = {}
     for mospid, key in con.execute(
             "SELECT fztyp_mospid, fztyp_typschl FROM w_fztyp WHERE fztyp_baureihe=?",
@@ -664,8 +531,7 @@ def build_rules(con, chassis, names, out_dir, quiet=False, only_btnr=None):
         return None
     every = list(range(len(variants)))
 
-    # 1. the lines, (btnr, pos, sachnr), with what the fitment row says per
-    #    variant (harness-age mark, car-age rule)
+    # 1. lines with per-variant fitment marks
     lines = {}   # btnr -> {(pos, sachnr): {'alt': set, 'age': {vidx: [art, months]}}}
     for btnr, pos, sachnr, mospid, alt, art, alter in chunked_in(con,
             "SELECT btzeilenv_btnr, btzeilenv_pos, btzeilenv_sachnr, btzeilenv_mospid, "
@@ -836,31 +702,19 @@ def build_rules(con, chassis, names, out_dir, quiet=False, only_btnr=None):
 
 
 def build_hotspots(con, chassis, out_dir, quiet=False):
-    """Write <chassis>.hs.json.gz: the clickable callout rectangles of every
-    diagram that chassis's bundle carries.
-
-    Shape (see the module docstring for the tables and the coordinate space):
+    """Write <chassis>.hs.json.gz: the clickable callout rectangles per diagram.
 
         {"v": 1, "bt": {"<btnr>": [["<pos>", x1, y1, x2, y2], ...], ...}}
 
-    Coordinates are pixels of the shipped ('Z') rendering of the diagram's
-    graphic, top-left origin, so the viewer scales them by the rendered image's
-    size over its naturalWidth/naturalHeight. `pos` is the callout key that
-    joins a rectangle to the parts rows carrying the same `pos`.
-
-    Kept deliberately small: integers only, no whitespace, gzipped. An E-chassis
-    lands in the tens of KB, so it can ride beside the (much larger, already
-    published) bundle instead of forcing a re-upload of it.
-
-    Returns (diagrams with rectangles, rectangle count, bytes) or None when the
-    chassis has no diagram with rectangles."""
+    Coordinates are pixels of the shipped 'Z' image. Returns (diagrams,
+    rectangles, bytes) or None.
+    """
     import gzip
     btnrs = chassis_btnrs(con, chassis)
     if not btnrs:
         return None
 
-    # btnr -> grafikid. Several diagrams can share one graphic, so the
-    # rectangles are fetched per DISTINCT graphic and fanned back out.
+    # diagrams can share a graphic, so fetch per distinct graphic
     bt_gid = {}
     for btnr, gid in chunked_in(con,
             "SELECT bildtaf_btnr, bildtaf_grafikid FROM w_bildtaf "
@@ -870,9 +724,7 @@ def build_hotspots(con, chassis, out_dir, quiet=False):
     if not bt_gid:
         return None
 
-    # grafikid -> [[pos, x1, y1, x2, y2], ...]. art is 'Z' throughout the
-    # catalogue, but filter on it anyway so a future 'T' (thumbnail-space) row
-    # cannot leak in with coordinates of a different rendering.
+    # 'Z' rows only; other renderings use other coordinates
     gid_rects = {}
     for gid, pos, x1, y1, x2, y2 in chunked_in(con,
             "SELECT grafikhs_grafikid, grafikhs_bildposnr, grafikhs_topleft_x, "
@@ -882,8 +734,7 @@ def build_hotspots(con, chassis, out_dir, quiet=False):
         if pos is None or None in (x1, y1, x2, y2):
             continue
         x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
-        # a zero-area or inverted rectangle is unclickable; normalise the order
-        # and drop the degenerate ones rather than shipping dead hit targets
+        # normalise the corner order and drop zero-area rectangles
         lo_x, hi_x = min(x1, x2), max(x1, x2)
         lo_y, hi_y = min(y1, y2), max(y1, y2)
         if hi_x <= lo_x or hi_y <= lo_y:
@@ -907,8 +758,6 @@ def build_hotspots(con, chassis, out_dir, quiet=False):
                          separators=(',', ':')).encode('utf-8')
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, f'{chassis}.hs.json.gz')
-    # same temp-then-replace as the bundle: an interrupted run must not leave a
-    # truncated .gz that the viewer would fail to gunzip
     tmp_path = path + '.tmp'
     try:
         with open(tmp_path, 'wb') as f:
@@ -928,13 +777,9 @@ def build_hotspots(con, chassis, out_dir, quiet=False):
 
 
 def build_vin_index(con, out_dir):
-    """Write vin-index.json.gz: every BMW production-number range mapped to the
-    vehicle it identifies, so the viewer can decode a VIN.
+    """Write vin-index.json.gz: production-number ranges (last 7 VIN chars) -> vehicle.
 
-    A BMW VIN's last 7 characters are the sequential production number. ETK's
-    w_fgstnr stores which range each vehicle covers; joined to w_fztyp it yields
-    the exact variant. Ranges are sorted by `von` for binary search; variants
-    are deduped into a lookup table to keep the file small (~10 MB gzipped).
+    Ranges are sorted by start for binary search.
     """
     import gzip
     rows = con.execute(
@@ -947,7 +792,7 @@ def build_vin_index(con, out_dir):
         "ORDER BY f.fgstnr_von").fetchall()
     variants = {}          # (chassis,mospid,model,body,motor,steer) -> index
     def vidx(r):
-        """The index of this row's variant tuple, interned on first sight."""
+        """Index of this row's variant, added on first sight."""
         key = (r[2], r[3], r[5] or '', r[6] or '', r[7] or '', r[8] or '')
         if key not in variants:
             variants[key] = len(variants)
@@ -965,10 +810,7 @@ def build_vin_index(con, out_dir):
 
 
 def build_vehicle_index(con, out_dir):
-    """Write vehicles.json: the attribute drill-down tree, chassis -> body ->
-    model -> [[steer, gear, year, mospid], ...]. Small enough (~30 KB gzipped,
-    ~200 KB raw) to ship in the repo. Drives ETK's Series/Body/Model selectors.
-    """
+    """Write vehicles.json: chassis -> body -> model -> [[steer, gear, year, mospid], ...]."""
     rows = con.execute(
         "SELECT fztyp_baureihe, fztyp_karosserie, fztyp_erwvbez, fztyp_lenkung, "
         "       fztyp_getriebe, fztyp_einsatz, fztyp_mospid "
@@ -987,11 +829,7 @@ def build_vehicle_index(con, out_dir):
 
 
 def build_vehicle_thumbs(con, out_dir):
-    """Write thumbs/<chassis>_<body>.jpg|png: the little car photos ETK shows
-    on the Vehicle Identification screen (w_baureihe_kar_thb -> w_grafik).
-    211 images, ~3 KB each -- small enough to ship in the repo. thumbs.json
-    indexes what exists so the viewer never has to 404-probe.
-    """
+    """Write thumbs/<chassis>_<body>.jpg car photos plus a thumbs.json index."""
     tdir = os.path.join(out_dir, 'thumbs')
     os.makedirs(tdir, exist_ok=True)
     rows = con.execute(
@@ -1007,9 +845,7 @@ def build_vehicle_thumbs(con, out_dir):
         data = bytes(blob)
         if laenge and laenge < len(data):     # blobs are stored 4 KB-padded
             data = data[:laenge]
-        # classics ship 3 KB 150x75 thumbs but modern chassis carry multi-MB
-        # full-res press photos; normalise everything to a <=400px JPEG so the
-        # whole set stays ~1 MB (the viewer box is ~90px tall)
+        # normalise everything to a JPEG of at most 400px
         if HAVE_PIL:
             try:
                 img = Image.open(io.BytesIO(data))
@@ -1028,8 +864,7 @@ def build_vehicle_thumbs(con, out_dir):
             except Exception as e:              # keep the original bytes
                 print(f"  note: could not re-encode thumb {ch}_{body}: {e}",
                       file=sys.stderr)
-        # ch/body are DB columns used in a filename: strip path separators so
-        # a stray value cannot write outside thumbs/
+        # strip path separators so a DB value cannot write outside thumbs/
         safe = ''.join(c for c in f"{ch}_{body}" if c not in '/\\')
         name = f"{safe}.jpg"
         with open(os.path.join(tdir, name), 'wb') as f:
@@ -1042,8 +877,7 @@ def build_vehicle_thumbs(con, out_dir):
 
 
 def main():
-    """CLI entry: pack the catalogue per chassis, plus the VIN index, the
-    vehicle drill-down and the thumbnails on request."""
+    """CLI entry: pack the catalogue per chassis, or one side file on request."""
     ap = argparse.ArgumentParser(description="Pack ETK into per-chassis .etk bundles")
     ap.add_argument('--db', required=True, help='etk.sqlite (the dumped catalogue)')
     ap.add_argument('--chassis', help='one chassis id (default: all)')
@@ -1082,9 +916,7 @@ def main():
         build_vehicle_index(con, args.out)
         return
 
-    # Hotspots read no image blobs, so this runs before the w_grafik index
-    # below (which exists only to make blob lookups bearable) and is fast
-    # enough to re-run for every chassis on its own.
+    # side files read no image blobs, so they run before the w_grafik index
     if args.lines:
         targets = [args.chassis] if args.chassis else chassis_list(con)
         names = resolve_names(con, args.iso)
@@ -1132,10 +964,7 @@ def main():
               f"callouts, {nrect:,} rectangles, {nbytes/1e6:.2f} MB total")
         return
 
-    # Everything past here fetches image blobs by grafikid. The dumped
-    # etk.sqlite ships without an index on that column, and load_grafik is one
-    # query per diagram (ordered by blob length!) -- unindexed, a full build
-    # scans w_grafik per image and takes days instead of minutes.
+    # image lookups below need this index to be fast
     try:
         con.execute("CREATE INDEX IF NOT EXISTS idx_grafik_grafikid "
                     "ON w_grafik(grafik_grafikid)")
@@ -1163,24 +992,16 @@ def main():
         r = build(con, ch, names, args.out, quiet=False)
         if r:
             built.append(ch)
-            # the callout rectangles ride beside the bundle and are derived from
-            # the same diagram set, so they are written in the same pass -- a
-            # bundle without its hotspots would silently lose the interaction
             build_hotspots(con, ch, args.out, quiet=False)
     print(f"done: {len(built)}/{len(targets)} chassis packed into {args.out}/")
 
-    # index.json: the list of chassis that actually have a bundle, so the viewer
-    # reads ONE file instead of HEAD-probing every car (a full build would be
-    # ~250 requests to the data host otherwise). Merge with any existing index
-    # when building a single chassis, so a partial run doesn't wipe the list.
+    # a single-chassis run merges into the existing index.json
     idx_path = os.path.join(args.out, 'index.json')
     have = set(built)
     if args.chassis and os.path.exists(idx_path):
         try:
             have |= set(json.load(open(idx_path)))
         except Exception as e:
-            # fall through with this run's chassis only (a bad index would
-            # otherwise silently drop every other chassis from the list)
             print(f"warning: could not merge existing {idx_path}: {e}",
                   file=sys.stderr)
     with open(idx_path, 'w') as f:
@@ -1189,7 +1010,7 @@ def main():
 
     if args.vin_index:
         build_vin_index(con, args.out)
-    build_vehicle_index(con, args.out)   # tiny; always ship the drill-down tree
+    build_vehicle_index(con, args.out)
 
 
 if __name__ == '__main__':

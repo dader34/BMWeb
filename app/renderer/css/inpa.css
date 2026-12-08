@@ -1,10 +1,7 @@
-/* The inpa screen's rules, moved out of styles.css; linked after it. */
+/* INPA screen styles; linked after styles.css. */
 
-/* INPA-style settings: the same rows, laid out the way INPA laid out
-   everything -- monospace, one per line, ruled rather than carded. Matches
-   the ECU Hauptmenue so the two screens do not look like different apps. */
-/* wide enough for the widest row: the offline copy carries a picker, a
-   checkbox and a button in one cell */
+/* INPA-style settings: monospace ruled rows, like the ECU main menu */
+/* wide enough for the widest row */
 .inpa-settings {
   gap: 0;
   max-width: 860px;
@@ -16,10 +13,8 @@
   border-bottom: 1px dotted var(--line);
   padding: 9px 6px;
   cursor: pointer;
-  /* the Hauptmenue's vertical key list: key | text | control per row.
-     A 4th auto column takes the Download row's extra button. */
-  /* the text column gets a floor: an "auto" control column will otherwise
-     take what it likes and squeeze a title into one word per line */
+  /* key | text | control per row; a 4th column for an extra button */
+  /* minimum text width so titles do not wrap per word */
   display: grid;
   grid-template-columns: 150px minmax(20ch, 1fr) auto;
   column-gap: 16px;
@@ -43,8 +38,7 @@
   color: var(--ink-dim);
   margin-top: 2px;
 }
-/* the theme swatches stay a grid: a list of colour names would be worse.
-   the swatches drop under the text, in the text column */
+/* theme swatches: a grid under the text */
 .inpa-settings .theme-row {
   border-bottom: 1px dotted var(--line);
   grid-template-columns: 150px 1fr;
@@ -128,10 +122,7 @@ html[data-theme='inpa'] .inpa-kl-led.on {
   font-style: italic;
   color: var(--ink-dim);
 }
-/* Fault Lookup entry in the INPA vehicle-select right column: search glyph key,
-   muted italic label like "Other models …". right-align the glyph in the 64px key
-   column so it sits next to the label instead of floating far left, and size it to
-   match the F-key text on the rows above. */
+/* Fault Lookup entry: right-aligned search glyph, muted italic label */
 .inpa-fn-lookup .inpa-fn-key {
   font-size: 16px;
   line-height: 1;
@@ -240,7 +231,7 @@ html[data-theme='inpa'] .inpa-pop-key {
   padding: 5px 8px;
   color: var(--ink);
 }
-/* header doubles as the clickable Functional Jobs entry on the chassis row */
+/* clickable Functional Jobs header */
 .inpa-ss-head.func {
   cursor: pointer;
   color: var(--amber);
@@ -276,7 +267,7 @@ html[data-theme='inpa'] .inpa-ss-head.func:hover {
 .inpa-ss-item.active {
   background: rgba(127, 127, 127, 0.18);
 }
-/* chassis row sits flush like a header, not indented like a section */
+/* chassis row not indented */
 .inpa-ss-chassis {
   padding-left: 8px;
 }
@@ -294,7 +285,7 @@ html[data-theme='inpa'] .inpa-ss-head.func:hover {
 html[data-theme='inpa'] .inpa-ss-job.func {
   color: #000080;
 }
-/* Coding row sits apart from INPA's own sections: ours, not one of theirs */
+/* Coding row set apart from INPA's sections */
 .inpa-ss-coding {
   margin-top: 6px;
 }
@@ -458,7 +449,7 @@ html[data-theme='inpa'] .inpa-fault {
 html[data-theme='inpa'] .inpa-fault-name {
   color: #000;
 }
-/* environment snapshot (RPM/voltage/mileage at code entry) */
+/* freeze frame */
 .inpa-env {
   margin-top: 10px;
   padding-top: 10px;
@@ -487,19 +478,7 @@ html[data-theme='inpa'] .inpa-fault-name {
   font-weight: 700;
   color: var(--ink);
 }
-/* ============================================================ mobile
-   A PHONE IS A REAL TARGET NOW. The single-file export runs on iOS and
-   Android next to the car, over the adapter's own WebSocket, with no
-   laptop -- so the layout has to survive 390px, not just tolerate it.
-
-   Three things break at that width, and only three: the topbar's four
-   columns, the fixed chrome insets that leave no room for content, and
-   the F-key bar's ten columns. The content grids already use
-   auto-fill/minmax and reflow on their own.
-
-   Touch, not mouse: hover states mean nothing, and anything tappable
-   wants ~44px of height (Apple's HIG figure, and about right for a
-   thumb in a cold garage). */
+/* ---- Mobile: fits 390px; tap targets ~44px tall ---- */
 @media (max-width: 760px) {
   body:has(.inpa-vsel) .fkeybar {
     display: none !important;

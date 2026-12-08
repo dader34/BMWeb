@@ -1,6 +1,5 @@
 #!/bin/sh
-# Assemble the web app the iOS shell carries: the shell, the E46 chassis and
-# its control units' data. The 1 GB of wiring, ETK and ISTA stays behind.
+# Pack the iOS shell's web app: the E46 chassis only, no wiring, ETK or ISTA.
 # Run after `node scripts/build/bundle-renderer.mjs app/renderer dist-web/bundle.js`.
 set -e
 cd "$(dirname "$0")/.."
@@ -9,9 +8,7 @@ DST=ios/BMWeb/Web
 rm -rf "$DST"
 mkdir -p "$DST/api/chassis" "$DST/data/ecu-src"
 cp "$SRC"/index.html "$SRC"/bundle.js "$SRC"/manifest.webmanifest "$SRC"/logo.svg "$DST"/
-# the version stamp from package.json, not dist-web's copy: a dev dist-web
-# keeps whatever version it was last built at, and a report from the phone
-# then names the wrong one
+# Version from package.json; dist-web's may be stale.
 printf 'window.BMWEB_VERSION="%s";\n' "$(node -p "require('./package.json').version")" > "$DST/version.js"
 cp -R "$SRC"/css "$SRC"/core "$SRC"/img "$SRC"/vendor "$SRC"/ui "$DST"/ 2>/dev/null || true
 cp "$SRC"/api/chassis.json "$SRC"/api/chassis-configs.json "$SRC"/api/ecu-index.json "$DST"/api/
@@ -22,7 +19,7 @@ import json, glob, shutil, sys, os
 src, dst = sys.argv[1:3]
 import zipfile
 idx = json.load(open(f"{src}/api/ecu-index.json"))
-# every control unit the E46 archive carries is found there, not in another car's archive
+# Every control unit the E46 archive carries is found there, not in another car's archive.
 carried = {n[4:-4].lower() for n in zipfile.ZipFile(f"{src}/api/chassis/E46.chassis").namelist() if n.startswith("ecu/") and n.endswith(".ecu")}
 for k in list(idx):
     if k.lower() in carried: idx[k] = "E46"

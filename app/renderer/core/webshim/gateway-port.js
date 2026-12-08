@@ -1,71 +1,39 @@
 /**
- * @file A cable on another machine, with the Web Serial API's shape.
+ * @file A cable on another machine over a WebSocket, shaped like a Web
+ * Serial port so WebSerialBus drives it unchanged.
  *
- * WHY. WebSerialBus is written against the four things a Web Serial port
- * offers: open/close with a PortConfig, a reader, a writer, and
- * setSignals/getSignals. Every wire fact that cost real debugging lives
- * above that line: DTR as the K-line transmit enable held for the
- * telegram's byte time, DTR idling high for BMW-FAST and D-CAN, the port
- * reopened at 9600 8E1 when a concept says so, the 5-baud slow init on the
- * break line, the echo dropped by count, a timed-out read kept on
- * `pending` so its bytes are never lost. Give the bus a port with that
- * same surface over a socket and every one of those facts still runs,
- * here, unchanged, with the cable somewhere else.
- *
- * WHAT MOVES AND WHAT DOES NOT. Bytes and modem-line states move. The
- * framing, the checksums, the session, the write confirmations and the
- * coding gates all stay in this page, because that is where the bus and
- * the app are. The machine holding the cable is a byte pipe with no gate
- * of its own, so anyone who can reach it can drive the car.
- *
- * WHERE THIS WORKS. A page served over http (localhost, the offline export
- * on a LAN, a file:// export) may open a plain ws:// socket. The hosted
- * https site may NOT: a browser blocks ws:// from an https page as mixed
- * content, with no override. From https only wss:// works, which means a
- * TLS front end in front of the gateway with a certificate the browser
- * trusts. Settings says so too, in the same words.
- *
- * The protocol is the CLI's `bmweb gateway`: JSON text frames for control
- * ({id, op, ...} answered with {id, ok, ...}) and binary frames for the
- * bytes the wire carries, so a read crosses as one frame with no base64.
+ * - Only bytes and modem lines move; all gates stay in this page.
+ * - The gateway has no gate of its own: anyone who reaches it can drive the car.
+ * - An https page needs wss://; ws:// is blocked as mixed content.
+ * - Protocol: `bmweb gateway` JSON control frames plus binary wire frames.
  */
 /* exported GatewayPort, gatewayWsUrl, gatewaySetting */
 
-/** The port a gateway listens on when a URL names only a host. */
+/** Default gateway port. */
 const GATEWAY_DEFAULT_PORT = 6801;
 
-/** How long a control call waits for the host's answer, in ms. */
+/** Control call timeout, ms. */
 const GATEWAY_REPLY_MS = 10000;
-/** What an emulated DME's telegrams get on top of the SGBD's budget (it answers slower than the car). */
+/** Extra timeout for the slower DME emulator, ms. */
 const EMULATOR_ALLOWANCE_MS = 1500;
 
 /**
- * Turn what a user typed into a WebSocket URL.
- *
- * `192.168.1.9:6801`, `ws://192.168.1.9:6801` and a bare host all mean the
- * same thing; anything already carrying a scheme is left alone so a wss://
- * front end can be named.
- * @param {string} value - The Settings value or the ?gateway= parameter.
- * @returns {string} The ws:// or wss:// URL, or '' when nothing was set.
+ * Turn a typed gateway address into a WebSocket URL.
+ * @param {string} value - Setting or ?gateway= value.
+ * @returns {string} The URL, or '' when unset.
  */
 function gatewayWsUrl(value) {
   const text = String(value || '').trim();
   if (!text) return '';
   if (/^wss?:\/\//i.test(text)) return text;
-  // a WiFi adapter's address (adapter-port.js) is kept as it is
+  // WiFi adapter address, kept as is
   if (/^adapter(\+ws)?:\/\//i.test(text)) return text;
-  // an http(s) URL means the same host: keep the scheme's security level
   if (/^https?:\/\//i.test(text)) return text.replace(/^http/i, 'ws');
   return `ws://${text.includes(':') ? text : `${text}:${GATEWAY_DEFAULT_PORT}`}`;
 }
 
 /**
- * The gateway this page should use, if any.
- *
- * `?gateway=ws://host:port` on the URL sets the stored value as well, so a
- * link handed to someone in a workshop configures their page once and
- * survives the reload. An explicit empty `?gateway=` clears it, which is
- * the way back to the local cable without opening Settings.
+ * The gateway URL to use; a ?gateway= parameter is also stored.
  * @returns {string} The URL, or '' for the local cable.
  */
 function gatewaySetting() {
@@ -73,14 +41,14 @@ function gatewaySetting() {
   try {
     param = new URLSearchParams(location.search).get('gateway');
   } catch {
-    /* no location to read: the stored value stands */
+    /* no location */
   }
   if (param !== null) {
     const url = gatewayWsUrl(param);
     try {
       Settings.set('gatewayUrl', url);
     } catch {
-      /* nothing to persist to; the URL still applies to this page */
+      /* nothing to persist to */
     }
     return url;
   }
@@ -92,49 +60,39 @@ function gatewaySetting() {
 }
 
 /**
- * A serial port with the Web Serial API's surface, over a gateway socket.
- *
- * The reader queues what the host streams and resolves one chunk per read,
- * or `done` once the port closes or the reader is cancelled, which is what
- * readSome and the bus's drain rely on. Waiters QUEUE rather than
- * overwrite one another: the bus races a read against a timeout and takes
- * a fresh reader on every reopen, and a single waiter slot would orphan
- * the abandoned read and hand its bytes to whichever handle happened to be
- * held.
+ * A Web Serial-shaped port over a gateway socket; reads queue in order.
  */
 class GatewayPort {
   /**
-   * @param {string} url - The gateway's ws:// or wss:// URL.
+   * @param {string} url - ws:// or wss:// URL.
    */
   constructor(url) {
     /** @type {string} */
     this.url = url;
     /** @type {WebSocket|null} */
     this.ws = null;
-    /** the device the host reports serving, for the cable chip @type {string} */
+    /** device the host serves @type {string} */
     this.device = '';
-    /** is a port open on the host @type {boolean} */
+    /** @type {boolean} */
     this.opened = false;
-    /** chunks the host sent that no read has taken @type {Uint8Array[]} */
+    /** unread chunks @type {Uint8Array[]} */
     this.chunks = [];
-    /** reads waiting for bytes, oldest first @type {Function[]} */
+    /** waiting reads, oldest first @type {Function[]} */
     this.waiters = [];
-    /** control calls in flight, by the id they will be answered with */
+    /** control calls in flight, by id */
     this.pendingCalls = new Map();
-    /** the next control message's id @type {number} */
+    /** @type {number} */
     this.nextId = 1;
-    /** why the socket went, once it has @type {string|null} */
+    /** why the socket closed @type {string|null} */
     this.gone = null;
-    /** the last write the host could not put on the wire @type {string|null} */
+    /** last write the host failed @type {string|null} */
     this.writeError = null;
-    /** 'disconnect' listeners, the way a Web Serial port carries them */
+    /** 'disconnect' listeners */
     this.listeners = new Set();
   }
 
   /**
-   * Open the socket to the host. Called once, before the bus takes the
-   * port, so a gateway that is not there is reported as itself rather than
-   * as a dead cable.
+   * Open the socket, so a missing gateway is not reported as a dead cable.
    * @returns {Promise<void>}
    * @throws {Error} When the socket cannot be opened.
    */
@@ -152,9 +110,6 @@ class GatewayPort {
     await new Promise((resolve, reject) => {
       ws.onopen = () => resolve();
       ws.onerror = () => {
-        // close the socket we are giving up on: `this.ws` is never set on
-        // this path, so nothing else could close it later, and a browser
-        // retrying a wrong address would pile them up
         try {
           ws.close();
         } catch {
@@ -181,29 +136,23 @@ class GatewayPort {
           ? 'the gateway already has a client'
           : 'the gateway closed the connection');
       this.opened = false;
-      // a waiting read is told done and a waiting call is failed: a silent
-      // hang here would look to the app like a dead ECU rather than a
-      // dropped socket
+      // End waiting reads and calls so a dropped socket is not read as a dead ECU.
       this._wakeAll();
       for (const p of this.pendingCalls.values())
         p.reject(new Error(`the gateway connection ended: ${this.gone}`));
       this.pendingCalls.clear();
-      // and tell the bus the cable is gone, through Web Serial's own
-      // 'disconnect' event. Without this the app kept a live-looking cable
-      // chip for a car that was no longer reachable, and every job after
-      // it failed as a dead ECU instead of as a dropped gateway.
       this._fire();
     };
   }
 
-  /** @returns {boolean} Is a port open on the host. */
+  /** @returns {boolean} */
   get connected() {
     return this.opened;
   }
 
   /**
-   * One control message from the host: a reply, or an event.
-   * @param {string} text - The JSON frame.
+   * Handle a control frame: a reply or an event.
+   * @param {string} text - JSON frame.
    * @returns {void}
    */
   _onControl(text) {
@@ -211,20 +160,15 @@ class GatewayPort {
     try {
       msg = JSON.parse(text);
     } catch {
-      return; // a frame this end cannot read is not a reply it waits on
+      return;
     }
     if (typeof msg.event === 'string') {
       if (msg.event === 'hello' && typeof msg.port === 'string') {
         this.device = msg.port;
-        // the emulator runs slower than a DME: its telegrams get longer
         if (msg.port === 'ms45-emu')
           this.timeoutAllowanceMs = EMULATOR_ALLOWANCE_MS;
       }
-      // A write that never left the cable. It carried no id, so the host
-      // reports it unsolicited; recording it makes the next write throw
-      // the wire's own message rather than letting the bus believe a
-      // request went out, hold DTR, read nothing and blame a healthy
-      // module for the silence.
+      // A failed write: the next write throws it.
       if (msg.event === 'writeFailed')
         this.writeError = String(msg.error || 'the write failed');
       return;
@@ -238,10 +182,10 @@ class GatewayPort {
   }
 
   /**
-   * Send one control message and wait for its reply.
-   * @param {string} op - The operation.
-   * @param {Object} [extra] - The operation's fields.
-   * @returns {Promise<Object>} The reply.
+   * Send a control message and wait for its reply.
+   * @param {string} op
+   * @param {Object} [extra]
+   * @returns {Promise<Object>}
    */
   _call(op, extra) {
     if (!this.ws || this.gone)
@@ -275,8 +219,8 @@ class GatewayPort {
   }
 
   /**
-   * Open the remote device with the given settings.
-   * @param {PortConfig} cfg - Baud, bits, parity.
+   * Open the remote device.
+   * @param {PortConfig} cfg
    * @returns {Promise<void>}
    */
   async open(cfg) {
@@ -287,7 +231,7 @@ class GatewayPort {
   }
 
   /**
-   * Close the remote device. A waiting read is told done.
+   * Close the remote device.
    * @returns {Promise<void>}
    */
   async close() {
@@ -298,7 +242,7 @@ class GatewayPort {
   }
 
   /**
-   * Drop the socket itself, once the bus has finished with the port.
+   * Close the socket.
    * @returns {void}
    */
   hangUp() {
@@ -315,7 +259,7 @@ class GatewayPort {
   }
 
   /**
-   * Tell every waiting read the port is done, and forget them.
+   * End every waiting read.
    * @returns {void}
    */
   _wakeAll() {
@@ -325,8 +269,8 @@ class GatewayPort {
   }
 
   /**
-   * Bytes the host streamed: to the waiting read, else queued.
-   * @param {Uint8Array} chunk - The bytes.
+   * Hand received bytes to a waiting read, else queue them.
+   * @param {Uint8Array} chunk
    * @returns {void}
    */
   _push(chunk) {
@@ -339,7 +283,7 @@ class GatewayPort {
     this.chunks.push(chunk);
   }
 
-  /** @returns {{getReader: Function}} The readable side. */
+  /** @returns {{getReader: Function}} */
   get readable() {
     return {
       getReader: () => ({
@@ -350,7 +294,7 @@ class GatewayPort {
     };
   }
 
-  /** @returns {{getWriter: Function}} The writable side. */
+  /** @returns {{getWriter: Function}} */
   get writable() {
     return {
       getWriter: () => ({
@@ -361,7 +305,7 @@ class GatewayPort {
   }
 
   /**
-   * One read: the next chunk, or done when the port is closed.
+   * Next chunk, or done once closed.
    * @returns {Promise<{value: Uint8Array|undefined, done: boolean}>}
    */
   _read() {
@@ -372,7 +316,7 @@ class GatewayPort {
   }
 
   /**
-   * Cancel the reader: a waiting read is told done, buffered bytes go.
+   * Cancel the reader and drop buffered bytes.
    * @returns {void}
    */
   _cancel() {
@@ -381,19 +325,13 @@ class GatewayPort {
   }
 
   /**
-   * Write bytes.
-   *
-   * As on a local port this resolves when the bytes are on their way, not
-   * when they have left the car's wire: the bus then holds DTR for the
-   * telegram's own byte time as the transmit enable, and waiting for more
-   * here would lengthen that hold and lose the ECU's answer.
-   * @param {Uint8Array} bytes - The framed request.
+   * Send bytes without waiting for the host, or the ECU's answer is lost.
+   * @param {Uint8Array} bytes
    * @returns {Promise<void>}
    */
   async _write(bytes) {
     if (!this.opened) throw new Error(`${this.url} is not open`);
     if (!this.ws) throw new Error('the gateway connection is gone');
-    // a write the host could not send, reported since the last one
     const failed = this.writeError;
     if (failed) {
       this.writeError = null;
@@ -403,9 +341,8 @@ class GatewayPort {
   }
 
   /**
-   * Drive the remote modem lines. The host keeps the lines the call does
-   * not name, exactly as a local port does.
-   * @param {SerialOutputSignals} s - The lines to set.
+   * Set the remote modem lines.
+   * @param {SerialOutputSignals} s
    * @returns {Promise<void>}
    */
   async setSignals(s) {
@@ -414,9 +351,8 @@ class GatewayPort {
   }
 
   /**
-   * Read the remote modem lines (KL15 arrives on DSR of a K+DCAN cable).
-   * @returns {Promise<SerialInputSignals|null>} The lines, or null when the
-   *   host cannot say.
+   * Read the remote modem lines.
+   * @returns {Promise<SerialInputSignals|null>} null when unknown.
    */
   async getSignals() {
     const r = await this._call('getSignals');
@@ -424,18 +360,16 @@ class GatewayPort {
   }
 
   /**
-   * The USB ids. A gateway does not forward them: the chip names the
-   * gateway instead, which is the fact worth showing when the cable is not
-   * on this machine.
-   * @returns {Object} Nothing known.
+   * USB ids; a gateway has none.
+   * @returns {Object}
    */
   getInfo() {
     return {};
   }
 
   /**
-   * The chip's text for a remote cable: where it is, and which device.
-   * @returns {string} The label.
+   * Cable chip label.
+   * @returns {string}
    */
   label() {
     const where = this.url.replace(/^wss?:\/\//i, '');
@@ -443,11 +377,9 @@ class GatewayPort {
   }
 
   /**
-   * Web Serial's disconnect event. The socket closing IS the cable going
-   * away here, so the bus's own unplug path (_watchPort -> _portGone ->
-   * the 'no cable' chip) works on a gateway unchanged.
-   * @param {string} type - The event name; only 'disconnect' is fired.
-   * @param {Function} fn - The listener.
+   * Add a 'disconnect' listener, fired when the socket closes.
+   * @param {string} type
+   * @param {Function} fn
    * @returns {void}
    */
   addEventListener(type, fn) {
@@ -456,9 +388,8 @@ class GatewayPort {
   }
 
   /**
-   * Drop a listener.
-   * @param {string} type - The event name.
-   * @param {Function} fn - The listener.
+   * @param {string} type
+   * @param {Function} fn
    * @returns {void}
    */
   removeEventListener(type, fn) {
@@ -466,7 +397,7 @@ class GatewayPort {
   }
 
   /**
-   * Tell the listeners the cable is gone, once.
+   * Fire 'disconnect' once.
    * @returns {void}
    */
   _fire() {

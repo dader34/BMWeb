@@ -1,14 +1,6 @@
-// The Konami code (up up down down left right left right B A) breaks the
-// screen. Something hits it, a web of cracks spreads slowly with light
-// leaking through, it splits in two along the main crack and the halves
-// swing out and fall, throwing glass and sparks. Behind it: a warp of stars,
-// a shockwave, and the logo inside a rev counter that revs to the limiter
-// and settles to idle, with arcs crackling round it. Esc, a click or the
-// code again puts the page back.
-//
-// The halves are two copies of the page, each clipped to its side of the
-// crack; the live page is hidden underneath until it is put back, so nothing
-// the app holds is touched. Self-contained: its styles are injected here.
+// Easter egg: the Konami code cracks and splits the screen over a rev-counter logo.
+// Esc, a click or the code again restores the page. The halves are copies;
+// the live page is only hidden, never touched.
 
 (function () {
   const CODE = [
@@ -24,7 +16,7 @@
     'a',
   ];
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  /** When the screen splits, ms after the hit; the cracks finish before it. */
+  /** When the screen splits, ms after the hit. */
   const T_SPLIT = 3900;
   /** The rev counter's full scale, in thousands of rpm. */
   const GAUGE_MAX = 8;
@@ -117,7 +109,7 @@
   const easeOut = (x) => 1 - Math.pow(1 - clamp01(x), 3);
   const easeIn = (x) => Math.pow(clamp01(x), 2.2);
 
-  // ---- sound: everything synthesised, nothing fetched ----------------------
+  // ---- sound ----
 
   function makeAudio() {
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -173,7 +165,7 @@
     o.stop(t + 0.55);
   }
 
-  /** The engine: a buzzy saw whose pitch follows the rev counter. */
+  /** Engine sound whose pitch follows the rev counter. */
   function engine(a) {
     if (!a) return null;
     const o1 = a.ctx.createOscillator();
@@ -204,11 +196,10 @@
     a.engine.g.gain.setTargetAtTime(level, t, 0.05);
   }
 
-  // ---- the cracks ----------------------------------------------------------
+  // ---- cracks ----
 
   /**
-   * A crack from (x, y) at angle `ang`, wandering, until it leaves the screen
-   * or reaches `max` px.
+   * A wandering crack from (x, y) until it leaves the screen or reaches `max` px.
    * @returns {number[][]}
    */
   function radial(x, y, ang, w, h, max, wobble) {
@@ -261,15 +252,11 @@
       .map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1))
       .join(' ');
 
-  /**
-   * The whole web from the point of impact: two main cracks to the top and
-   * bottom edges (the split), radials between, rings joining them, branches.
-   * Each line carries when it starts and how fast it draws.
-   */
+  /** The crack web from the point of impact, each line with its start time and speed. */
   function web(ix, iy, w, h) {
     const lines = [];
     const diag = Math.hypot(w, h);
-    // the split: straight-ish up and down, so the halves' outlines never cross
+    // the split runs up and down so the halves' outlines never cross
     const up = radial(ix, iy, -Math.PI / 2, w, h, diag, 0.32).filter(
       (p, i, a) => i === 0 || p[1] < a[i - 1][1] + 1
     );
@@ -353,11 +340,10 @@
     return { lines, split: [...up.slice().reverse(), ...down.slice(1)] };
   }
 
-  // ---- the page copies -----------------------------------------------------
+  // ---- page copies ----
 
   /**
-   * A copy of the page with nothing live in it: ids and scripts removed,
-   * canvases redrawn, form values and scroll positions carried over.
+   * An inert copy of the page.
    * @returns {HTMLDivElement}
    */
   function pageCopy(children) {
@@ -402,7 +388,7 @@
     });
   }
 
-  // ---- what is behind ------------------------------------------------------
+  // ---- background ----
 
   function gaugePoint(v, r) {
     const a = ((135 + (v / GAUGE_MAX) * 270) * Math.PI) / 180;
@@ -485,7 +471,7 @@
     return g;
   }
 
-  // ---- the run -------------------------------------------------------------
+  // ---- the run ----
 
   function crack() {
     if (egg) return;
@@ -544,8 +530,7 @@
       };
     });
 
-    // cracks: a blurred orange glow (the light behind leaking through),
-    // a dark edge and a bright core, each drawn in as the crack runs
+    // cracks: glow, dark edge and bright core
     const svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('class', 'kn-cracks');
     svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
@@ -997,7 +982,7 @@
         return;
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       if (key === CODE[pos]) pos++;
-      // a third up keeps the two before it: the code can still follow
+      // a third ArrowUp keeps the progress
       else if (key === CODE[0]) pos = pos === 2 ? 2 : 1;
       else pos = 0;
       if (pos === CODE.length) {

@@ -1,17 +1,14 @@
 /**
- * @file Tuning screen: session persistence and the Save / Clear actions.
- * Survive a reload with the files (and edits) intact through
- * core/flash/tuning-store.js; save the edited BIN to disk; clear everything.
+ * @file Tuning screen: session persistence across reloads, saving the
+ * edited BIN, and clearing everything.
  */
 
 /* exported tnSaveSoon, tnRestoreSession, tnClearEverything, tnSaveBin */
 
-/** How long a browser download's object URL stays alive. */
 const TN_DOWNLOAD_URL_TTL_MS = 30000;
 
 /**
- * What is worth keeping. Derived state (parsed definition, coverage map) is
- * deliberately excluded and rebuilt on restore; see core/flash/tuning-store.js.
+ * The state to persist; derived state is rebuilt on restore.
  * @returns {Object}
  */
 function tnSessionSnapshot() {
@@ -45,14 +42,12 @@ function tnHasSession() {
  * @returns {void}
  */
 function tnSaveSoon() {
-  if (!tnHasSession()) return; // nothing to keep
+  if (!tnHasSession()) return;
   TuningStore.scheduleSave(tnSessionSnapshot);
 }
 
 /**
- * Flush any pending save on the way out. A reload can arrive without
- * warning, and a debounce timer will not survive it. pagehide covers the
- * bfcache case that beforeunload misses on Safari/iOS.
+ * Flush a pending save when the page goes away (pagehide covers Safari/iOS).
  * @returns {void}
  */
 function tnFlushSession() {
@@ -63,9 +58,7 @@ window.addEventListener('pagehide', tnFlushSession);
 window.addEventListener('beforeunload', tnFlushSession);
 
 /**
- * Restore, if a previous session left anything. Runs once per screen
- * entry; an already-loaded image wins, so re-entering the screen
- * mid-session never clobbers what is open.
+ * Restore a previous session unless an image is already loaded.
  * @param {TuningEditor} ed
  * @returns {Promise<void>}
  */
@@ -93,22 +86,17 @@ async function tnRestoreSession(ed) {
       tuningState.defText = rec.defText;
       tuningState.defName = rec.defName || 'definition.xdf';
     } catch (e) {
-      tuningState.def = null; // a definition we can no longer parse
-      tuningState.defText = null; // is not worth carrying forward
+      tuningState.def = null; // drop a definition that no longer parses
+      tuningState.defText = null;
     }
   }
-  // view state
   tuningState.filter = rec.filter || '';
   tuningState.coverOn = rec.coverOn !== false;
   tuningState.kinds = rec.kinds && rec.kinds.length ? new Set(rec.kinds) : null;
   tuningState.openCats = rec.openCats ? new Set(rec.openCats) : null;
   tuningState.history = Array.isArray(rec.history) ? rec.history : [];
   tuningState.redo = Array.isArray(rec.redo) ? rec.redo : [];
-  // NOT the selection. Restoring selectedId made the tree call the spotlight
-  // for that item on load, painting a highlight over bytes the user never
-  // clicked -- which then survived every reload and looked like the hex view
-  // was highlighting at random. The files and the view state are worth
-  // keeping across a reload; a transient selection is not.
+  // The selection is not restored.
   tuningState.selectedId = null;
   tuningState.highlight = null;
 
@@ -118,8 +106,7 @@ async function tnRestoreSession(ed) {
   ed.hex.refresh();
   tnUpdateStatus(ed);
 
-  // A table editor that was open comes back open: mid-edit is exactly when
-  // a reload (or a crash) hurts most, and the bytes are already restored.
+  // Reopen a table editor that was open.
   if (rec.openTable && tuningState.def && tuningState.bin) {
     const item = tuningState.def.items.find(
       (it) => it.key === rec.openTable && it.kind === 'table'
@@ -127,8 +114,7 @@ async function tnRestoreSession(ed) {
     if (item) tnOpenTableModal(ed, item);
   }
 
-  // Say so, rather than silently resurrecting files: seeing an image you did
-  // not just load is confusing unless the app tells you why it is there.
+  // Say the files were restored.
   const when = rec.savedAt ? new Date(rec.savedAt) : null;
   els.status.innerHTML =
     `<span class="tn-restored">restored` +
@@ -140,11 +126,7 @@ async function tnRestoreSession(ed) {
 }
 
 /**
- * CLEAR: unload the session AND wipe the store.
- *
- * Both, in that order, so nothing can re-save in between: clearing only the
- * store would let the next edit save the loaded files again. Unsaved edits
- * are confirmed first.
+ * Unload the session and wipe the store, asking first if there are edits.
  * @param {TuningEditor} ed
  * @returns {Promise<void>}
  */
@@ -165,9 +147,8 @@ async function tnClearEverything(ed) {
     });
     if (!ok) return;
   }
-  // memory first: any save scheduled after this point stores nothing
+  // Clear memory before the store so no save re-stores it.
   tnResetState();
-  // and drop any live link: the image it was mirroring is gone
   if (typeof tnLiveDisarm === 'function') tnLiveDisarm();
 
   try {
@@ -176,7 +157,6 @@ async function tnClearEverything(ed) {
     /* best-effort */
   }
 
-  // put the screen back to its empty state
   els.loadXdf.disabled = true;
   els.save.disabled = true;
   els.file.textContent = '';
@@ -188,27 +168,20 @@ async function tnClearEverything(ed) {
 }
 
 /**
- * Save the edited image to disk, as it is: the checksum and signature are
- * NOT corrected here (a flashing tool does that on write).
+ * Save the edited image to disk; checksums are not corrected here.
  * @param {TuningEditor} ed
- * @param {boolean} [fresh] - The image has just been read off the ECU for
- *   this save: do not read it again.
+ * @param {boolean} [fresh] - image was just read off the ECU
  * @returns {Promise<void>}
  */
 async function tnSaveBin(ed, fresh = false) {
   const els = ed.els;
   if (!tuningState.bin) return;
 
-  // LIVE: what is saved is what the ECU holds, read fresh every time -- the
-  // stored calibration with the open live tables laid over it. The editor's
-  // own image can be behind it (a restart dropped edits) or ahead of it
-  // (edits waiting for Apply), and with no file loaded it is mostly blank.
-  // The read hands back here with `fresh` set, so it is not asked for twice.
+  // Live: read the ECU's tune first, then come back with `fresh`.
   const liveNow = typeof tnLive !== 'undefined' && tnLive.armed;
   const blank = typeof tnLiveBlankImage === 'function' && tnLiveBlankImage();
   if (!fresh && (liveNow || blank) && typeof tnOpenReadTune === 'function') {
     tnOpenReadTune(ed, () => {
-      // the image is the ECU's now: nothing is waiting, and an open table shows it
       if (typeof tnLiveDropStaged === 'function') tnLiveDropStaged();
       if (typeof tnTableRefreshOpen === 'function') tnTableRefreshOpen();
       tnSaveBin(ed, true);

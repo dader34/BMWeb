@@ -1,29 +1,11 @@
 /**
- * @file A serial port with the Web Serial API's shape, over the `serialport`
- * package.
- *
- * WHY THE BROWSER'S SHAPE. The app's transport (core/webshim/web-serial-bus.js,
- * WebSerialBus) holds every wire fact that cost real debugging on a Mac with
- * an FTDI K+DCAN cable: DTR as the K-line transmit enable held for the
- * telegram's byte time and no longer, DTR idling high for BMW-FAST and D-CAN
- * and low on every K-line concept with RTS never raised, the 5-baud ISO 9141
- * slow init bit-banged on the break line, a 115200 8N1 port reopened at
- * 9600 8E1 when the SGBD's concept says so, the echo dropped by count, the
- * pre-write drain that never arms a read, and readSome keeping a timed-out
- * read on `pending` so its bytes are never lost. All of it is written
- * against the four things a Web Serial port offers: open/close with a
- * PortConfig, a reader, a writer, and setSignals/getSignals. Giving Node a
- * port with exactly that surface runs the bus UNCHANGED, wire facts
- * included, rather than porting them and hoping nothing was dropped.
- *
- * The package's only runtime dependency, `serialport`, is optional: the
- * offline commands never load it, and a missing install is reported with
- * the command that fixes it the moment a port is needed.
+ * @file A serial port with the Web Serial API's shape over the optional
+ * `serialport` package, so the app's bus runs unchanged in Node.
  */
 import { readdirSync } from 'node:fs';
 import { CliError } from './args.ts';
 
-/** Web Serial / native port settings, as framing.js's PortConfig. */
+/** Port settings. */
 export interface PortConfig {
   baudRate: number;
   dataBits: number;
@@ -32,25 +14,21 @@ export interface PortConfig {
   dtr?: boolean;
 }
 
-/** The modem-line state the bus sets (Web Serial's SerialOutputSignals). */
+/** Modem lines the bus sets. */
 export interface OutputSignals {
   dataTerminalReady?: boolean;
   requestToSend?: boolean;
   break?: boolean;
 }
 
-/** The modem lines the bus reads (Web Serial's SerialInputSignals). */
+/** Modem lines the bus reads. */
 export interface InputSignals {
   dataSetReady: boolean;
   dataCarrierDetect: boolean;
   clearToSend: boolean;
 }
 
-/**
- * The little a port needs from its binding: write bytes, hear bytes, drive
- * and read the modem lines, close. The real one wraps `serialport`; a test
- * hands in a fake car on the other end of the wire.
- */
+/** What a port needs from its binding; tests pass a fake. */
 export interface PortBinding {
   write(bytes: Uint8Array): Promise<void>;
   onData(fn: (chunk: Uint8Array) => void): void;
@@ -59,32 +37,28 @@ export interface PortBinding {
   close(): Promise<void>;
 }
 
-/** Opens a binding on a device path with the given settings. */
+/** Opens a binding on a device path. */
 export type BindingOpener = (
   path: string,
   cfg: PortConfig
 ) => Promise<PortBinding>;
 
-/** What a read resolves with (Web Serial's ReadableStreamReadResult). */
+/** What a read resolves with. */
 export interface ReadResult {
   value: Uint8Array | undefined;
   done: boolean;
 }
 
-/** One candidate device, as `bmweb ports` lists it. */
+/** One candidate device. */
 export interface PortInfo {
   path: string;
   detail: string;
 }
 
-/**
- * The device names a K+DCAN cable shows up under: FTDI and clones on
- * macOS (cu.usbserial*), Silicon Labs (cu.SLAB*), WCH (cu.wchusbserial*),
- * and the Linux USB serial and CDC-ACM nodes.
- */
-/** How often a waiting read kicks the driver (see NodeSerialPort.startKick). */
+/** How often a waiting read kicks the driver, ms. */
 const RX_KICK_MS = 4;
 
+/** Device names a K+DCAN cable shows up under. */
 export const PORT_PATTERNS: RegExp[] = [
   /^cu\.usbserial/i,
   /^cu\.SLAB/i,
@@ -93,37 +67,28 @@ export const PORT_PATTERNS: RegExp[] = [
   /^ttyACM/i,
 ];
 
-/**
- * A serial port with the Web Serial API's surface, over a PortBinding.
- *
- * `open(cfg)` creates a binding with those settings and `close()` drops it;
- * the bus reopens the port for a concept change (parity cannot be changed on
- * an open port, so a fresh binding is the honest reopen). The reader queues
- * what the binding hears and resolves one chunk per read, or `done` once the
- * port closes or the reader is cancelled, which is what readSome and the
- * bus's drain rely on.
- */
+/** A serial port with the Web Serial API's surface, over a PortBinding. */
 export class NodeSerialPort {
   readonly path: string;
   private readonly opener: BindingOpener;
   private binding: PortBinding | null = null;
-  /** chunks heard and not yet read */
+  /** received chunks not yet read */
   private chunks: Uint8Array[] = [];
-  /** reads waiting for bytes, oldest first, when the queue is empty */
+  /** reads waiting for bytes, oldest first */
   private waiters: ((r: ReadResult) => void)[] = [];
-  /** the receive kick, running while a read waits (see startKick) */
+  /** the receive kick timer */
   private kick: ReturnType<typeof setInterval> | null = null;
-  /** a kick ioctl in flight, so they never pile up */
+  /** a kick in flight */
   private kicking = false;
-  /** the lines as last set, so a partial setSignals keeps the others */
+  /** the lines as last set */
   private lines = { dtr: false, rts: false, brk: false };
-  /** the wire trace sink, when the CLI wants one */
+  /** USB vendor and product ids */
   readonly info: { usbVendorId?: number; usbProductId?: number };
 
   /**
-   * @param path - the device path
-   * @param opener - how a binding is opened
-   * @param info - vendor and product ids, when known (portLabel shows them)
+   * @param path
+   * @param opener
+   * @param info - USB ids, when known
    */
   constructor(
     path: string,
@@ -135,14 +100,14 @@ export class NodeSerialPort {
     this.info = info;
   }
 
-  /** Is a binding open (Web Serial's SerialPort.connected). */
+  /** Is a binding open. */
   get connected(): boolean {
     return !!this.binding;
   }
 
   /**
-   * Open the device with the given settings.
-   * @param cfg - baud, bits, parity
+   * Open the device.
+   * @param cfg
    */
   async open(cfg: PortConfig): Promise<void> {
     if (this.binding) throw new Error(`${this.path} is already open`);
@@ -152,9 +117,7 @@ export class NodeSerialPort {
     b.onData((chunk) => this.push(chunk));
   }
 
-  /**
-   * Close the device: the binding goes, a waiting read is told `done`.
-   */
+  /** Close the device; waiting reads resolve as done. */
   async close(): Promise<void> {
     const b = this.binding;
     this.binding = null;
@@ -164,7 +127,7 @@ export class NodeSerialPort {
     if (b) await b.close();
   }
 
-  /** Tell every waiting read the port is done, and forget them. */
+  /** Resolve every waiting read as done. */
   private wakeAll(): void {
     const ws = this.waiters;
     this.waiters = [];
@@ -172,8 +135,8 @@ export class NodeSerialPort {
   }
 
   /**
-   * Bytes the binding heard: to the waiting read, else queued.
-   * @param chunk - the bytes
+   * Hand received bytes to a waiting read, else queue them.
+   * @param chunk
    */
   private push(chunk: Uint8Array): void {
     if (!chunk.length) return;
@@ -185,7 +148,6 @@ export class NodeSerialPort {
     this.chunks.push(chunk);
   }
 
-  /** The readable side: getReader() hands back the one reader. */
   get readable(): { getReader(): SerialReader } {
     return {
       getReader: () => ({
@@ -196,7 +158,6 @@ export class NodeSerialPort {
     };
   }
 
-  /** The writable side: getWriter() hands back the one writer. */
   get writable(): { getWriter(): SerialWriter } {
     return {
       getWriter: () => ({
@@ -207,43 +168,21 @@ export class NodeSerialPort {
   }
 
   /**
-   * One read: the next chunk, or `done` when the port is closed.
-   * @returns the read result
+   * The next chunk, or `done` when the port is closed.
+   * @returns
    */
   private read(): Promise<ReadResult> {
     const next = this.chunks.shift();
     if (next) return Promise.resolve({ value: next, done: false });
     if (!this.binding) return Promise.resolve({ value: undefined, done: true });
-    // THE BUG THIS FIXES. There used to be ONE waiter slot, and arming a
-    // second read overwrote it -- the first read was orphaned and, worse,
-    // the next chunk off the wire went to whichever handle `push` happened
-    // to hold. A caller that races a read against a timeout and walks away
-    // (the bus does exactly that, and takes a FRESH reader on every reopen)
-    // then lost the bytes it went on to wait for: on a real car the echo
-    // and the answer both vanished and every K-line job failed IFH-0003 /
-    // IFH-0009 while the wire trace showed a perfect exchange. Waiters now
-    // queue, so a read is served in the order it was armed and an abandoned
-    // one holds nothing back.
+    // queue reads so an abandoned read never takes later bytes
     return new Promise((resolve) => {
       this.waiters.push(resolve);
       this.startKick();
     });
   }
 
-  /**
-   * Make the driver deliver what it has heard.
-   *
-   * THE BUG THIS FIXES. On macOS the built-in FTDI driver does not wake the
-   * reader when bytes arrive: with a read armed and the process simply
-   * waiting, an ECU's answer sat in the driver until some OTHER call touched
-   * the device (the next write, a modem-line change, close), and only then
-   * came out -- measured on a real car as 0 bytes for the first exchange
-   * after open and every later exchange delivering the PREVIOUS one's bytes
-   * at its start. Polling the modem lines (a TIOCMGET, no wire traffic)
-   * every few milliseconds while a read waits makes each answer arrive
-   * within the poll interval, first exchange included. The interval never
-   * holds the process open and stops itself once no read is waiting.
-   */
+  /** Poll the modem lines while a read waits: the macOS FTDI driver does not wake readers otherwise. */
   private startKick(): void {
     if (this.kick) return;
     const tick = (): void => {
@@ -272,20 +211,15 @@ export class NodeSerialPort {
     this.kick = null;
   }
 
-  /**
-   * Cancel the reader: a waiting read is told `done`, buffered bytes go.
-   */
+  /** Cancel the reader and drop buffered bytes. */
   private cancel(): void {
     this.chunks = [];
     this.wakeAll();
   }
 
   /**
-   * Write bytes. Resolves when the OS has them, not when they have left the
-   * wire: the bus then holds DTR for the telegram's own byte time, and
-   * waiting for transmission here would double that hold and lose the
-   * ECU's answer (the reference interface's DtrTimeCorrCom is 0.3 ms).
-   * @param bytes - the framed request
+   * Write bytes; resolves when the OS has them, since the bus times the DTR hold itself.
+   * @param bytes
    */
   private async write(bytes: Uint8Array): Promise<void> {
     if (!this.binding) throw new Error(`${this.path} is not open`);
@@ -293,10 +227,8 @@ export class NodeSerialPort {
   }
 
   /**
-   * Drive the modem lines. A partial call keeps the lines it does not name,
-   * as Web Serial does; the binding always gets all three, because
-   * `serialport` would otherwise assert the ones left unsaid.
-   * @param s - the lines to set
+   * Set the modem lines; unnamed lines keep their state.
+   * @param s
    */
   async setSignals(s: OutputSignals): Promise<void> {
     if (!this.binding) throw new Error(`${this.path} is not open`);
@@ -308,8 +240,8 @@ export class NodeSerialPort {
   }
 
   /**
-   * Read the modem lines (KL15 arrives on DSR or DCD of a K+DCAN cable).
-   * @returns the lines, or null when the binding cannot say
+   * Read the modem lines (ignition arrives on DSR or DCD).
+   * @returns null when the binding cannot say
    */
   async getSignals(): Promise<InputSignals | null> {
     if (!this.binding) return null;
@@ -323,14 +255,14 @@ export class NodeSerialPort {
   }
 
   /**
-   * The USB ids, for the bus's port label.
-   * @returns what is known
+   * The USB ids.
+   * @returns
    */
   getInfo(): { usbVendorId?: number; usbProductId?: number } {
     return this.info;
   }
 
-  /** Web Serial's disconnect event; a pulled USB cable is not watched here. */
+  /** No-op; disconnects are not watched. */
   addEventListener(): void {}
 }
 
@@ -381,12 +313,11 @@ interface SerialportHandle {
   ): void;
 }
 
-/** The loaded module, once. */
 let serialportModule: SerialportModule | null = null;
 
 /**
- * Load `serialport`, naming the install command when it is absent.
- * @returns the module
+ * Load `serialport`, with an install hint when it is missing.
+ * @returns
  */
 export async function loadSerialport(): Promise<SerialportModule> {
   if (serialportModule) return serialportModule;
@@ -403,15 +334,10 @@ export async function loadSerialport(): Promise<SerialportModule> {
 }
 
 /**
- * The real binding: a `serialport` port opened on the path with the
- * settings. RTS is never raised and DTR starts low; the bus sets the idle
- * level a concept wants right after open. On Linux the FTDI driver's
- * latency timer is asked for its 1 ms setting (ASYNC_LOW_LATENCY), the
- * value the reference interface wants; other platforms take the driver's
- * default, and an echo failure says how to change it.
- * @param path - the device path
- * @param cfg - the settings
- * @returns the binding
+ * Open a `serialport` binding with DTR and RTS low; Linux gets low latency mode.
+ * @param path
+ * @param cfg
+ * @returns
  */
 export async function openSerialportBinding(
   path: string,
@@ -463,12 +389,9 @@ export async function openSerialportBinding(
 }
 
 /**
- * The candidate ports on this machine: what the device directory shows
- * under the K+DCAN patterns, with `serialport`'s vendor detail when the
- * package is installed. Listing needs no package, so a fresh install can
- * find its cable before anything else works.
- * @param devDir - the device directory (a test points elsewhere)
- * @returns the candidates, sorted by path
+ * Candidate ports on this machine, with vendor detail when `serialport` is installed.
+ * @param devDir
+ * @returns sorted by path
  */
 export async function listPorts(devDir = '/dev'): Promise<PortInfo[]> {
   const found = new Map<string, string>();
@@ -477,7 +400,7 @@ export async function listPorts(devDir = '/dev'): Promise<PortInfo[]> {
       if (PORT_PATTERNS.some((re) => re.test(name)))
         found.set(`${devDir}/${name}`, '');
   } catch {
-    /* no device directory here */
+    /* no device directory */
   }
   try {
     const mod = await loadSerialport();
@@ -494,7 +417,7 @@ export async function listPorts(devDir = '/dev'): Promise<PortInfo[]> {
       found.set(p.path, detail);
     }
   } catch {
-    /* the package is optional: the directory listing stands */
+    /* serialport is optional */
   }
   return [...found.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
@@ -502,10 +425,9 @@ export async function listPorts(devDir = '/dev'): Promise<PortInfo[]> {
 }
 
 /**
- * The port to use: the one named, else the single candidate, else an
- * error that lists what was found so the next call can name one.
- * @param wanted - the --port value, when given
- * @param candidates - listPorts()'s answer
+ * The port named, else the single candidate; otherwise an error listing them.
+ * @param wanted - the --port value
+ * @param candidates
  * @returns the device path
  */
 export function choosePort(

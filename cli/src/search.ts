@@ -1,12 +1,6 @@
 /**
- * @file The `search` command: the corpus job search, over the index the
- * hosted site serves.
- *
- * The matcher and the deep-link builder are the app's own (screens/search/
- * match.js and open.js). The index is ~2 MB gzipped and is built at the
- * site's export time from data this package must not carry, so it is
- * fetched once, kept under the user's cache directory, and refreshed when
- * it is a day old or on --refresh.
+ * @file The `search` command: the app's job search over the site's index,
+ * cached and refreshed daily or on --refresh.
  */
 import {
   existsSync,
@@ -28,31 +22,28 @@ import {
 
 export { cacheDir, indexCachePath } from './cache.ts';
 
-/** The hosted app; deep links and the index fetch both go here. */
+/** The hosted app. */
 export const SITE = 'https://bmweb.danner.ink/';
 
-/** Where the site serves the index. */
 export const INDEX_URL = `${SITE}api/search-index.json.gz`;
 
 /** A cached index older than this is refreshed. */
 export const INDEX_MAX_AGE_MS = CACHE_MAX_AGE_MS;
 
-/** How loadIndex may be steered, mostly by tests. */
 export interface LoadIndexOptions {
   /** ignore the cache's age */
   refresh?: boolean;
-  /** the fetch to use; the global one by default */
+  /** default: global fetch */
   fetchImpl?: typeof fetch;
-  /** the environment, for the cache location */
+  /** for the cache location */
   env?: NodeJS.ProcessEnv;
-  /** where warnings go */
   warn?: (line: string) => void;
 }
 
 /**
  * Parse the gzipped index and check its format version.
- * @param gz - the file bytes
- * @returns the index
+ * @param gz
+ * @returns
  */
 export function parseIndex(gz: Uint8Array): SearchIndex {
   const R = loadRuntime();
@@ -70,13 +61,9 @@ export function parseIndex(gz: Uint8Array): SearchIndex {
 }
 
 /**
- * The index: from the cache when fresh, else fetched and cached.
- *
- * A fetch that fails while a stale copy exists uses the copy and says so,
- * because a search that works offline on yesterday's index beats one that
- * refuses to run.
- * @param opts - see LoadIndexOptions
- * @returns the index
+ * The index from the cache when fresh, else fetched; a failed fetch falls back to a stale copy.
+ * @param opts
+ * @returns
  */
 export async function loadIndex(
   opts: LoadIndexOptions = {}
@@ -114,7 +101,7 @@ export async function loadIndex(
   );
 }
 
-/** What the search command prints per hit, in JSON form. */
+/** One hit, as JSON output. */
 export interface SearchRow {
   chassis: string;
   sgbd: string;
@@ -133,11 +120,10 @@ export interface SearchRow {
 }
 
 /**
- * The deep link a hit opens on the hosted site, or null when no car
- * carries the module (the route needs a chassis).
- * @param hit - the result row
- * @param chassis - the chassis group it is listed under
- * @returns the URL, or null
+ * A hit's deep link on the hosted site, or null when no chassis carries the module.
+ * @param hit
+ * @param chassis
+ * @returns
  */
 export function hitLink(hit: SearchHit, chassis: string): string | null {
   const R = loadRuntime();
@@ -146,9 +132,9 @@ export function hitLink(hit: SearchHit, chassis: string): string | null {
 }
 
 /**
- * Flatten a result into rows, grouped as the app groups them.
- * @param result - what searchRun returned
- * @returns the rows
+ * Flatten a search result into rows.
+ * @param result - from searchRun
+ * @returns
  */
 export function searchRows(result: SearchResult): SearchRow[] {
   const rows: SearchRow[] = [];
@@ -177,8 +163,8 @@ export function searchRows(result: SearchResult): SearchRow[] {
 }
 
 /**
- * The F-key name for an index entry's key number.
- * @param n - the number, 11..20 for the shifted bank
+ * The F-key name for a key number.
+ * @param n - 11..20 for the shifted bank
  * @returns 'F3' or 'Shift+F3'
  */
 function keyText(n: number): string {
@@ -186,10 +172,10 @@ function keyText(n: number): string {
 }
 
 /**
- * `search`: run the query and print the groups.
- * @param query - the words, all of which must match
- * @param opts - chassis filter, row cap, JSON, and the index to use
- * @returns the lines to print
+ * `search`: run the query and print the results.
+ * @param query - all words must match
+ * @param opts
+ * @returns lines to print
  */
 export function runSearch(
   query: string,

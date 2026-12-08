@@ -14,15 +14,11 @@ in the build:
     python3 scripts/build/fetch_spdaten.py <dataset> <dist>/data --chassis "E46 E39"
     python3 scripts/build/fetch_spdaten.py --from ~/.../BMWFILES/sp-daten-packed <dist>/data
 
-The source is the PACKED set (tools/export/kfp_spdaten_pack.py), on the
-dataset under sp-daten-packed/ or in a local folder: every module family
-but the head-unit images, 22,000 loose files and 16 GB of them, as a few
-hundred packs and under 1 GB.
+The source is the packed set (tools/export/kfp_spdaten_pack.py), on the
+dataset under sp-daten-packed/ or in a local folder.
 
-WHAT IS LEFT OUT IS LEFT OUT OF THE INDEX TOO. WebKFP offers what its index
-lists, and an entry it could not then read is worse than no entry. So the
-index written here names only the modules and chassis whose packs were
-fetched, and renumbers the packs to match.
+Anything left out is left out of the index too, and the packs are
+renumbered: WebKFP offers only what its index lists.
 
 --max-module-mb leaves out a module family whose packs come to more than
 that. The families that do not pack at all (head-unit, navigation and
@@ -49,7 +45,7 @@ BASE = "https://huggingface.co/datasets/{repo}/resolve/main/sp-daten-packed/"
 
 
 def get(url, tries=6):
-    """One file's bytes; a rate limit or a dropped connection is retried."""
+    """Fetch a URL's bytes, retrying rate limits and dropped connections."""
     headers = {"User-Agent": "bmweb-build"}
     token = os.environ.get("HF_TOKEN")
     if token:
@@ -70,7 +66,7 @@ def get(url, tries=6):
 
 
 def cut(index, chassis, max_module):
-    """The index for a build: (index, the source's pack numbers kept, families left out)."""
+    """Cut the index for a build; returns (index, kept pack numbers, dropped families)."""
     kept = {}
     dropped = []
     for module, by_chassis in index["modules"].items():
@@ -94,7 +90,7 @@ def cut(index, chassis, max_module):
            "packs": [index["packs"][p] for p in used],
            "sizes": [index["sizes"][p] for p in used],
            "modules": modules,
-           # with what the packed set itself was made without
+           # plus what the packed set already lacks
            "leftOut": sorted({m for m, _ in dropped} | set(index.get("leftOut", [])))}
     if chassis:
         out["chassis"] = sorted(chassis)
@@ -141,7 +137,7 @@ def main():
 
     os.makedirs(os.path.join(dest, "packs"), exist_ok=True)
     wanted = {index["packs"][p]: index["sizes"][p] for p in used}
-    # a pack an earlier, wider fetch left behind is not part of this build
+    # drop packs left by an earlier, wider fetch
     for old in os.listdir(os.path.join(dest, "packs")):
         if old not in wanted:
             os.remove(os.path.join(dest, "packs", old))
@@ -172,7 +168,7 @@ def main():
         print(f"  left out: {module} ({size / 1e6:.0f} MB)")
     with ThreadPoolExecutor(max_workers=4) as pool:
         done = sum(pool.map(fetch, sorted(wanted.items())))
-    # last, so a fetch that died part way leaves no index to trust
+    # write the index last so a failed fetch leaves none
     with open(index_path, "w", encoding="utf-8") as f:
         json.dump(out_index, f, separators=(",", ":"), sort_keys=True)
     print(f"  fetched {done / 1e6:.0f} MB into {dest}")

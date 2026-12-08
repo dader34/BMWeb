@@ -1,19 +1,5 @@
 #!/usr/bin/env node
-// Identify on the transmission page of the Flashing/Tuning app
-// (app/renderer/screens/flashing/tcu.js): the part with no car in it.
-//
-// WHAT THIS PROVES
-//   1. Identify asks as a GS20 and nothing else. It used to walk BMW's five
-//      E46 automatic SGBDs and take the first whose IDENT came back OKAY; the
-//      others answer the same telegram, so one unanswered first question put
-//      a GS20 down as gs8600 -- a different .prg on every identify.
-//   2. An unanswered IDENT is asked again, on a fresh session, up to
-//      FB_TCU_IDENT_TRIES times -- and still only as a GS20.
-//   3. A transmission that never answers as a GS20 is reported so; no other
-//      SGBD is tried even when one would answer, and what an earlier
-//      identify found is left as it was.
-//
-// Run: node tools/verify/test_tcu_identify.js
+// Checks transmission Identify asks only as a GS20, retries on a fresh session, and reports silence.
 const assert = require('assert');
 const path = require('path');
 
@@ -36,7 +22,7 @@ global.flashLog = { note: (s) => logged.push(s), isActive: false };
 global.webDropSession = (sgbd) => dropped.push(sgbd);
 global.gs20ProbeReadPatch = async () => 'no patched read'; // a stock program
 
-// the car: what each SGBD's jobs answer, call by call
+// fake car answers per SGBD and job
 const calls = [];
 let answer = () => ({ sets: [{ JOB_STATUS: 'ERROR_ECU_NO_RESPONSE' }] });
 global.webRunJob = async (sgbd, job, arg) => {
@@ -85,7 +71,7 @@ const idents = () => calls.filter((c) => c[1] === 'IDENT');
     'the faults page keeps its variant list'
   );
 
-  // ---- 1. answered at once: one IDENT, as a GS20 ---------------------------
+  // ---- 1. answered at once ----
   fresh();
   answer = (sgbd, job) => (job === 'IDENT' ? okIdent : okAif);
   await T.fbTcuIdentify();
@@ -103,8 +89,8 @@ const idents = () => calls.filter((c) => c[1] === 'IDENT');
     'answered at once: one IDENT, as a GS20, then its programming log and the read-patch probe'
   );
 
-  // ---- 2. the first two questions unanswered: asked again, still a GS20 -----
-  // every OTHER SGBD would answer OKAY here -- the old walk took gs8600
+  // ---- 2. answered on the third try ----
+  // every other SGBD would answer here
   fresh();
   answer = (sgbd, job, nth) => {
     if (sgbd !== 'gs20') return okIdent;
@@ -127,7 +113,7 @@ const idents = () => calls.filter((c) => c[1] === 'IDENT');
     'two unanswered IDENTs: asked a third time on a fresh session, identified as a GS20, no other SGBD tried'
   );
 
-  // ---- 3. a job that cannot run counts as a miss too ------------------------
+  // ---- 3. a thrown job counts as a miss ----
   fresh();
   let thrown = 0;
   answer = (sgbd, job) => {
@@ -139,7 +125,7 @@ const idents = () => calls.filter((c) => c[1] === 'IDENT');
   assert.strictEqual(fbState.tcu.sgbd, 'gs20');
   ok('an IDENT that throws is asked again');
 
-  // ---- 4. never answers as a GS20: said so, nothing else tried --------------
+  // ---- 4. never answers ----
   fresh();
   fbState.tcu.sgbd = 'gs20'; // what an earlier identify found
   answer = (sgbd) =>

@@ -1,26 +1,8 @@
 /**
- * @file Parts catalogue data access: locating and streaming the per-chassis
- * .etk bundles, the vehicle attribute tree, the car photos, and turning an
- * archived image into something an <img> can show.
- *
- * tools/etk_import.py packs one .etk archive per car: tree.json (assembly
- * groups -> diagrams -> parts) plus the exploded-view images (jpg/png). Same
- * archive shape and loading path as the .wiring bundles -- fflate inflates,
- * and the offline export inlines base64.
- *
- * A PACKED BUILD HAS NO BUNDLES. The complete offline build
- * (scripts/build/pack_offline.py) keeps each picture ONCE, as a plain file
- * under data/etk/img/<first two characters>/<name>: a picture is in the
- * bundle of every car that uses the part, 177,878 of them for 42,506
- * distinct, so the bundles were 6 GB of a catalogue that is 1.4. A car's
- * tree and the list of pictures its bundle held come out of the packs
- * beside them (data/etk/packs), and a picture is shown by its address.
- *
- * The .etk bundles are 6.4 GB across 246 cars -- too big to ship in the Pages
- * repo. They live in a Hugging Face dataset and stream in at runtime (HF's
- * resolve URLs reflect the request Origin, so cross-origin fetch from
- * bmweb.danner.ink is CORS-clean -- verified). Local data/etk/ wins when
- * present (dev + the offline single-file export), else fall back to HF.
+ * @file Parts catalogue data: per-chassis .etk archives (tree.json plus
+ * drawings), the vehicle tree, car photos and image URLs. Local data/etk/
+ * first, else the hosted dataset; a packed offline build stores pictures
+ * under data/etk/img/<first two chars>/.
  */
 
 /* global fflate */
@@ -39,106 +21,100 @@ import {
 /**
  * One part row on a diagram.
  * @typedef {object} EtkPart
- * @property {string} pos - position number on the exploded view
- * @property {string} sachnr - the 7-digit part number
- * @property {string} [pre] - 4-digit main-group + subgroup prefix that makes the full 11-digit number
- * @property {string} name - part description
- * @property {number[]} [fit] - indices into EtkTree.variants this part fits; absent means it fits every variant
+ * @property {string} pos - callout number
+ * @property {string} sachnr - 7-digit part number
+ * @property {string} [pre] - 4-digit prefix of the 11-digit number
+ * @property {string} name
+ * @property {number[]} [fit] - variant indices it fits; absent = all
  */
 
 /**
- * One exploded-view diagram (a Bildtafel) with its parts list.
+ * One parts drawing with its parts list.
  * @typedef {object} EtkDiagram
- * @property {string} btnr - diagram number, the deep-link id (#apps/parts/E46/11/11_0100)
- * @property {string} name - diagram title
- * @property {string} [img] - image file name under img/ in the archive
- * @property {EtkPart[]} parts - parts drawn on the diagram
+ * @property {string} btnr - diagram number
+ * @property {string} name
+ * @property {string} [img] - image under img/
+ * @property {EtkPart[]} parts
  */
 
 /**
- * A function group inside a main group: a named list of diagrams.
+ * A named list of diagrams inside a main group.
  * @typedef {object} EtkGroup
- * @property {string} name - group title
- * @property {EtkDiagram[]} diagrams - diagrams under this group
+ * @property {string} name
+ * @property {EtkDiagram[]} diagrams
  */
 
 /**
- * A main group (Hauptgruppe) as drawn on the chassis landing grid.
+ * A main group.
  * @typedef {object} EtkMainGroup
- * @property {string} hg - two-digit main-group number ("11" = engine)
- * @property {string} name - main-group title
- * @property {string} [icon] - icon image ref under img/ in the archive
- * @property {EtkGroup[]} groups - function groups under this main group
+ * @property {string} hg - two-digit number ("11" = engine)
+ * @property {string} name
+ * @property {string} [icon] - image under img/
+ * @property {EtkGroup[]} groups
  */
 
 /**
- * One exact vehicle the catalogue can be filtered to.
+ * One vehicle the catalogue can be filtered to.
  * @typedef {object} EtkVariant
- * @property {string} [model] - model name ("325i")
- * @property {string} [body] - body code (Lim, Tou, Cou, Cab...)
- * @property {string} [motor] - engine code ("M54")
+ * @property {string} [model] - "325i"
+ * @property {string} [body] - Lim, Tou, Cou, Cab...
+ * @property {string} [motor] - "M54"
  * @property {string} [steer] - 'L' or 'R'
- * @property {string} [gear] - 'A' automatic, 'M' manual, 'N' not split by transmission
- * @property {string|number} [date] - introduction date as YYYYMMDD
+ * @property {string} [gear] - 'A' auto, 'M' manual, 'N' not split
+ * @property {string|number} [date] - introduction, YYYYMMDD
  */
 
 /**
- * The parsed tree.json of one chassis archive.
+ * One chassis's tree.json.
  * @typedef {object} EtkTree
- * @property {string} chassis - chassis code the archive was packed for
- * @property {EtkMainGroup[]} [maingroups] - main groups in catalogue order
- * @property {EtkVariant[]} [variants] - the vehicles parts can be filtered to
+ * @property {string} chassis
+ * @property {EtkMainGroup[]} [maingroups]
+ * @property {EtkVariant[]} [variants]
  */
 
 /**
- * A loaded chassis archive: its tree plus the raw files (images) inside it.
+ * A loaded chassis archive.
  * @typedef {object} EtkBundle
- * @property {EtkTree} tree - the parsed catalogue tree
- * @property {Map<string, Uint8Array>} files - archive entries by path
- *   ("img/319345.jpg"); empty for a packed build, whose pictures are files
- * @property {Set<string>} [images] - a packed build only: the names of the
- *   pictures this car's bundle held
+ * @property {EtkTree} tree
+ * @property {Map<string, Uint8Array>} files - by path ("img/319345.jpg"); empty when packed
+ * @property {Set<string>} [images] - packed build: picture names
  */
 
 /**
- * One clickable callout rectangle on an exploded view: the callout number,
- * then its box in the diagram image's OWN pixel space (top-left origin).
+ * A callout rectangle: number, then x1, y1, x2, y2 in image pixels.
  * @typedef {[string, number, number, number, number]} EtkHotspot
  */
 
 /**
- * The parsed <CHASSIS>.hs.json.gz: which rectangles each diagram carries.
+ * A chassis's callout rectangles file.
  * @typedef {object} EtkHotspotFile
- * @property {number} v - format version (1)
- * @property {Record<string, EtkHotspot[]>} bt - btnr -> its rectangles
+ * @property {number} v - format version
+ * @property {Record<string, EtkHotspot[]>} bt - btnr -> rectangles
  */
 
 /**
- * Download progress callback. `total` is 0 when the server sent no
- * Content-Length, in which case the caller shows an indeterminate bar.
+ * Download progress; `total` is 0 when unknown.
  * @typedef {(loaded: number, total: number) => void} EtkProgressFn
  */
 
 /**
- * One row of vehicles.json: [steer, gear, introduction date YYYYMMDD, mospid].
+ * [steer, gear, introduction YYYYMMDD, mospid].
  * @typedef {[string, string, string, string]} EtkVehicleRow
  */
 
 /**
- * vehicles.json: chassis -> body -> model -> variant rows.
+ * chassis -> body -> model -> variant rows.
  * @typedef {Record<string, Record<string, Record<string, EtkVehicleRow[]>>>} EtkVehicleTree
  */
 
-/** @type {Map<string, EtkBundle>} loaded archives by upper-cased chassis id */
+/** @type {Map<string, EtkBundle>} */
 const ETK_CACHE = new Map();
 
-/** @type {string[]|null} memoised list of chassis ids that have an archive */
+/** @type {string[]|null} */
 let etkChassisIds = null;
 
 /**
- * Where the ETK data lives when there is no local copy: the first bmweb-etk
- * mirror (core/webshim/data-fetch.js holds the list; a fetch tries them all,
- * a URL handed to an <img> uses the first).
+ * Base URL of the hosted ETK data (first mirror).
  * @returns {string}
  */
 function etkHfBase() {
@@ -148,12 +124,10 @@ function etkHfBase() {
   );
 }
 
-/** Path under the local web root where a build may ship the ETK data. */
 const ETK_LOCAL_DIR = '/data/etk/';
 
 /**
- * The fetch to use for ETK data: the un-shimmed one when the web shim has
- * wrapped window.fetch, else the browser's own.
+ * The browser's own fetch, unwrapped.
  * @returns {typeof fetch}
  */
 function etkFetch() {
@@ -161,9 +135,9 @@ function etkFetch() {
 }
 
 /**
- * URL of one ETK data file, from the local build tree or the hosted dataset.
- * @param {string} rel - path relative to the ETK data root ("E46.etk", "thumbs/thumbs.json")
- * @param {boolean} local - true for the local copy, false for the hosted one
+ * URL of one ETK data file, local or hosted.
+ * @param {string} rel - e.g. "E46.etk"
+ * @param {boolean} local
  * @returns {string}
  */
 function etkDataUrl(rel, local) {
@@ -175,10 +149,9 @@ function etkDataUrl(rel, local) {
 }
 
 /**
- * Fetch one ETK data file, local copy first, then the hosted dataset. Network
- * errors on either count as a miss.
- * @param {string} rel - path relative to the ETK data root
- * @returns {Promise<{ resp: Response, url: string }|null>} the first OK response, or null when neither answered
+ * Fetch one ETK data file, local first, then hosted.
+ * @param {string} rel
+ * @returns {Promise<{ resp: Response, url: string }|null>}
  */
 export async function etkFetchFirst(rel) {
   const resp = await hfFetchFirst(rel, {
@@ -189,26 +162,24 @@ export async function etkFetchFirst(rel) {
 }
 
 /**
- * Load (and cache) the parts archive of one chassis. An inline base64 copy
- * (the offline single-file export's BMWEB_ETK) wins over any fetch.
- * @param {string} chassisId - chassis code, any case
- * @param {EtkProgressFn} [onProgress] - called as the bundle downloads
+ * Load and cache one chassis's parts archive; an inline copy wins.
+ * @param {string} chassisId - any case
+ * @param {EtkProgressFn} [onProgress]
  * @returns {Promise<EtkBundle>}
- * @throws {Error} when no copy of the archive can be found
+ * @throws {Error} when no copy is found
  */
 export async function loadEtk(chassisId, onProgress) {
   const id = chassisId.toUpperCase();
   if (ETK_CACHE.has(id)) return ETK_CACHE.get(id);
   let bytes;
-  /** @type {Set<string>|null} a packed build: the pictures this car's bundle held */
+  /** @type {Set<string>|null} */
   let images = null;
   let tree;
   let files;
   const inline = inlineEtk() ? inlineEtk()[id] : null;
   const packed = inline ? null : packedFolder('etk');
   if (packed && (await packed.has(`${id}.etk`))) {
-    // a packed build: the tree and the picture list out of the packs, the
-    // pictures themselves left where they are until one is shown
+    // Packed build: pictures load only when shown.
     const [t, names] = await Promise.all([
       packed.file(`${id}.etk`, 'tree.json'),
       packed.file(`${id}.etk`, 'img.json'),
@@ -234,16 +205,12 @@ export async function loadEtk(chassisId, onProgress) {
     tree = JSON.parse(new TextDecoder().decode(unzipped['tree.json']));
     files = new Map(Object.entries(unzipped));
   }
-  // THE LINES' VALIDITY RIDES BESIDE THE PUBLISHED BUNDLE (dates, steering,
-  // condition, note -- see lines.js); a bundle built with them inline needs
-  // nothing from the sidecar, and a chassis without one browses as before
+  // Optional line validity file.
   if (typeof etkMergeLines === 'function') {
     const side = await loadEtkLines(id);
     if (side) etkMergeLines(tree, side);
   }
-  // the catalogue's own line filter (equipment rules, line keys,
-  // changepoints -- see rules.js); a chassis without the file keeps the
-  // plain window/side/gearbox filter
+  // Optional line filter rules file.
   if (typeof etkRulesMerge === 'function') {
     const side = await loadEtkRules(id);
     if (side) etkRulesMerge(tree, side);
@@ -254,15 +221,13 @@ export async function loadEtk(chassisId, onProgress) {
   return data;
 }
 
-/** @type {Map<string, Promise<object|null>>} chassis id -> its lines file */
+/** @type {Map<string, Promise<object|null>>} */
 const ETK_LINES_CACHE = new Map();
 
 /**
- * Load (and cache) one chassis's parts-line validity file. Never throws: a
- * chassis whose file is missing or unreadable resolves to null and its
- * parts carry no conditions.
- * @param {string} chassisId - chassis code, any case
- * @returns {Promise<object|null>} the parsed <CHASSIS>.lines.json.gz, or null
+ * Load and cache one chassis's line validity file; null when missing.
+ * @param {string} chassisId - any case
+ * @returns {Promise<object|null>}
  */
 function loadEtkLines(chassisId) {
   const id = String(chassisId || '').toUpperCase();
@@ -277,15 +242,13 @@ function loadEtkLines(chassisId) {
   return p;
 }
 
-/** @type {Map<string, Promise<object|null>>} chassis id -> its rules file */
+/** @type {Map<string, Promise<object|null>>} */
 const ETK_RULES_CACHE_FILES = new Map();
 
 /**
- * Load (and cache) one chassis's line-filter rules file. Never throws: a
- * chassis whose file is missing or unreadable resolves to null and keeps
- * the plain filter.
- * @param {string} chassisId - chassis code, any case
- * @returns {Promise<object|null>} the parsed <CHASSIS>.rules.json.gz, or null
+ * Load and cache one chassis's line filter rules; null when missing.
+ * @param {string} chassisId - any case
+ * @returns {Promise<object|null>}
  */
 function loadEtkRules(chassisId) {
   const id = String(chassisId || '').toUpperCase();
@@ -300,19 +263,13 @@ function loadEtkRules(chassisId) {
   return p;
 }
 
-/** @type {Map<string, Promise<EtkHotspotFile|null>>} chassis id -> its hotspot file, in flight or settled */
+/** @type {Map<string, Promise<EtkHotspotFile|null>>} */
 const ETK_HS_CACHE = new Map();
 
 /**
- * Load (and cache) one chassis's callout rectangles. This rides BESIDE the
- * bundle rather than inside it: the .etk archives are already published and
- * re-uploading all of them to add a few KB of rectangles is not worth it.
- *
- * Never throws and never blocks the diagram: a chassis whose file has not
- * been generated (or that cannot be reached) resolves to null, and the viewer
- * simply draws the plain, non-interactive exploded dom.view.
- * @param {string} chassisId - chassis code, any case
- * @returns {Promise<EtkHotspotFile|null>} the parsed file, or null when there is none
+ * Load and cache one chassis's callout rectangles; null when missing.
+ * @param {string} chassisId - any case
+ * @returns {Promise<EtkHotspotFile|null>}
  */
 export function loadEtkHotspots(chassisId) {
   const id = String(chassisId || '').toUpperCase();
@@ -328,11 +285,9 @@ export function loadEtkHotspots(chassisId) {
 }
 
 /**
- * Stream a fetch Response into a Uint8Array, reporting progress as chunks
- * arrive. Falls back to arrayBuffer() when the body isn't a readable stream
- * or nobody is listening for progress.
- * @param {Response} resp - the response to drain
- * @param {EtkProgressFn} [onProgress] - progress callback
+ * Read a response body, reporting progress.
+ * @param {Response} resp
+ * @param {EtkProgressFn} [onProgress]
  * @returns {Promise<Uint8Array>}
  */
 export async function readWithProgress(resp, onProgress) {
@@ -362,9 +317,7 @@ export async function readWithProgress(resp, onProgress) {
 }
 
 /**
- * Every chassis that has a parts archive, sorted. One index.json lists them --
- * read it instead of HEAD-probing all ~135 cars (that would be hundreds of
- * requests to the hosted dataset). Memoised for the session.
+ * Every chassis with a parts archive, sorted.
  * @returns {Promise<string[]>}
  */
 export async function etkChassisList() {
@@ -387,18 +340,15 @@ export async function etkChassisList() {
   return etkChassisIds;
 }
 
-// ---- vehicle attribute tree (the ETK-style drill-down) --------------------
-// vehicles.json: chassis -> body -> model -> [[steer,gear,year,mospid], ...].
-// Small (~200 KB), ships in the repo (local), with an HF fallback.
+// ---- vehicle tree ----
 
 /** @type {EtkVehicleTree|null} */
 let etkVehicles = null;
 
 /**
- * Load (and cache) vehicles.json, the attribute tree behind the identify-by-
- * attributes selector.
+ * Load and cache vehicles.json.
  * @returns {Promise<EtkVehicleTree>}
- * @throws {Error} when neither copy is reachable
+ * @throws {Error} when unreachable
  */
 export async function loadVehicles() {
   if (etkVehicles) return etkVehicles;
@@ -408,20 +358,13 @@ export async function loadVehicles() {
   return etkVehicles;
 }
 
-// thumbs.json: which <chassis>_<body> car photos shipped (ETK's Vehicle
-// Identification images, extracted from w_baureihe_kar_thb). Local first,
-// then the Hugging Face dataset (where the rest of the ETK data lives).
-// Non-fatal: the drill-down just keeps its silhouette if the set isn't there.
-
-/** @type {Record<string, string>|null} "<chassis>_<body>" -> photo file name */
+/** @type {Record<string, string>|null} "<chassis>_<body>" -> photo file */
 let etkThumbs = null;
 
-/** The directory URL thumbs.json resolved from, so photos load beside it. */
 let etkThumbsBase = '';
 
 /**
- * Load (and cache) the car-photo index. Never throws: a missing set resolves
- * to an empty map.
+ * Load and cache the car photo index; empty when missing.
  * @returns {Promise<Record<string, string>>}
  */
 export async function loadEtkThumbs() {
@@ -437,10 +380,9 @@ export async function loadEtkThumbs() {
 }
 
 /**
- * URL of the car photo for a chassis + body, if one shipped and the index has
- * loaded.
- * @param {string|null} chassis - chassis code
- * @param {string|null} body - body code
+ * URL of the car photo for a chassis and body, if any.
+ * @param {string|null} chassis
+ * @param {string|null} body
  * @returns {string|null}
  */
 export function etkThumbUrl(chassis, body) {
@@ -449,23 +391,21 @@ export function etkThumbUrl(chassis, body) {
   return name ? `${etkThumbsBase}${name}` : null;
 }
 
-/** @type {Map<string, string>} "<chassis>/<ref>" -> object URL, so each image is materialised once */
+/** @type {Map<string, string>} "<chassis>/<ref>" -> URL */
 const ETK_IMG_URLS = new Map();
 
 /**
- * An image ref in the tree ("319345.jpg") as a blob URL an <img> can show.
- * @param {EtkBundle} data - the loaded archive
- * @param {string|undefined} ref - image file name under img/
- * @returns {string|null} the object URL, or null when the ref is empty or missing from the archive
+ * URL an <img> can show for an image ref ("319345.jpg").
+ * @param {EtkBundle} data
+ * @param {string|undefined} ref - file name under img/
+ * @returns {string|null}
  */
 export function etkImageUrl(data, ref) {
   if (!ref) return null;
   const key = data.tree.chassis + '/' + ref;
   if (ETK_IMG_URLS.has(key)) return ETK_IMG_URLS.get(key);
   if (data.images) {
-    // a packed build: the picture is a file, shared by every car that uses
-    // it, and an <img> takes its address. Absolute, because a print window
-    // has no base to resolve a relative one against.
+    // Absolute URL so a print window can load it.
     if (!data.images.has(ref)) return null;
     const head = ref.slice(0, 2).toLowerCase();
     const shard = /^[a-z0-9]{2}$/.test(head) ? head : '_';

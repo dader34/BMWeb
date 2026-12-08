@@ -1,37 +1,16 @@
-// The GS20 (A5S390R) transmission beyond its calibration: the program region
-// write, the patched firmware's full read, BMW's .0DA / .0PA exchange files,
-// the no-upshift calibration patch and the programming-log (AIF) entry.
-//
-// Everything here rides on core/flash/gs20.js (the calibration engine, checksum and
-// Ds2Wire session) and core/webshim/ds2-wire.js. Ported from the macOS
-// flasher (BMWeb-Flasher: Gs20ProgramWriter, Gs20FullReader, Gs20DatenFile,
-// Gs20NoUpshift, Gs20Aif, Gs20ProgramChecksum), whose sequences were proven
-// on a bench module and on the car.
-//
-// Public surface:
-//   gs20ProgramChecksum      compute / stored / verify / corrected
-//   gs20ProgramRelease, gs20ProgramHasReadPatch, gs20IdentTail
-//   gs20DatenFile            BMW .0DA / .0PA -> raw image
-//   gs20NoUpshift            isApplicable / isApplied / apply
-//   gs20Aif                  the 46-byte programming-log record
-//   gs20WriteProgram(program, opts)    erase 4 sectors + write + commit
-//   gs20ReadFull(opts)                 512 KB over the subcode-8 read
-//   gs20ProbeReadPatch()               null when the module answers subcode 8
-//   gs20ReadInfo()                     the 0D info block
+// GS20 (A5S390R) transmission beyond its calibration: program write, full
+// read (patched firmware only), .0DA/.0PA files, no-upshift patch and the
+// programming log (AIF). Built on gs20.js and core/webshim/ds2-wire.js.
 /* exported GS20_PROGRAM_ADDRESS, GS20_PROGRAM_LENGTH, GS20_FULL_ADDRESS, GS20_FULL_LENGTH, GS20_PROGRAM_SECTORS, gs20ProgramChecksum, gs20ProgramRelease, gs20ProgramHasReadPatch, gs20IdentTail, gs20DatenFile, gs20NoUpshift, gs20Aif, Gs20ProgramWriter, Gs20FullReader, gs20WriteProgram, gs20ReadFull, gs20ProbeReadPatch, gs20ReadInfo */
 
-/** Where the program region starts, and how long it is. */
 const GS20_PROGRAM_ADDRESS = 0x0a0000;
 const GS20_PROGRAM_LENGTH = 0x40000;
-/** The whole 512 KB image, boot block through the erased tail. */
+/** The whole 512 KB image. */
 const GS20_FULL_ADDRESS = 0x080000;
 const GS20_FULL_LENGTH = 0x80000;
-/** The boot block, the region a bad program flash destroys. */
+/** Boot block; never write it. */
 const GS20_BOOT_ADDRESS = 0x080000;
-/**
- * The flash sectors the program occupies (AM29F400BB, bottom boot). Each
- * needs its own erase; the part has no multi-sector erase command.
- */
+/** Program sectors; each is erased separately. */
 const GS20_PROGRAM_SECTORS = [
   [0x0a0000, 0x10000],
   [0x0b0000, 0x10000],
@@ -39,11 +18,8 @@ const GS20_PROGRAM_SECTORS = [
   [0x0d0000, 0x10000],
 ];
 
-// ---- program checksum ----------------------------------------------------------
-// CRC-16/ARC (reflected, polynomial 0xA001, initial 0) over two ranges of the
-// program region (the first two entries of the module's own descriptor table
-// at program 0x3FE00, so the gap at 0x200-0x27F is skipped), stored
-// little-endian at program 0x3FECC. Verified against four images.
+// ---- program checksum ----
+// CRC-16/ARC over two ranges, stored little-endian.
 const GS20_PROGRAM_CRC_AT = 0x3fecc;
 const GS20_PROGRAM_CRC_RANGES = [
   [0x00000, 0x001ff],
@@ -51,11 +27,11 @@ const GS20_PROGRAM_CRC_RANGES = [
 ];
 
 /**
- * CRC-16/ARC over a span, continuing from a running value.
- * @param {Uint8Array} data - The bytes.
- * @param {number} start - First index.
- * @param {number} end - Last index, inclusive.
- * @param {number} crc - The running value.
+ * CRC-16/ARC over a span, continuing from `crc`.
+ * @param {Uint8Array} data
+ * @param {number} start
+ * @param {number} end - Inclusive.
+ * @param {number} crc
  * @returns {number}
  */
 function _gs20Crc16(data, start, end, crc) {
@@ -76,10 +52,10 @@ function _gs20RequireProgram(program) {
   }
 }
 
-/** The GS20 program-region checksum. */
+/** GS20 program-region checksum. */
 const gs20ProgramChecksum = {
   /**
-   * @param {Uint8Array} program - The 256 KB program region.
+   * @param {Uint8Array} program
    * @returns {number}
    */
   compute(program) {
@@ -90,7 +66,7 @@ const gs20ProgramChecksum = {
     return crc;
   },
   /**
-   * @param {Uint8Array} program - The 256 KB program region.
+   * @param {Uint8Array} program
    * @returns {number}
    */
   stored(program) {
@@ -100,7 +76,7 @@ const gs20ProgramChecksum = {
     );
   },
   /**
-   * @param {Uint8Array} program - The 256 KB program region.
+   * @param {Uint8Array} program
    * @returns {boolean}
    */
   verify(program) {
@@ -110,8 +86,8 @@ const gs20ProgramChecksum = {
     );
   },
   /**
-   * A copy with the checksum written in; the caller's array is untouched.
-   * @param {Uint8Array} program - The 256 KB program region.
+   * Copy with the checksum written in.
+   * @param {Uint8Array} program
    * @returns {{image: Uint8Array, checksum: number}}
    */
   corrected(program) {
@@ -125,9 +101,8 @@ const gs20ProgramChecksum = {
 };
 
 /**
- * The two-digit software release a program image declares, from the
- * "G2210_0090C0" string in its tail. Null when there is none.
- * @param {Uint8Array} program - A program region.
+ * Two-digit software release from the image's "G2210_00xxC0" tail string.
+ * @param {Uint8Array} program
  * @returns {string|null}
  */
 function gs20ProgramRelease(program) {
@@ -136,8 +111,8 @@ function gs20ProgramRelease(program) {
 }
 
 /**
- * "90C0" from a G2210_0090C0 ident in an image's last 256 bytes.
- * @param {Uint8Array} image - A program or calibration image.
+ * Ident suffix ("90C0") from an image's last 256 bytes.
+ * @param {Uint8Array} image - Program or calibration.
  * @returns {string|null}
  */
 function gs20IdentTail(image) {
@@ -156,9 +131,8 @@ function _gs20TailText(image) {
 }
 
 /**
- * Whether a program image carries the subcode-8 read routine: its first
- * instruction, cmpb RL3,#8, at program 0x0D34C.
- * @param {Uint8Array} program - A 256 KB program region.
+ * Whether a program image carries the patched full-read routine.
+ * @param {Uint8Array} program
  * @returns {boolean}
  */
 function gs20ProgramHasReadPatch(program) {
@@ -172,32 +146,28 @@ function gs20ProgramHasReadPatch(program) {
   );
 }
 
-// ---- BMW .0DA / .0PA exchange files -----------------------------------------------
-// Intel HEX under a commented header, with two wrinkles: the calibration is
-// addressed at its real location (0x090000) through a type-4 linear base plus
-// a type-2 segment base, and the final 32-byte block of each 64 KB page uses
-// record type 0x10, which is not in the standard. Skipping it silently loses
-// the version-string tail and the trailer the module validates against.
+// ---- BMW .0DA / .0PA files ----
+// Intel HEX with a header. Keep record type 0x10: it carries the trailer the module checks.
 const gs20DatenFile = {
-  /** The last four bytes of every GS20 calibration. */
+  /** Last four bytes of every GS20 calibration. */
   TRAILER: [0xc7, 0xa3, 0x8c, 0x44],
   /**
-   * @param {string} name - A file name.
+   * @param {string} name
    * @returns {boolean}
    */
   isDatenFile(name) {
     return /\.0da$/i.test(name || '');
   },
   /**
-   * @param {string} name - A file name.
+   * @param {string} name
    * @returns {boolean}
    */
   isProgramFile(name) {
     return /\.0pa$/i.test(name || '');
   },
   /**
-   * The ZL_Referenz the header declares, e.g. "G2210_0090C0ES10".
-   * @param {string} text - The file's text.
+   * The header's ZL_Referenz, e.g. "G2210_0090C0ES10".
+   * @param {string} text
    * @returns {string|null}
    */
   readReference(text) {
@@ -209,8 +179,8 @@ const gs20DatenFile = {
     return null;
   },
   /**
-   * The vehicle the file is for, from the K_F1 header line.
-   * @param {string} text - The file's text.
+   * Vehicle from the K_F1 header line.
+   * @param {string} text
    * @returns {string|null}
    */
   readVehicle(text) {
@@ -226,16 +196,16 @@ const gs20DatenFile = {
     return null;
   },
   /**
-   * Decode a .0DA to the 64 KB calibration image.
-   * @param {string} text - The file's text.
+   * Decode a .0DA to the calibration image.
+   * @param {string} text
    * @returns {Uint8Array}
    */
   decode(text) {
     return gs20DatenFile._decode(text, GS20_CAL_ADDRESS, GS20_CAL_LENGTH);
   },
   /**
-   * Decode a .0PA to the 256 KB program region.
-   * @param {string} text - The file's text.
+   * Decode a .0PA to the program region.
+   * @param {string} text
    * @returns {Uint8Array}
    */
   decodeProgram(text) {
@@ -246,9 +216,8 @@ const gs20DatenFile = {
     );
   },
   /**
-   * Whether an image ends with the trailer every GS20 calibration carries. A
-   * calibration without it is written and then refused at the commit.
-   * @param {Uint8Array} cal - A calibration image.
+   * Whether a calibration ends with TRAILER; the module refuses one without it.
+   * @param {Uint8Array} cal
    * @returns {boolean}
    */
   hasTrailer(cal) {
@@ -347,12 +316,8 @@ const gs20DatenFile = {
   },
 };
 
-// ---- no auto upshift -----------------------------------------------------------------
-// The upshift points live in sixteen tables of seventeen entries, four groups
-// of four at 0x0D44, 0x0E64, 0x11C4 and 0x12E4, each table preceded by a
-// two-byte count of 17. Raising every entry to 0x1FE0 puts the shift point
-// beyond any speed the car reaches. Two flag bytes at 0x3098 / 0x309A read 1
-// stock and 0 on every no-upshift calibration.
+// ---- no auto upshift ----
+// Sets every upshift table entry out of reach and clears the flag bytes.
 const GS20_UPSHIFT_GROUPS = [0x0d44, 0x0e64, 0x11c4, 0x12e4];
 const GS20_UPSHIFT_TABLES_PER_GROUP = 4;
 const GS20_UPSHIFT_ENTRIES = 17;
@@ -362,7 +327,7 @@ const GS20_UPSHIFT_FLAGS = [0x3098, 0x309a];
 
 const gs20NoUpshift = {
   /**
-   * @param {Uint8Array} cal - A calibration image.
+   * @param {Uint8Array} cal
    * @returns {boolean}
    */
   isApplicable(cal) {
@@ -377,7 +342,7 @@ const gs20NoUpshift = {
     return GS20_UPSHIFT_FLAGS.every((o) => o < cal.length);
   },
   /**
-   * @param {Uint8Array} cal - A calibration image.
+   * @param {Uint8Array} cal
    * @returns {boolean}
    */
   isApplied(cal) {
@@ -395,8 +360,8 @@ const gs20NoUpshift = {
     return GS20_UPSHIFT_FLAGS.every((o) => cal[o] === 0);
   },
   /**
-   * A copy with automatic upshifts removed; the checksum is left to the writer.
-   * @param {Uint8Array} cal - A calibration image.
+   * Copy with automatic upshifts removed; the writer fixes the checksum.
+   * @param {Uint8Array} cal
    * @returns {Uint8Array}
    */
   apply(cal) {
@@ -421,35 +386,22 @@ const gs20NoUpshift = {
   },
 };
 
-// ---- the programming-log (AIF) record -------------------------------------------------
-// 46 bytes, as BMW's GD20 programming SGBD packs it (decoded by running its
-// AIF_SCHREIBEN against a fake interface; pinned against the factory entry a
-// real module holds):
-//   0x00  VIN, 17 chars at 6 bits each (0-9 = 0..9, A-Z = 10..35), MSB first
-//         after two padding bits: 13 bytes, then 00
-//   0x0E  date, (day << 11) | (month << 7) | (year % 100), two bytes BE, then 00
-//   0x11  software number, three bytes BE
-//   0x14  change index, two chars packed (c1 << 6) | c2 (letters 10..35, digits
-//         kept as their ASCII code), two bytes BE, then 00
-//   0x17  approval number, three bytes BE, then 00
-//   0x1B  assembly (ZB) number, three bytes BE, then 00
-//   0x1F  tester serial, five ASCII chars, then 00
-//   0x25  dealer number, two bytes BE, then 00
-//   0x28  odometer in 600 km steps, one byte, then 00
-//   0x2A  program reference, three bytes, then 00
+// ---- programming-log (AIF) record ----
+// 46 bytes, packed as BMW's GD20 programming SGBD does.
 const gs20Aif = {
   RECORD_LENGTH: 0x2e,
   SLOTS: 14,
   /**
+   * Build one log record.
    * @param {string} vin - 17 letters or digits.
-   * @param {Date} date - The programming date.
-   * @param {number} softwareNr - The data number.
+   * @param {Date} date
+   * @param {number} softwareNr
    * @param {string} changeIndex - Two characters.
-   * @param {number} approvalNr - The approval (Behoerden) number.
-   * @param {number} assemblyNr - The assembly (ZB / ZUSB) number.
+   * @param {number} approvalNr
+   * @param {number} assemblyNr - ZB number.
    * @param {string} testerSerial - Five characters.
-   * @param {number} dealerNr - The dealer number.
-   * @param {number} km - The odometer.
+   * @param {number} dealerNr
+   * @param {number} km
    * @param {number[]} programRef - Three bytes.
    * @returns {Uint8Array}
    */
@@ -475,7 +427,7 @@ const gs20Aif = {
     if (!programRef || programRef.length !== 3)
       throw new Error('the program reference is three bytes');
     const r = new Uint8Array(gs20Aif.RECORD_LENGTH);
-    // VIN: a 104-bit stream, two zero bits then 17 six-bit values
+    // VIN: two zero bits, then 17 six-bit values.
     let acc = 0n;
     let bits = 2;
     let o = 0;
@@ -511,18 +463,16 @@ const gs20Aif = {
     return r;
   },
   /**
-   * A slot is free while its first byte is still erased.
-   * @param {Uint8Array|number[]} slot - The slot's first byte(s).
+   * A slot is free while its first byte is erased.
+   * @param {Uint8Array|number[]} slot
    * @returns {boolean}
    */
   isFree(slot) {
     return !!slot && slot.length > 0 && slot[0] === 0xff;
   },
   /**
-   * The BMW part numbers behind a calibration's reference suffix (the "ER10"
-   * of G2210_0090C0ER10): the data number of the .0DA and the assembly it is
-   * delivered under, which is what BMW's tools put in the entry.
-   * @param {string|null} calibrationReference - The reference.
+   * BMW data and assembly numbers for a calibration reference suffix ("ER10").
+   * @param {string|null} calibrationReference
    * @returns {{dataNr: number, assemblyNr: number}|null}
    */
   partNumbers(calibrationReference) {
@@ -539,8 +489,8 @@ const gs20Aif = {
     }
   },
   /**
-   * A decimal field as a number, 0 when it is not one.
-   * @param {string|number} s - The field.
+   * Parse a decimal field, 0 when invalid.
+   * @param {string|number} s
    * @returns {number}
    */
   number(s) {
@@ -564,13 +514,10 @@ const gs20Aif = {
   },
 };
 
-// ---- the calibration writer's session helpers ----------------------------------------
-// Added to the wire-jobs class rather than written into it: the info block,
-// a plain read, and the AIF slot write, all of which the program writer and
-// the log entry share with the calibration path.
+// ---- calibration-writer helpers ----
 
 /**
- * The module's info block (0D), as the programming SGBD reads it.
+ * Read the module's info block.
  * @returns {Promise<number[]>}
  */
 Gs20CalWriter.prototype.readInfo = function readInfo() {
@@ -578,7 +525,7 @@ Gs20CalWriter.prototype.readInfo = function readInfo() {
 };
 
 /**
- * Where the module keeps its programming log, from byte 0x3F of the info block.
+ * Programming log address, from the info block.
  * @returns {Promise<number>}
  */
 Gs20CalWriter.prototype.readAifAddress = async function readAifAddress() {
@@ -592,9 +539,9 @@ Gs20CalWriter.prototype.readAifAddress = async function readAifAddress() {
 };
 
 /**
- * A plain read, as the diagnostic SGBD does it (06, 32-bit address, length).
- * @param {number} address - Where to read.
- * @param {number} length - How many bytes.
+ * Plain memory read.
+ * @param {number} address
+ * @param {number} length
  * @returns {Promise<Uint8Array>}
  */
 Gs20CalWriter.prototype.readBytes = async function readBytes(address, length) {
@@ -615,11 +562,8 @@ Gs20CalWriter.prototype.readBytes = async function readBytes(address, length) {
 };
 
 /**
- * Append one entry to the programming log, the way AIF_SCHREIBEN in BMW's
- * programming SGBD does: the first erased slot after the base the info block
- * names, a flash-status check on it (sub-status 1), then one 07 02 write of
- * the record. Needs the unlocked session a write runs in.
- * @param {Uint8Array} record - The 46-byte record.
+ * Write a record into the first free log slot. Needs an unlocked session.
+ * @param {Uint8Array} record
  * @returns {Promise<{address: number, slot: number, left: number}>}
  */
 Gs20CalWriter.prototype.writeAifRecord = async function writeAifRecord(record) {
@@ -677,42 +621,34 @@ Gs20CalWriter.prototype.writeAifRecord = async function writeAifRecord(record) {
   return { address: slotAddress, slot, left: gs20Aif.SLOTS - slot - 1 };
 };
 
-// ---- the program writer ---------------------------------------------------------------
+// ---- program writer ----
 
 /**
- * Writes the GS20 program region (0x0A0000-0x0DFFFF) over raw DS2.
- *
- * This is the brick-capable path. What makes it survivable is the flash
- * layout: the boot block sits in four small sectors below the calibration
- * and is never addressed here, so a failed program write leaves a module
- * that still runs its boot code. The checksum is corrected before anything
- * is erased, so the image that reaches the module is self-consistent.
+ * Writes the GS20 program region over raw DS2.
+ * - Never address the boot block: it keeps a failed write recoverable.
+ * - Correct the checksum before erasing anything.
  */
 class Gs20ProgramWriter {
   /**
-   * @param {Ds2Wire} wire - The link.
+   * @param {Ds2Wire} wire
    * @param {{note?: (text: string) => void}} [opts]
    */
   constructor(wire, opts = {}) {
     this._wire = wire;
     this._note = opts.note || (() => {});
-    /** Which sectors have been erased. @type {number[]} */
+    /** @type {number[]} */
     this.erasedSectors = [];
   }
 
-  /** Whether anything has been erased yet. */
   get eraseStarted() {
     return this.erasedSectors.length > 0;
   }
 
   /**
-   * One exchange, with a re-sync before each retry: a plain ident proves the
-   * module still answers and clears whatever half-read state the lost reply
-   * left on either side. Failed attempts are noted, since the link only
-   * traces completed ones.
-   * @param {number[]} payload - The command bytes.
-   * @param {number} timeoutMs - How long the module may take to answer.
-   * @param {string} what - The step, for the error.
+   * One exchange with retries; an ident before each retry resyncs the module.
+   * @param {number[]} payload
+   * @param {number} timeoutMs
+   * @param {string} what - Step name for errors.
    * @param {{abort?: AbortSignal, allowBusy?: boolean}} [opts]
    * @returns {Promise<number[]>}
    */
@@ -729,8 +665,7 @@ class Gs20ProgramWriter {
         const status = ds2Status(reply);
         if (status === DS2_STATUS.ok) return reply;
         if (opts.allowBusy && status === DS2_STATUS.busy) return reply;
-        // anything else is a refusal: accepting it would let a rejected erase
-        // look like a successful one
+        // Any other status is a refusal.
         throw new Error(
           `the transmission refused the ${what} request (status ` +
             `${status == null ? 'missing' : '0x' + status.toString(16).toUpperCase()}): ` +
@@ -762,8 +697,8 @@ class Gs20ProgramWriter {
   }
 
   /**
-   * Ask the flash for its status, which only an open module answers.
-   * @param {AbortSignal} [abort] - Cancel signal.
+   * Check the module is open for programming via a flash status request.
+   * @param {AbortSignal} [abort]
    * @returns {Promise<void>}
    */
   async confirmFlashAccepted(abort) {
@@ -796,10 +731,9 @@ class Gs20ProgramWriter {
   }
 
   /**
-   * The flash status sub-code for a region (1 = valid, 0x0B = blank, 0x0E =
-   * program/data mismatch).
-   * @param {number} address - The region.
-   * @param {AbortSignal} [abort] - Cancel signal.
+   * Flash status sub-code for a region (1 valid, 0x0B blank, 0x0E program/data mismatch).
+   * @param {number} address
+   * @param {AbortSignal} [abort]
    * @returns {Promise<number|null>}
    */
   async readStatus(address, abort) {
@@ -830,9 +764,7 @@ class Gs20ProgramWriter {
       'erase',
       { abort }
     );
-    // the module answers status OK to an erase it has refused as well as to
-    // one it has done; only the sub-status tells them apart (1 = erased; 8
-    // came back in 16 ms from a module that then rejected every write)
+    // Only sub-status 1 means erased.
     const sub = ds2SubStatus(reply);
     if (sub !== 1) {
       throw new Error(
@@ -911,9 +843,7 @@ class Gs20ProgramWriter {
       'write',
       { abort }
     );
-    // an accepted chunk is answered with the next address and sub-status 1;
-    // one the module did not program (unerased flash) with the same address
-    // and sub-status 3, still under status OK
+    // Only sub-status 1 means programmed.
     const sub = ds2SubStatus(reply);
     if (sub !== 1) {
       throw new Error(
@@ -924,9 +854,8 @@ class Gs20ProgramWriter {
   }
 
   /**
-   * Program the image: blank pairs stepped over, blank tails trimmed, and no
-   * chunk straddling a sector boundary.
-   * @param {Uint8Array} image - The corrected program region.
+   * Program the image, skipping blanks and never crossing a sector boundary.
+   * @param {Uint8Array} image - Checksum-corrected program region.
    * @param {{onProgress?: (pct: number) => void, abort?: AbortSignal}} [opts]
    * @returns {Promise<void>}
    */
@@ -961,9 +890,8 @@ class Gs20ProgramWriter {
   }
 
   /**
-   * Erase the four program sectors and write the image, correcting its
-   * checksum first. The session must already be open and unlocked.
-   * @param {Uint8Array} program - The 256 KB program region.
+   * Correct the checksum, erase the program sectors and write. Needs an unlocked session.
+   * @param {Uint8Array} program
    * @param {{onProgress?: (pct: number) => void, onStage?: (text: string) => void, abort?: AbortSignal}} [opts]
    * @returns {Promise<{checksum: number, checksumCorrected: boolean}>}
    */
@@ -978,13 +906,9 @@ class Gs20ProgramWriter {
           ? ' (already correct)'
           : ` (corrected from 0x${stored.toString(16).toUpperCase().padStart(4, '0')})`)
     );
-    // prove the module really will take flash commands before erasing
-    // anything: a refusal costs nothing here, where it would cost a sector
-    // at the first erase
+    // Confirm flash commands are accepted before erasing.
     await this.confirmFlashAccepted(opts.abort);
-    // every sector first, then write: erasing as we go would leave a longer
-    // window where an interruption means some sectors are blank and others
-    // hold the old program
+    // Erase all sectors first, then write.
     let n = 0;
     for (const [address] of GS20_PROGRAM_SECTORS) {
       _gs20Check(opts.abort);
@@ -1011,13 +935,9 @@ class Gs20ProgramWriter {
   }
 }
 
-// ---- the full read (patched firmware's subcode 8) -----------------------------------------
+// ---- full read (patched firmware) ----
 
-/**
- * Reads any region of a GS20 over raw DS2 using the patched firmware's
- * subcode-8 read: 06 08 SEG AH AL N. Stock firmware answers B0 to it, which
- * is what probe() looks for first.
- */
+/** Reads any GS20 region with the patched firmware's subcode-8 read; stock firmware refuses. */
 class Gs20FullReader {
   static get CHUNK() {
     return 123;
@@ -1026,7 +946,7 @@ class Gs20FullReader {
     return 0x4000;
   }
   /**
-   * @param {Ds2Wire} wire - The link.
+   * @param {Ds2Wire} wire
    * @param {{note?: (text: string) => void}} [opts]
    */
   constructor(wire, opts = {}) {
@@ -1035,10 +955,9 @@ class Gs20FullReader {
   }
 
   /**
-   * Ask for the first eight bytes of the boot block. A C167 reset vector
-   * table is JMPS (0xFA) every four bytes.
-   * @param {AbortSignal} [abort] - Cancel signal.
-   * @returns {Promise<string|null>} null when the module answered correctly, else why not.
+   * Check the read works by reading the boot block's reset vectors.
+   * @param {AbortSignal} [abort]
+   * @returns {Promise<string|null>} null when it works, else why not.
    */
   async probe(abort) {
     let data;
@@ -1061,9 +980,9 @@ class Gs20FullReader {
   }
 
   /**
-   * Read a region; every chunk lands at the offset it was asked for.
-   * @param {number} address - Where to start.
-   * @param {number} length - How many bytes.
+   * Read a region.
+   * @param {number} address
+   * @param {number} length
    * @param {{onProgress?: (pct: number) => void, abort?: AbortSignal}} [opts]
    * @returns {Promise<Uint8Array>}
    */
@@ -1141,11 +1060,10 @@ class Gs20FullReader {
   }
 }
 
-// ---- orchestration on the car ---------------------------------------------------------
+// ---- on the car ----
 
 /**
- * Read the module's info block (0D), from which BMW's programming SGBD takes
- * the ZIF and AIF addresses. No session needed.
+ * Read the module's info block. No session needed.
  * @param {{onTrace?: (t: string) => void}} [opts]
  * @returns {Promise<number[]>}
  */
@@ -1156,9 +1074,9 @@ function gs20ReadInfo(opts = {}) {
 }
 
 /**
- * Whether the module answers the subcode-8 read, i.e. runs the patched program.
+ * Whether the module runs the patched program with the full read.
  * @param {{onTrace?: (t: string) => void}} [opts]
- * @returns {Promise<string|null>} null when it does, otherwise why not.
+ * @returns {Promise<string|null>} null when it does, else why not.
  */
 function gs20ProbeReadPatch(opts = {}) {
   return ds2WireSession((wire) => new Gs20FullReader(wire).probe(), {
@@ -1167,9 +1085,7 @@ function gs20ProbeReadPatch(opts = {}) {
 }
 
 /**
- * Read the whole 512 KB module image with the subcode-8 read. A probe runs
- * first so an unpatched module is reported as such rather than failing 4000
- * chunks in a row.
+ * Probe, then read the whole module image.
  * @param {{fast?: boolean, onStage?: (t: string) => void, onProgress?: (p: number) => void, abort?: AbortSignal, onTrace?: (t: string) => void}} [opts]
  * @returns {Promise<Uint8Array>}
  */
@@ -1198,17 +1114,12 @@ function gs20ReadFull(opts = {}) {
 }
 
 /**
- * Write the program region. The UI MUST have confirmed this; the engine
- * refuses an unconfirmed call. Session, battery, fast rate, unlock, then the
- * erase-write-commit, then the optional programming-log entry, all inside one
- * bus lock. The error carries `erasedSectors` so the UI can say what state
- * the module is in.
- * @param {Uint8Array} program - The 256 KB program region.
+ * Write the program region in one bus lock; errors carry the module's state.
+ * - Refuses unless the UI confirmed.
+ * @param {Uint8Array} program
  * @param {{confirmed: boolean, fast?: boolean, calibration?: Uint8Array|null, aifRecord?: Uint8Array|null, onStage?: (t: string) => void, onProgress?: (p: number) => void, abort?: AbortSignal, onTrace?: (t: string) => void}} opts -
- *   `calibration` is the 64 KB image written in the same session right after
- *   the program (a transmission only runs a program with a calibration of its
- *   release). The error then also carries `programWritten` and
- *   `calibrationEraseStarted`.
+ *   `calibration`: written right after in the same session (the program
+ *   needs a matching calibration).
  * @returns {Promise<{checksum: number, checksumCorrected: boolean, calibration: {checksumCorrected: boolean}|null, volts: number|null, info: number[]|null, aif: {address: number, slot: number, left: number}|null, aifError: string|null}>}
  */
 function gs20WriteProgram(program, opts = {}) {
@@ -1234,10 +1145,7 @@ function gs20WriteProgram(program, opts = {}) {
         } catch (e) {
           stage(`info (0D) unavailable: ${(e && e.message) || e}`);
         }
-        // a brown-out mid-write is the one failure that cannot be undone from
-        // here; a module whose program is erased answers from its boot block,
-        // which refuses the reading while taking every flash command, so a
-        // refusal is noted and the write goes on
+        // A module with an erased program refuses this read; go on.
         try {
           volts = await session.readBatteryVolts();
           stage(`battery ${volts.toFixed(1)} V`);
@@ -1252,8 +1160,7 @@ function gs20WriteProgram(program, opts = {}) {
               'put a charger or bench supply on it'
           );
         }
-        // baud before unlock, never after: the switch settles with an ident,
-        // and an ident closes the session
+        // Switch baud before unlocking: the switch's ident closes the session.
         if (opts.fast !== false) await _gs20TryFast(wire, stage);
         stage('unlocking');
         await session.openSession(opts.abort);
@@ -1265,11 +1172,7 @@ function gs20WriteProgram(program, opts = {}) {
           abort: opts.abort,
         });
         programWritten = true;
-        // the calibration that belongs to the program goes in the same
-        // session, straight after it: the module keeps serving the session
-        // (its open is refused as "already in programming mode" and that is
-        // taken), the rate stays fast, and nobody is asked anything while the
-        // transmission is sitting on a program it cannot run yet
+        // The matching calibration goes in the same session.
         let calibration = null;
         if (opts.calibration) {
           stage('program written and committed; writing the calibration');

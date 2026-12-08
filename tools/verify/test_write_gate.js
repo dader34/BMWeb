@@ -1,21 +1,5 @@
 #!/usr/bin/env node
-// The write-gate regression guard.
-//
-// This app can read and STAGE coding/actuator changes but must never TRANSMIT
-// a write in the web build. That guarantee rests on a small, load-bearing set
-// of facts spread across bestvm/ / core/webshim/ / the per-screen dangerous-job
-// regexes and the Python bulk-verify tool. A refactor could silently loosen any
-// of them. This test fails loudly if the guarantee erodes.
-//
-//   node tools/verify/test_write_gate.js
-//
-// It asserts, against the ACTUAL source (not a copy):
-//   1. isWriteJob() classifies every known write/actuate/clear job name as write.
-//   2. The VM refuses to run a write job when allowWrites is false (both gates).
-//   3. isWriteJob is a SUPERSET of every pattern the per-screen "dangerous job"
-//      regexes flag as a write/clear -- so nothing a screen calls dangerous can
-//      slip past the VM gate.
-//   4. webshim builds the VM with allowWrites:false and keeps the 501 write route.
+// Checks the write classifier and VM gate refuse writes, and group probing never writes.
 
 const path = require('path');
 
@@ -35,9 +19,7 @@ const { Best2Vm, isWriteJob } = require(
   path.join(ROOT, 'app/renderer/core/bestvm/index.js')
 );
 
-// ---------------------------------------------------------------------------
 console.log('1. isWriteJob classifies writes as writes');
-// A spread of real BMW job names that MUST be treated as writes.
 const WRITES = [
   'STEUERN_DIGITALAKTOR',
   'STEUERN',
@@ -55,19 +37,13 @@ const WRITES = [
   'CODIERUNG_SCHREIBEN',
   'EEPROM_SCHREIBEN',
   'NM_SETZEN',
-  // INFO is a WEAK read token (checked after the write tokens): a name that
-  // carries a write verb must stay a write no matter where INFO sits in it.
-  // The old \bINFO in the strong read tier would have called the first two
-  // reads -- \b matches at the start of a string -- which is exactly the
-  // hazard the weak tier exists to close. No such job exists in the corpus
-  // today; these pins keep it that way.
+  // a write verb wins over INFO
   'INFO_SCHREIBEN',
   'INFOSPEICHER_LOESCHEN',
   'INFO_RESET',
 ];
 for (const j of WRITES) ok(isWriteJob(j), `write: ${j}`);
 
-// And names that must NOT be misread as writes (reads / status).
 const READS = [
   'CODIERUNG_LESEN',
   'STATUS_LESEN',
@@ -75,11 +51,6 @@ const READS = [
   'FS_LESEN',
   'MESSWERTE_LESEN',
   'HERSTELLDATEN_LESEN',
-  // *_INFO reads: `_` is a word character, so \bINFO never matched these and
-  // they used to fall to default-deny -- safe direction, but it blocked
-  // legitimate info reads in the UI. The (?:\b|_)INFO weak tier fixed that;
-  // the corpus diff (6147 names, 2026-08-17) flipped exactly CBS_INFO,
-  // MODUL_INFO and DEBUGGING_INFORMATION write->read, all true reads.
   'STEUERGERAETE_INFO',
   'CBS_INFO',
   'MODUL_INFO',
@@ -87,23 +58,16 @@ const READS = [
 ];
 for (const j of READS) ok(!isWriteJob(j), `read (not write): ${j}`);
 
-// ---------------------------------------------------------------------------
 console.log('2. VM refuses write jobs when allowWrites is false');
-// Gate #1 fires at run() before any bytecode executes, so it triggers even with
-// an empty program. A minimal valid code object: the VM only needs the header
-// fields run() reads before the gate. We pass a tiny stub and assert the throw
-// is the gate, not an unrelated parse error.
+// The gate fires before any bytecode runs, so a stub program is enough.
 function refuses(job, allowWrites) {
   try {
-    // Best2Vm(code, opts): code can be a minimal object; the gate in
-    // bestvm/machine.js run() checks isWriteJob(job) && !allowWrites before
-    // touching the program body.
     const vm = new Best2Vm(
       { jobs: {}, tables: {}, strings: [] },
       { allowWrites }
     );
     vm.run(job, '');
-    return null; // did not throw
+    return null;
   } catch (e) {
     return e;
   }
@@ -114,18 +78,12 @@ function refuses(job, allowWrites) {
     e instanceof Error && /refus/i.test(e.message),
     'refuses write job with allowWrites:false'
   );
-  // The stub VM's default send() throws 'no telegram sink' -- if THAT were
-  // the error, bytecode ran far enough to attempt a transmit before any
-  // refusal. The gate must fire first, so the error must not be the sink's.
-  // (Replaces an assertion that was vacuously true whenever /refus/ matched.)
   ok(
     e instanceof Error && !/no telegram sink/.test(e.message),
     'refusal fires before any telegram is attempted (not the sink error)'
   );
 }
 {
-  // A read job must NOT be refused by the gate (it may fail later for other
-  // reasons, but not with the write-gate message).
   const e = refuses('CODIERUNG_LESEN', false);
   ok(
     !(e && /refusing to (run|transmit) write job/i.test(e.message)),
@@ -133,15 +91,8 @@ function refuses(job, allowWrites) {
   );
 }
 
-// ---------------------------------------------------------------------------
 console.log('3. isWriteJob is a superset of the per-screen dangerous regexes');
-// The per-screen regexes (ecu.js, live.js) drive UI warnings. Any job a screen
-// flags as write/clear MUST also be caught by the VM's isWriteJob, or the VM
-// could transmit something a screen thought was dangerous. We probe with the
-// tokens those regexes key on.
-// Real BMW write/clear job names always carry a prefix (FS_LOESCHEN,
-// CODIERDATEN_SCHREIBEN). The VM regex keys on that (`.*_LOESCHEN`), so a
-// PREFIXED danger job is always caught:
+// every job the screens warn about is also a write to the VM
 const SCREEN_DANGER_TOKENS = [
   'FLASH',
   'FS_LOESCHEN',
@@ -158,16 +109,6 @@ for (const tok of SCREEN_DANGER_TOKENS) {
   ok(isWriteJob(tok), `isWriteJob covers screen-danger token: ${tok}`);
 }
 
-// FORMER KNOWN GAPS, now CLOSED -- these three were asserted as NOT writes
-// while the old leading-verb WRITE_JOB regex couldn't catch them, with a note
-// that improving the classifier should flip the assertions. The token-based
-// default-deny classifier (bestvm/write-guard.js isWriteJob) did exactly that:
-//   - bare 'LOESCHEN': the LOESCH token needs no prefix any more.
-//   - AUTHENTISIERUNG: AUTHENTIS is a write token now -- auth unlocks
-//     protected services, which is the write path, not a read.
-//   - BAUDRATE: no read token, no write token -> default-deny. An
-//     unrecognised comms job is guarded, never silently run.
-// So everything the per-screen regexes flag dangerous is now also a VM write.
 const CLOSED_GAPS = ['LOESCHEN', 'AUTHENTISIERUNG', 'BAUDRATE'];
 for (const tok of CLOSED_GAPS) {
   ok(
@@ -176,17 +117,8 @@ for (const tok of CLOSED_GAPS) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// WRITES ARE ENABLED BY OWNER'S DECISION (2026-08-19). The refuse-everything
-// posture blocked actuator tests -- STEUERN_E_LUEFTER never reached the wire,
-// so the fan screen's "Activate at 15%" did nothing while the readback sat at
-// the DME's own 92. The classifier cannot separate a temporary actuator drive
-// from a permanent EEPROM write, so enabling one enables both.
-//
-// These assertions now guard the parts that MUST stay narrow, so the change
-// cannot quietly widen further.
+// Group probing may hit an unexpected module, so it must never write.
 console.log('4. writes are enabled, and the read-only paths stay read-only');
-// the shim's pieces (core/webshim/) joined in load order
 const shim = require('./webshim_src').readWebshimSource();
 ok(
   /allowWrites: true/.test(shim),
@@ -197,15 +129,13 @@ ok(
   'group probing STILL passes allowWrites:false -- it walks addresses that ' +
     'may not be the module we think, so it must never change one'
 );
-const probe = shim.slice(
-  shim.indexOf('Group probing walks diagnostic addresses')
-);
+// the probe's VM is built just before its IDENTIFIKATION run
+const probeAt = shim.indexOf("'IDENTIFIKATION',");
 ok(
-  /allowWrites: false/.test(probe.slice(0, 400)),
+  probeAt > 0 && /allowWrites: false/.test(shim.slice(probeAt - 400, probeAt)),
   'and that false belongs to the probe, not to a stale call site'
 );
 
-// ---------------------------------------------------------------------------
 if (failures) {
   console.error(`\nWRITE-GATE GUARD FAILED: ${failures} assertion(s).`);
   console.error(

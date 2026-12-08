@@ -1,67 +1,50 @@
 /**
- * @file Error explaining: terse engine/wire/flash messages mapped to a title,
- * a detail line and a fix the user can act on.
+ * @file Maps raw error messages to a title, detail and fix for the user.
  *
- * HOW A MESSAGE IS RECOGNISED. By what it IS, most exact first: the app's
- * own interpreter errors, a job the module does not have, the interface
- * code (IFH-xxxx) when the message carries one, then the few phrases the
- * app's own code throws. Never by a loose word. This used to test for
- * 'connect', 'denied', 'sequence', 'echo', 'checksum' and 'timeout'
- * anywhere in the text, in an order that put the job-not-found case last:
- * "No adapter connected" (thrown when there is no cable) was explained as
- * "the cable is present but the DME did not answer", a browser's
- * "permission denied" as a failed seed/key, and "no job
- * STATUS_BUS_TIMEOUT" as the ECU timing out. A message nothing here
- * recognises is shown as it is, with no guess at a cause.
- * tools/verify/test_errors.js holds every message the app throws to its
- * explanation.
+ * - Match exact forms, most specific first; never a loose word.
+ * - An unrecognised message is shown as is, with no guessed cause.
  */
 
 /* exported errorBlock */
 
 /**
- * A user-facing explanation of an error.
  * @typedef {Object} ErrorExplanation
- * @property {string} title - Short headline.
- * @property {string} detail - What happened.
- * @property {string} fix - What to do about it.
+ * @property {string} title
+ * @property {string} detail - what happened.
+ * @property {string} fix - what to do.
  */
 
 /**
- * The interface errors, by their code. The code is EDIABAS's own and the
- * transport raises each for one reason (core/webshim/framing.js, exchange.js,
- * web-serial-bus.js), so the code alone decides the explanation. `detail`
- * null shows the message itself: for those codes it says which protocol or
- * which browser limit is in the way.
+ * Interface errors by IFH code; null `detail` shows the message itself.
  * @type {Object<string, {title: string, detail: ?string, fix: string}>}
  */
 const IFH_EXPLAINED = {
-  // the echo of what was sent did not come back, or came back wrong
+  // Bad or missing echo.
   '0003': {
     title: 'The cable is not hearing itself (IFH-0003)',
     detail:
       'The K line echoes everything sent; that echo did not come back correctly.',
     fix: 'Reseat the cable at both ends. If it persists, another device may be driving the bus, or the FTDI latency timer needs raising to 2 ms -- on macOS a 1 ms latency corrupts K-line reads (short-tail responses).',
   },
-  // an ADS-only module: nothing a K+DCAN cable can do about it
+  // ADS-only module.
   '0006': {
     title: 'This module needs a different cable (IFH-0006)',
     detail: null,
     fix: 'Nothing is wrong with the car or the cable. The module is on the ADS interface, which a K+DCAN cable does not drive; the other modules are not affected.',
   },
-  // the ECU said nothing at all (INPA's most common error)
+  // No answer.
   '0009': {
     title: 'No response from the ECU (IFH-0009)',
     detail: 'The request went out and nothing came back.',
     fix: 'Ignition on (engine off), cable seated at both ends. If other modules answer, this one may not be fitted to the car.',
   },
-  // the module's protocol cannot be spoken from this cable or this browser
+  // Protocol unusable from this cable or browser.
   '0018': {
     title: 'This module cannot be reached from here (IFH-0018)',
     detail: null,
     fix: 'The cable or the browser cannot speak this module’s protocol, so nothing was sent to it. The other modules are not affected.',
   },
-  // bytes arrived, but not a whole valid telegram
+  // Truncated or bad checksum.
   '0019': {
     title: 'Damaged answer from the ECU (IFH-0019)',
     detail: 'The telegram arrived truncated or with a bad checksum.',
@@ -70,24 +53,22 @@ const IFH_EXPLAINED = {
 };
 
 /**
- * The app's own interpreter failing BEFORE the wire: the phrases the BEST2
- * VM throws (core/bestvm), and IFH-0056, which is the VM reaching a telegram
- * with no CommParameter set -- a script fault, not a line fault.
+ * The app's own interpreter failing before the wire (IFH-0056 is a script fault).
  * @type {RegExp}
  */
 const APP_ERROR_RE =
   /vm ?error|unimplemented opcode|refusing to (run|transmit)|step limit at op|unknown register|operand mode|unresolved (jump|etag)|no telegram sink|no test for |raised error via eerr|IFH-0056/i;
 
 /**
- * Map a raw error message to a title, detail and fix.
- * @param {any} raw - The error text (an Error's message, a string, or anything).
+ * Explain a raw error message.
+ * @param {any} raw
  * @returns {ErrorExplanation}
  */
 function explainError(raw) {
   const m = (raw || '').toString();
   const lower = m.toLowerCase();
 
-  // VM / app-side errors: the interpreter broke BEFORE the wire. Checked first so a VM message can't fall into a wire branch and send the user chasing a non-existent hardware fault.
+  // First, so an app bug is not blamed on the hardware.
   if (APP_ERROR_RE.test(m))
     return {
       title: 'App error — not the car',
@@ -95,9 +76,7 @@ function explainError(raw) {
       fix: `This is a bug in ${APP_NAME}, not the cable or the car — nothing needs checking on the vehicle. Please report this exact message.`,
     };
 
-  // "no job code shipped for X": the build carries no job code for that
-  // SGBD at all. Before "no job X" below, whose pattern would otherwise
-  // read the SGBD's name as the job's.
+  // Before "no job X", which would read the SGBD name as a job.
   const nocode = m.match(
     /no (?:job code|coding script) shipped for ([A-Za-z0-9_-]+)/i
   );
@@ -108,12 +87,7 @@ function explainError(raw) {
       fix: 'Nothing needs checking on the vehicle. In an offline copy the pack for this car may be missing; otherwise the module is one this build does not cover.',
     };
 
-  // "no job X": the SGBD the car identified as does not implement this job. The
-  // .IPO is shared across a family and offers every screen, but a variant need
-  // not carry every job (E46's kombi46r dropped DPRAM_LESEN/ROM_LESEN that the
-  // older kombi46 had). This is not a fault or a bug -- INPA hits the same wall
-  // -- so name the job honestly rather than "something went wrong". Ahead of
-  // every wire case: a job's NAME may hold any word (STATUS_BUS_TIMEOUT).
+  // Before the wire cases: a job name may contain any word.
   const nojob = m.match(/\bno job ([A-Za-z0-9_]+)/i);
   if (nojob)
     return {
@@ -127,7 +101,6 @@ function explainError(raw) {
         'INPA behaves the same against this variant.',
     };
 
-  // the interface code decides, when there is one
   const ifh = /\bIFH[-_](\d{4})\b/i.exec(m);
   const known = ifh && IFH_EXPLAINED[ifh[1]];
   if (known)
@@ -137,7 +110,7 @@ function explainError(raw) {
       fix: known.fix,
     };
 
-  // the other end of a shared session, not this computer's cable or the car
+  // The other end of a shared session.
   if (/^remote\b|\bremote session\b/i.test(m))
     return {
       title: 'The shared session did not answer',
@@ -145,9 +118,6 @@ function explainError(raw) {
       fix: 'The car is on the other person’s cable. Check that their session is still open and connected, then try again.',
     };
 
-  // no cable: 'no cable connected' (the router), 'No adapter connected'
-  // (the tree scan), 'no cable is open', a native host's 'no interface' /
-  // 'no serial port'
   if (/\bno (cable|adapter|interface|serial)\b/.test(lower))
     return {
       title: 'No adapter connected',
@@ -170,7 +140,7 @@ function explainError(raw) {
       fix: 'Usually a connection drop or low battery. Check the cable seating, keep ignition on / engine off, and ensure steady power, then read again.',
     };
 
-  // the ECU's own negative answers, by their KWP names
+  // KWP negative answers.
   if (/conditions_not_correct|request_sequence_error/.test(lower))
     return {
       title: 'ECU rejected the request',
@@ -193,8 +163,7 @@ function explainError(raw) {
       fix: `Press Retry. If it keeps failing, reload ${APP_NAME}.`,
     };
 
-  // a file of the app's own data that did not arrive: nothing to do with
-  // the car, so the cable advice below would be wrong
+  // The app's own data failed to load; not a car problem.
   if (
     /^failed to (load|fetch)\b|^load failed\b|\bnetworkerror\b|\bnot found\b|\b(ecu pack|ecu archive)\b|^missing \S+ in chassis\b/i.test(
       m
@@ -213,7 +182,6 @@ function explainError(raw) {
       fix: 'Check the cable and ignition, then retry. A weak battery or loose connector is the usual cause.',
     };
 
-  // fallback: the message as it is, and no guess at a cause
   return {
     title: 'Something went wrong',
     detail: m || 'Unknown error.',
@@ -223,8 +191,8 @@ function explainError(raw) {
 
 /**
  * An explained error as an empty-state block.
- * @param {any} raw - The error text.
- * @param {string} [accent='amber'] - Colour token for the headline ('amber', 'red').
+ * @param {any} raw
+ * @param {string} [accent='amber'] - 'amber' or 'red'.
  * @returns {string} HTML.
  */
 function errorBlock(raw, accent = 'amber') {

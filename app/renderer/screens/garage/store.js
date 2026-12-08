@@ -1,17 +1,6 @@
 /**
- * @file The Garage's persistence: the cars the user owns and the whole-car
- * scans kept against each. Pure data, no DOM -- the screens draw what these
- * return, and the node harness drives them directly.
- *
- * Two keys sit beside the app's other settings (core/settings.js writes
- * the whole map to localStorage on every set):
- *
- *   bmweb.garage.cars   GarageCar[]                  the saved vehicles
- *   bmweb.garage.scans  {[carId]: GarageScan[]}      newest first, capped
- *
- * Scans are kept per car rather than in one flat list so dropping a car drops
- * its history in one write, and so the cap is per car -- a car scanned every
- * week never pushes another car's history out.
+ * @file Garage storage (no DOM): saved cars, and per car its scans, newest
+ * first and capped. Both live in Settings.
  */
 
 /* exported
@@ -28,64 +17,55 @@ const GARAGE_CARS_KEY = 'bmweb.garage.cars';
 /** Settings key holding the per-car scan history. */
 const GARAGE_SCANS_KEY = 'bmweb.garage.scans';
 
-/**
- * How many scans are kept per car. The oldest is dropped past this. Reports
- * carry every fault of every module, so the whole history has to stay inside
- * localStorage's few megabytes.
- */
+/** Scans kept per car; the oldest is dropped past this. */
 const GARAGE_SCAN_CAP = 50;
 
-/** Characters at the end of a BMW VIN that identify the car (production number). */
+/** VIN tail length that identifies the car (production number). */
 const GARAGE_VIN_TAIL = 7;
 
 /**
  * One car in the garage.
  * @typedef {object} GarageCar
- * @property {string} id - stable local id; scans are keyed by it
- * @property {string} [vin] - full VIN or the 7-character production number, upper-case
- * @property {string} chassis - chassis code (E46, ...)
- * @property {string} label - what the lists show
- * @property {string} added - ISO timestamp
- * @property {string} [notes] - the owner's own note
- * @property {string} [model] - model name, when a VIN decoded it
- * @property {string} [body] - body code
- * @property {string} [motor] - engine code
- * @property {string} [prod] - build date, YYYYMM(DD)
- * @property {string[]} [sa] - the order's SA option codes, as the ISTA
- *   equipment page last read them; the validity rules' SA leaves use them
+ * @property {string} id
+ * @property {string} [vin] - Full VIN or 7-character short form, upper-case.
+ * @property {string} chassis
+ * @property {string} label
+ * @property {string} added - ISO timestamp.
+ * @property {string} [notes]
+ * @property {string} [model]
+ * @property {string} [body]
+ * @property {string} [motor]
+ * @property {string} [prod] - Build date, YYYYMM(DD).
+ * @property {string[]} [sa] - SA option codes last read on the equipment page.
  */
 
 /**
- * One stored whole-car read. `report` is the live view's own report object
- * (screens/ipo-runtime/protocol.js builds it), kept as-is so the history view
- * can hand it straight back to that file's renderer.
+ * One stored whole-car read; `report` is the live view's report object.
  * @typedef {object} GarageScan
- * @property {string} id - stable local id
- * @property {string} carId - the car it belongs to
- * @property {string} at - ISO timestamp of the read
+ * @property {string} id
+ * @property {string} carId
+ * @property {string} at - ISO timestamp.
  * @property {'faults'|'ident'} kind
- * @property {string} [chassis] - the chassis it was read on
- * @property {object} report - the IpoProtocolReport as stored
- * @property {string[]} [lines] - INPA's own protocol text
- * @property {GarageScanSummary} summary - counts, so a list needs no report walk
+ * @property {string} [chassis]
+ * @property {object} report - IpoProtocolReport as stored.
+ * @property {string[]} [lines] - INPA's protocol text.
+ * @property {GarageScanSummary} summary
  */
 
 /**
  * The counts a history row shows.
  * @typedef {object} GarageScanSummary
- * @property {number} modules - modules that answered
- * @property {number} withFaults - of those, how many had stored faults
- * @property {number} faults - total stored faults
- * @property {number} silent - addresses that did not answer
+ * @property {number} modules - Modules that answered.
+ * @property {number} withFaults
+ * @property {number} faults
+ * @property {number} silent - Addresses that did not answer.
  */
 
 /**
- * Read a JSON value from Settings, guarding the shape the caller expects.
- * A hand-edited or half-written value must not take the screen down, so
- * anything of the wrong shape reads as empty.
- * @param {string} key - the Settings key
- * @param {*} fallback - value when unset or the wrong shape
- * @param {(v: *) => boolean} shapeOk - shape guard
+ * Reads a Settings value, or the fallback when unset or the wrong shape.
+ * @param {string} key
+ * @param {*} fallback
+ * @param {(v: *) => boolean} shapeOk
  * @returns {*}
  */
 function garageRead(key, fallback, shapeOk) {
@@ -96,9 +76,9 @@ function garageRead(key, fallback, shapeOk) {
 }
 
 /**
- * Write a JSON value to Settings.
- * @param {string} key - the Settings key
- * @param {*} val - the value
+ * Writes a Settings value.
+ * @param {string} key
+ * @param {*} val
  * @returns {void}
  */
 function garageWrite(key, val) {
@@ -107,8 +87,7 @@ function garageWrite(key, val) {
 }
 
 /**
- * A short, collision-free local id. Time-prefixed so ids sort by creation
- * even when two are minted in the same millisecond.
+ * A short time-prefixed local id.
  * @returns {string}
  */
 function garageNewId() {
@@ -116,7 +95,7 @@ function garageNewId() {
 }
 
 /**
- * Every saved car, in the order they were added to the front (newest first).
+ * Every saved car, newest first.
  * @returns {GarageCar[]}
  */
 function garageCars() {
@@ -125,7 +104,7 @@ function garageCars() {
 
 /**
  * One saved car by id.
- * @param {string} id - the car id
+ * @param {string} id
  * @returns {GarageCar|null}
  */
 function garageCar(id) {
@@ -133,9 +112,8 @@ function garageCar(id) {
 }
 
 /**
- * A car's display name: the owner's label, else what the VIN decoded to,
- * else the bare chassis.
- * @param {GarageCar} car - the car
+ * A car's display name: its label, else chassis and model, else VIN.
+ * @param {GarageCar} car
  * @returns {string}
  */
 function garageCarLabel(car) {
@@ -149,10 +127,8 @@ function garageCarLabel(car) {
 }
 
 /**
- * The car a VIN belongs to. BMW VINs are matched on the 7-character
- * production number at the end, so a car saved by its short code still
- * matches the full VIN a module reports (and the other way round).
- * @param {string} vin - a VIN or production number
+ * The car a VIN belongs to, matched on the last 7 characters.
+ * @param {string} vin - Full or short VIN.
  * @returns {GarageCar|null}
  */
 function garageFindByVin(vin) {
@@ -175,9 +151,8 @@ function garageFindByVin(vin) {
 }
 
 /**
- * Add a car, or fold it into the one already holding that VIN. Returns the
- * stored car either way, so a caller can navigate straight to it.
- * @param {Partial<GarageCar>} entry - at least a chassis, usually a VIN too
+ * Adds a car, or merges it into the one with the same VIN.
+ * @param {Partial<GarageCar>} entry - At least a chassis.
  * @returns {GarageCar} the stored car
  */
 function garageAddCar(entry) {
@@ -188,10 +163,7 @@ function garageAddCar(entry) {
     .replace(/\s/g, '');
   const existing = vin ? garageFindByVin(vin) : null;
   if (existing) {
-    // same car re-saved: keep its id (and its scans) and refresh what decoded.
-    // The longer VIN wins -- a car first saved by the 7-character production
-    // number gains the full number when a read reports it, and never loses
-    // the full one to a later short match.
+    // Keep its id and scans; the longer VIN wins.
     const prev = String(existing.vin || '');
     return garageUpdateCar(existing.id, {
       chassis: e.chassis || existing.chassis,
@@ -220,9 +192,9 @@ function garageAddCar(entry) {
 }
 
 /**
- * Change a saved car's fields.
- * @param {string} id - the car id
- * @param {Partial<GarageCar>} patch - fields to set; undefined values are ignored
+ * Updates a saved car's fields.
+ * @param {string} id
+ * @param {Partial<GarageCar>} patch - Undefined values are ignored.
  * @returns {GarageCar|null} the updated car
  */
 function garageUpdateCar(id, patch) {
@@ -238,8 +210,8 @@ function garageUpdateCar(id, patch) {
 }
 
 /**
- * Drop a car and every scan kept against it.
- * @param {string} id - the car id
+ * Removes a car and its scans.
+ * @param {string} id
  * @returns {void}
  */
 function garageRemoveCar(id) {
@@ -268,7 +240,7 @@ function garageAllScans() {
 
 /**
  * A car's scans, newest first.
- * @param {string} carId - the car id
+ * @param {string} carId
  * @returns {GarageScan[]}
  */
 function garageScans(carId) {
@@ -278,8 +250,8 @@ function garageScans(carId) {
 
 /**
  * One stored scan.
- * @param {string} carId - the car id
- * @param {string} scanId - the scan id
+ * @param {string} carId
+ * @param {string} scanId
  * @returns {GarageScan|null}
  */
 function garageScan(carId, scanId) {
@@ -287,8 +259,8 @@ function garageScan(carId, scanId) {
 }
 
 /**
- * Count what a report holds, for the history rows.
- * @param {object} report - an IpoProtocolReport
+ * A report's counts for the history rows.
+ * @param {object} report - An IpoProtocolReport.
  * @returns {GarageScanSummary}
  */
 function garageScanSummary(report) {
@@ -303,15 +275,9 @@ function garageScanSummary(report) {
 }
 
 /**
- * One fault, ready to be stored as JSON.
- *
- * F_HEX_CODE arrives from the web VM as a byte array. JSON.stringify turns a
- * typed array into {"0":39,"1":218}, which hexText() then cannot read -- the
- * reloaded fault would draw as "[object Object]". Flattening it here to the
- * same dashed string the native path produces keeps a reloaded scan
- * byte-identical to a live one, and costs less space than the byte map.
- * @param {object} code - an FS_LESEN entry
- * @returns {object} the entry as stored
+ * One fault ready to store as JSON, with a byte-array F_HEX_CODE turned into its dashed string.
+ * @param {object} code - An FS_LESEN entry.
+ * @returns {object}
  */
 function garageCompactCode(code) {
   const out = { ...code };
@@ -327,12 +293,9 @@ function garageCompactCode(code) {
 }
 
 /**
- * Strip a report down to what the history needs to redraw and diff it. The
- * live report carries whatever the wire returned; only the fields the
- * renderer and the diff read are kept, so a long history stays inside
- * localStorage.
- * @param {object} report - the live IpoProtocolReport
- * @returns {object} the stored report
+ * Strips a report to the fields the history view and the diff read.
+ * @param {object} report - The live IpoProtocolReport.
+ * @returns {object}
  */
 function garageCompactReport(report) {
   const r = report || {};
@@ -354,21 +317,19 @@ function garageCompactReport(report) {
       label: s.label,
       error: s.error,
     })),
-    // the feature verdicts the identification's detection modules gave
-    // (ISTA's FFM cache), read back by the validity rules' equipment leaves
+    // Feature verdicts from identification, used by the validity rules.
     ...(r.ffm && typeof r.ffm === 'object' ? { ffm: { ...r.ffm } } : {}),
-    // the viewer's own toggle, never persisted as "on": a reopened scan
-    // always shows the table first
+    // A reopened scan shows the table first.
     showText: false,
   };
 }
 
 /**
- * Keep a scan against a car, dropping the oldest past the cap.
- * @param {string} carId - the car it belongs to
- * @param {object} view - the program view ({report, lines}) or a bare report
- * @param {{chassis?: string, at?: string}} [meta] - what the live view knows
- * @returns {GarageScan|null} the stored scan, or null when there is no report
+ * Stores a scan for a car, dropping the oldest past the cap.
+ * @param {string} carId
+ * @param {object} view - {report, lines} or a bare report.
+ * @param {{chassis?: string, at?: string}} [meta]
+ * @returns {GarageScan|null} null when there is no report.
  */
 function garageAddScan(carId, view, meta) {
   const v = view || {};
@@ -395,9 +356,9 @@ function garageAddScan(carId, view, meta) {
 }
 
 /**
- * Drop one scan.
- * @param {string} carId - the car id
- * @param {string} scanId - the scan id
+ * Removes one scan.
+ * @param {string} carId
+ * @param {string} scanId
  * @returns {void}
  */
 function garageRemoveScan(carId, scanId) {
@@ -408,8 +369,8 @@ function garageRemoveScan(carId, scanId) {
 }
 
 /**
- * Turn a decoded VIN (the shared decoder's EtkVinHit) into a garage entry.
- * @param {object} hit - the decoded VIN
+ * A garage entry from a decoded VIN.
+ * @param {object} hit - An EtkVinHit.
  * @returns {Partial<GarageCar>}
  */
 function garageCarFromHit(hit) {
@@ -429,14 +390,12 @@ function garageCarFromHit(hit) {
   };
 }
 
-// ---- which scans may be compared ------------------------------------------------
+// ---- comparable scans ----
 
 /**
- * The older scan of the same kind before one: a fault scan is compared with
- * the fault scan before it, an identification read with the identification
- * read before it -- a fault list against an ident table is not a comparison.
- * @param {GarageScan[]} scans - a car's scans, newest first
- * @param {string} scanId - the scan to look back from
+ * The previous scan of the same kind.
+ * @param {GarageScan[]} scans - Newest first.
+ * @param {string} scanId
  * @returns {GarageScan|null}
  */
 function garagePrevSameKind(scans, scanId) {
@@ -449,10 +408,8 @@ function garagePrevSameKind(scans, scanId) {
 }
 
 /**
- * The newest pair of scans of one kind: the latest scan and the one of its
- * kind before it, else the latest scan of the other kind and its
- * predecessor. Null when no two scans share a kind.
- * @param {GarageScan[]} scans - a car's scans, newest first
+ * The newest pair of scans of the same kind, or null.
+ * @param {GarageScan[]} scans - Newest first.
  * @returns {{from: GarageScan, to: GarageScan}|null}
  */
 function garageScanPair(scans) {
@@ -463,25 +420,20 @@ function garageScanPair(scans) {
   return null;
 }
 
-// ---- the car a scan launched from the garage belongs to ----------------------
+// ---- target car for a scan started from the garage ----
 
-/**
- * How long a scan started from a car's page stays filed against that car
- * (a whole-car read on a cold cable can take minutes; a day is generous).
- */
+/** How long a scan started from a car's page stays assigned to that car. */
 const GARAGE_TARGET_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
- * The car whose page launched the read now running, if any. In memory only:
- * it lives exactly as long as the page the scan runs in.
+ * The car whose page started the running read, in memory only.
  * @type {{carId: string, at: number}|null}
  */
 let garageTarget = null;
 
 /**
- * File the next saved scan against this car: the garage's own Fault scan /
- * Identification buttons call it before opening the whole-car script.
- * @param {string} carId - the car
+ * Saves the next scan to this car.
+ * @param {string} carId
  * @returns {void}
  */
 function garageScanFor(carId) {
@@ -489,7 +441,7 @@ function garageScanFor(carId) {
 }
 
 /**
- * Forget the pending target (after a save took it).
+ * Clears the pending target.
  * @returns {void}
  */
 function garageScanTargetClear() {
@@ -497,11 +449,8 @@ function garageScanTargetClear() {
 }
 
 /**
- * The car a just-finished read should be filed against without asking: the
- * one whose page launched it, provided the read did not identify itself as
- * a different car. A VIN the read found must match the car's own when the
- * car has one; a car saved without a VIN accepts whatever the read found.
- * @param {string} [vin] - the VIN the read identified, if any
+ * The car a finished read is saved to without asking, unless its VIN differs.
+ * @param {string} [vin]
  * @returns {GarageCar|null}
  */
 function garageScanTarget(vin) {

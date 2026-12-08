@@ -1,7 +1,6 @@
 /**
- * @file NCS Expert's ECU actions: pick the module, read it (FSW_PSW.TRC), run
- * a job (SG_CODIEREN codes it from FSW_PSW.MAN), and the file/profile dialogs.
- * Added onto ncs-actions.js's base so neither file grows too large.
+ * @file NCS Expert ECU actions: pick, read, run a job, file and profile
+ * dialogs. Extends the base from ncs-actions.js.
  */
 
 /* exported ncsBindActions2 */
@@ -14,19 +13,17 @@
 
 /**
  * Add the ECU/read/code actions to the base from ncsBindActions.
- * @param {object} ctx - the render context.
- * @param {object} base - the VIN/ZCS/FA actions and dialogs.
- * @returns {object} the full action set.
+ * @param {object} ctx - render context
+ * @param {object} base - VIN/ZCS/FA actions and dialogs
+ * @returns {object} the full action set
  */
 function ncsBindActions2(ctx, base) {
   const { state, profile, win, paint, setStatus, say, setMode, log } = ctx;
   const { ncsError, choose, textDialog, pickChassis } = base;
 
   /**
-   * Settle which coding script (CABD) is this car's when its equipment did
-   * not: NCS takes it from the car's key or order; without one, the expert
-   * picks, seeing the rule that selects each. The pick is kept per module.
-   * @returns {Promise<boolean>} false when cancelled.
+   * Let the user pick the coding script (CABD) when equipment did not decide it.
+   * @returns {Promise<boolean>} false when cancelled
    */
   async function settleScript() {
     const src = state.read && state.read.source;
@@ -35,7 +32,7 @@ function ncsBindActions2(ctx, base) {
     if (choices.length < 2) return true;
     state.cabdPick = state.cabdPick || {};
     const sg = String(state.mod.sgbd).toLowerCase();
-    // the ECU entry the expert picked names its script (ALSZ: A_ALSZ)
+    // the picked ECU entry names its script
     let pick = choices.find(
       (c) => c.script === (state.mod.cabd || state.cabdPick[sg])
     );
@@ -65,15 +62,14 @@ function ncsBindActions2(ctx, base) {
     return true;
   }
 
-  // ---- pick the ECU ---------------------------------------------------------
+  // ---- pick the ECU ----
   async function chooseEcu() {
     if (!state.chassis) {
       const ch = await pickChassis();
       if (!ch) return;
       state.chassis = ch;
     }
-    // NCS's own ECU list: the chassis's SGFAM slots (GM5, LSZ, ALSZ, KMB,
-    // AKMB, IHK, PDC, ...), each with the coding files SGET routes it to
+    // the chassis's module slots with their coding files
     const list = await ncsSlots(state.chassis);
     if (!list.length) {
       await ncsError('No codeable control units for this chassis.');
@@ -92,15 +88,12 @@ function ncsBindActions2(ctx, base) {
     state.read = null;
     state.job = 'SG_CODIEREN';
     setMode('ecu');
-    // NCS reads the module as soon as it is picked, so "get coded" can name
-    // its files; a failure is shown but leaves the module picked.
+    // read on pick; a failure keeps the module picked
     await readEcu(false);
   }
 
   /**
-   * The jobs this module's coding script answers, as NCS lists them: the job
-   * names its entry proc (cabimain) routes on. Falls back to the usual set
-   * before a read has named the script.
+   * The jobs this module's coding script answers; the usual set before a read.
    * @returns {Promise<string[]>}
    */
   async function scriptJobs() {
@@ -142,11 +135,10 @@ function ncsBindActions2(ctx, base) {
     );
   }
 
-  // ---- read the ECU (FSW_PSW.TRC) ------------------------------------------
+  // ---- read the ECU (FSW_PSW.TRC) ----
   /**
-   * Read the picked module's coding. Writes FSW_PSW.TRC and, with `show`,
-   * opens it.
-   * @param {boolean} show - open the trace after reading.
+   * Read the picked module's coding into FSW_PSW.TRC.
+   * @param {boolean} show - open the trace after
    * @returns {Promise<void>}
    */
   async function readEcu(show) {
@@ -158,8 +150,6 @@ function ncsBindActions2(ctx, base) {
     setStatus(`Reading ${state.mod.sgbd}...`);
     say('Reading ECU...');
     try {
-      // NCS's procedure (ncs-slots.js): the coding index through the slot's
-      // coding SGBD, the selection table for its file, SGBD and script
       const got = await ncsReadSlot(state.chassis, state.mod);
       const { fns, image, source, ci } = got;
       if (!image && !fns.length) {
@@ -173,8 +163,7 @@ function ncsBindActions2(ctx, base) {
       const { text, count } = ncsTraceText(fns, image);
       const f = ncsFiles();
       f.trc = text;
-      // NETTODAT.TRC: the raw coding bytes the module answered with, as NCS
-      // dumps them (the netto data, hex, 16 a line).
+      // NETTODAT.TRC: raw coding bytes, 16 hex per line
       if (image && image.bytes && image.bytes.length) {
         const rows = [];
         for (let a = 0; a < image.bytes.length; a += 16) {
@@ -186,8 +175,7 @@ function ncsBindActions2(ctx, base) {
         f.netto = rows.join('\r\n') + '\r\n';
       }
       ncsSaveFiles(f);
-      // Say WHY a read produced no values: the coding index, the route the
-      // module is read by, and the read's own error -- not a guess.
+      // explain an empty read
       const variants = (fns && fns.codingVariants) || [];
       const route = source
         ? `${source.route || 'none'}${source.sgbd ? ` via ${String(source.sgbd).toUpperCase()}` : ''}${source.script ? ` / ${source.script}` : ''}`
@@ -222,7 +210,7 @@ function ncsBindActions2(ctx, base) {
     }
   }
 
-  // ---- execute the job ------------------------------------------------------
+  // ---- execute the job ----
   async function executeJob() {
     if (state.job === 'SG_CODIEREN') return codeEcu();
     if (state.job === 'ZCS_SCHREIBEN' || state.job === 'ZCS_LOESCHEN')
@@ -240,12 +228,8 @@ function ncsBindActions2(ctx, base) {
   }
 
   /**
-   * ZCS_SCHREIBEN / ZCS_LOESCHEN: write the central coding key (GM/SA/VN)
-   * into the module's ZCS block, or blank it. As in NCS, the module's own
-   * coding script does the writing (it routes both jobs to the coding proc);
-   * this lays the key into the image it is asked for, hands the script the
-   * key as system data, and the write path backs up first and reads back.
-   * @param {'ZCS_SCHREIBEN'|'ZCS_LOESCHEN'} job - which.
+   * Write the central coding key (GM/SA/VN) into the module, or blank it.
+   * @param {'ZCS_SCHREIBEN'|'ZCS_LOESCHEN'} job
    * @returns {Promise<void>}
    */
   async function zcsWrite(job) {
@@ -292,8 +276,7 @@ function ncsBindActions2(ctx, base) {
         await ncsError('Enter the key first (VIN/ZCS/FA > Enter FG/ZCS/FA).');
         return;
       }
-      // the key as entered may carry its check characters; the body is what
-      // is written, and the checks are recomputed from it
+      // write the body only; check characters are recomputed
       gm = hexOnly(state.zcs.gm).slice(0, 8);
       sa = hexOnly(state.zcs.sa).slice(0, 16);
       vn = hexOnly(state.zcs.vn).slice(0, 10);
@@ -328,7 +311,6 @@ function ncsBindActions2(ctx, base) {
     }
     const key = (body, kind) => body + E.mod36(kind, body);
 
-    // what the module holds now, for the confirmation
     const cur = state.read.image && state.read.image.bytes;
     const showKey = (bytes) => {
       if (!bytes) return '?';
@@ -418,8 +400,7 @@ function ncsBindActions2(ctx, base) {
   }
 
   /**
-   * SG_CODIEREN: code the module with FSW_PSW.MAN laid over what it holds,
-   * through the write path (backup, then prove-by-re-read).
+   * SG_CODIEREN: code the module with FSW_PSW.MAN.
    * @returns {Promise<void>}
    */
   async function codeEcu() {
@@ -450,7 +431,7 @@ function ncsBindActions2(ctx, base) {
       return;
     }
 
-    // The confirmation: NCS does not warn, but a real EEPROM write should.
+    // Confirm before any EEPROM write.
     const rows = changes
       .map((c) => `${c.fsw}:  ${c.from}  →  ${c.to}`)
       .join('\n');
@@ -472,13 +453,10 @@ function ncsBindActions2(ctx, base) {
         fns: state.read.fns,
         chassisId: state.chassis,
         source: state.read.source,
-        // the FG of the car's key, which the coding script writes back
         vin: state.fg || undefined,
-        // the car's vehicle order, for a script that reads it
         fa: state.fa || undefined,
       };
-      // treeWriteModule applies `edits` to a fresh read and verifies; it only
-      // reads the state map to clear staged flags, which NCS does not keep.
+      // empty state map: NCS keeps no staged flags
       const res = await treeWriteModule(built, edits, new Map(), (stage) =>
         setStatus(stage)
       );
@@ -528,7 +506,7 @@ function ncsBindActions2(ctx, base) {
     });
   }
 
-  // ---- files ----------------------------------------------------------------
+  // ---- files ----
   async function showTrc() {
     const { button, text } = await textDialog(
       'FSW_PSW.TRC',
@@ -595,8 +573,7 @@ function ncsBindActions2(ctx, base) {
       true
     );
   }
-  /** CABD-Parameter: the coding description the read resolved to (NCS shows
-   * the CABD name, its coding index and the files). */
+  /** CABD-Parameter: the coding description the read resolved to. */
   async function showCabdPar() {
     const r = state.read;
     if (!r) {
@@ -615,9 +592,7 @@ function ncsBindActions2(ctx, base) {
     ];
     await textDialog('CABD-Parameter', lines.join('\r\n'), ['Close'], true);
   }
-  /** Systemdata: the direct-assignment values the coding script holds for the
-   * car (the coding key GM/SA/VN, the VIN) — NCS's "FSW with direct parameter
-   * assignment". */
+  /** Systemdata: the coding key and VIN the coding script holds. */
   async function showSystemdata() {
     const rows = [];
     if (state.fg) rows.push(`FAHRGESTELL_NR  : ${state.fg}`);
@@ -646,7 +621,7 @@ function ncsBindActions2(ctx, base) {
     );
   }
 
-  // ---- profile --------------------------------------------------------------
+  // ---- profile ----
   async function editProfile() {
     const p = ncsProfile();
     const body = document.createElement('div');
@@ -700,12 +675,9 @@ function ncsBindActions2(ctx, base) {
     }
   }
 
-  // ---- the vehicle order ----------------------------------------------------
+  // ---- vehicle order ----
   /**
-   * The car's equipment as the CVT's rules speak it, the way the factory
-   * tool gets it (CodingSelect.carEquipment): from the vehicle order through
-   * the AT table, time criterion included, or else from the coding key
-   * through the ZST table.
+   * The car's equipment ids, from the vehicle order or else the coding key.
    * @returns {{ids: number[]|null, source: string|null, errors: string[]}}
    */
   function orderEquipment() {
@@ -716,13 +688,8 @@ function ncsBindActions2(ctx, base) {
   }
 
   /**
-   * Compare the read module with the coding its vehicle order gives (BMW's
-   * CVT): what SG_CODIEREN from the order would change. Nothing is written;
-   * the changes can be copied to FSW_PSW.MAN and coded the usual way. Where
-   * the factory tool would refuse to code from this order -- the module's
-   * coding file does not fit it (SGVT), a CVT group has no holding rule or
-   * several, a function is left without a value -- this says so and offers
-   * no copy.
+   * Compare the read module with the coding its vehicle order gives. Writes
+   * nothing; offers no copy where the factory tool would refuse.
    */
   async function compareOrder() {
     if (!state.read) {

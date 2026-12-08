@@ -1,99 +1,70 @@
 /**
- * @file The matcher: query -> ranked, grouped results. Pure over a loaded
- * index; no DOM, no fetch.
- *
- * ALL WORDS MUST MATCH. A query is split on whitespace and every word has to
- * appear somewhere in an entry's searchable text -- "clear adaptation" must
- * not answer with every key holding the word "clear". Words match as
- * substrings, so "fehler" finds "Fehlerspeicher" and "lambda" finds
- * "Lambdasonde", which is what INPA's German compounds require.
- *
- * BOTH LANGUAGES, ALWAYS. INPA's scripts are a mix -- some print English,
- * some German with a dictionary beside them -- and the builder indexes both
- * forms. A German-only user searching "Fehlerspeicher" and an English-only
- * user searching "fault memory" must both find the same key, so the haystack
- * carries the label as BMW wrote it AND its translation.
- *
- * RANKING answers "which of these did they mean". A whole-word hit on a label
- * beats a substring buried in a caption blob; a key (something to press)
- * beats a screen (somewhere to land) when both say the same thing; and an
- * exact job-name match wins outright, because someone typing FS_LESEN knows
- * exactly what they want.
+ * @file Search matcher: query to ranked results grouped by chassis and module.
+ * Every query word must appear as a substring, in German or English.
  */
 
 /* exported SEARCH_MAX_RESULTS, searchTerms, searchEntryText, searchRank, searchRun */
 
-/** Cap on rows handed to the renderer; the count line reports the true total. */
+/** Max rows rendered. */
 const SEARCH_MAX_RESULTS = 200;
 
-/** Shortest query worth running: one letter matches most of the corpus. */
 const SEARCH_MIN_QUERY = 2;
 
-/** Score for a term that hits a job name exactly. */
+/** Term equals a job name. */
 const SCORE_JOB_EXACT = 60;
 
-/** Score for a term that starts a word in the label or title. */
+/** Term starts a word in the label or title. */
 const SCORE_WORD_START = 24;
 
-/** Score for a term found anywhere in the label or title. */
+/** Term inside the label or title. */
 const SCORE_LABEL = 12;
 
-/** Score for a term found only in the weaker fields (captions, result keys). */
+/** Term only in captions or result keys. */
 const SCORE_WEAK = 3;
 
-/** Bonus for a key: something to press beats somewhere to land. */
+/** Keys rank above screens. */
 const SCORE_IS_KEY = 8;
 
-/** Bonus for an entry that names any job at all: it does something concrete. */
+/** Entries that send a job. */
 const SCORE_HAS_JOB = 4;
 
-// A module no chassis config names -- BMW ships the .prg, no car's menu lists
-// it -- is real and worth finding, but it has no car to open it in, and the
-// deep link needs one. Over half the corpus is these, so without a penalty
-// they crowd out the openable answer to every broad query: "fault memory"
-// led with an unopenable trailer-module row. Penalised, not filtered: the
-// row still appears, below every result the user can actually reach.
-/** Penalty for a module no car carries: findable, but not openable. */
+/** Module no car carries: findable but not openable, so ranked last. */
 const SCORE_NO_CAR = -20;
 
 /**
- * One result row, ready to render.
  * @typedef {object} SearchHit
- * @property {SearchEntry} entry - the index entry that matched
- * @property {SearchModule} module - the module it belongs to
- * @property {number} score - the rank; higher is better
- * @property {string} label - what to show as the row's name
- * @property {string} sub - the screen title, when it adds anything
- * @property {string[]} jobs - the job names to show
+ * @property {SearchEntry} entry
+ * @property {SearchModule} module
+ * @property {number} score - higher is better
+ * @property {string} label
+ * @property {string} sub - screen title, or ''
+ * @property {string[]} jobs
  */
 
 /**
- * Results for one module, within one chassis.
  * @typedef {object} SearchModuleGroup
- * @property {SearchModule} module - the module
- * @property {SearchHit[]} hits - its matching rows, best first
+ * @property {SearchModule} module
+ * @property {SearchHit[]} hits - best first
  */
 
 /**
- * Results for one chassis.
  * @typedef {object} SearchChassisGroup
- * @property {string} chassis - the chassis id, or '' for a module no car owns
- * @property {SearchModuleGroup[]} modules - its modules, best first
- * @property {number} total - matching rows in this chassis
+ * @property {string} chassis - '' for a module no car carries
+ * @property {SearchModuleGroup[]} modules - best first
+ * @property {number} total
  */
 
 /**
- * A finished search.
  * @typedef {object} SearchResult
- * @property {SearchChassisGroup[]} groups - chassis groups, best first
- * @property {number} total - matching rows across every group
- * @property {number} shown - rows actually placed in the groups
+ * @property {SearchChassisGroup[]} groups - best first
+ * @property {number} total - matching rows overall
+ * @property {number} shown - rows placed in groups
  */
 
 /**
- * Split a query into the words that must all match.
- * @param {string} q - the raw query
- * @returns {string[]} lower-cased words, empty when the query is too short
+ * Split a query into words.
+ * @param {string} q
+ * @returns {string[]} lower-case; empty if the query is too short
  */
 function searchTerms(q) {
   const s = String(q || '')
@@ -104,19 +75,17 @@ function searchTerms(q) {
 }
 
 /**
- * The two haystacks of an entry: the strong fields a user names a thing by,
- * and the weak ones that should match but not rank.
- * @param {SearchEntry} e - the entry
- * @param {SearchModule} mod - its module
- * @returns {{strong: string, weak: string, jobs: string[]}} lower-cased text
+ * An entry's searchable text: naming fields (strong) and the rest (weak).
+ * @param {SearchEntry} e
+ * @param {SearchModule} mod
+ * @returns {{strong: string, weak: string, jobs: string[]}} lower-case
  */
 function searchEntryText(e, mod) {
   const strong = [e.l, e.e, e.ti, e.tie]
     .filter(Boolean)
     .join(' ')
     .toLowerCase();
-  // the module's own names go in the weak half so "kombi abs" can narrow to a
-  // module without a module name outranking the key the user asked for
+  // Module names are weak so they narrow without outranking the key.
   const weak = [
     e.c,
     e.ce,
@@ -135,15 +104,11 @@ function searchEntryText(e, mod) {
 }
 
 /**
- * Score an entry against the query, or 0 when a term is missing anywhere.
- *
- * Every term must land somewhere; the score is the sum of where each landed,
- * so a query whose words all hit labels outranks one whose words scattered
- * across a caption blob.
- * @param {SearchEntry} e - the entry
- * @param {SearchModule} mod - its module
- * @param {string[]} terms - the query words (searchTerms)
- * @returns {number} the score, 0 when the entry does not match
+ * Score an entry against the query words.
+ * @param {SearchEntry} e
+ * @param {SearchModule} mod
+ * @param {string[]} terms
+ * @returns {number} 0 when any word is missing
  */
 function searchRank(e, mod, terms) {
   const { strong, weak, jobs } = searchEntryText(e, mod);
@@ -156,8 +121,6 @@ function searchRank(e, mod, terms) {
     }
     const at = strong.indexOf(t);
     if (at >= 0) {
-      // at a word boundary the user typed the start of the name, not a
-      // fragment that happens to sit inside a longer German compound
       const boundary = at === 0 || !/[a-z0-9]/.test(strong[at - 1]);
       score += boundary ? SCORE_WORD_START : SCORE_LABEL;
       continue;
@@ -166,22 +129,18 @@ function searchRank(e, mod, terms) {
       score += SCORE_WEAK;
       continue;
     }
-    return 0; // a term matched nothing: not a result
+    return 0;
   }
   if (e.t === 'k') score += SCORE_IS_KEY;
   if (e.j && e.j.length) score += SCORE_HAS_JOB;
   if (!(mod.chassis || []).length) score += SCORE_NO_CAR;
-  // a penalty must never turn a match into a non-match: 0 means "did not
-  // match" everywhere else in this file
+  // A penalty never turns a match into a non-match.
   return score > 0 ? score : 1;
 }
 
 /**
- * The row's display name: the English when a dictionary has it (the app
- * paints English everywhere else), else the script's own words. A screen
- * entry with no key of its own falls back to its title, then its proc name --
- * a proc name is a poor label but it is never nothing.
- * @param {SearchEntry} e - the entry
+ * The row's name, English first.
+ * @param {SearchEntry} e
  * @returns {string}
  */
 function searchHitLabel(e) {
@@ -189,10 +148,10 @@ function searchHitLabel(e) {
 }
 
 /**
- * The row's second line: the screen title, when it is not already the label.
- * @param {SearchEntry} e - the entry
- * @param {string} label - what searchHitLabel returned
- * @returns {string} the subtitle, or ''
+ * The row's subtitle: the screen title, unless it is the label.
+ * @param {SearchEntry} e
+ * @param {string} label
+ * @returns {string}
  */
 function searchHitSub(e, label) {
   const t = e.tie || e.ti || '';
@@ -200,14 +159,10 @@ function searchHitSub(e, label) {
 }
 
 /**
- * Run a query over the index and group the results by chassis, then module.
- *
- * A module several cars carry (the same .prg sits in up to 18 chassis trees)
- * contributes its hits to EACH of those cars, because the deep link a row
- * opens names a chassis -- a result the user cannot open in a car they own is
- * not an answer.
- * @param {SearchIndex|null} index - the loaded index
- * @param {string} q - the raw query
+ * Run a query and group hits by chassis, then module; a shared module's
+ * hits appear under each chassis.
+ * @param {SearchIndex|null} index
+ * @param {string} q
  * @param {{max?: number, chassis?: string}} [opts] - row cap, chassis filter
  * @returns {SearchResult}
  */
@@ -230,9 +185,7 @@ function searchRun(index, q, opts = {}) {
   }
   scored.sort((a, b) => b.score - a.score);
 
-  // group: chassis -> module -> rows, keeping the best-first order the sort
-  // produced (Map preserves insertion order, so the first chassis a top hit
-  // belongs to leads the page)
+  // Maps keep the best-first insertion order.
   /** @type {Map<string, Map<string, SearchModuleGroup>>} */
   const byChassis = new Map();
   let shown = 0;

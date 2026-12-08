@@ -1,14 +1,5 @@
-// The data-logging app, driven offline against a fake car.
+// Data logging against a fake car; a write job never enters the rotation.
 //
-// The four things that would be silently wrong in the field:
-//   1. the ring buffer's cap and what counts as a number (a status word
-//      logged as 0 would draw a plausible, false trace)
-//   2. the scheduler's ORDER -- every job of one module before the next
-//      module gets the bus, because a switch costs ENDE + INITIALISIERUNG
-//   3. the CSV's shape (one row per timestamp, blanks where nothing was read)
-//   4. that a write job cannot enter the rotation, however it is asked for
-//
-//   node tools/verify/test_logging.js
 //   V=1 node tools/verify/test_logging.js     # per-check output
 
 const assert = require('assert');
@@ -22,7 +13,7 @@ const ok = (what) => {
   if (process.env.V) console.log('  ok', what);
 };
 
-// ---- the browser globals the screen pieces lean on -------------------------
+// ---- browser globals ----
 global.window = global;
 global.document = { getElementById: () => null };
 global.esc = (s) => String(s == null ? '' : s);
@@ -45,14 +36,10 @@ global.dataSets = (sets) => {
   const list = sets || [];
   return list.length && isSystemSet(list[0]) ? list.slice(1) : list;
 };
-// The real sleep is worker-backed. Under node it must still yield to the
-// MACROTASK queue: a bare resolved promise is a microtask, so the poll loop
-// would spin thousands of rounds before the test's own wait ever ran again
-// (which it did -- the first draft of this test exhausted the heap).
+// yield to the macrotask queue so the poll loop does not starve the test
 global.bmwSleep = () => new Promise((r) => setImmediate(r));
 
-// the write classifier exactly as shipped -- the picker's filter is only as
-// good as this, so the test uses the real one rather than a stub
+// the real write classifier
 const bv = require(R('core/bestvm/index.js'));
 global.isWriteJob = bv.isWriteJob;
 assert.strictEqual(typeof global.isWriteJob, 'function', 'isWriteJob missing');
@@ -64,8 +51,7 @@ const { LogScheduler } = L;
 const { LogSelection, logReadableJobs, logResultKeys } = L;
 const { logNiceScale } = L;
 
-// ---- 1. numeric parsing ----------------------------------------------------
-// EDIABAS answers are strings; only some of them are measurements.
+// ---- 1. numeric parsing ----
 assert.strictEqual(logParseNumber('13.8'), 13.8);
 assert.strictEqual(logParseNumber('13.8 V'), 13.8, 'unit suffix ignored');
 assert.strictEqual(logParseNumber('-40.0 °C'), -40);
@@ -83,8 +69,7 @@ assert.strictEqual(logParseNumber(undefined), null);
 assert.strictEqual(logParseNumber('0x1A2B'), null, 'a telegram is not data');
 ok('refuses non-numeric values instead of logging them as 0');
 
-// ---- 2. units come from the answer, not the schema -------------------------
-// BMW pairs STAT_X_WERT with STAT_X_EINH; the unit is a runtime value.
+// ---- 2. units come from the answer (STAT_X_EINH) ----
 assert.strictEqual(
   logUnitFor('STAT_MOTORTEMPERATUR_WERT', {
     STAT_MOTORTEMPERATUR_WERT: '87',
@@ -111,10 +96,8 @@ assert.strictEqual(
 assert.strictEqual(logUnitFor('STAT_Y', { STAT_Y: '5' }), '');
 ok('reads the unit from the _EINH sibling, else from the value');
 
-// ---- 3. the ring buffer's cap ----------------------------------------------
-// The cap is by TIME: the charts share one axis, so a count-based cap would
-// hold different spans per series.
-const ring = new LogRing(1000); // a 1 s window, so the test can see the edge
+// ---- 3. the ring buffer's time cap ----
+const ring = new LogRing(1000); // a 1 s window
 const t0 = 100000;
 for (let i = 0; i <= 10; i++) ring.push(t0 + i * 200, i); // 0..2000ms
 // only samples within 1000ms of the newest (t0+2000) survive
@@ -149,7 +132,7 @@ const flat = logNiceScale(5, 5);
 assert.ok(flat.hi > flat.lo, 'a flat line gets a band, not a zero-height box');
 ok('axis scaling never produces a zero-height range');
 
-// ---- 4. the store ingests only what parses ---------------------------------
+// ---- 4. the store ingests only what parses ----
 const store = new LogStore(60000);
 const row = {
   STAT_TEMP_WERT: '87.5',
@@ -173,13 +156,11 @@ assert.ok(
 );
 ok('the store logs numeric keys and drops the rest');
 
-// ---- 5. the scheduler's ordering -------------------------------------------
-// THE POINT OF THE WHOLE DESIGN: the shim holds one session at a time, so a
-// module switch costs ENDE + INITIALISIERUNG. Every job of one module must
-// run back to back before another module gets the bus.
+// ---- 5. the scheduler's ordering ----
+// one module's jobs run back to back before the bus switches
 /**
- * A fake api() that records every POST and answers with a rising number.
- * @param {object} [opts] - {fail: Set of "sgbd/JOB" that should throw}
+ * Fake api() that records every POST and answers a rising number.
+ * @param {object} [opts] - {fail: Set of "sgbd/JOB" to throw}
  * @returns {Array<{sgbd: string, job: string}>} the calls, in order
  */
 function fakeApi(opts = {}) {
@@ -277,7 +258,7 @@ function fakeApi(opts = {}) {
   );
   ok('scheduler never alternates modules mid-round');
 
-  // the switch count is what the grouping buys: 2 per round, not 4
+  // 2 module switches per round, not 4
   let switches = 0;
   for (let i = 1; i < first8.length; i++) {
     if (sent[i].sgbd !== sent[i - 1].sgbd) switches++;
@@ -294,8 +275,7 @@ function fakeApi(opts = {}) {
   assert.ok(st2.rounds.get('ms450ds0').n >= 2, 'rounds were counted');
   ok('the store recorded a series per selected job');
 
-  // a job that fails on the wire leaves the rotation instead of burning the
-  // sample budget every round
+  // a job that fails on the wire leaves the rotation
   const sent2 = fakeApi({ fail: new Set(['ihka46/STATUS_C']) });
   const st3 = new LogStore(60000);
   const s3 = new LogScheduler({ targets, store: st3, gapMs: 0 });
@@ -316,9 +296,8 @@ function fakeApi(opts = {}) {
   assert.strictEqual(sent2.length, before, 'nothing ran after stop()');
   ok('stop() ends the loop for good');
 
-  // ---- 6. the CSV shape ----------------------------------------------------
-  // One row per timestamp; a cell is filled only where a sample exists at
-  // that instant. A round-robin log HAS gaps and must show them as gaps.
+  // ---- 6. the CSV shape ----
+  // one row per timestamp; a cell only where a sample exists
   const cs = new LogStore(60000);
   cs.ingest('a', 'J1', { X: '1' }, ['X'], 1000);
   cs.ingest('b', 'J2', { Y: '10' }, ['Y'], 1500);
@@ -353,8 +332,7 @@ function fakeApi(opts = {}) {
   );
   ok('an empty buffer exports nothing rather than a bare header');
 
-  // ---- 7. writes are refused ----------------------------------------------
-  // The picker's filter is the VM's own classifier, and it is default-deny.
+  // ---- 7. writes are refused ----
   const jobs = [
     'STATUS_MOTORTEMPERATUR', // read
     'MESSWERTBLOCK_LESEN', // read
@@ -381,7 +359,7 @@ function fakeApi(opts = {}) {
   }
   ok('the picker offers no write job, and default-denies an unknown one');
 
-  // ...and the selection refuses one even if asked directly (a stale preset)
+  // the selection refuses one even when asked directly
   const sel = new LogSelection();
   const mod = { sgbd: 'ms450ds0', label: 'MS45', group: null };
   sel.set(mod, 'STEUERN_MOTOR', 'X', true);
@@ -390,7 +368,7 @@ function fakeApi(opts = {}) {
   assert.strictEqual(sel.size, 1);
   ok('the selection itself refuses a write job');
 
-  // a preset saved before the classifier tightened must not smuggle one back
+  // a saved preset cannot bring one back
   const restored = new LogSelection().fromJSON([
     {
       sgbd: 'ms450ds0',
@@ -405,7 +383,7 @@ function fakeApi(opts = {}) {
   assert.strictEqual(restored.targets()[0].job, 'STATUS_X');
   ok('loading a preset re-applies the write filter');
 
-  // ---- 8. result keys: both shipped shapes, internals hidden ---------------
+  // ---- 8. result keys: both shapes, internals hidden ----
   global.api = async () => [
     'JOB_STATUS : "OKAY", wenn fehlerfrei',
     '_TEL_AUFTRAG : Hex-Auftrag an SG',
@@ -442,7 +420,7 @@ function fakeApi(opts = {}) {
   );
   ok('a missing result schema is empty rather than fatal');
 
-  // ---- a chart card's remove drops just that series -------------------------
+  // ---- a chart card's remove drops just that series ----
   {
     const sel = new LogSelection();
     const m = { sgbd: 'MS450DS0', label: 'MS45', group: 'D_MOTOR' };
@@ -465,7 +443,7 @@ function fakeApi(opts = {}) {
     ok('remove(id) drops one series and reports whether it was there');
   }
 
-  // ---- the page as it was left comes back on reload -------------------------
+  // ---- the page comes back as it was left ----
   {
     const rows = [
       {
@@ -491,7 +469,7 @@ function fakeApi(opts = {}) {
     ok('the last selection and window are kept per chassis');
   }
 
-  // ---- every job says how it went ---------------------------------------------
+  // ---- every job says how it went ----
   {
     const targets = [
       {

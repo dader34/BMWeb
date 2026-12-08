@@ -1,16 +1,6 @@
 #!/usr/bin/env node
-// The ISN/EWS matcher's pairing logic (core/flash/isn-pairing.js) against
-// the mock part and the mock EWS: the voting-triple finder, the match
-// state over a dump, and both alignment flows end to end --
-//   DME <- EWS: the used DME's triple rewritten to the car's ISN, votes
-//     preserved, each write verified by readback (test_eeprom.js's mock
-//     client carries that contract),
-//   EWS <- DME: a blank EWS takes the DME's ISN through the factory job
-//     (the test_ews.js mock's dialect), then the rolling-code sync.
-// No hardware; the DME-side wire protocol itself is proven on the
-// emulator (ms45-emu tools/proofs/ee_write_test.py, eeprom_dump_test.py).
-//
-//   node tools/verify/test_pairing.js
+// Checks ISN/EWS pairing on mock parts: triple finder, match state, and both
+// repair directions. No hardware.
 if (typeof global.window === 'undefined') global.window = {};
 const { isnPair } = require('../../app/renderer/core/flash/isn-pairing.js');
 const { eepromDump } = require('../../app/renderer/core/flash/eeprom.js');
@@ -28,13 +18,7 @@ const check = (what, ok) => {
 const DONOR_ISN = 0x2f7f;
 const CAR_ISN = 0x1111;
 
-/**
- * A mock part like test_eeprom.js's, shaped for the pairing story: the
- * ISN kept as a 16-bit voting triple, another voting field beside it (a
- * stored-data block holds several), an INCIDENTAL occurrence of the ISN
- * far away (another block's data -- not the ISN, must never be touched),
- * and the wire client with the v15 write contract.
- */
+/** A mock part holding the ISN as a voting triple, plus decoys. */
 function mockPart() {
   const img = new Uint8Array(eepromDump.SIZE).fill(0xff);
   const put16 = (at, v) => {
@@ -193,8 +177,7 @@ const main = async () => {
       'flow DME<-EWS: starts a mismatch (the donor DME)',
       m.state === 'mismatch'
     );
-    // the operator picks the donor's ISN triple (the one that is not
-    // another car's data -- here the ISN-sized field, 0x2F7F)
+    // the operator picks the donor's ISN triple
     const pick = m.others.find((t) => t.val === DONOR_ISN);
     check('flow DME<-EWS: the donor ISN is among the candidates', !!pick);
     const ops = isnPair.tripleOps(pick, ewsIsn);

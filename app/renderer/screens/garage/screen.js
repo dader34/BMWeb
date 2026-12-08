@@ -1,27 +1,19 @@
 /**
- * @file The Garage's car list: the vehicles the owner keeps, each with the
- * count of scans held against it. Adding a car reuses the shared VIN decoder
- * screen (screens/etk/identify.js) rather than a second VIN input, so a car
- * saved here decodes exactly as it does in Parts and Wiring.
+ * @file The Garage's car list, and adding a car through the shared VIN decoder.
  */
 
 /* exported showGarage, showGarageAdd, garageDateText */
 
-/** How many cars get a number key on the F-key bar. */
+/** How many cars get a number key on the action bar. */
 const GARAGE_FKEY_SLOTS = 8;
 
-/**
- * The Settings key the add screen's own saved-VIN panel uses. The garage
- * keeps its cars in its own store; this is only the decoder's recent list, so
- * a VIN typed once is one click away the next time.
- */
+/** Settings key for the add screen's recent VINs. */
 const GARAGE_SAVED_VINS_KEY = 'garageVins';
 
 /**
- * The Back action every Garage screen carries, in the shape the F-key bar
- * takes (core/actionbar.js).
- * @param {() => void} fn - where Back goes
- * @returns {object} the action
+ * The Back action for Garage screens.
+ * @param {() => void} fn
+ * @returns {object}
  */
 function garageBackAction(fn) {
   return {
@@ -35,7 +27,7 @@ function garageBackAction(fn) {
 
 /**
  * An ISO timestamp as a short local date and time.
- * @param {string} iso - the timestamp
+ * @param {string} iso
  * @returns {string}
  */
 function garageDateText(iso) {
@@ -53,8 +45,8 @@ function garageDateText(iso) {
 }
 
 /**
- * The one-line description under a car's name: chassis, engine, build date.
- * @param {GarageCar} car - the car
+ * A car's one-line description: chassis, body, engine, build date.
+ * @param {GarageCar} car
  * @returns {string}
  */
 function garageCarBits(car) {
@@ -78,7 +70,7 @@ function garageCarBits(car) {
 async function showGarage() {
   lastScreen = showGarage;
   setCrumbs([{ label: 'Vehicles', fn: showChassis }, { label: 'Garage' }]);
-  document.body.classList.add('apps-section'); // after setCrumbs, which clears it
+  document.body.classList.add('apps-section'); // After setCrumbs, which clears it.
   sbLeft.textContent = 'garage';
   view.innerHTML = head(
     'Garage',
@@ -127,8 +119,8 @@ async function showGarage() {
 }
 
 /**
- * One car's card: its name, what it is, and how much history it holds.
- * @param {GarageCar} car - the car
+ * One car's card.
+ * @param {GarageCar} car
  * @returns {HTMLDivElement}
  */
 function garageCarCard(car) {
@@ -140,8 +132,7 @@ function garageCarCard(car) {
   const state = !last
     ? 'no scans yet'
     : `${scans.length} scan${scans.length === 1 ? '' : 's'} · last ${garageDateText(last.at)}`;
-  // the fault count is the one styled fragment of the state line, so it is
-  // built as markup while everything around it stays escaped
+  // Markup; the rest of the line is escaped.
   const faultBit =
     last && last.kind === 'faults'
       ? ` · <b class="${faults ? 'garage-bad' : 'garage-good'}">${faults} fault${
@@ -176,15 +167,11 @@ function garageCarCard(car) {
 }
 
 /**
- * Add a vehicle: the shared VIN decoder, retargeted to keep the car rather
- * than open a catalogue. A chassis with no VIN is saved from the same screen's
- * attribute picker, so both paths land in the garage.
+ * Adds a vehicle through the shared VIN decoder.
  * @returns {void}
  */
 function showGarageAdd() {
   if (typeof showVinDecoder !== 'function') {
-    // a build without the parts catalogue has no VIN index; fall back to the
-    // chassis list, where picking a car saves it
     showGarageAddChassis();
     return;
   }
@@ -209,8 +196,7 @@ function showGarageAdd() {
 }
 
 /**
- * Fallback add screen: pick a chassis from the ones the build ships. Used
- * when no VIN index is present.
+ * Fallback add screen without a VIN index: pick a chassis.
  * @returns {Promise<void>}
  */
 async function showGarageAddChassis() {
@@ -220,7 +206,7 @@ async function showGarageAddChassis() {
     { label: 'Garage', fn: showGarage },
     { label: 'Add' },
   ]);
-  // the reader may leave while this screen loads (screenOwner)
+  // The user may leave while this loads.
   const _mine = screenOwner();
   document.body.classList.add('apps-section');
   sbLeft.textContent = 'add vehicle';
@@ -251,8 +237,7 @@ async function showGarageAddChassis() {
   stagger(grid, 18);
 }
 
-// The topbar Garage button (index.html) opens the car list from any screen.
-// The scripts load after the header is parsed, so the button exists here.
+// The top bar's Garage button.
 if (typeof document !== 'undefined' && document.getElementById) {
   const garageBtn = document.getElementById('garage-btn');
   if (garageBtn) garageBtn.onclick = () => showGarage();

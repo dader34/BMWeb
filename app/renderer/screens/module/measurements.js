@@ -1,21 +1,17 @@
 /* exported humanizeKey, normUnit */
 
-// measurement parsing, formatting, and gauge-range logic — the DOM-less layer
-// behind the live gauges (consumed by updateGauge in live.js). The [min,max]
-// range is INPA's presentation choice, not in the protocol, so we reproduce
-// common ranges by unit and auto-scale the rest.
+// Measurement units and captions for the live values. No DOM.
 
 /**
  * A parsed measurement string.
  * @typedef {Object} Measurement
- * @property {number|null} num - The numeric part, or null when not a number.
- * @property {string} unit - The unit text ('' when none; "grad" -> '°').
- * @property {string} raw - The trimmed input.
+ * @property {number|null} num
+ * @property {string} unit - '' when none
+ * @property {string} raw - trimmed input
  */
 
 /**
- * German measurement-key tokens -> English, for STAT_*_WERT keys on ECUs with
- * no mined layout (e.g. GSDS2 transmission). An empty value drops the token.
+ * German result-name words to English; '' drops the word.
  * @type {Object<string, string>}
  */
 const KEY_TOKENS = {
@@ -65,9 +61,8 @@ const KEY_TOKENS = {
   FGSTNR: 'chassis no. (VIN)',
 };
 /**
- * Normalize an EDIABAS unit string to a compact symbol ("Grad C" -> "°C",
- * "kgperh" -> "kg/h"); unknown units pass through trimmed.
- * @param {any} u - The unit as delivered.
+ * Normalize an EDIABAS unit to a short symbol ("Grad C" -> "°C").
+ * @param {any} u
  * @returns {string}
  */
 function normUnit(u) {
@@ -76,17 +71,13 @@ function normUnit(u) {
   if (/^grad$/i.test(s)) return '°';
   if (/^1\/min$/i.test(s) || /^u\/min$/i.test(s)) return '1/min';
   if (/^volt$/i.test(s)) return 'V';
-  // CRANK/CAM ANGLE: BMW spells it four ways ("°CRK", "degreeCRK", "degree_KW",
-  // "Grad KW"); normalise to the symbol (KW = Kurbelwelle = crankshaft).
+  // Crank angle (KW = crankshaft).
   if (/^(°|deg(ree)?)[\s_]*(crk|kw)$/i.test(s)) return '°KW';
   if (/^grad[\s_]*kw$/i.test(s)) return '°KW';
-  // WHOLE WORDS FIRST: "percent" contains "per" and the rate pattern below would
-  // split it into 1/cent.
+  // Before the "per" rule, which would split "percent".
   if (/^percent$/i.test(s)) return '%';
   if (/^ampere$/i.test(s)) return 'A';
-  // rate units written as words ("kgperh" -> "kg/h"): the corpus ships many
-  // (kgperh, mgperstk, gpers, perMinute), so translate "per" generally. Both
-  // sides must be a known UNIT (or empty), so it doesn't eat an ordinary word.
+  // "kgperh" -> "kg/h"; both sides must be known units.
   const per =
     /^(|1|[munkcdhKMG]?(?:g|m|l|s|A|V|W|J|N|Pa|bar|Hz|U|km|mg|kg))per([a-z]+?)_?$/i.exec(
       s
@@ -108,7 +99,7 @@ function normUnit(u) {
 }
 /**
  * A result key as a caption: STAT_MOTORTEMPERATUR_WERT -> "Engine temp".
- * @param {string} key - The result register name.
+ * @param {string} key
  * @returns {string}
  */
 function humanizeKey(key) {
@@ -127,15 +118,11 @@ function humanizeKey(key) {
   return label ? label.charAt(0).toUpperCase() + label.slice(1) : key;
 }
 
-// The unit the ECU shipped beside ONE value, for the IR screen path: a single-
-// key _WERT -> _EINH hop. GOTCHA: without it, a layout omitting the literal
-// "[unit]" text (MSD80's whole VANOS page) printed cam angles as bare numbers,
-// dropping the °CRK the ECU already sent.
 /**
  * A display row built from the merged result values.
  * @typedef {Object} MeasurementRow
- * @property {string} key - The result key.
- * @property {string} label - The humanised caption.
- * @property {any} value - The value.
- * @property {string} unit - The normalised unit ('' when none).
+ * @property {string} key
+ * @property {string} label
+ * @property {any} value
+ * @property {string} unit - '' when none
  */

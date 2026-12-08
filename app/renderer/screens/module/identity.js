@@ -1,29 +1,22 @@
 /**
- * @file Identity: INPA's "ID-data" card -- the ECU's part number, versions,
- * build date and references. Read-only, and read once rather than polled:
- * none of it changes while the car sits there.
- *
- * The field order is INPA's own (decoded from the .IPO captions), which
- * differs from the order the SGBD returns them in.
+ * @file Types for the module's ID-data card, read once, fields in INPA's order.
  */
 
 /**
  * One field of the ID card.
  * @typedef {object} IdentField
- * @property {string} key - The result name (BMW_TEILENUMMER), or, for a
- *   per-argument field, "RESULT arg" once resolved.
- * @property {string} label - INPA's caption, or the SGBD's own description.
- * @property {string} [job] - The job to run for a per-argument field.
- * @property {string|number} [arg] - That job's argument.
- * @property {boolean} [extra] - Contributed by the SGBD, not shown by INPA's
- *   own screen.
+ * @property {string} key - result name, or "RESULT arg"
+ * @property {string} label
+ * @property {string} [job] - for a per-argument field
+ * @property {string|number} [arg]
+ * @property {boolean} [extra] - from the SGBD, not INPA's screen
  */
 
 /**
- * The ID-card layout, decoded from the .IPO.
+ * The ID-card layout from the INPA script.
  * @typedef {object} IdentLayout
- * @property {string} title - Card title.
- * @property {string} subtitle - Card subtitle.
- * @property {string[]} jobs - The jobs read once, without arguments.
- * @property {IdentField[]} fields - The fields, in INPA's order.
+ * @property {string} title
+ * @property {string} subtitle
+ * @property {string[]} jobs - read once, no arguments
+ * @property {IdentField[]} fields
  */

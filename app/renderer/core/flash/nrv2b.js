@@ -1,48 +1,11 @@
-// NRV2B (UCL 1.03) packing for the resident flasher: the encoder runs here
-// in the app, the decoder runs on the DME (a few hundred bytes of PPC code;
-// `decode` below is the same bit-level format, kept for tests and for
-// reading a flasher stream back). The bit writer, the codes and the decoder
-// are ported from the reference sources -- src/n2b_99.c and src/n2b_d.c of
-// ucl-1.03 (Oberhumer, GPL) -- not reimplemented from memory: the wire
-// format is byte-for-byte what ucl_nrv2b_decompress_8 reads. The parse (which
-// matches to code) is this file's own: the wire is what a flash waits on, so
-// it looks for the fewest bits rather than UCL's greedy-with-lazy choice --
-// 5 % fewer bytes on a calibration and 10 % on the program (stock 0044570).
+// NRV2B compression for the fast flasher; the DME decompresses. `decode` is
+// for tests. Bit writer, codes and decoder ported from ucl-1.03's n2b_99.c
+// and n2b_d.c (Oberhumer, GPL).
 //
-// The format, 8-bit bit buffer, bits consumed MSB-first per byte (the
-// decoder refills one byte at a time, so no endianness question ever
-// reaches the PPC side). Two kinds of byte interleave on the wire: bit-group
-// bytes and whole data bytes. A group byte sits at the position where its
-// first bit was emitted; data bytes (literals, the offset byte, the EOF
-// byte) emitted while that group is open go AFTER it, and the decoder grabs
-// them whole off the same linear read pointer it refills bits from:
-//
-//   literal           1 (a bit) <byte>      (the byte from the stream, not
-//                                           shifted through the bit buffer)
-//   match             0
-//     offset          off == last:  0 1                (the decoder's code 2)
-//                     otherwise:    ss11(1 + ((off-1) >> 8)) <off-1 & 0xFF>
-//     length          L' = len - 1 - (off > 0xd00)
-//                     L' <= 3:      two bits (L' > 1), (L' & 1)
-//                     else:         0 0 ss11(L' - 4)
-//   EOF               0 ss11(0x1000000) 0xFF
-//
-// ss11 is start-step-stop prefix coding: (bit, 0) pairs down from the high
-// bits of i + 2, then the low bit, then a 1. The decoder inverts it as
-// v = 1; do { v = v*2 + bit } while (!bit);  -- so v = i + 2. The offset
-// code v maps to off = (v-3)*256 + byte + 1, and v == 2 (i.e. ss11(0)) is
-// reserved for "same offset as the previous match".
-//
-// A length of 2 is only encodable when off <= 0xd00 (beyond that the >0xd00
-// adjustment drives L' to 0, which would decode as a long match and eat
-// following bits): the parse never offers it.
+// - Output must stay byte-for-byte what ucl_nrv2b_decompress_8 reads.
 
 const nrv2b = (() => {
-  // -- the bit writer, exactly ucl_mchw.ch's bbPutBit/bbPutByte/bbFlushBits:
-  // bits fill a byte MSB-first; the group byte is RESERVED at the output
-  // position where the group opened, and data bytes (bbPutByte) append at
-  // the end, past the reserved byte. The decoder reads a literal as a whole
-  // source byte from after the group byte -- that layout is the format.
+  // a group byte is reserved where its first bit goes; data bytes follow it
   class BitWriter {
     constructor() {
       this.bytes = [];
@@ -51,7 +14,6 @@ const nrv2b = (() => {
     }
     bit(b) {
       if (this.n === 0) {
-        // bbPutBit: bb_p = bb_op++
         this.pend = this.bytes.length;
         this.bytes.push(0);
       }
@@ -62,15 +24,11 @@ const nrv2b = (() => {
       }
     }
     byte(v) {
-      // bbPutByte: *bb_op++ = b
       this.bytes.push(v & 0xff);
     }
-    // bbFlushBits(0): the open group byte is already placed; its unwritten
-    // low bits stay zero, and the decoder never consumes them -- no-op.
   }
 
-  // code_prefix_ss11 from n2_99.ch: i >= 2 emits the (bit, 0) staircase of
-  // i + 2's high bits, then every case ends with (i & 1, 1).
+  // The ss11 variable-length number code.
   function ss11(w, i) {
     if (i >= 2) {
       let t = 4;
@@ -89,28 +47,22 @@ const nrv2b = (() => {
     w.bit(1);
   }
 
-  const MAX_MATCH = 2048; // SWD_F: the longest match one code carries
+  const MAX_MATCH = 2048;
   const MAX_OFFSET = 0xffff;
-  const FAR = 0xd00; // an offset past this costs the length one step
+  const FAR = 0xd00; // offsets past this cost one length step
   const LITERAL_BITS = 9;
-  const MAX_CHAIN = 128; // earlier places a position may try
+  const MAX_CHAIN = 128; // earlier positions tried per position
 
-  // The bits of the length code, by the reduced length (len - 2, less one
-  // past FAR): two, or 0 0 ss11(m - 3) -- len_of_coded_match in n2_99.ch.
+  // Bits of the length code, by reduced length.
   const LEN_BITS = new Uint8Array(MAX_MATCH);
   for (let m = 0; m < MAX_MATCH; m++)
     LEN_BITS[m] = m < 3 ? 2 : 2 + 2 * Math.max(1, 32 - Math.clz32(m - 3));
 
-  /**
-   * The bits of a match before its length: the flag, and the offset -- two
-   * bits when it is the previous match's, else ss11 of the high bits and
-   * the low byte.
-   */
+  /** Bits of a match before its length. */
   function offsetBits(off, rep) {
     return 1 + (rep ? 2 : 10 + 2 * (32 - Math.clz32((off - 1) >> 8)));
   }
 
-  // code_match / code_run from n2_99.ch, NRV2B branch, verbatim structure.
   function codeMatch(w, len, off, state) {
     w.bit(0);
     if (off === state.lastOff) {
@@ -132,28 +84,17 @@ const nrv2b = (() => {
     state.lastOff = off;
   }
 
-  // The parse: the cheapest in bits, by a forward pass over the chunk.
-  // cost[i] is the fewest bits found for data[0..i), with the step that
-  // arrives there and the offset of the last match on that path (the
-  // "same offset again" code is two bits where a new offset is ten or
-  // more, so the path's last offset is part of what a position is worth).
-  // From every position: a literal, the last offset again at every length
-  // it matches, and for every longer length the nearest earlier place that
-  // matches that far -- found on a chain of the positions sharing its first
-  // two bytes, each position entered exactly once. A match that runs as far
-  // as one can (the code's longest, or to the chunk's end) is taken whole
-  // and the positions inside it are not weighed: nothing shorter beats it,
-  // and a run of one byte would otherwise weigh every length at every place.
+  // Compress with the fewest bits; cost[i] is the fewest bits for data[0..i).
   function encode(data) {
     const n = data.length;
     const cost = new Int32Array(n + 1).fill(0x7fffffff);
     const stepLen = new Int32Array(n + 1);
-    const stepOff = new Int32Array(n + 1); // 0: the step is a literal
+    const stepOff = new Int32Array(n + 1); // 0: a literal
     const lastOff = new Int32Array(n + 1);
     const head = new Int32Array(0x10000).fill(-1);
     const prev = new Int32Array(n);
     cost[0] = 0;
-    lastOff[0] = 1; // the decoder's own start
+    lastOff[0] = 1; // as the decoder starts
 
     const relax = (to, bits, len, off, last) => {
       if (bits > cost[to]) return; // a tie goes to the later offer
@@ -162,15 +103,14 @@ const nrv2b = (() => {
       stepOff[to] = off;
       lastOff[to] = last;
     };
-    let skipTo = 0; // below it: inside a match taken whole
+    let skipTo = 0; // inside a match taken whole
     for (let i = 0; i < n; i++) {
       const room = Math.min(n - i, MAX_MATCH);
       if (i >= skipTo) {
         const rep = lastOff[i];
         relax(i + 1, cost[i] + LITERAL_BITS, 1, 0, rep);
-        let best = 1; // lengths up to here are on offer already
-        // a match of l bytes at `off`: its lengths above `best`, or only
-        // the whole of it when it runs as far as a match can
+        let best = 1; // longest length offered so far
+        // offer lengths above `best`; a maximal match only whole
         const offer = (off, l, same) => {
           const far = off > FAR ? 1 : 0;
           if (l < 2 + far) return; // a 2-byte match past FAR has no code
@@ -186,7 +126,7 @@ const nrv2b = (() => {
           if (whole) skipTo = i + l;
         };
         if (room >= 2 && rep <= i) {
-          // the last offset again: no other codes its lengths in fewer bits
+          // repeating the last offset is cheapest
           let l = 0;
           while (l < room && data[i - rep + l] === data[i + l]) l++;
           offer(rep, l, true);
@@ -210,7 +150,7 @@ const nrv2b = (() => {
       }
     }
 
-    // back along the steps from the end, then out in order
+    // walk back from the end, then emit in order
     const ends = [];
     for (let at = n; at > 0; at -= stepLen[at]) ends.push(at);
     const w = new BitWriter();
@@ -224,18 +164,14 @@ const nrv2b = (() => {
       }
     }
 
-    // EOF: 0 ss11(0x1000000) 0xFF -- the decoder reads (v-3)*256 + 0xFF =
-    // 0xFFFFFFFF and stops. Our chunks are length-framed too, so a decoder
-    // may stop on length; a reference ucl decoder needs the marker. The
-    // trailing pad bits of the last group byte are already zero.
+    // end marker
     w.bit(0);
     ss11(w, 0x1000000);
     w.byte(0xff);
     return Uint8Array.from(w.bytes);
   }
 
-  // The decoder: n2b_d.c with the getbit_8 bit buffer, translated directly.
-  // Reads until outLen bytes are written or the EOF marker arrives.
+  // Decode until outLen bytes are written or the end marker arrives.
   function decode(src, outLen) {
     const out = new Uint8Array(outLen);
     let ilen = 0,

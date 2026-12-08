@@ -1,18 +1,9 @@
 /**
- * @file Tokenizer for INPA's script language (.IPS / .SRC).
- *
- * The language is C-shaped: line and block comments, string / number / boolean
- * literals, identifiers, punctuation and the operator set the bytecode's BINOPS
- * table can express. `%NAME` state labels are lexed as one token because the
- * compiler emits them as one, and `#include "..."` is lexed as a directive
- * rather than stitched together from '#' and a string.
- *
- * Every token carries its line so a compile error can name it -- the whole
- * point of compiling in the app is that the user sees which line the compiler
- * could not take.
+ * @file Tokenizer for INPA's C-like script language (.IPS / .SRC). Every
+ * token carries its line.
  */
 
-/** Keywords the parser branches on, rather than treating as identifiers. */
+/** Keywords, as opposed to identifiers. */
 const IPOF_KEYWORDS = new Set([
   'MENU',
   'SCREEN',
@@ -39,21 +30,20 @@ const IPOF_KEYWORDS = new Set([
 ]);
 
 /**
- * The multi-character operators, longest first so `<=` never lexes as `<` `=`.
+ * Two-character operators, matched before single ones.
  * @type {string[]}
  */
 const IPOF_OPS3 = ['&&', '||', '^^', '<=', '>=', '==', '!='];
 
-/** Single-character punctuation and operators. */
 const IPOF_OPS1 = '+-*/<>=!&|^(){},;:%';
 
 /**
- * A lexical error, carrying the line the user has to look at.
+ * A syntax error with its source line.
  */
 class IpofSyntaxError extends Error {
   /**
-   * @param {string} message What went wrong.
-   * @param {number} line The 1-based source line.
+   * @param {string} message
+   * @param {number} line 1-based.
    */
   constructor(message, line) {
     super(`line ${line}: ${message}`);
@@ -63,14 +53,11 @@ class IpofSyntaxError extends Error {
 }
 
 /**
- * Read a quoted string literal, honouring the backslash escapes the
- * decompiler emits (`\\` and `\"`).
- *
- * @param {string} src The source text.
+ * Read a quoted string literal with backslash escapes.
+ * @param {string} src
  * @param {number} i Offset of the opening quote.
- * @param {number} line The current line, for errors.
- * @returns {{value: string, next: number}} The text and the offset after the
- *   closing quote.
+ * @param {number} line For errors.
+ * @returns {{value: string, next: number}}
  */
 function ipofLexString(src, i, line) {
   let s = '';
@@ -91,16 +78,10 @@ function ipofLexString(src, i, line) {
 }
 
 /**
- * Read a numeric literal.
- *
- * A dot or an exponent makes it a real; `0x` makes it an int written in hex.
- * The distinction matters downstream: the pool stores reals as f64 and ints as
- * a u16, so the literal's spelling picks its storage.
- *
- * @param {string} src The source text.
+ * Read a numeric literal; a dot or exponent makes it a real, `0x` hex.
+ * @param {string} src
  * @param {number} i Offset of the first digit.
- * @returns {{value: number, real: boolean, next: number}} The value, whether it
- *   is a real, and the offset after it.
+ * @returns {{value: number, real: boolean, next: number}}
  */
 function ipofLexNumber(src, i) {
   let p = i;
@@ -131,10 +112,9 @@ function ipofLexNumber(src, i) {
 
 /**
  * Tokenize one INPA source file.
- *
- * @param {string} src The source text.
- * @returns {Array<{kind: string, value: *, line: number, real?: boolean}>} The
- *   tokens; `kind` is one of include, id, kw, str, num, op, state, eof.
+ * @param {string} src
+ * @returns {Array<{kind: string, value: *, line: number, real?: boolean}>}
+ *   `kind`: include, id, kw, str, num, op, state or eof.
  * @throws {IpofSyntaxError} On an unterminated string or an illegal character.
  */
 function ipofLex(src) {
@@ -166,14 +146,13 @@ function ipofLex(src) {
       continue;
     }
     if (c === '#') {
-      // `#include "name"` -- a directive, not a '#' followed by a string
       const m = /^#\s*include\s*"([^"]*)"/.exec(src.slice(i));
       if (m) {
         toks.push({ kind: 'include', value: m[1], line });
         i += m[0].length;
         continue;
       }
-      // any other directive is skipped to end of line, as a preprocessor would
+      // skip other directives
       while (i < src.length && src[i] !== '\n') i += 1;
       continue;
     }
@@ -195,7 +174,7 @@ function ipofLex(src) {
       continue;
     }
     if (c === '%' && /[A-Za-z_]/.test(src[i + 1] || '')) {
-      // a state label: `%NAME`, one token because it compiles to one
+      // `%NAME` state label
       let p = i + 1;
       while (p < src.length && /[A-Za-z0-9_]/.test(src[p])) p += 1;
       toks.push({ kind: 'state', value: src.slice(i + 1, p), line });

@@ -1,14 +1,9 @@
-// Flashing/Tuning: the spark cut rev limiter and engine protection sections
-// of Custom Options (screens/flashing/options.js draws them). Both are
-// applied to the loaded program on the way out.
+// Flashing/Tuning: Custom Options' spark-cut rev limiter and engine
+// protection sections, applied to the loaded program when it is flashed.
 
 /* exported fbProtectHtml, fbProtectWire, fbProtectTesting, fbOptionsProtectBlockedReason, fbDmeProtectPlanned, fbOptionsCarRevLimitRead, fbOptionsRefreshProtectGate */
 
-/**
- * The spark cut and engine protection form: each switch, its config key, and
- * the number inputs that go with it. The spark cut is on or off; a limit
- * that is switched off leaves its key null.
- */
+/** The form's rows: switch, config key and number inputs. */
 const FB_PROTECT_ROWS = [
   { on: 'prot-rev-on', key: 'sparkCut', inputs: {} },
   {
@@ -66,7 +61,6 @@ function fbProtectHtml() {
     </div>`;
 }
 
-/** Wire the switches and their number inputs. */
 function fbProtectWire() {
   for (const row of FB_PROTECT_ROWS) {
     fbEls[row.on].onchange = () => fbOptionsProtectChanged();
@@ -75,17 +69,10 @@ function fbProtectWire() {
   }
 }
 
-// Two sections on the screen, one patch in the program: the same three gates
-// carry the rev cut and the temperature limits. fbState.dme.protect is what
-// the flashed program is to carry: undefined leaves the loaded program as it
-// is, null takes the gates out, a config builds them.
+// fbState.dme.protect: undefined keeps the loaded program's, null removes it.
 
 /**
- * Whether the spark cut and the engine protection are offered at all. They
- * are still being proven on the car, so they are for testing only: a copy of
- * the app served from this machine shows them, the public site and the
- * packaged app do not, and can neither build them into a program nor take
- * them out of one.
+ * Whether the spark cut and engine protection are offered (localhost only).
  * @returns {boolean}
  */
 function fbProtectTesting() {
@@ -98,21 +85,19 @@ function fbProtectTesting() {
   );
 }
 
-/** Why the spark cut and the protection are not available, or null when they are. */
+/** Why the spark cut and protection are unavailable, or null. */
 function fbOptionsProtectBlockedReason() {
   if (!fbProtectTesting()) return 'Not available yet.';
   const d = fbState.dme;
   if (!d) return 'Identify the DME first.';
   if (!d.fullBin)
     return 'This is built into the program, so it needs Full Binary mode.';
-  // the files are checked once both are loaded (the gate runs again then)
   if (!d.flash || !d.mpc) return null;
   return ms45Protect.blockedReason(d.flash, d.mpc);
 }
 
 /**
- * What a program flash will carry: the choice made here, else what the
- * loaded program already has. Null when neither.
+ * What a program flash will carry: the choice here, else the loaded program's.
  * @returns {object|null}
  */
 function fbDmeProtectPlanned() {
@@ -127,7 +112,7 @@ function fbProtectRowOn(config, row) {
   return row.key === 'sparkCut' ? !!config.sparkCut : config[row.key] != null;
 }
 
-/** The form as a config: the spark cut true or false, a limit that is switched off null. */
+/** The form as a config; a limit switched off is null. */
 function fbProtectReadForm() {
   const config = {};
   for (const row of FB_PROTECT_ROWS) {
@@ -140,7 +125,7 @@ function fbProtectReadForm() {
   return config;
 }
 
-/** Put a config in the form; a limit that is off keeps the number it showed. */
+/** Fills the form from a config. */
 function fbProtectFillForm(config) {
   for (const row of FB_PROTECT_ROWS) {
     const on = fbProtectRowOn(config, row);
@@ -160,7 +145,7 @@ function fbProtectSetNotes(text) {
   fbEls['opt-protect-reason'].textContent = text;
 }
 
-/** Identify read the car's rev limit, which the spark cut's note shows. */
+/** Called after Identify reads the car's rev limit. */
 function fbOptionsCarRevLimitRead() {
   fbOptionsRefreshProtectGate();
 }
@@ -179,14 +164,13 @@ function fbOptionsRefreshProtectGate() {
     fbProtectSetNotes(blocked);
     return;
   }
-  // a loaded program that carries the gates shows what it carries, until
-  // something else is chosen
+  // Show what the loaded program carries until something else is chosen.
   if (d.protect === undefined)
     fbProtectFillForm(ms45Protect.installed(d.flash, d.mpc));
   fbProtectRefreshNotes();
 }
 
-/** Under each section: what is wrong with the numbers, else what the loaded program has. */
+/** Notes under each section: an input error, else what the loaded program has. */
 function fbProtectRefreshNotes() {
   const d = fbState.dme;
   const bad = d.protect ? ms45Protect.configError(d.protect) : null;

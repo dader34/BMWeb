@@ -1,14 +1,7 @@
 #!/usr/bin/env node
-// Headless comparison: run the Python ipo_vm.py deriver AND the JS VM
-// (app/renderer/core/ipovm/) on the SAME proc of the SAME ECU, and diff the
-// emissions. The bar: the JS VM reproduces ipo_vm.py's output.
+// The JS INPA VM (core/ipovm/) must emit the same as the Python ipo_vm.py.
 //
 //   node tools/verify/ipovm_diff.js
-//
-// For each case it spawns python3 to get the reference emissions (as JSON),
-// loads the ipo_exec.py dump, runs the JS VM, and compares the fields that
-// matter (title/menu/screen, items, jobs, reads, drawn lines/elements,
-// messages, states, calls).
 
 const { execFileSync } = require('child_process');
 const fs = require('fs');
@@ -18,7 +11,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const { loadClassic } = require('./lib/load_classic.js');
 const { IpoVm } = loadClassic('core/ipovm/');
 
-// ---- reference: drive ipo_vm.py in a subprocess, emit JSON --------------
+// ---- reference: ipo_vm.py ----
 
 const PY = `
 import sys, json
@@ -72,7 +65,7 @@ function pyRun(ecu, proc, mode) {
   return JSON.parse(out);
 }
 
-// ---- JS side -----------------------------------------------------------
+// ---- JS side ----
 
 function loadExec(stem) {
   const f = `/tmp/${stem}.ipoexec.json`;
@@ -128,10 +121,9 @@ function jsItems(stem, proc) {
   return res;
 }
 
-// ---- diff --------------------------------------------------------------
+// ---- diff ----
 
-// Normalize for comparison: Python may emit tuples as arrays, sets omitted,
-// _Bound as plain string. JSON canonicalization with sorted object keys.
+// Sort keys and drop nulls for comparison.
 function canon(x) {
   if (Array.isArray(x)) return x.map(canon);
   if (x && typeof x === 'object') {
@@ -159,7 +151,7 @@ function diffObj(py, js, fields) {
   return diffs;
 }
 
-// ---- cases -------------------------------------------------------------
+// ---- cases ----
 
 let failures = 0;
 const RESULTS = [];
@@ -209,14 +201,14 @@ const RUN_FIELDS = [
 caseRun('lsz', 'inpainit', RUN_FIELDS); // the "variant checking" messagebox
 caseItems('lsz', 'm_steuern'); // STEUERN_IO + builtin_16 togglelist
 
-// --- MS450: fault screens draw DIFFERENTLY when helpers execute ---
+// --- MS450: fault screens ---
 caseRun('MS450', 's_fs_kurz', RUN_FIELDS);
 caseRun('MS450', 's_fs_detail', RUN_FIELDS);
 
 // --- gsds2: gauges render ---
 caseRun('gsds2', 's_ana2_834', RUN_FIELDS);
 
-// Cross-check that kurz and detail really differ (the whole point).
+// kurz and detail must differ
 const kurz = jsRun('MS450', 's_fs_kurz');
 const detail = jsRun('MS450', 's_fs_detail');
 const differ = !eq(kurz.reads, detail.reads);

@@ -1,19 +1,17 @@
 // settings, connection status, boot + wiring
 
 /**
- * Where to return to when leaving the Settings screen; every screen updates it
- * as it renders.
+ * Screen to return to when leaving Settings.
  * @type {() => (void|Promise<void>)}
  */
 let lastScreen = showChassis;
 
 /**
- * Render the Settings screen (skin, language, INPA layout, actuator confirm,
- * beta reports, remote session).
+ * Render the Settings screen.
  * @returns {void}
  */
 function showSettings() {
-  if (typeof cancelSweep === 'function') cancelSweep(); // stop a running sweep
+  if (typeof cancelSweep === 'function') cancelSweep();
   setCrumbs([{ label: 'Vehicles', fn: showChassis }, { label: 'Settings' }]);
   sbLeft.textContent = 'settings';
   view.innerHTML = head(
@@ -23,7 +21,6 @@ function showSettings() {
   );
 
   const wrap = document.createElement('div');
-  // same rows in both layouts; only the class (presentation) changes
   wrap.className = inpaMode()
     ? 'settings-list inpa-settings'
     : 'settings-list stagger';
@@ -57,7 +54,6 @@ function showSettings() {
   themeRow.appendChild(themeGrid);
   wrap.appendChild(themeRow);
 
-  // the pointer wears the app's own mark, in whichever skin is current
   const cursorRow = document.createElement('div');
   cursorRow.className = 'setting-row';
   const cursorOn = typeof bmwebCursor === 'function' ? bmwebCursor() : false;
@@ -88,7 +84,7 @@ function showSettings() {
     )
   );
 
-  // desktop only: inpaMode() forces off below 760px, so the toggle would do nothing there
+  // Desktop only: INPA mode is always off below 760px.
   if (!window.matchMedia('(max-width: 760px)').matches) {
     wrap.appendChild(
       settingRow(
@@ -99,13 +95,12 @@ function showSettings() {
           { val: 'off', label: 'Modern' },
         ],
         Settings.get('inpaScreens', 'off'),
-        // the top bar's switch does the same, redrawing this screen too
         (v) => setScreenLayout(v)
       )
     );
   }
 
-  // actuator tests drive real components; confirm defaults ON. Off = INPA behavior (key press sends the job, no prompt).
+  // Actuator tests move real parts; keep the confirm on by default.
   wrap.appendChild(
     settingRow(
       'Confirm actuator tests',
@@ -133,7 +128,6 @@ function showSettings() {
   tourRow.appendChild(tourBtn);
   wrap.appendChild(tourRow);
 
-  // beta feedback: the Report button + what a report carries
   const betaRow = document.createElement('div');
   betaRow.className = 'setting-row';
   const betaOn = Settings.get('betaReports', true) !== false;
@@ -157,7 +151,6 @@ function showSettings() {
     if (!betaOn && typeof _journalButton === 'function') _journalButton();
     showSettings();
   };
-  // remote diagnostics: share the car, or drive a shared one
   const remoteRow = document.createElement('div');
   remoteRow.className = 'setting-row';
   remoteRow.innerHTML = `
@@ -170,14 +163,12 @@ function showSettings() {
     <button class="btn" id="set-remote">Open…</button>`;
   remoteRow.querySelector('#set-remote').onclick = () =>
     typeof showRemoteDialog === 'function' ? showRemoteDialog() : null;
-  // not in the offline builds: a session needs the signaling worker and a
-  // peer on the internet, which is what an offline copy is for not having
+  // Not in offline builds: a session needs the internet.
   if (!(typeof window !== 'undefined' && window.BMWEB_OFFLINE)) {
     wrap.appendChild(remoteRow);
   }
 
-  // offline builds have no collector: no beta row (journal.js drops the
-  // button and the auto-reports on the same flag)
+  // Offline builds have no report collector.
   if (!(typeof window !== 'undefined' && window.BMWEB_OFFLINE)) {
     wrap.appendChild(betaRow);
   }
@@ -192,8 +183,7 @@ function showSettings() {
 
   stagger(wrap, 40);
 
-  // INPA mode: prefix each row with a < Fn > key (shift-spelled past nine) and make
-  // the whole row press like one -- toggles/themes cycle, pickers open, buttons fire; clicks on controls keep their own behavior
+  // INPA mode: each row gets an F-key label and a click on the row activates it.
   if (inpaMode()) {
     const activate = (row) => {
       const seg = [...row.querySelectorAll('.seg-btn')];
@@ -239,12 +229,12 @@ function showSettings() {
 
 /**
  * A segmented-control settings row.
- * @param {string} title - Row title.
- * @param {string} desc - Row description.
- * @param {Array<{val: string, label: string}>} options - The segments.
- * @param {string} current - The currently selected value.
- * @param {(val: string) => void} onChange - Selection callback.
- * @returns {HTMLElement} The row element.
+ * @param {string} title
+ * @param {string} desc
+ * @param {Array<{val: string, label: string}>} options
+ * @param {string} current
+ * @param {(val: string) => void} onChange
+ * @returns {HTMLElement}
  */
 function settingRow(title, desc, options, current, onChange) {
   const row = document.createElement('div');
@@ -273,22 +263,19 @@ function settingRow(title, desc, options, current, onChange) {
 }
 
 // ---------- connection status ----------
-// Connection-status poller: paints #led (engine/cable). The cable also
-// announces itself (the bus fires 'bmweb-cable' on unplug/replug), so the
-// chip changes at once rather than on the next tick. Driven via refresh()/start().
 /**
- * The topbar connection poller: an engine/cable check painting the chip.
+ * Polls the engine and cable for the top bar status light.
  */
 class StatusPoller {
   constructor() {
-    /** Whether the diagnostic engine answered its health check. */
+    /** Whether the engine answered its health check. */
     this.engineUp = false;
-    /** The poll interval handle. @type {ReturnType<typeof setInterval>|null} */
+    /** @type {ReturnType<typeof setInterval>|null} */
     this.timer = null;
   }
 
   /**
-   * Ping the engine health endpoint and set `engineUp`.
+   * Ping the engine and set `engineUp`.
    * @returns {Promise<void>}
    */
   async _pollEngine() {
@@ -302,7 +289,7 @@ class StatusPoller {
 
   /**
    * Read which cable is attached and paint the status light.
-   * @returns {Promise<string|null>} The port, or null when none/offline.
+   * @returns {Promise<string|null>} The port, or null.
    */
   async _pollCable() {
     if (!this.engineUp) {
@@ -316,7 +303,7 @@ class StatusPoller {
         led.className = 'led ok';
         linkText.textContent = 'cable: ' + port.replace('/dev/', '');
       } else if (typeof pasoftCable !== 'undefined' && pasoftCable.connected) {
-        // the PA Soft cable: connected, but only BMWeb Scanner can use it
+        // PA Soft cable: only the scanner can use it
         led.className = 'led ok';
         linkText.textContent = 'cable: ' + pasoftCable.label;
       } else {
@@ -332,8 +319,7 @@ class StatusPoller {
   }
 
   /**
-   * One poll cycle: engine, then cable; the INPA start screen's own lamps
-   * follow the cable.
+   * One poll cycle: engine, then cable.
    * @returns {Promise<void>}
    */
   async refresh() {
@@ -363,19 +349,17 @@ class StatusPoller {
 }
 
 /**
- * The cable picker under the status chip: one card per cable kind, with
- * what it is for, whether it is connected, and its one action. Each button
- * is its own click, which the WebUSB and Web Serial choosers need.
+ * Show the cable picker under the status chip, one card per cable kind.
  * @param {HTMLElement} anchor - The chip.
  * @param {{id: string, name: string, sub: string, uses: string,
  *   connected: boolean, detail?: string, unavailable?: string,
- *   connect: () => void, disconnect: () => void}[]} cables - The cards.
+ *   connect: () => void, disconnect: () => void}[]} cables
  * @returns {void}
  */
 function showCablePicker(anchor, cables) {
   const old = document.querySelector('.cable-picker');
   if (old) {
-    // a second click on the chip closes it
+    // second click closes it
     old.remove();
     return;
   }
@@ -437,7 +421,6 @@ function showCablePicker(anchor, cables) {
   document.addEventListener('keydown', onKey, true);
 }
 
-/** The app's one connection poller. */
 const statusPoller = new StatusPoller();
 
 /**
@@ -453,7 +436,7 @@ function dismissSplash() {
 
 /**
  * Set the splash status line.
- * @param {string} msg - The message.
+ * @param {string} msg
  * @returns {void}
  */
 function splashStatus(msg) {
@@ -470,10 +453,9 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-// wait for the sidecar health endpoint (300ms poll, up to 30s) behind the boot splash
 /**
- * Poll the engine health endpoint until it answers or ~30 s elapse.
- * @returns {Promise<boolean>} true once the engine is up, false on timeout.
+ * Wait up to about 30 s for the engine to answer.
+ * @returns {Promise<boolean>} false on timeout.
  */
 async function waitForEngine() {
   for (let i = 0; i < 100; i++) {
@@ -485,10 +467,9 @@ async function waitForEngine() {
   return false;
 }
 
-// a boot throw must drop the splash and show the error, not hang on "starting engine"
 /**
- * Drop the splash and show a boot error instead of hanging.
- * @param {Error|any} e - The failure.
+ * Drop the splash and show a boot error.
+ * @param {Error|any} e
  * @returns {void}
  */
 function bootFail(e) {
@@ -497,11 +478,8 @@ function bootFail(e) {
   sbLeft.textContent = 'boot failed';
 }
 
-// iOS large-title collapse (mobile only): show the title in the nav bar once it scrolls off.
-// Re-armed on every render because each screen replaces its own .title node.
 /**
- * Arm the mobile large-title collapse: mirror the screen title into the nav bar
- * once the H1 scrolls off. No-op on desktop.
+ * On mobile, show the screen title in the nav bar once it scrolls off.
  * @returns {void}
  */
 function armNavCollapse() {
@@ -525,10 +503,9 @@ function armNavCollapse() {
   window._navCollapseObs.observe(titleEl);
 }
 
-// Mobile bottom bar: the KL/cable nodes are MOVED here (not duplicated) so the by-id updaters keep driving them. No-op on desktop.
 /**
- * Wire the mobile bottom tab bar, moving the KL/cable status nodes into it (and
- * restoring them to the top bar above the breakpoint).
+ * Wire the mobile tab bar and move the cable status into it (back to the top
+ * bar on desktop).
  * @returns {void}
  */
 function setupMobileTabbar() {
@@ -548,7 +525,6 @@ function setupMobileTabbar() {
   if (isMobile) {
     if (cable && cable.parentElement !== host) host.appendChild(cable);
   } else {
-    // restore to the top bar if the viewport grew past the breakpoint
     const right = document.querySelector('.topbar-right');
     if (right && cable && cable.parentElement === host) {
       const btn = document.getElementById('settings-btn');
@@ -558,11 +534,10 @@ function setupMobileTabbar() {
 }
 
 /**
- * Mark the top bar's layout switch with the setting as it stands.
+ * Mark the top bar's layout switch with the current setting.
  * @returns {void}
  */
 function paintLayoutToggle() {
-  // what the screen showing is in (its own default until a choice is saved)
   const now = inpaScreensNow();
   document.querySelectorAll('#layout-toggle button').forEach((b) => {
     const on = b.dataset.layout === now;
@@ -572,10 +547,9 @@ function paintLayoutToggle() {
 }
 
 /**
- * Switch the screen layout (INPA-style 'on' / modern 'off') and redraw what
- * is showing in it. The Flashing app is restyled in place instead: a redraw
- * would forget the identified module and the loaded files, and it must never
- * happen mid-flash. A coding read or write in flight is not interrupted.
+ * Switch the screen layout (INPA 'on' / modern 'off') and redraw.
+ * Never redraw the Flashing app or a busy coding window; a flash must not be
+ * interrupted.
  * @param {'on'|'off'} v
  * @returns {void}
  */
@@ -596,15 +570,12 @@ function setScreenLayout(v) {
     if (typeof fbApplyLayout === 'function') fbApplyLayout();
     return;
   }
-  // Settings is not a screen lastScreen names (it is where you come back from)
   if (document.querySelector('#view .settings-list')) showSettings();
   else if (typeof lastScreen === 'function') lastScreen();
 }
 
 /**
- * Boot: wire the topbar, mobile tabbar, router and print hotkey, resolve the
- * offline folder, wait for the engine behind the splash, then open the startup
- * screen (a deep link, a preselected vehicle, or the chassis picker).
+ * Boot: wire the UI, wait for the engine, then open the startup screen.
  */
 (async function boot() {
   document.getElementById('settings-btn').onclick = showSettings;
@@ -615,14 +586,13 @@ function setScreenLayout(v) {
   tipify(document.querySelector('.topbar'));
   setupMobileTabbar();
   window.addEventListener('resize', setupMobileTabbar);
-  // re-arm the large-title collapse whenever a screen swaps its content
   const _view = document.getElementById('view');
   if (_view && 'MutationObserver' in window) {
     new MutationObserver(() => armNavCollapse()).observe(_view, {
       childList: true,
     });
   }
-  // the status chip IS the connect control: Web Serial refuses its port picker outside a user gesture, so a click must start it
+  // The status chip connects the cable (port pickers need a click).
   if (window.webBus) {
     const chip = document.getElementById('link-status');
     chip.style.cursor = 'pointer';
@@ -633,8 +603,8 @@ function setScreenLayout(v) {
       PasoftCable.available() &&
       !(typeof busShell !== 'undefined' && busShell);
     /**
-     * Connect one cable, from a click (both pickers need the gesture).
-     * @param {'kdcan'|'pasoft'} which - The cable kind.
+     * Connect one cable; call from a click.
+     * @param {'kdcan'|'pasoft'} which
      */
     const connectCable = async (which) => {
       try {
@@ -648,12 +618,12 @@ function setScreenLayout(v) {
       }
       await statusPoller.refresh();
     };
-    /** Let go of whichever cable is held. */
+    /** Release any held cable. */
     const releaseCables = async () => {
       if (webBus.connected) await webBus.disconnect();
       if (pa && pa.connected) await pa.disconnect();
     };
-    /** Run one picker action and show how it went on the chip. */
+    /** Run a picker action and show the result on the chip. */
     const act = async (fn) => {
       try {
         await fn();
@@ -665,8 +635,7 @@ function setScreenLayout(v) {
       await statusPoller.refresh();
     };
     chip.onclick = () => {
-      // one cable kind (the native shell, or a browser without WebUSB): the
-      // chip stays the plain connect / disconnect switch
+      // One cable kind only: plain connect/disconnect.
       if (!paUsable()) {
         act(async () => {
           if (webBus.connected) await webBus.disconnect();
@@ -707,32 +676,22 @@ function setScreenLayout(v) {
         },
       ]);
     };
-    // a PA Soft cable picked last time comes back without a chooser
+    // reopen a PA Soft cable picked last time
     if (paUsable() && !webBus.connected) {
       pa.reconnect()
         .then((label) => label && statusPoller.refresh())
         .catch(() => {});
     }
 
-    // KEEP THE CABLE THROUGH A RELOAD, ALWAYS. Web Serial remembers a granted
-    // K+DCAN port (getPorts() returns it), so reconnect() reopens it with no
-    // picker. It must be reconnect(), never connect(), here: connect() opens
-    // the PORT PICKER, a user gesture the browser refuses on page load. The
-    // native bridge exposes no reconnect() -- its shell owns the port -- so
-    // the chip click is the only entry there.
-    // the bus fires this when the port goes away or comes back (Web Serial's
-    // own disconnect/connect events), so the chip never claims a cable that
-    // was pulled minutes ago
+    // cable unplugged or replugged
     window.addEventListener('bmweb-cable', () => {
       statusPoller.refresh();
     });
     const canSilentReconnect = typeof webBus.reconnect === 'function';
     if (canSilentReconnect && !webBus.connected) {
       linkText.textContent = 'reconnecting…';
-      // A deep link into a module (#car/E46/ms450ds0) renders while this is
-      // still in flight; the module view asks /api/port first and, seeing no
-      // cable yet, drew the offline screens instead of running the script.
-      // Publish the reconnect so a screen can wait for its verdict.
+      // Reopen the granted port after a reload; never connect() here (needs a
+      // click). Screens can wait on cableReady.
       window.cableReady = webBus
         .reconnect()
         .then((label) => {
@@ -748,16 +707,14 @@ function setScreenLayout(v) {
     }
   }
 
-  // enable hash routing for the Apps section (linkable pages + Back button)
   if (typeof installRouter === 'function') installRouter();
-  // route Cmd/Ctrl+P to the active screen's clean print (see core/print.js)
   if (typeof installPrintHotkey === 'function') installPrintHotkey();
 
-  // jump straight to a preselected startup vehicle (and module), else home
+  // open the startup vehicle (and module) if set, else home
   const startChassis = Settings.get('startChassis', '');
   const startEcu = Settings.get('startEcu', '');
   const openStart = async () => {
-    // a deep link (#apps, #apps/parts, ...) wins over the startup-vehicle pref
+    // a deep link wins
     if (typeof routeApplyHash === 'function' && routeApplyHash()) return;
     if (startChassis) {
       const ids = await api('/api/chassis').catch(() => []);
@@ -778,15 +735,12 @@ function setScreenLayout(v) {
         return;
       }
     }
-    // the home screen: every tool, INPA's vehicle picker one of them
     await showApps();
   };
 
   const start = async () => {
     const splashStart = Date.now();
-    // OFFLINE FOLDER (file:// double-click): resolve the directory handle
-    // before the first data read. Restores a remembered folder silently, or
-    // shows a one-time picker. A no-op on http(s).
+    // Offline build: pick the data folder before the first read.
     if (typeof initOfflineFs === 'function') {
       splashStatus('opening offline folder');
       try {
@@ -799,7 +753,7 @@ function setScreenLayout(v) {
     if (!(await waitForEngine())) {
       splashStatus('engine did not start');
       dismissSplash();
-      statusPoller.start(); // keeps the LED honest and notices a late engine
+      statusPoller.start(); // notices a late engine
       view.innerHTML =
         errorBlock('engine failed to start', 'red') +
         `<div style="text-align:center"><button class="btn primary" id="boot-retry">Retry</button></div>`;
@@ -820,12 +774,8 @@ function setScreenLayout(v) {
     const wait = Math.max(0, minMs - (Date.now() - splashStart));
     setTimeout(() => {
       dismissSplash();
-      maybeOfferTutorial(); // one-time, first boot only
-      // resume an owner's share across a reload: re-host the same code and
-      // bring the console back (no-op if there was no active share). Offline
-      // builds have no remote feature (the Settings row is hidden and a
-      // session needs the signaling worker + a peer on the internet), so
-      // never re-open a share there.
+      maybeOfferTutorial();
+      // resume a remote share after a reload (online builds only)
       if (
         typeof resumeRemoteShare === 'function' &&
         !(typeof window !== 'undefined' && window.BMWEB_OFFLINE)

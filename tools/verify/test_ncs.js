@@ -1,22 +1,6 @@
 #!/usr/bin/env node
-// BMWeb Coding (the NCS Expert recreation): the FSW_PSW round trip.
-//
-// The NCS helpers (screens/coding/ncs-files.js) are run on real module
-// functions, loaded the way the page loads them (like test_coding_image.js).
-//
-// WHAT THIS PROVES
-//   1. FSW_PSW.TRC lists every readable function with the parameter it holds
-//      (the DATEN name, or wert_<hex>), in NCS's layout.
-//   2. FSW_PSW.MAN parses back to the same function/parameter pairs.
-//   3. Editing a parameter in the MAN and running ncsManEdits produces exactly
-//      one edit, whose bytes are that parameter's value, and no edit for a line
-//      that matches what the module already holds.
-//   4. A MAN naming a function the module has not, or a parameter it cannot
-//      take, is reported — never written.
-//
-//   node tools/verify/test_ncs.js
-//
-// Needs the generated data (data/ecu-src, app/renderer/data); skips when absent.
+// Checks the FSW_PSW trace/MAN round trip; unknown names are reported, never
+// written. Skips without the generated data.
 
 const fs = require('fs');
 const path = require('path');
@@ -69,8 +53,7 @@ page.loadDatenMap = async () => {};
 page.loadCodingMap = async () => {};
 page.loadSget = async () => {};
 page.loadTables = async () => {};
-// a file the page fetches: beside the renderer where a dev tree keeps a
-// copy, else the repository's own data/, which a build lays beside the page
+// a file the page fetches: beside the renderer in a dev tree, else data/
 page.webFetchJson = async (rel) => {
   const p =
     [R(rel), path.join(ROOT, rel)].find((f) => fs.existsSync(f)) || R(rel);
@@ -88,15 +71,13 @@ for (const f of [
   'screens/coding/ncs-dummy.js',
 ])
   load(f);
-// the cluster's coding file, registered the way the scan registers a module
-// it found (datenFor answers only from what NCS's procedure picked)
+// register the cluster's coding file as a scan would
 page.codingRegisterFile(
   'kombi46',
   JSON.parse(fs.readFileSync(R('data/daten/E46.json'), 'utf8')).modules.KMB_E46
 );
 
-// A coding image for a module: each function's bytes set to its FIRST option,
-// so every function reads a known value (what a real read would hand back).
+// A coding image with each function set to its first option.
 function imageFor(fns) {
   const bytes = new Uint8Array(512);
   const known = new Set();
@@ -118,8 +99,7 @@ function imageFor(fns) {
 }
 
 (async () => {
-  // The cluster's C08 description is the richest shipped set, and the coding
-  // engine's own test uses it, so the round trip is exercised on real data.
+  // The cluster's C08 description is the richest shipped set.
   const CHASSIS = 'E46';
   const SGBD = 'kombi46';
   const CI = 8;
@@ -183,7 +163,7 @@ function imageFor(fns) {
       nowName === other[0],
       'after applying the edit, the function reads as the new parameter'
     );
-    // belt and braces: everything else is unchanged
+    // everything else is unchanged
     const otherChanged = fns.some(
       (f) =>
         f.name !== target.name &&

@@ -1,10 +1,6 @@
 /**
- * @file The Wiring & Documents screen for one car: the frame (WDS's own
- * chrome in INPA mode, a toolbar otherwise), the tree / document panes and
- * their pane switch, the category toggle (Diagrams | Components | Repair),
- * search, prev/next, the persisted tab workspace, deep links, and the Help
- * page. The pieces it mounts live beside it: archive, docs, vin, tabs, tree,
- * viewer, document, share-print.
+ * @file Wiring & Documents screen for one car: frame, tree and document
+ * panes, categories, search, tabs, deep links and Help.
  */
 
 import {
@@ -57,8 +53,7 @@ import {
 } from './vin.mjs';
 
 /**
- * WDS's pane buttons: a frame with the divider pushed one way; the filled
- * block is the pane that gets the room. doc=document, split=both, tree=tree.
+ * Pane button icons.
  * @type {{doc: string, split: string, tree: string}}
  */
 export const WDS_PANE_GLYPH = {
@@ -73,13 +68,11 @@ export const WDS_PANE_GLYPH = {
     <rect x="11.5" y="1" width="3.5" height="12" fill="currentColor"/></svg>`,
 };
 
-/** The category the tree shows when nothing is remembered. */
 export const WIRING_DEFAULT_CATEGORY = 'diagrams';
 
 /**
- * WDS's own toolbar and title bar (INPA mode). It carries a few controls
- * (Series, Exit, Start) the modern layout reaches through its crumbs.
- * @param {string} chassisId - chassis code, for the title bar
+ * Classic toolbar and title bar.
+ * @param {string} chassisId
  * @returns {string}
  */
 export function wiringWdsChromeHtml(chassisId) {
@@ -109,8 +102,7 @@ export function wiringWdsChromeHtml(chassisId) {
 }
 
 /**
- * WDS's footer (INPA mode): the search word, the pane buttons and the zoom
- * group the schematic viewer fills.
+ * Classic footer: search, pane buttons, zoom group.
  * @returns {string}
  */
 export function wiringWdsFooterHtml() {
@@ -136,9 +128,7 @@ export function wiringWdsFooterHtml() {
 }
 
 /**
- * The modern toolbar: Back, the category tabs, search, prev/next, the pane
- * buttons, Print and Help. The F-key bar is hidden on this screen, so the
- * route out is here (Esc still works).
+ * Modern toolbar.
  * @returns {string}
  */
 export function wiringModernToolbarHtml() {
@@ -183,10 +173,9 @@ export function wiringModernToolbarHtml() {
 }
 
 /**
- * The whole frame. INPA mode wears WDS's own chrome; same code underneath,
- * only the frame changes. Both layouts carry the same controls.
- * @param {string} chassisId - chassis code
- * @param {boolean} classic - the INPA skin is on (WDS chrome)
+ * The whole frame, classic or modern.
+ * @param {string} chassisId
+ * @param {boolean} classic
  * @returns {string}
  */
 export function wiringFrameHtml(chassisId, classic) {
@@ -203,10 +192,10 @@ export function wiringFrameHtml(chassisId, classic) {
 }
 
 /**
- * Bind a click handler to a control of the frame, if the layout has it.
- * @param {HTMLElement} root - the frame
- * @param {string} sel - selector of the control
- * @param {() => void} fn - the handler
+ * Bind a click handler if the control exists.
+ * @param {HTMLElement} root
+ * @param {string} sel
+ * @param {() => void} fn
  * @returns {void}
  */
 export function wiringOn(root, sel, fn) {
@@ -215,15 +204,10 @@ export function wiringOn(root, sel, fn) {
 }
 
 /**
- * Show a pane: tree, document, or split. The setting sticks the way WDS
- * remembered it. An automatic switch (phone opening a diagram) must not
- * overwrite the choice the user made on desktop -- same setting -- so it
- * passes remember=false. No re-fit here: the viewer watches the stage and
- * re-fits on any box change, leaving a hand-zoomed view alone instead of
- * snapping it back.
- * @param {HTMLElement} split - the frame
- * @param {'tree' | 'split' | 'doc'} mode - which pane(s) show
- * @param {boolean} [remember] - persist the choice
+ * Show the tree, document or both.
+ * @param {HTMLElement} split
+ * @param {'tree' | 'split' | 'doc'} mode
+ * @param {boolean} [remember] - Save as the user's choice.
  * @returns {void}
  */
 export function wiringSetPane(split, mode, remember = true) {
@@ -235,14 +219,9 @@ export function wiringSetPane(split, mode, remember = true) {
 }
 
 /**
- * The F-keys while browsing: Back, and Print. The visible Print control is
- * the frame's own toolbar button, but the action must ALSO be registered
- * here: the Cmd/Ctrl+P interceptor (core/print.js) looks up the current
- * screen's print action, and without one it lets the native dialog print the
- * live page -- toolbar, tab bar and all. The F-key bar is hidden on this
- * screen, so no duplicate button.
- * @param {string} chassisId - chassis code
- * @param {() => void} leaveWiring - what Back does
+ * Keys while browsing: Back and Print (Print also serves Cmd/Ctrl+P).
+ * @param {string} chassisId
+ * @param {() => void} leaveWiring
  * @returns {Array<Object>}
  */
 export function wiringBrowseActions(chassisId, leaveWiring) {
@@ -265,9 +244,8 @@ export function wiringBrowseActions(chassisId, leaveWiring) {
 }
 
 /**
- * The bare ISTA document id a deep link names: openDoc looks like "d:<id>"
- * (the documents route) or is numeric; anything else is a WDS doc.
- * @param {string | null} openDoc - the doc argument of showWiring
+ * The ISTA document id in a deep link ("d:<id>" or numeric), else null.
+ * @param {string | null} openDoc
  * @returns {string | null}
  */
 export function wiringDeepDocId(openDoc) {
@@ -278,12 +256,9 @@ export function wiringDeepDocId(openDoc) {
 }
 
 /**
- * Re-tie a persisted tab to a live entry: an ISTA document tab is
- * self-contained, a WDS doc must still exist in the index (a rebuilt archive
- * that dropped it just skips the tab), a glossary tab has no doc and is kept
- * as saved.
- * @param {WiringTabEntry} t - the saved tab
- * @param {WiringIndexEntry[]} index - the flat WDS index
+ * Match a saved tab to a live entry; null if its document is gone.
+ * @param {WiringTabEntry} t
+ * @param {WiringIndexEntry[]} index
  * @returns {WiringTabEntry | null}
  */
 export function wiringResolveSavedTab(t, index) {
@@ -294,9 +269,8 @@ export function wiringResolveSavedTab(t, index) {
 }
 
 /**
- * Keep the doc count (status bar + empty state) faithful to the mode: all
- * diagrams, or only those not off-build for the car.
- * @param {WiringViewCtx} ctx - the open view
+ * Update the shown diagram count.
+ * @param {WiringViewCtx} ctx
  * @returns {void}
  */
 export function wiringRefreshCount(ctx) {
@@ -310,11 +284,8 @@ export function wiringRefreshCount(ctx) {
 }
 
 /**
- * Render whichever tree the active category calls for. Diagrams is the WDS
- * tree; Components and Repair render the ISTA document tree (loaded lazily)
- * filtered to their doc types. The tab workspace, VIN filter and search all
- * work across categories.
- * @param {WiringViewCtx} ctx - the open view
+ * Render the tree for the active category.
+ * @param {WiringViewCtx} ctx
  * @returns {Promise<void>}
  */
 export async function wiringRenderCurrentTree(ctx) {
@@ -326,7 +297,7 @@ export async function wiringRenderCurrentTree(ctx) {
       .forEach((b) => b.classList.toggle('active', b.dataset.cat === ctx.cat));
   searchEl.value = '';
   searchEl.dispatchEvent(new Event('input'));
-  // clear the tree body but keep the VIN banner (first child) if present
+  // keep the VIN banner
   const banner = treeEl.querySelector('.wiring-vinbanner');
   treeEl.innerHTML = '';
   if (banner) treeEl.appendChild(banner);
@@ -362,9 +333,8 @@ export async function wiringRenderCurrentTree(ctx) {
 }
 
 /**
- * The category tabs (modern layout): switching re-renders the tree and
- * remembers the choice.
- * @param {WiringViewCtx} ctx - the open view
+ * Bind the category tabs.
+ * @param {WiringViewCtx} ctx
  * @returns {void}
  */
 export function wiringBindCategories(ctx) {
@@ -380,8 +350,8 @@ export function wiringBindCategories(ctx) {
 }
 
 /**
- * Search: flat results across the active category, tree hidden while typing.
- * @param {WiringViewCtx} ctx - the open view
+ * Bind search: flat results replace the tree while typing.
+ * @param {WiringViewCtx} ctx
  * @returns {void}
  */
 export function wiringBindSearch(ctx) {
@@ -410,9 +380,8 @@ export function wiringBindSearch(ctx) {
 }
 
 /**
- * Prev/next step through documents in tree order (the flat index IS that
- * order), moving the active tab rather than opening one per step.
- * @param {WiringViewCtx} ctx - the open view
+ * Step to the previous or next document in the active tab.
+ * @param {WiringViewCtx} ctx
  * @param {number} d - +1 or -1
  * @returns {void}
  */
@@ -427,27 +396,21 @@ export function wiringStep(ctx, d) {
 }
 
 /**
- * Open the first document: a deep-linked ISTA doc or WDS doc (ECU / shared
- * link), else the tab that was active when the user last left, else the
- * placeholder. A deep link becomes a tab too, on top of any restored ones.
- * @param {WiringViewCtx} ctx - the open view
- * @param {string | null} openDoc - the doc argument of showWiring
- * @param {string | null} deepDocId - the bare ISTA id when openDoc names one
+ * Open the deep-linked document, else the last active tab, else the placeholder.
+ * @param {WiringViewCtx} ctx
+ * @param {string | null} openDoc
+ * @param {string | null} deepDocId - ISTA id, if openDoc names one.
  * @returns {void}
  */
 export function wiringOpenInitial(ctx, openDoc, deepDocId) {
   const { tabs, treeEl, data, index } = ctx;
-  // openTab focuses an already-open tab, but focusTab short-circuits when
-  // that tab is already the active one -- which it is right after a reload
-  // that restored this same doc as the active tab, so nothing would draw.
-  // Render it explicitly in that case; otherwise open/focus as normal.
+  // an already active tab must be drawn explicitly
   const openOrRedraw = (entry) => {
     if (tabs.isActive(entry) && tabs.has(entry)) tabs.renderActive();
     else tabs.openTab(entry);
   };
   if (deepDocId) {
     const entry = docsTabEntryById(deepDocId, 'Document', '');
-    // recover its title/type from the loaded docs tree if available
     const d = ctx.docsData ? docsFindById(ctx.docsData.tree, deepDocId) : null;
     if (d) {
       entry.name = d.title;
@@ -465,7 +428,6 @@ export function wiringOpenInitial(ctx, openDoc, deepDocId) {
       tabs.renderActive();
     } else wiringRenderPlaceholder(ctx);
   } else if (tabs.active) {
-    // reopen the tab that was active when the user last left
     tabs.renderActive();
     const act = tabs.open.find((t) => t.doc && wiringTabKey(t) === tabs.active);
     if (act) wiringExpandTreeToDoc(treeEl, data.tree, act.doc);
@@ -475,11 +437,9 @@ export function wiringOpenInitial(ctx, openDoc, deepDocId) {
 }
 
 /**
- * Fill the mounted frame once the archive (and, with a VIN, the
- * applicability index) is in: tabs, prev/next, the VIN banner, categories,
- * the tree, search, the restored workspace and the first document.
- * @param {WiringViewCtx} ctx - the open view, with data and index set
- * @param {string | null} openDoc - the doc argument of showWiring
+ * Fill the frame once the archive is loaded.
+ * @param {WiringViewCtx} ctx - With data and index set.
+ * @param {string | null} openDoc
  * @returns {void}
  */
 export function wiringPopulate(ctx, openDoc) {
@@ -496,35 +456,32 @@ export function wiringPopulate(ctx, openDoc) {
   wiringOn(split, '#wds-prev', () => wiringStep(ctx, -1));
   wiringOn(split, '#wds-next', () => wiringStep(ctx, 1));
 
-  treeEl.innerHTML = ''; // drop the "loading" placeholder
+  treeEl.innerHTML = '';
   ctx.refreshCount = () => wiringRefreshCount(ctx);
   if (wiringVinHit) {
-    // applied after the tree renders below (folders must exist first)
+    // its filter is applied after the tree renders
     treeEl.appendChild(
       buildWiringVinBanner(wiringVinHit, ctx.body, ctx.refreshCount)
     );
   }
   wiringBindCategories(ctx);
 
-  // A deep-linked ISTA doc forces a document category; otherwise honour the
-  // remembered/param category.
+  // a deep-linked ISTA document forces a document category
   const deepDocId = wiringDeepDocId(openDoc);
   if (ctx.cat === 'diagrams' && !deepDocId) {
     wiringRenderTree(data.tree, treeEl, 0, openTab);
-    // now that the tree exists, apply the default VIN filter (folders present)
     if (wiringVinHit) {
       const banner = treeEl.querySelector('.wiring-vinbanner');
       banner && banner._applyFilter(true);
     }
     ctx.refreshCount();
   } else {
-    // a doc category (or a deep-linked doc): render that tree instead
     if (deepDocId && ctx.cat === 'diagrams') ctx.cat = 'repair';
     wiringRenderCurrentTree(ctx);
   }
   wiringBindSearch(ctx);
 
-  // restore the persisted tab workspace for this chassis
+  // restore saved tabs
   ctx.tabs.restore(wiringTabsLoad(ctx.chassisId), (t) =>
     wiringResolveSavedTab(t, ctx.index)
   );
@@ -532,16 +489,11 @@ export function wiringPopulate(ctx, openDoc) {
 }
 
 /**
- * The Wiring & Documents screen for one car. `vin` (a decoded VIN hit) turns
- * on ISTA-style applicability filtering: each diagram is tagged match / off
- * / neutral against the vehicle, and a toggle can hide the off ones. Null =
- * no filtering. `openDoc` opens straight to a document (an SP doc id or
- * name, "d:<id>" or a bare numeric ISTA id); `category` picks the tree
- * (remembered otherwise; a deep-linked doc picks its own).
- * @param {string} chassisId - chassis code
- * @param {string | null} [openDoc] - document to open first
- * @param {WiringVinHit | null} [vin] - decoded VIN to filter against
- * @param {WiringCategory | null} [category] - tree to show
+ * Show the Wiring & Documents screen for one car.
+ * @param {string} chassisId
+ * @param {string | null} [openDoc] - Document to open first.
+ * @param {WiringVinHit | null} [vin] - Decoded VIN to filter by.
+ * @param {WiringCategory | null} [category]
  * @returns {void}
  */
 export function showWiring(
@@ -551,25 +503,22 @@ export function showWiring(
   category = null
 ) {
   setLastScreen(() => showWiring(chassisId, null, vin));
-  setWiringVinHit(vin || null); // module-level so the tree and search can read it
+  setWiringVinHit(vin || null);
   setCrumbs([
     { label: 'Vehicles', fn: showChassis },
     { label: 'Apps', fn: showApps },
     { label: 'Wiring & Documents', fn: showWiringChassis },
     { label: dispChassis(chassisId) },
   ]);
-  // the filtered vehicle rides in the URL, so a reload keeps the filter
+  // keep the VIN filter in the URL
   if (!openDoc && typeof routeSetFiltered === 'function')
     routeSetFiltered('wiring', chassisId, vin && vin.vin);
   dom.sbLeft.textContent = 'loading…';
-  // no page heading: a schematic wants every pixel of height, crumbs say where
-  // you are
+  // no heading: schematics need the height
   dom.view.innerHTML = '';
 
-  // WDS's own chrome in the classic layout or under the INPA skin
   const classic = wiringClassic();
-  // no F-key bar either mode: both layouts carry Back/print/help on their own
-  // chrome, and the bar would cost the diagram 52px. setCrumbs restores it.
+  // hide the F-key bar; the frame has its own controls
   document.body.classList.add('wds-nofkeys');
   const split = document.createElement('div');
   split.className = 'split wiring-split' + (classic ? ' wds-frame' : '');
@@ -577,7 +526,6 @@ export function showWiring(
   dom.view.appendChild(split);
 
   const treeEl = split.querySelector('#wiring-tree');
-  // the archive is 2-24 MB: real wait before the tree appears, so fill it
   treeEl.appendChild(
     wiringLoadingEl(`Loading ${dispChassis(chassisId)} diagrams…`)
   );
@@ -604,9 +552,7 @@ export function showWiring(
   wiringOn(split, '#wds-pane-doc', () => setPane('doc'));
   wiringOn(split, '#wds-pane-split', () => setPane('split'));
   wiringOn(split, '#wds-pane-tree', () => setPane('tree'));
-  // opened via a VIN: the point is the FILTERED TREE, so force it visible even
-  // if the saved pref was diagram-only (don't overwrite that pref). Otherwise
-  // honour the remembered pane.
+  // with a VIN, show the tree without changing the saved choice
   if (wiringVinHit) {
     const pref = Settings.get('wdsPane', 'split');
     setPane(pref === 'doc' ? 'split' : pref, false);
@@ -615,8 +561,7 @@ export function showWiring(
   }
   tipify(split);
 
-  // Back from the tree leaves wiring; back from a DIAGRAM on a phone returns to
-  // the tree first -- panes are exclusive there, so leaving would skip a level.
+  // on a phone, Back from a diagram goes to the tree first
   const leaveWiring = () => {
     if (wiringIsPhone() && body.dataset.pane === 'doc') {
       setPane('tree', false);
@@ -643,14 +588,13 @@ export function showWiring(
     data: null,
     index: [],
     tabs: null,
-    docsData: null, // the .docs bundle, loaded on first non-diagram use
+    docsData: null,
     cat: category || Settings.get('wiringCat', WIRING_DEFAULT_CATEGORY),
     atIndex: -1,
     refreshCount: () => {},
   };
 
-  // load the archive and (when filtering by VIN) BMW's applicability index in
-  // parallel, so leaves can be tagged the moment the tree renders
+  // load the archive and, with a VIN, the applicability index
   Promise.all([
     loadWiring(chassisId),
     wiringVinHit && typeof wiringApplicability !== 'undefined'
@@ -661,7 +605,6 @@ export function showWiring(
       ctx.data = data;
       ctx.index = wiringIndex(data.tree);
       dom.sbLeft.textContent = 'wiring';
-      // sbRight is set by refreshCount so it stays faithful to the mode
       wiringPopulate(ctx, openDoc);
     })
     .catch((e) => {
@@ -671,8 +614,8 @@ export function showWiring(
 }
 
 /**
- * WDS's own Help page, with our controls (a wheel and a drag, not Strg+click).
- * @param {string} chassisId - chassis code, to return to its tree
+ * Show the Help page.
+ * @param {string} chassisId - To return to.
  * @returns {void}
  */
 export function showWiringHelp(chassisId) {

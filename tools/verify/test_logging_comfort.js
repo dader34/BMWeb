@@ -1,20 +1,5 @@
 #!/usr/bin/env node
-// Data logging's Comfort lists (app/renderer/screens/logging/comfort.js) and
-// the MS45's one-exchange value reader (packet.js).
-//
-// WHAT THIS PROVES
-//   1. Every row of the MS42 and MS43 lists names a job the SGBD ships, that
-//      takes no argument, that the write guard lets through, and a result
-//      register that job declares.
-//   2. Every MS45 row is a value of the SGBD's own table (FUMWELTTEXTE) and
-//      carries that table's scaling, sign and identifier; no value is listed
-//      twice.
-//   3. The reader defines the packet the way the DME's own jobs do (clear,
-//      then identifiers in order, two bytes each), reads it in one exchange,
-//      scales the words, defines it again when the DME has lost it, and
-//      refuses more values than one definition holds.
-//   4. The figures it gives for an answer captured from the emulated DME are
-//      the ones the SGBD's scaling gives.
+// Comfort lists name real read-only jobs and values; the MS45 packet reader scales like the SGBD.
 //
 // Run: node tools/verify/test_logging_comfort.js
 const assert = require('assert');
@@ -43,7 +28,7 @@ const gz = (name) => {
 };
 
 (async () => {
-  // ── 1. the job-read lists ──────────────────────────────────────────────────
+  // ── 1. the job-read lists ──
   for (const sgbd of ['ms430ds0', 'ms420ds0']) {
     const meta = gz(`${sgbd}.meta.json.gz`);
     if (!meta) {
@@ -72,7 +57,7 @@ const gz = (name) => {
     ok(`${sgbd}: ${n} rows, each a declared result of a readable job`);
   }
 
-  // ── 2. the MS45's measurement values ───────────────────────────────────────
+  // ── 2. the MS45's measurement values ──
   const tables = gz('ms450ds0.tables.json.gz');
   const rows = C.LOG_COMFORT.ms450ds0.groups.flatMap((g) => g.rows);
   assert.ok(rows.every((r) => r.job === P.LOG_PACKET_JOB && r.value));
@@ -120,11 +105,10 @@ const gz = (name) => {
   );
   ok('a chassis offers one list per control unit that has one, none assumed');
 
-  // ── 3. the reader ──────────────────────────────────────────────────────────
-  // a DME that keeps the packet it was last given, as the emulated one does
+  // ── 3. the reader ──
+  // a DME that keeps the last packet it was given
   const ids = [0x4111, 0x4119, 0x411f, 0x413c, 0x4114, 0x4122, 0x411c, 0x4116];
-  // the words the emulated DME answered for these (key on, engine stopped),
-  // with the last two made up to cover a negative scale and a signed word
+  // answers for these; the last two cover a negative scale and a signed word
   const words = [0, 910, 31488, 36352, 27904, 21504, 0x4000, 0xff00];
   const sent = [];
   let held = null;

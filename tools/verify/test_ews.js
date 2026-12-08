@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// The EWS/ISN matcher's EWS-side client (core/flash/ews.js) against a
-// mock EWS3: DS2 framing at 0x44, the two-byte ISN at reply [3..4], the
-// factory write job with its refusal, and the single-telegram sync. The
-// telegrams are the mined SGBD's (docs/EWS-ISN.md); this proves the
-// client speaks that dialect and refuses honestly. No hardware.
-//
-//   node tools/verify/test_ews.js
+// Checks the EWS client (core/flash/ews.js) reads, writes and syncs the ISN against a mock EWS3.
 if (typeof global.window === 'undefined') global.window = {};
 const { ewsTalk } = require('../../app/renderer/core/flash/ews.js');
 
@@ -17,9 +11,7 @@ const check = (what, ok) => {
   } else console.log(`  ok    ${what}`);
 };
 
-/** A mock EWS3 on the K-line: XOR-checked DS2 frames at 0x44, an ISN
- *  held with the 3-copy redundancy semantics (the module votes, so the
- *  answer is stable), and a lock bit that makes the write job refuse. */
+/** A mock EWS3; `locked` makes the write job refuse. */
 function mockEws({ isn = 0x2f7f, locked = false } = {}) {
   const state = { isn, locked, reads: 0, writes: 0, synced: [] };
   const xor = (f) => f.reduce((a, b) => a ^ b, 0);
@@ -30,8 +22,7 @@ function mockEws({ isn = 0x2f7f, locked = false } = {}) {
   };
   const sess = {
     async transfer(addr, payload) {
-      // the webshim bus signs the outgoing telegram itself; only the
-      // reply frame (which frame() builds) carries its checksum
+      // only the reply carries a checksum here
       if (addr !== ewsTalk.ADDR)
         throw new Error(`the mock is the EWS; got a telegram for ${addr}`);
       const job = payload[0];
@@ -45,13 +36,12 @@ function mockEws({ isn = 0x2f7f, locked = false } = {}) {
         return frame([0xa0, (state.isn >> 8) & 0xff, state.isn & 0xff]);
       }
       if (job === ewsTalk.JOB.WRITE_ISN) {
-        if (state.locked) return frame([0xa1, 0xff, 0x21]); // ERROR_NO_PASSWORD's family
+        if (state.locked) return frame([0xa1, 0xff, 0x21]);
         state.writes++;
         state.isn = ((payload[1] & 0xff) << 8) | (payload[2] & 0xff);
         return frame([0xa0]);
       }
       if (job === ewsTalk.JOB.SYNC) {
-        // WECHSELCODE_SYNC_DME: one telegram; the EWS realigns over its own wire
         state.synced.push('67');
         return frame([0xa0]);
       }
@@ -63,7 +53,7 @@ function mockEws({ isn = 0x2f7f, locked = false } = {}) {
 }
 
 const main = async () => {
-  // framing: the client's telegrams carry the SGBD's length and checksum
+  // framing
   {
     const { sess } = mockEws();
     const r = await ewsTalk.ident(sess);
@@ -73,7 +63,7 @@ const main = async () => {
     );
   }
 
-  // the ISN read: two reads, both [3..4], big-endian
+  // the ISN read
   {
     const { sess, state } = mockEws({ isn: 0x2f7f });
     const { isn, reads } = await ewsTalk.readIsn(sess);
@@ -87,7 +77,7 @@ const main = async () => {
     );
   }
 
-  // a line that flips a bit between reads is a refused answer, not a wrong one
+  // reads that disagree are refused
   {
     const { sess, state } = mockEws();
     let flip = false;
@@ -110,7 +100,7 @@ const main = async () => {
     );
   }
 
-  // the write: factory job, then read-back verify
+  // the write, verified by re-read
   {
     const { sess, state } = mockEws({ isn: 0x1111 });
     const { isn, verified } = await ewsTalk.writeIsn(sess, 0x2f7f);
@@ -127,7 +117,7 @@ const main = async () => {
     check('a value wider than 16 bits is refused before any telegram', threw);
   }
 
-  // a locked module refuses the write; the error says so, nothing written
+  // a locked module refuses the write
   {
     const { sess, state } = mockEws({ locked: true });
     let msg = '';
@@ -142,7 +132,7 @@ const main = async () => {
     );
   }
 
-  // the sync: the one 0x67 telegram the ews3.prg bytecode sends, nothing else
+  // the sync sends one 0x67 telegram
   {
     const { sess, state } = mockEws();
     const steps = await ewsTalk.syncDme(sess);
@@ -155,7 +145,7 @@ const main = async () => {
     );
   }
 
-  // the match state the page shows
+  // match state
   {
     const m1 = ewsTalk.matchState(0x2f7f, 0x2f7f);
     check('match state: agree', m1.state === 'match');

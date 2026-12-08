@@ -6,21 +6,19 @@
     tools/etk_rules.py --db etk.sqlite --btnr 51_3267 --mosp 47720 --prod 200409 --steer L
     tools/etk_rules.py --db etk.sqlite --btnr 51_3267 --vin NJ87379 --explain
 
-WHAT THIS IS. BMW's ETK (v3.2.20, 01/2020) is a Java application; its line
-filter lives in javaclient.jar, packages webetk.app.bteanzeige (CurrentBTE,
-Bedingung, Obergruppe, Element, Changepoint) and webetk.app (Bedingungsmenge).
-This file is that logic, method for method, against the etk.sqlite dump
-(see docs/etk-filter-rules.md for the walk-through and the table map). It is
-the ORACLE for the app's port: given a diagram and a car it prints exactly the
-rows the catalogue would show, so the JS side can be checked against it.
+BMW's ETK (v3.2.20) line filter from javaclient.jar (webetk.app.bteanzeige:
+CurrentBTE, Bedingung, Obergruppe, Element, Changepoint; webetk.app:
+Bedingungsmenge), method for method, against the etk.sqlite dump (see
+docs/etk-filter-rules.md). It is the reference for the app's JS port: given a
+diagram and a car it prints the rows the catalogue would show.
 
-THE PIPELINE (BaseTextteil.aktualisierenZeilenFzg, in this order):
+The pipeline (BaseTextteil.aktualisierenZeilenFzg, in this order):
 
   1. load the lines of the diagram for the car's model column (mospid)
   2. auswertenEinschraenkungFzg: steering, gearbox, build month -- per line,
      with the catalogue's tolerances (2 months early, 1 month late, unless
      the car came from a VIN)
-  3. auswertenBedingungen: the option/paint/text CONDITIONS -- each diagram
+  3. auswertenBedingungen: the option/paint/text conditions -- each diagram
      carries rule expressions over equipment codes; a line tagged with a
      rule letter stays only if its rule evaluates true (or unknown); when a
      rule is fully decided the untagged fallback rows at that callout go
@@ -41,9 +39,9 @@ T, F, U = 'T', 'F', '?'
 ISO = 'en'
 
 
-# ---------------------------------------------------------------- helpers --
+# ---- helpers ----
 def oder(a, b):
-    """Bedingung.ODER: three-valued OR."""
+    """Three-valued OR."""
     if a == T or b == T:
         return T
     if a == U or b == U:
@@ -52,7 +50,7 @@ def oder(a, b):
 
 
 def und(a, b):
-    """Bedingung.UND: three-valued AND."""
+    """Three-valued AND."""
     if a == F or b == F:
         return F
     if a == U or b == U:
@@ -61,7 +59,7 @@ def und(a, b):
 
 
 def modify_date(yyyy, mm, months):
-    """WebetkUtils.modifyDate: shift a month, back as YYYYMM00."""
+    """Shift a month by `months`; returns YYYYMM00."""
     y, m = int(yyyy), int(mm) - 1 + months
     y += m // 12
     m = m % 12 + 1
@@ -78,9 +76,9 @@ def name_of(con, textcode, cache={}):
     return cache[textcode]
 
 
-# ------------------------------------------------- the condition evaluator --
+# ---- the condition evaluator ----
 class Element:
-    """webetk.app.bteanzeige.Element: one equipment code in a rule group."""
+    """One equipment code in a rule group."""
 
     def __init__(self, vz, elemid, regelzeile, ausweisung):
         self.vz = vz or ''
@@ -100,9 +98,7 @@ class Element:
         self.ausweisung = self.ausweisung[:i] + c + self.ausweisung[i + 1:]
 
     def set_value(self, value):
-        """Element.setAusweisung(String): the user's/VIN's answer for this
-        code -- '0' unknown, '1' fitted, '2' not fitted -- becomes T/F/? per
-        column, honouring the element's sign and the decision-table row."""
+        """Turn an answer ('0' unknown, '1' fitted, '2' not) into T/F/? per column."""
         regel = self.regelzeile or None
         value = value if value is not None else '0'
         for i in range(len(self.ausweisung)):
@@ -119,9 +115,7 @@ class Element:
 
 
 class Obergruppe:
-    """webetk.app.bteanzeige.Obergruppe: one group of a rule, joined by a
-    VArt: U/A = AND, O/R = OR, E/B = decision table (one column per rule
-    number), T = boolean expression over the codes."""
+    """One group of a rule: U/A AND, O/R OR, E/B decision table, T expression."""
 
     def __init__(self, ogid, vart, fzeile):
         self.id = ogid
@@ -152,7 +146,7 @@ class Obergruppe:
         self.ausweisung = ''.join(' ' if c == 'X' else '-' for c in self.fzeile)
 
     def auswerten(self):
-        """-> every value known (no '?')."""
+        """Evaluate the group; True when every value is known."""
         if self.vart in ('O', 'U', 'A', 'R'):
             return self._index(0)
         if self.vart in ('E', 'B'):
@@ -194,9 +188,7 @@ class Obergruppe:
 
 
 class Bedingung:
-    """webetk.app.bteanzeige.Bedingung: one rule letter of a diagram. Its
-    Gesamtterm joins the groups (SALA_P & AFL ...); the groups hold the
-    codes. auswerten() tells which rule keys hold for the car."""
+    """One rule letter of a diagram; its overall term joins the groups."""
 
     def __init__(self, kuerzel, vz, gesamtterm):
         self.kuerzel = kuerzel
@@ -206,9 +198,7 @@ class Bedingung:
         self.ogs = []
 
     def auswerten(self):
-        """-> {rule key: fully decided}. A key is present when the rule is
-        true or undecidable ('?' counts as true: the catalogue shows a line
-        it cannot rule out)."""
+        """-> {rule key: fully decided} for keys that are true or unknown."""
         complete = True
         for og in self.ogs:
             if og.vart in ('E', 'B'):
@@ -237,8 +227,7 @@ class Bedingung:
         return out
 
     def _index(self, i):
-        """Bedingung.auswertenIndex: substitute each group's verdict into the
-        Gesamtterm and reduce it with the catalogue's rewrite table."""
+        """Put each group's verdict into the term and reduce it by rewriting."""
         if not self.gesamtterm:
             return ' '
         term = self.gesamtterm.replace(' ', '')
@@ -257,7 +246,7 @@ class Bedingung:
             for src, dst in rewrites:
                 term = term.replace(src, dst)
             if len(term) == before:
-                term = T   # "nicht auswertbar => wird auf T gesetzt"
+                term = T   # not reducible counts as true
                 break
         c = term[0]
         if self.vz == '-':
@@ -269,7 +258,7 @@ class Bedingung:
 
 
 def eval_bool(expr, env):
-    """The 'T' group's JEXL expression: !, &&, ||, parentheses, codes."""
+    """Evaluate a 'T' group expression: !, &&, ||, parentheses, codes."""
     toks = re.findall(r'&&|\|\||[!()]|[A-Za-z0-9_]+', expr)
     pos = [0]
 
@@ -314,9 +303,9 @@ def eval_bool(expr, env):
     return v
 
 
-# ----------------------------------------------------------------- the car --
+# ---- the car ----
 class Car:
-    """FzgSucheInfo, the part of it the filter reads."""
+    """The vehicle facts the filter reads."""
 
     def __init__(self):
         self.mosp = None
@@ -328,8 +317,8 @@ class Car:
         self.vin = None           # 7-char production number
         self.by_vin = False
         self.sa = []              # option codes the car has, as S760A
-        self.values = {}          # elemid -> '1': the order's codes (VIN table or --sa)
-        self.answers = {}         # elemid -> '0'/'1'/'2' the reader answered (--text)
+        self.values = {}          # elemid -> '1' for the order's codes
+        self.answers = {}         # elemid -> '0'/'1'/'2' from --text
 
     @property
     def baujahr(self):
@@ -341,7 +330,7 @@ class Car:
 
 
 def identify(con, car, args):
-    """RETRIEVE_MOSP_BY_FGSTNR / the explicit facts on the command line."""
+    """Fill `car` from the VIN and the command-line facts."""
     if args.vin:
         vin = args.vin.upper()
         if len(vin) == 17:
@@ -390,9 +379,7 @@ def identify(con, car, args):
 
 
 def resolve_sa(con, car):
-    """LOAD_SS_BEDINGUNGEN_SALAPA: an option code the car carries -> the
-    condition element(s) it is, valid at the build date (BMW reused the
-    numbers). Accepts S760A, 760A, 760."""
+    """Map the car's option codes (S760A, 760A, 760) to elements valid at its build date."""
     prod = int(car.prod) if car.prod else None
     for code in car.sa:
         m = re.match(r'^([A-Z])?(\d{3}|[0-9][A-Z0-9]{2})([A-Z])?$', code)
@@ -415,7 +402,7 @@ def resolve_sa(con, car):
             car.values[sid] = '1'
 
 
-# --------------------------------------------------------------- the lines --
+# ---- the lines ----
 class Line:
     def __init__(self, r):
         (self.pos, self.bildnr, self.sachnr, self.kat, self.auto, self.lenkg, self.eins,
@@ -434,7 +421,7 @@ class Line:
 
 
 def load_lines(con, btnr, car):
-    """LOAD_BTZEILEN_FZG, the columns the filter reads."""
+    """The diagram's lines for the car, with the columns the filter reads."""
     rows = con.execute(
         "SELECT z.btzeilen_pos, z.btzeilen_bildposnr, z.btzeilen_sachnr, z.btzeilen_kat, "
         "z.btzeilen_automatik, z.btzeilen_lenkg, z.btzeilen_eins, z.btzeilen_auslf, "
@@ -479,12 +466,10 @@ def load_changepoints(con, btnr, car, lines):
         "SELECT bildtafc_art, bildtafc_datum FROM w_bildtaf_cp WHERE bildtafc_btnr=?", (btnr,))]
 
 
-# ------------------------------------------- step 2: steering/gearbox/date --
+# ---- step 2: steering, gearbox, date ----
 def einschraenkung(lines, car, explain):
-    """CurrentBTE.auswertenEinschraenkungFzg, decoded from bytecode: walk the
-    lines from the last up, drop a line whose steering, gearbox, start or end
-    month contradicts the car, and with it the '--' lines hanging under it
-    that fail the same test."""
+    """Drop lines whose steering, gearbox or date range contradicts the car,
+    with the '--' lines under them that fail the same test."""
     steer = car.steer or 'kA'
     gear = car.gear or 'kA'
     year = car.baujahr or 'kA'
@@ -540,10 +525,9 @@ def einschraenkung(lines, car, explain):
         i -= 1
 
 
-# --------------------------------------------- step 3: the rule conditions --
+# ---- step 3: the rule conditions ----
 def load_rules(con, btnr, car):
-    """CurrentBTE.ladenBedingungenFzg: LOAD_BEDINGUNGEN_FZG -> Bedingung tree,
-    plus LOAD_UEBERBEDINGUNGEN_FZG. Returns (rules, ueber, bte_bedkez)."""
+    """Load the diagram's rules for the car; returns (rules, ueber, bte_bedkez)."""
     rows = con.execute(
         "SELECT DISTINCT g.btebg_kez, g.btebg_vz, g.btebg_gesamtterm, o.btebo_ogid, o.btebo_vart, "
         "o.btebo_fzeile, e.btebe_vz, e.btebe_elemid, e.btebe_pos "
@@ -604,7 +588,7 @@ def load_rules(con, btnr, car):
 
 
 def element_info(con, elemids):
-    """w_bed + w_bed_sala/w_bed_afl: kind, code, name, exclusive group, SAZ."""
+    """elemid -> kind, code, name, exclusive group, retrofittable flag."""
     out = {}
     for eid in elemids:
         r = con.execute(
@@ -630,15 +614,11 @@ def element_info(con, elemids):
 
 
 def condition_values(info, car):
-    """Bedingungsmenge.appendSchnittstellenBedingungen + insertBedingungen:
-    the value '0'/'1'/'2' of every element for this car.
+    """Each element's value for this car: '1' fitted, '2' not, '0' unknown.
 
-    * the car's own codes (VIN table or --sa) are '1'
-    * when the car's codes are known at all, every other option code that is
-      not retrofittable (SAZ) is '2' -- the catalogue trusts the order
-    * in an exclusive group a '1' forces the siblings to '2'
-    * anything else is '0' = unknown, which the rules treat as true
-    * the reader's answers (--text) override, as the condition dialog does."""
+    With known codes, other non-retrofittable options are '2'; a '1' in an
+    exclusive group makes its siblings '2'; --text answers override.
+    """
     values = {}
     groups = {}
     iface = {eid for eid, v in car.values.items() if v == '1'}
@@ -672,7 +652,7 @@ def condition_values(info, car):
 
 
 def evaluate_rules(rules, info, values):
-    """CurrentBTE.setzenAusweisungenElemente + auswertenAusweisungen."""
+    """Apply the values and return {rule key: fully decided}."""
     for bed in rules:
         for og in bed.ogs:
             for e in og.elems:
@@ -689,7 +669,7 @@ def strip_digits(d):
 
 
 def apply_rules(lines, relevant, ueber, bte_bedkez, explain):
-    """CurrentBTE.removeZeilenNichtRelevant and its four passes."""
+    """Remove the lines the rules rule out, in four passes."""
     if bte_bedkez is not None and (relevant is None or strip_digits(relevant).get(bte_bedkez) is None):
         for ln in lines:
             ln.removed = 'the whole diagram is under rule %s, which fails' % bte_bedkez
@@ -701,7 +681,7 @@ def apply_rules(lines, relevant, ueber, bte_bedkez, explain):
         if b not in blocks:
             blocks.append(b)
 
-    # ByBed: a tagged line whose rule did not come out true
+    # tagged lines whose rule is false
     i = 0
     while i < len(lines):
         ln = lines[i]
@@ -716,8 +696,7 @@ def apply_rules(lines, relevant, ueber, bte_bedkez, explain):
                 del lines[i]
             i -= 1
         i += 1
-    # OhneBed: a callout where a tagged line is fully decided true loses its
-    # untagged fallback lines
+    # a callout with a decided-true tagged line drops its untagged lines
     if relevant:
         decided = []
         for ln in lines:
@@ -731,8 +710,7 @@ def apply_rules(lines, relevant, ueber, bte_bedkez, explain):
                     ln.removed = 'callout %02d is decided by a rule; this untagged line yields' % bp
                     explain.append(ln)
                     lines.remove(ln)
-    # ByUeberBed: a line under rule K yields to a line of the same group
-    # under K's over-rule K' when K' is fully decided true
+    # a line yields to a same-group line under its decided-true over-rule
     if relevant and ueber:
         i = 0
         while i < len(lines):
@@ -757,7 +735,7 @@ def apply_rules(lines, relevant, ueber, bte_bedkez, explain):
                     del lines[i]
                 i -= 1
             i += 1
-    # checkZeilenByBlockNr: a block that lost a line loses its '--' lines
+    # a block that lost a line loses its '--' lines
     for b in blocks:
         if b and b > 0:
             for ln in list(lines):
@@ -767,9 +745,9 @@ def apply_rules(lines, relevant, ueber, bte_bedkez, explain):
                     lines.remove(ln)
 
 
-# ------------------------------------------------------- steps 4, 5, 6, 7 --
+# ---- steps 4 to 7 ----
 def kabelbaum(lines, car, explain):
-    """removeKabelbaumRows: alter_kz lines need a VIN with a day-exact date."""
+    """Drop wiring-harness lines unless the VIN gives a day-exact date."""
     day_exact = bool(car.prod) and car.prod[6:8] != '00'
     if car.by_vin and day_exact:
         return
@@ -824,7 +802,7 @@ def cp_kb(art, alter, prod):
 
 
 def changepoints(lines, bte_cps, car, explain):
-    """auswertenChangepoints: needs a VIN."""
+    """Drop lines outside their VIN, plant or date cut-ins; needs a VIN."""
     if not car.vin or not car.prod:
         return
     prod = int(car.prod)
@@ -868,8 +846,7 @@ def changepoints(lines, bte_cps, car, explain):
 
 
 def fahrzeug_alter(lines, car, explain):
-    """auswertenFahrzeugAlter: bed_art A = only cars older than N months,
-    B = only younger."""
+    """Drop lines for cars older (A) or younger (B) than N months."""
     if not car.prod:
         return
     y, m = int(car.prod[:4]), int(car.prod[4:6])
@@ -884,7 +861,7 @@ def fahrzeug_alter(lines, car, explain):
 
 
 def pg_rules(lines, relevant, explain):
-    """auswertenPGBedingungen: '--' lines tagged with a PG rule letter."""
+    """Drop '--' lines whose PG rule letter is false."""
     for ln in list(lines):
         if ln.bildnr == '--' and ln.bedkz_pg and (relevant is None or ln.bedkz_pg not in relevant):
             ln.removed = 'PG rule %s is false' % ln.bedkz_pg
@@ -892,7 +869,7 @@ def pg_rules(lines, relevant, explain):
             lines.remove(ln)
 
 
-# ---------------------------------------------------------------- the run --
+# ---- the run ----
 def run(con, btnr, car, filtered=True):
     explain = []
     lines = load_lines(con, btnr, car)

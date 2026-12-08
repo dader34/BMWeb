@@ -1,17 +1,16 @@
 /**
- * @file MOBILE expert coding: a module list that drills into one module's
- * coding, drawn from the SAME DATEN function list the desktop tree shows so a
- * module matches its desktop view.
+ * @file Mobile expert coding: a module list that drills into one module's
+ * coding, from the same DATEN function list as the desktop tree.
  */
 
 /**
- * The module list: tapping one opens {@link expertModuleScreen}.
- * @param {string} chassisId - chassis id.
- * @param {CodeableModule[]} mods - the modules the car answered.
- * @param {HTMLElement} cont - the panel to draw into.
- * @param {() => void} back - the Back action.
- * @param {ScanCache|null} scan - the scan.
- * @param {(() => Promise<void>)|null} reScan - the hub's re-read, when any.
+ * The module list; a tap opens {@link expertModuleScreen}.
+ * @param {string} chassisId
+ * @param {CodeableModule[]} mods - modules that answered
+ * @param {HTMLElement} cont
+ * @param {() => void} back
+ * @param {ScanCache|null} scan
+ * @param {(() => Promise<void>)|null} reScan - the hub's re-read
  * @returns {void}
  */
 function expertModuleList(chassisId, mods, cont, back, scan, reScan) {
@@ -49,13 +48,12 @@ function expertModuleList(chassisId, mods, cont, back, scan, reScan) {
 }
 
 /**
- * One module's DATEN functions as selectable value groups. Identical data
- * and rules to an expanded module in the desktop tree.
- * @param {string} chassisId - chassis id.
- * @param {CodeableModule} m - the module.
- * @param {() => void} back - the chassis-level Back action.
- * @param {ScanCache|null} scan - the scan.
- * @returns {Promise<void>} resolves once drawn.
+ * One module's DATEN functions as selectable value groups.
+ * @param {string} chassisId
+ * @param {CodeableModule} m
+ * @param {() => void} back - chassis-level Back
+ * @param {ScanCache|null} scan
+ * @returns {Promise<void>}
  */
 async function expertModuleScreen(chassisId, m, back, scan) {
   const reopen = () => showCodingHub(chassisId, 'expert');
@@ -80,16 +78,14 @@ async function expertModuleScreen(chassisId, m, back, scan) {
   const state = new Map();
   seedState(state, m.sgbd, fns, scan && scan.images && scan.images.get(m.sgbd));
 
-  // only functions that are a real multiple-choice show as editable groups;
-  // the rest (numeric fields, buffers, defaults) render as static reference.
+  // only multiple-choice functions are editable
   const rows = fns.filter((f) => (f.values || []).length);
   if (!rows.length) {
     host.innerHTML = errorBlock('No coding functions in this module.');
     return;
   }
 
-  // expanded functions, preserved across the redraw a value tap triggers.
-  // Start collapsed: the list opens as a scannable index of function names.
+  // expanded functions, kept across redraws
   const openFns = new Set();
 
   const draw = () => {
@@ -118,8 +114,7 @@ async function expertModuleScreen(chassisId, m, back, scan) {
   host.addEventListener('click', (e) => treeOptionClick(e, state, draw));
 
   /** @type {BuiltModule[]} */
-  // the WHOLE list, with how it was resolved: the write gate asks it, and a
-  // filtered copy does not carry that
+  // the unfiltered list: the write check needs its resolution
   const built = [
     {
       ...m,
@@ -128,8 +123,7 @@ async function expertModuleScreen(chassisId, m, back, scan) {
       source: (scan && scan.sources && scan.sources.get(m.sgbd)) || null,
     },
   ];
-  // No F-key bar on mobile (CSS hides it for .coding-panel); controls live in
-  // the nav bar -- Back top-left, and once staged an Apply (Review) top-right.
+  // Back top-left; Review top-right once something is staged
   const updateBar = () => {
     const n = treeStagedCount(state);
     const acts = [];
@@ -166,7 +160,7 @@ async function expertModuleScreen(chassisId, m, back, scan) {
   draw();
 }
 
-// The pieces the other coding screens call; published explicitly so the shared surface is visible.
+// Shared with the other coding screens.
 if (typeof window !== 'undefined') {
   window.expertModuleList = expertModuleList;
   window.expertModuleScreen = expertModuleScreen;

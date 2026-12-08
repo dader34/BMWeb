@@ -1,15 +1,13 @@
 /**
- * @file Entry point: open the live program for a module, and the one-driver
- * rule that pauses it while a remote helper has the cable. This is the last
- * piece of screens/ipo-runtime/ in load order and exports the runtime's
- * public API.
+ * @file Opens the live program for a module and pauses it while a remote
+ * helper has the cable. Loads last in screens/ipo-runtime/ and exports its API.
  */
 
 /** @type {IpoProgram|null} the program whose view is showing */
 let _ipoCurrent = null;
 
 /**
- * The current program left its view (its UI adapter reports it).
+ * Forget the current program once it leaves its view.
  * @returns {void}
  */
 function ipoProgramLeft() {
@@ -17,12 +15,7 @@ function ipoProgramLeft() {
 }
 
 /**
- * ONE DRIVER AT A TIME. While the owner has admitted a helper, the helper's
- * runtime is what runs on the cable. The owner's own module screens would
- * cycle their jobs on the same K-line every tick and the helper's requests
- * would queue behind them, seconds at a time; so an owner opening a module
- * during a live share sees a notice instead, and a share being admitted
- * closes whatever the owner had running.
+ * True while an admitted remote helper drives the cable; the owner's module screens stay off.
  * @returns {boolean}
  */
 function ipoRemoteDriving() {
@@ -61,12 +54,7 @@ function ipoNotice(container, html, status, back) {
 }
 
 /**
- * The "module did not identify itself" screen: the script's own last
- * message when it stopped itself, else the generic explanation, plus WHY
- * inpainit had nothing better than the SGBD filename to check -- the group
- * probe's own verdict (bus-silent, probe-error, ...) is the actionable half
- * of this screen, so say it instead of leaving a self-contradictory "'SM46'
- * not found, found 'SM46'".
+ * HTML for "module did not identify itself", with the variant probe's result.
  * @param {object} ecu - the module
  * @param {IpoProgram} program - the program that failed to start
  * @returns {string} HTML
@@ -101,7 +89,7 @@ function ipoStoppedHtml(ecu, program) {
 }
 
 /**
- * Which shipped SGBDs a script may address explicitly, cached on the module.
+ * Load the set of shipped SGBDs onto the module, once.
  * @param {object} ecu - the module
  * @returns {Promise<void>}
  */
@@ -119,19 +107,7 @@ async function ipoLoadKnownSgbds(ecu) {
   }
 }
 
-/**
- * Open the live program for a module. Returns true when it took the view
- * (even if the script stopped itself: the reason is shown), false when this
- * module cannot run live (no exec) so the caller falls back.
- * @param {object} ecu - the module
- * @param {HTMLElement} container - where the view is drawn
- * @param {() => void} back - leave the module view
- * @param {string|null} [openMenu] - a menu to open (a deep link)
- * @param {string|null} [openScreen] - the screen to show on that menu
- * @param {RegExp|string|null} [pressKey] - a read key to press on arrival, by its caption
- * @returns {Promise<boolean>}
- */
-/** The shipped group -> identifiable variants map, fetched once. */
+/** Group to variants map, fetched once. */
 let _ipoVariantsByGroupP = null;
 function ipoVariantsByGroup() {
   return (_ipoVariantsByGroupP ??= fetch('data/groups/variants-by-group.json')
@@ -140,8 +116,7 @@ function ipoVariantsByGroup() {
 }
 
 /**
- * The variant names a script's entry accepts: the string constants of its
- * inpainit that name a shipped SGBD ("B_SM46_3", "EASY_E_B").
+ * Variant names a script's inpainit accepts (its string constants naming a shipped SGBD).
  * @param {IpoExec} exec - the script
  * @param {Set<string>} known - every shipped SGBD, lowercased
  * @returns {string[]} lowercased
@@ -159,15 +134,11 @@ function ipoScriptVariants(exec, known) {
 }
 
 /**
- * The module a scriptchange target addresses. The new script's inpainit
- * names the variants it accepts; the group whose IDENTIFIKATION can name
- * one of them is asked live, and the car's answer is the SGBD the program
- * talks to from then on. With no group to ask, the first shipped variant
- * the script names is taken.
+ * Resolve the module a scriptchange target addresses by asking the car's group live.
  * @param {EcuRecord} ecu - the module the view opened
- * @param {string} script - the script the key named, lowercased
+ * @param {string} script - the target script, lowercased
  * @param {IpoExec} exec - that script
- * @returns {Promise<EcuRecord|null>} the target, null when nothing answered
+ * @returns {Promise<EcuRecord|null>} null when nothing answered
  */
 async function ipoResolveScriptEcu(ecu, script, exec) {
   const known = ecu._ipoKnownSgbds || new Set();
@@ -191,7 +162,7 @@ async function ipoResolveScriptEcu(ecu, script, exec) {
     } catch (e) {
       sgbd = null;
     }
-    if (!sgbd) return null; // the group asked and nothing answered
+    if (!sgbd) return null;
   } else if (wants.length) {
     sgbd = wants[0];
   } else if (known.has(script)) {
@@ -210,6 +181,16 @@ async function ipoResolveScriptEcu(ecu, script, exec) {
   };
 }
 
+/**
+ * Open the live program for a module; false when it cannot run live.
+ * @param {object} ecu - the module
+ * @param {HTMLElement} container
+ * @param {() => void} back - leave the module view
+ * @param {string|null} [openMenu] - deep-link menu
+ * @param {string|null} [openScreen] - deep-link screen
+ * @param {RegExp|string|null} [pressKey] - caption of a read key to press on arrival
+ * @returns {Promise<boolean>}
+ */
 async function ipoProgramOpen(
   ecu,
   container,
@@ -239,9 +220,7 @@ async function ipoProgramOpen(
   if (ecu._ir && typeof irUseTranslations === 'function')
     irUseTranslations(ecu._ir);
   await ipoLoadKnownSgbds(ecu);
-  // the fault dictionaries the fed results are translated through
-  // (faultdb.js: large, injected on demand, absent from a build that opted
-  // out of the fault tables -- then the ECU's German is what shows)
+  // Load fault dictionaries for translation.
   if (ipoTranslating() && typeof loadFaultDb === 'function') {
     try {
       await loadFaultDb();
@@ -254,10 +233,7 @@ async function ipoProgramOpen(
   _ipoCurrent = program;
   sbLeft.textContent = `${ecu.sgbd}.prg · starting`;
   const r = await program.start();
-  // No adapter at all: the entry jobs could not reach the car. Some scripts
-  // tolerate a failed INITIALISIERUNG and still open their root menu, which
-  // would read as an offline view of a module nothing has talked to -- so
-  // the gate fires whether or not the script carried on.
+  // No adapter: show it even if the script opened its menu anyway.
   if (program.noCable) {
     program.close();
     _ipoCurrent = null;
@@ -284,8 +260,7 @@ async function ipoProgramOpen(
       back();
       return true;
     }
-    // the script itself failed before its root menu opened: an app error,
-    // not the car -- say which, there is no other renderer to fall back to
+    // Failed before the root menu: an app error, not the car.
     ipoNotice(
       container,
       errorBlock(
@@ -296,22 +271,11 @@ async function ipoProgramOpen(
     );
     return true;
   }
-  // A DEEP LINK LANDS; IT DOES NOT PRESS. openMenu runs a menu's prologue and
-  // shows a screen -- both of which read -- but it never runs an ITEM body, so
-  // a link into an activation menu cannot drive an actuator on arrival. That
-  // is the whole reason a search result carries the menu and screen NAMES
-  // rather than the key to press.
+  // A deep link only opens menus and screens; it never presses a key.
   const wantScreen = openScreen && exec.procs[openScreen] ? openScreen : null;
-  // a link that names the screen but not its menu (a search result for the
-  // screen itself) lands on the menu that shows that screen, so the F-keys
-  // are the screen's own and not the entry menu's
+  // Land on the menu that shows the linked screen.
   let landMenu = openMenu && exec.procs[openMenu] ? openMenu : null;
   if (wantScreen) {
-    // A key result names the menu the key SITS on and the screen it opens;
-    // that screen belongs to the menu the key switches to (its item body
-    // is setscreen then setmenu), so landing on the named menu with that
-    // screen would put the parent's jobs on the F-keys. Land on the owner
-    // unless the named menu shows this screen itself.
     const shownHere = landMenu ? ipoScreenForMenu(exec, landMenu) : null;
     if (!(shownHere && shownHere.screen === wantScreen)) {
       const owner = ipoMenuForScreen(exec, wantScreen);
@@ -321,19 +285,11 @@ async function ipoProgramOpen(
   if (landMenu && landMenu !== program.menu) {
     await program.openMenu(landMenu, wantScreen ? { screen: wantScreen } : {});
   }
-  // A MENU PROLOGUE'S OWN setscreen OUTRANKS opts.screen, by design: the
-  // script's choice is what a normal keypress must land on. A link naming a
-  // screen is the one case where the user's choice is more specific than the
-  // script's default backdrop, so it is applied afterwards rather than by
-  // weakening that rule for every other caller.
+  // The menu prologue's setscreen wins; apply the link's screen after it.
   if (wantScreen && wantScreen !== program.screen) {
     await program.showScreen(wantScreen, false);
   }
-  // A deep link lands; it does not press. The one exception is a caller
-  // asking for a named READ key by its caption (the Garage's Fault scan /
-  // Identification buttons): that key is pressed for the user exactly as
-  // their own press would be, so a key that writes still goes through the
-  // runtime's confirmation.
+  // Pressed as the user would, so a writing key still asks to confirm.
   if (pressKey) {
     const re =
       pressKey instanceof RegExp
@@ -354,7 +310,7 @@ if (typeof window !== 'undefined') {
   window.ipoProgramOpen = ipoProgramOpen;
   window.ipoResolveScriptEcu = ipoResolveScriptEcu;
   window.ipoPauseForRemote = ipoPauseForRemote;
-  // Cmd/Ctrl+P on an open module view prints its sheet (core/print.js asks)
+  // Cmd/Ctrl+P prints the open module view.
   window.ipoPrintAvailable = () => !!(_ipoCurrent && !_ipoCurrent.closed);
   window.ipoPrintCurrent = () =>
     _ipoCurrent

@@ -1,44 +1,28 @@
 /**
- * @file The ISTA shell's persistent chrome: the banner (car, VIN, KL15/KL30)
- * and the tab bar under it.
- *
- * THE POINT OF THIS FILE IS THAT IT IS NOT A SCREEN. The app's screens all
- * work the same way -- they replace `#view`'s content and own it. If the
- * shell were a screen it would have to re-implement every screen it wraps.
- * So the chrome lives OUTSIDE `#view`, in its own container between the
- * topbar and the view, and a sub-tab simply calls the app's existing show*()
- * function. The screen renders into `#view` underneath, unchanged and
- * unaware, and the banner stays put because nothing it owns was touched.
- *
- * `body.ista-mode` is what shows the container; leaving the shell removes it.
+ * @file The ISTA shell's banner (car, VIN, KL15/KL30) and tab bar. It sits
+ * outside `#view`, so app screens render below it unchanged.
  */
 
 /* exported istaChromeEnsure istaChromeShow istaChromeHide istaChromeActive
    istaBannerSync istaStateStart istaStateStop istaOpening istaOpeningSet */
 
-/** How often the banner re-reads KL15 / KL30, in ms. Matches the topbar poll. */
+/** How often the banner re-reads KL15 / KL30, in ms. */
 const ISTA_STATE_MS = 3000;
 
 /** The chrome container's id. */
 const ISTA_CHROME_ID = 'ista-chrome';
 
-/** The state poll's timer, or null when the shell is down. @type {*} */
+/** The state poll's timer. @type {*} */
 let istaStateTimer = null;
 
 /**
- * True while the shell is deliberately opening one of the app's screens.
- *
- * The router tears the chrome down when a screen renders under it, because
- * that is what "the user navigated away" looks like from the outside. A
- * wrapped sub-tab renders exactly the same way, so it has to say that it is
- * the shell's own doing. Kept here rather than in screen.js because the
- * router reads it and this file is the one that owns the chrome's state.
+ * True while the shell opens a wrapped app screen, so the router keeps the chrome.
  * @type {boolean}
  */
 let istaOpeningFlag = false;
 
 /**
- * Is the shell opening one of its wrapped screens right now?
+ * Whether the shell is opening a wrapped screen.
  * @returns {boolean}
  */
 function istaOpening() {
@@ -46,7 +30,7 @@ function istaOpening() {
 }
 
 /**
- * Mark the shell as opening (or done opening) a wrapped screen.
+ * Mark the shell as opening a wrapped screen, or done.
  * @param {boolean} on - true while the screen renders
  * @returns {void}
  */
@@ -55,9 +39,8 @@ function istaOpeningSet(on) {
 }
 
 /**
- * The chrome container, created on first use. It is inserted BEFORE `#view`
- * so the banner sits under the topbar and above whatever screen is up.
- * @returns {HTMLElement|null} the container, or null with no DOM
+ * The chrome container, created before `#view` on first use.
+ * @returns {HTMLElement|null} null with no DOM
  */
 function istaChromeEnsure() {
   if (typeof document === 'undefined') return null;
@@ -74,7 +57,7 @@ function istaChromeEnsure() {
 }
 
 /**
- * Is the shell up?
+ * Whether the shell is up.
  * @returns {boolean}
  */
 function istaChromeActive() {
@@ -97,9 +80,7 @@ function istaChromeShow() {
 }
 
 /**
- * Take the shell down: hide the chrome, stop the poll. Called when a
- * non-ISTA route opens, so a screen reached from inside the shell (a module
- * the tree opened, say) does not keep a banner describing a car it left.
+ * Take the shell down when a non-ISTA route opens.
  * @returns {void}
  */
 function istaChromeHide() {
@@ -107,12 +88,7 @@ function istaChromeHide() {
   istaOpeningSet(false);
   if (typeof document === 'undefined') return;
   document.body.classList.remove('ista-mode');
-  // THE WORKSHOP SKIN IS THREE THINGS, not one. The chrome container is only
-  // the top of it: the body class hides the app's own topbar, breadcrumbs
-  // and F-key bar, and the status line and bottom bar are siblings parked
-  // beside #view. Dropping the container alone left all of that behind, so
-  // leaving the shell (a foreign route, the browser's Back button) landed on
-  // another screen still wearing the workshop's frame and missing the app's.
+  // Remove the body class, status line and bottom bar too.
   document.body.classList.remove('ista-real-body');
   if (typeof istaRealStatus === 'function') istaRealStatus(null);
   if (typeof istaRealBottom === 'function') istaRealBottom(null);
@@ -121,12 +97,7 @@ function istaChromeHide() {
 }
 
 /**
- * The banner's markup for one car.
- *
- * The VIN is shown in full, as the Garage shows it: this is the owner's own
- * car on the owner's own machine, and a workshop banner whose VIN is starred
- * out cannot be checked against the one on the screen. (The beta journal and
- * shared report links DO mask it -- those leave the machine; this does not.)
+ * The banner's markup for one car, VIN in full.
  * @param {object|null} car - the picked GarageCar, or null
  * @param {string|null} chassis - the chassis, when no car is picked
  * @returns {string} HTML
@@ -170,14 +141,7 @@ function istaBannerHtml(car, chassis) {
 }
 
 /**
- * Read KL15 / KL30 and paint the banner's two lamps.
- *
- * The same truth rules the INPA start screen's lamps use (core/nav.js
- * syncVselState): battery is on when `/api/state` reports a voltage at all,
- * ignition only on a strict `true`. With no cable both read "--" rather than
- * "off" -- unknown is not the same as off, and a workshop banner that
- * confidently says "off" about a car it cannot see is worse than one that
- * admits it does not know.
+ * Read KL15 / KL30 and paint the banner's lamps; "--" means unknown.
  * @returns {Promise<void>}
  */
 async function istaBannerSync() {
@@ -191,9 +155,9 @@ async function istaBannerSync() {
   try {
     st = await api('/api/state');
   } catch {
-    /* no engine: the lamps stay unknown */
+    /* lamps stay unknown */
   }
-  // the banner may have been redrawn (or the shell left) while we waited
+  // The banner may have been redrawn meanwhile.
   if (!document.getElementById('ista-kl30')) return;
   const known = !!st.connected;
   const batOn = st.battery != null;
@@ -205,8 +169,7 @@ async function istaBannerSync() {
     iv.textContent = '--';
     return;
   }
-  // a voltage when the cable reports one; the nominal flag means the cable
-  // cannot read its own lines, so say "on" rather than inventing a number
+  // Show "on" when the cable cannot measure the voltage.
   bv.textContent = batOn
     ? st.derived
       ? 'on'
@@ -224,7 +187,6 @@ function istaStateStart() {
   if (istaStateTimer != null) return;
   if (typeof setInterval !== 'function') return;
   istaStateTimer = setInterval(() => {
-    // the shell may have gone down without a stop (a screen navigated away)
     if (!istaChromeActive()) return istaStateStop();
     istaBannerSync();
   }, ISTA_STATE_MS);

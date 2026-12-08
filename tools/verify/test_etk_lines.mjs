@@ -1,10 +1,5 @@
 #!/usr/bin/env node
-// A parts line's validity: the window, the steering side, the gearbox and the
-// condition the catalogue prints -- what the bundle's per-variant `fit` list
-// never carried, and why a 2004 E46 was shown the pre-facelift bumper trim
-// beside its own. Pure helpers in screens/etk/lines.js.
-//
-//   node tools/verify/test_etk_lines.mjs
+// Checks parts-line validity (date window, steering, gearbox, condition) and row building in lines.mjs.
 import assert from 'node:assert';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,10 +14,7 @@ const ok = (m) => {
   if (process.env.V) console.log('  ok', m);
 };
 
-// THE GROUND TRUTH: E46 diagram 51_3267, callout 03, for VIN ...NJ87379
-// (type ET37, built 2004-09). The catalogue: 51 13 8 227 641 up to 09/2001
-// for cars with headlight washers; 51 13 7 043 407 from 09/2001, same
-// condition; 7 043 409 from 09/2001 without it; 8 208 485 up to 09/2001.
+// E46 diagram 51_3267 callout 03 for an ET37 built 09/2004.
 const old = {
   pos: '03',
   sachnr: '8227641',
@@ -65,13 +57,12 @@ assert.strictEqual(L.etkLineFits(old, { prod: 200110 }), false);
 assert.strictEqual(L.etkLineFits(cur, { prod: 200108 }), false);
 ok('the window is inclusive');
 
-// no month known (a variant picked by hand): the window is not applied
+// no build month: the window is not applied
 assert.strictEqual(L.etkLineFits(old, { steer: 'L' }), true);
 assert.strictEqual(L.etkLineFits(old, {}), true);
 assert.strictEqual(L.etkLineFits(old, null), true);
 ok('without a build month every window stays open');
 
-// steering and gearbox
 const rhd = { ln: [{ s: 'R' }] };
 const auto = { ln: [{ a: 'A' }] };
 assert.strictEqual(L.etkLineFits(rhd, { steer: 'L' }), false);
@@ -86,7 +77,7 @@ assert.strictEqual(L.etkLineFits(auto, { auto: 'A' }), true);
 assert.strictEqual(L.etkLineFits(auto, {}), true);
 ok('steering side and gearbox lines are for one of each');
 
-// several lines: the part fits when any does; no lines: always
+// fits when any line fits; no lines fits always
 const two = { ln: [{ t: 200109 }, { f: 200303 }] };
 assert.strictEqual(L.etkLineFits(two, { prod: 200201 }), false, 'in the gap');
 assert.strictEqual(L.etkLineFits(two, { prod: 200409 }), true);
@@ -94,8 +85,7 @@ assert.strictEqual(L.etkLineFits({ pos: '01', sachnr: '1' }, car), true);
 assert.strictEqual(L.etkLineFits({ ln: [] }, car), true);
 ok('a part fits when any of its lines does');
 
-// the sidecar merges onto the bundle's parts by callout and part number;
-// inline records win
+// the sidecar merges by callout and part number; inline records win
 const tree = {
   maingroups: [
     {
@@ -158,9 +148,7 @@ assert.strictEqual(
 );
 ok('the sidecar lands on the parts, inline records first');
 
-// THE ROWS THE TABLE DRAWS: one per callout and part number, the parts of a
-// callout grouped, a part listed on two lines folded into one row that shows
-// the line fitting the car, the supplement from the sidecar
+// table rows: grouped by callout, repeated lines folded
 {
   const parts = [
     { pos: '01', sachnr: '7519629', name: 'Vibration damper' },
@@ -204,7 +192,7 @@ ok('the sidecar lands on the parts, inline records first');
   );
   ok("the table groups a callout's parts and folds repeated lines");
 
-  // the line shown is the one that fits the car; without a car, the first
+  // shows the line that fits the car, else the first
   const two = {
     pos: '05',
     sachnr: '1',
@@ -222,7 +210,7 @@ ok('the sidecar lands on the parts, inline records first');
   assert.strictEqual(L.etkDisplayLine({ pos: '1', sachnr: '2' }, null), null);
   ok('a row shows the line that fits the car');
 
-  // a group whose parts differ in name takes the first's
+  // a mixed-name group takes the first name
   const mixed = L.etkRows(
     [
       { pos: '07', sachnr: '1', name: 'Bolt' },
@@ -235,7 +223,6 @@ ok('the sidecar lands on the parts, inline records first');
   assert.strictEqual(L.etkMonth(undefined), '');
   ok('mixed groups and months');
 
-  // the sidecar's supplements land on the parts
   const tree = {
     groups: [
       {
@@ -267,10 +254,7 @@ ok('the sidecar lands on the parts, inline records first');
 
 console.log(`test_etk_lines: ${passed} checks passed`);
 
-// THE PART INFORMATION WINDOW: the i on every part opens what the sidecar's
-// pt record knows -- weight, comment, the supersession chain, a set's
-// contents, REACH substances -- laid out as a head, a fact grid, the note
-// and tables, and only what is known.
+// part information window: only the known fields are shown
 {
   const fmt = (s) => `#${s}`;
   const sec = L.etkPartInfoSections(
@@ -339,8 +323,7 @@ console.log(`test_etk_lines: ${passed} checks passed`);
   ok('a part without a record shows its number and name only');
 }
 
-// The Kat mark rides on the line like steering and gearbox do, and the
-// part records reach the tree once, off the sidecar.
+// the Kat mark and part records come from the sidecar
 {
   const tree = {
     groups: [{ diagrams: [{ btnr: 'b', parts: [{ pos: '1', sachnr: '9' }] }] }],

@@ -1,6 +1,5 @@
-/* Tuning screen (screens/tuning/): firmware BIN editor -- toolbar, a
-   virtualized hex grid, and a TunerPro .xdf definition tree with per-item
-   editors. All colours come from the theme tokens so it tracks the 4 themes. */
+/* Tuning screen: BIN hex editor plus .xdf definition tree and editors.
+   Colours come from theme tokens only. */
 
 /* ---- toolbar -------------------------------------------------------------- */
 .tn-bar {
@@ -125,7 +124,7 @@
   text-transform: none;
   color: var(--ink-dim);
 }
-/* a plain name needs no address beside it: Expert shows where it lives */
+/* no address in the simple view */
 .tn-comfort-subject .tn-item-addr {
   display: none;
 }
@@ -170,7 +169,7 @@
 .tn-cat.open > .tn-cat-head .tn-cat-caret {
   color: var(--amber);
 }
-/* a collapsed section draws no body at all -- the rows are not built */
+/* collapsed section: no body */
 .tn-cat:not(.open) > .tn-cat-body {
   display: none;
 }
@@ -267,6 +266,24 @@
   font-size: 10.5px;
   color: var(--ink-faint);
   flex: none;
+}
+/* live mode: how an item is live (a dot before its address) */
+.tn-item-live-at {
+  flex: none;
+}
+.tn-item-live {
+  font-size: 9px;
+  line-height: 1;
+}
+.tn-item-live-pool {
+  color: var(--ink-faint);
+}
+.tn-item-live-open,
+.tn-item-live-watch {
+  color: var(--amber);
+}
+.tn-item-live-save {
+  color: var(--red, #c0392b);
 }
 .tn-item-body {
   padding: 0 10px;
@@ -464,16 +481,14 @@
   font-weight: 700;
 }
 
-/* a value outside the definition's declared range: a warning, not a block --
-   the bytes are legal, the tune may not be */
+/* value outside the definition's range: warn only */
 .tn-cell-oor {
   box-shadow: inset 0 0 0 2px var(--red);
   color: var(--red);
   font-weight: 700;
 }
 
-/* axis breakpoints are editable in place; they stay visually part of the
-   header rather than reading as another data cell */
+/* editable axis breakpoints, styled as header */
 .tn-axis-cell {
   border: none;
   border-radius: 0;
@@ -734,12 +749,8 @@
   }
 }
 
-/* ---- kind filter chips ----------------------------------------------------
-   Narrow a 5,000-item definition to the kind you are actually hunting. Each
-   chip carries its kind's accent (the same colours as the row badges) and its
-   count, so the makeup of the file reads at a glance. "All on" and "all off"
-   are the same state -- everything shows -- so the bar can never filter the
-   list down to nothing. */
+/* ---- kind filter chips ---- */
+/* All on and all off both show everything. */
 .tn-kind-bar {
   display: flex;
   align-items: center;
@@ -802,13 +813,8 @@
   color: var(--red);
 }
 
-/* ---- coverage map ---------------------------------------------------------
-   Shade every byte the loaded definition describes, rotating through eight
-   hues so the seam between two adjacent parameters is visible. This is a
-   BACKGROUND wash only: the changed-byte and selection styles paint over it,
-   because "I edited this" and "this is the parameter I opened" must stay
-   readable on top of the map. Hues are spread around the wheel and kept at
-   low alpha so hex digits stay legible in both themes. */
+/* ---- coverage map ---- */
+/* Background tint for each defined parameter, eight hues in rotation. */
 .tn-hb.tn-cv {
   border-radius: 2px;
 }
@@ -875,7 +881,7 @@
   display: block;
 }
 
-/* restored-session notice: says WHY an image is already open after a reload */
+/* restored-session notice */
 .tn-restored {
   color: var(--green);
 }
@@ -892,10 +898,7 @@
   color: var(--amber);
 }
 
-/* ---- table: summary row + modal editor ------------------------------------
-   A 16x16 map inline pushes the rest of the definition list off screen and
-   leaves cells too cramped to work in, so the row carries a summary and the
-   grid opens in a dialog with room to tune. */
+/* ---- table: summary row + modal editor ---- */
 .tn-tbl-summary {
   display: flex;
   align-items: center;
@@ -927,10 +930,7 @@
   display: flex;
   flex-direction: column;
   gap: 0;
-  /* SIZE TO THE GRID, not to the viewport. A 6x6 table needs ~550px and a
-     16x16 needs far more; a fixed width left small tables floating in an
-     empty dialog. fit-content grows with the table and stops at 96vw, and
-     the min-width keeps the toolbar from wrapping on the smallest tables. */
+  /* size to the grid, not the viewport */
   width: fit-content;
   min-width: min(560px, 96vw);
   max-width: 96vw;
@@ -1022,10 +1022,7 @@
 .tn-tool-spacer {
   flex: 1;
 }
-/* The selection counter changes text constantly ("3 cells selected" ->
-   "12 cells selected"), and the modal is width:fit-content -- so without a
-   fixed box the whole dialog would grow and shrink on every drag. Reserve a
-   stable width and let long text ellipsise inside it. */
+/* fixed width so the dialog does not resize as the count changes */
 .tn-sel-info {
   font-family: var(--mono);
   font-size: 10.5px;
@@ -1054,8 +1051,7 @@
   padding: 4px 10px;
   font-size: 11.5px;
 }
-/* ---- the dialog's controls: pills for the toggles, grouped segments for
-   the operations, one quiet height for all of them ---------------------- */
+/* ---- dialog controls ---- */
 .tn-modal-tools {
   gap: 6px;
   padding: 8px 14px;
@@ -1177,7 +1173,7 @@
   font-size: 10.5px;
   color: var(--ink-faint);
 }
-/* keyboard crib: discoverability for the shortcuts, without a help dialog */
+/* keyboard shortcut hints */
 .tn-modal-keys {
   font-family: var(--mono);
   font-size: 10px;
@@ -1222,9 +1218,8 @@
   color: var(--ink-faint);
 }
 
-/* Clipboard proxy: an off-screen textarea that holds focus for the grid so
-   native Cmd-C / Cmd-V events fire without needing clipboard permissions.
-   Not display:none -- a hidden element cannot take focus. */
+/* Off-screen textarea that takes focus so copy/paste events fire.
+   Not display:none: it must be focusable. */
 .tn-clip-proxy {
   position: absolute;
   left: -9999px;
@@ -1238,9 +1233,8 @@
   overflow: hidden;
 }
 
-/* ---- hex editor: selection, cursor, find, inspector ------------------------ */
-/* The pane is a column: head / find bar / body / status. Only the body grows,
-   so the strips stay put while a 1 MB image scrolls behind them. */
+/* ---- hex editor: selection, cursor, find, inspector ---- */
+/* only the body grows */
 .tn-hex-body {
   flex: 1;
   display: flex;
@@ -1328,7 +1322,7 @@
   min-width: 90px;
 }
 
-/* status strip: cursor position in both bases, plus the live selection size */
+/* status strip */
 .tn-hex-status {
   display: flex;
   align-items: center;
@@ -1353,18 +1347,11 @@
   text-overflow: ellipsis;
 }
 
-/* byte grouping + cursor crosshair. The gap is margin, not padding, so it does
-   not widen the hit target and mis-align the click-to-open gesture. */
+/* byte grouping + cursor crosshair; the gap is margin so hit targets stay put */
 .tn-hb-gap {
   margin-left: 7px;
 }
-/* SELECTION OUTSHINES EVERYTHING.
-   A selected byte also carries a coverage-map tint (.tn-cv1-8), and those are
-   single-class rules of equal specificity -- so the map colour was winning and
-   the selection barely read over the hex, while the ASCII column (which has no
-   map tint) looked fine. The selection is the thing the user is actively
-   doing, so it must dominate: solid amber, dark ink, and !important to beat
-   the map regardless of source order. */
+/* selection beats the coverage-map tint */
 .tn-hb.tn-hb-sel,
 .tn-hb.tn-cv.tn-hb-sel {
   background: var(--amber) !important;
@@ -1393,8 +1380,7 @@
 .tn-hb-changed.tn-hb-cur {
   color: var(--bg);
 }
-/* the crosshair is deliberately faint -- it orients you without competing with
-   the coverage map underneath it */
+/* faint crosshair */
 .tn-hb-cross {
   background: rgba(127, 127, 127, 0.1);
 }
@@ -1475,17 +1461,13 @@
   }
 }
 
-/* ---- hex editor: breathing room ------------------------------------------- */
-/* The hex pane now carries three columns of its own (offsets, bytes, ASCII)
-   plus the inspector, so it needs a bigger share of the split than the old
-   read-only dump did -- otherwise the ASCII column clips and the inspector
-   truncates its int32s. The defs tree tolerates narrowing far better. */
+/* ---- hex editor: breathing room ---- */
+/* the hex pane gets the bigger share of the split */
 .tn-workspace {
   grid-template-columns: minmax(260px, 0.78fr) minmax(560px, 1.55fr);
 }
 
-/* Header and find bar share one line each but wrap gracefully rather than
-   forcing the pane wider than its column. */
+/* wrap rather than widen the pane */
 .tn-hex-head,
 .tn-find {
   flex-wrap: wrap;
@@ -1498,8 +1480,7 @@
   font-size: 10px;
 }
 
-/* Let the byte grid keep its natural width and give ASCII whatever is left,
-   instead of both being `flex: none` and overflowing the pane. */
+/* bytes keep their width; ASCII takes the rest */
 .tn-hex-row {
   gap: 12px;
 }
@@ -1509,7 +1490,7 @@
   overflow: hidden;
 }
 
-/* The inspector sizes to its content so 10-digit int32s stop being elided. */
+/* inspector sizes to its content */
 .tn-insp {
   width: auto;
   min-width: 190px;
@@ -1521,8 +1502,7 @@
 .tn-insp-v {
   white-space: nowrap;
 }
-/* the secondary (unsigned / hex) reading is a nicety -- drop it before the
-   primary value is ever truncated */
+/* the secondary reading gives way first */
 .tn-insp-alt {
   max-width: 78px;
   overflow: hidden;
@@ -1541,19 +1521,8 @@
   }
 }
 
-/* ---- hex editor: one scrollbar, not three --------------------------------- */
-/* The workspace used a fixed `calc(100vh - 260px)`, which was tuned for the old
-   bare hex dump. The pane now carries a find bar, a status strip and an
-   inspector, so that guess overflowed the viewport: the page itself scrolled,
-   the inspector scrolled, and the hex list scrolled -- three targets, and which
-   one a wheel gesture hit depended on the pixel it was over.
-   Anchoring the grid to the space actually left below it collapses that back to
-   the single scrollbar that matters: the hex list's. */
-/* #view is the scroll container, not the window, so the old `100vh` was never
-   the right basis -- it counted chrome living outside the scrolled area, and
-   the pane overflowed. Make #view a flex column for this screen and the
-   workspace just takes whatever height is left, with no magic number to drift
-   out of date when the header or toolbar changes. */
+/* ---- hex editor: one scrollbar ---- */
+/* the workspace takes the height left in #view; only the hex list scrolls */
 body.apps-section .view:has(.tn-workspace) {
   display: flex;
   flex-direction: column;
@@ -1564,8 +1533,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   min-height: 0;
   height: auto;
 }
-/* the inspector rides along with the hex list rather than scrolling apart from
-   it -- its content is a fixed dozen rows and always fits */
+/* inspector does not scroll on its own */
 .tn-insp {
   overflow: visible;
 }
@@ -1575,8 +1543,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   flex: 1;
 }
 
-/* Two-line labels ("float32 LE" wrapping) made the inspector rows ragged and
-   forced the extra height that caused the overflow in the first place. */
+/* one-line labels */
 .tn-insp-k {
   width: 70px;
   white-space: nowrap;
@@ -1585,11 +1552,8 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   padding: 2px 10px;
 }
 
-/* ---- hex context menu -----------------------------------------------------
-   Replaces the browser menu, which offers nothing over a hex dump. Fixed
-   position because it is appended to <body> and placed from viewport
-   coordinates -- keeping it out of the hex pane means the pane's own
-   overflow/scroll can never clip it. */
+/* ---- hex context menu ---- */
+/* fixed: lives on <body> so the pane cannot clip it */
 .tn-ctx {
   position: fixed;
   z-index: 200;
@@ -1633,7 +1597,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   background: var(--line);
 }
 
-/* ---- toolbar: grouped, not eleven identical buttons --------------------- */
+/* ---- table toolbar ---- */
 .tn-modal .tn-modal-tools {
   gap: 4px;
   padding: 8px 12px;
@@ -1655,7 +1619,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   opacity: 0.4;
   cursor: not-allowed;
 }
-/* a hairline between logical groups instead of eleven equal-weight buttons */
+/* hairline between groups */
 .tn-modal .tn-tool-sep {
   width: 1px;
   height: 18px;
@@ -1670,17 +1634,14 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   border-radius: 5px;
   font-variant-numeric: tabular-nums;
 }
-/* the footer crib line is reference, not chrome -- keep it quiet */
+/* quiet footer hint */
 .tn-modal .tn-modal-meta {
   font-size: 10px;
   color: var(--ink-faint);
   line-height: 1.5;
 }
 
-/* Weight by role, so eleven buttons stop reading as one undifferentiated row:
-   the value ops (set / +− / ×%) act on what you typed and sit next to the
-   input as a connected unit; the shape ops (interp / smooth) are secondary;
-   undo and revert are recovery and stay quietest until hovered. */
+/* value ops strongest, shape ops secondary, undo/revert quietest */
 .tn-modal .tn-modal-tools .tn-bulk {
   border-color: var(--line-bright, var(--line));
   color: var(--ink);
@@ -1726,15 +1687,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   color: var(--ink);
 }
 
-/* ---- reclaim vertical space for the editor --------------------------------
-   The page header (eyebrow + 40px title + two lines of prose) was eating
-   roughly a third of the viewport before the editor even started, on a screen
-   whose entire job is showing as many rows as possible. The intro text earns
-   its place the first time you land here and never again, so on this screen
-   the header shrinks and the prose goes away -- the buttons below it say
-   "Load BIN" and "Load .xdf", which is the same information.
-
-   Scoped to :has(.tn-workspace) so no other screen is affected. */
+/* ---- compact page header on the tuning screen ---- */
 body.apps-section .view:has(.tn-workspace) .screen-head .eyebrow,
 body.apps-section .view:has(.tn-workspace) .screen-head .subtitle {
   display: none;
@@ -1749,7 +1702,7 @@ body.apps-section .view:has(.tn-workspace) .screen-head .title {
   line-height: 1.2;
   margin: 0;
 }
-/* the load/save bar: tighter, and it no longer needs to shout */
+/* tighter load/save bar */
 body.apps-section .view:has(.tn-workspace) .tn-bar {
   margin: 0 0 10px;
   padding: 0;
@@ -1759,30 +1712,19 @@ body.apps-section .view:has(.tn-workspace) .tn-bar .btn {
   font-size: 12.5px;
 }
 
-/* give the panes a sane floor so the grid never collapses to a few rows */
+/* minimum pane height */
 body.apps-section .view:has(.tn-workspace) > .tn-workspace {
-  min-height: 0; /* let the flex child actually shrink-to-fit */
+  min-height: 0; /* let the flex child shrink */
 }
 .tn-hexpane,
 .tn-defs {
   min-height: 420px;
 }
 
-/* ============================================================================
-   TABLE EDITOR GRID
-   ============================================================================
-   The map view every tuning tool shares: one continuous colour field on dark
-   seams, breakpoints on recessed edges, the corner naming both axes, and a
-   changed cell marked with a tick. Colour IS the data here -- paint() sets a
-   full-strength heat colour and a contrast-checked ink per cell -- so the
-   chrome around it stays flat and quiet.
-   Last in the file so it wins over the generic .tn-table / .tn-cell rules. */
+/* ---- table editor grid ---- */
+/* Cell colours come from paint(). Keep after the generic .tn-table rules. */
 
-/* The dialog is width: fit-content, sized by its toolbar. The grid must not
-   push that out: inline-size containment keeps a 100%-wide table from
-   counting toward the dialog's intrinsic width, so the grid fills whatever
-   the toolbar needs and scrolls sideways past it. A table too wide for that
-   raises the dialog's own min-width from the grid builder. */
+/* the grid does not widen the dialog; it scrolls sideways */
 .tn-modal .tn-modal-grid {
   padding: 0;
   background: var(--bg);
@@ -1835,8 +1777,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
 /* ---- axes: recessed strips, breakpoints editable in place ---------------- */
 .tn-modal .tn-table thead th,
 .tn-modal .tn-table .tn-rowhead {
-  /* light strips with dark figures: the break points frame the map and
-     are never mistaken for it */
+  /* light strips, distinct from the map */
   background: var(--panel-2);
   color: var(--ink-dim);
   font-size: 12px;
@@ -1863,12 +1804,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
 .tn-modal .tn-table thead .tn-corner {
   z-index: 3;
 }
-/* GEOMETRY. The grid builder sets table-layout: fixed with a <colgroup>, so
-   every column has a definite width and an input can fill its cell to 100%
-   -- in an auto-layout table a percentage width falls back to the input's
-   intrinsic ~20-character width and the columns balloon. Row height is fixed
-   too, so a font with different metrics cannot leave a gap between the
-   colour and the seam. */
+/* fixed column widths (set by the grid builder) and fixed row height */
 .tn-modal .tn-table thead th:not(.tn-corner),
 .tn-modal .tn-table .tn-rowhead {
   padding: 0 8px;
@@ -1911,14 +1847,13 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   color: var(--amber);
   font-weight: 700;
 }
-/* the axis a selection sits on lights up: you always know where you are */
+/* highlight the selection's axis cells */
 .tn-modal .tn-table th.tn-ax-hl {
   background: rgba(244, 211, 94, 0.22);
   color: var(--ink);
 }
 
-/* the corner names both axes, the way a printed map does: row axis at the
-   left, column axis at the right, one line */
+/* corner names both axes */
 .tn-modal .tn-table .tn-corner {
   padding: 0 6px;
   height: 22px;
@@ -1930,8 +1865,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   letter-spacing: 0.04em;
   color: var(--ink-faint);
 }
-/* two short lines in the one header row: the units never fit side by side
-   in the row-axis column, and wrapping made the header twice as tall */
+/* axis units on two short lines */
 .tn-corner-y,
 .tn-corner-x {
   display: block;
@@ -1976,17 +1910,13 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
 .tn-modal .tn-table td .tn-cell.sel {
   box-shadow: inset 0 0 0 2px #2f6fed;
 }
-/* editing: the cell steps out of the map and becomes an input again */
-/* near black, with white figures and a ring: darker than any tint around
-   it, so the cell being typed in is unmistakable */
+/* editing: near-black cell with a ring */
 .tn-modal .tn-table td .tn-cell:focus {
   background: #05080b !important;
   color: #ffffff !important;
   box-shadow: inset 0 0 0 2px #2f6fed;
 }
-/* changed: bold figure and a corner tick. Amber text when there is no heat
-   colour; on a heat colour the inline contrast ink wins and the tick carries
-   the meaning. */
+/* changed: bold figure and a corner tick */
 .tn-modal .tn-table td .tn-cell.tn-cell-edited {
   color: var(--amber);
   font-weight: 700;
@@ -1997,8 +1927,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   );
   background-repeat: no-repeat;
 }
-/* out of the definition's range: red edge marker, a warning that stays a
-   grid rather than wallpaper */
+/* out of range: red edge marker */
 .tn-modal .tn-table td .tn-cell.tn-cell-oor {
   box-shadow: inset 3px 0 0 var(--red);
   color: var(--red);
@@ -2010,7 +1939,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
     inset 0 0 0 2px #2f6fed;
 }
 
-/* the colour scale in the footer, so the map has a key */
+/* colour scale key */
 .tn-heat-scale {
   display: inline-flex;
   align-items: center;
@@ -2031,7 +1960,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   background: linear-gradient(90deg, #0f5560, #263d45, #4a3336, #9a2c2c);
 }
 
-/* the modal chrome itself, quieter so the DATA is the loudest thing */
+/* quiet modal chrome */
 .tn-modal {
   border-radius: 8px;
 }
@@ -2046,12 +1975,12 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
 }
 .tn-modal-foot {
   padding: 8px 12px;
-  /* the dialog is as wide as its table now, not its footer */
+  /* footer wraps to the table's width */
   flex-wrap: wrap;
   row-gap: 4px;
 }
 
-/* ---- scrollbars: the same thumb as every other pane in the app ----------- */
+/* ---- scrollbars ---- */
 .tn-defs-list::-webkit-scrollbar,
 .tn-hex-scroll::-webkit-scrollbar,
 .tn-insp-rows::-webkit-scrollbar,
@@ -2090,7 +2019,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   background: var(--sb-track, transparent);
 }
 
-/* ---- XDF browser: the shared definition library, grouped by ECU -------- */
+/* ---- XDF browser ---- */
 .tn-xdfb {
   width: min(680px, 92vw);
   display: flex;
@@ -2179,8 +2108,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   color: var(--ink);
 }
 
-/* with heat on, the colour field is the information: no out-of-range
-   markers competing with it. They return in the plain view. */
+/* no out-of-range markers with heat on */
 .tn-modal .tn-table.tn-heat-on td .tn-cell.tn-cell-oor {
   box-shadow: none;
   font-weight: inherit;
@@ -2189,10 +2117,8 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   box-shadow: inset 0 0 0 2px #2f6fed;
 }
 
-/* ---- LIVE mode ------------------------------------------------------------
-   A second toolbar row: arm a running ECU and mirror edits onto it live,
-   then fold them into the calibration with Save. The dot reads red when
-   armed, the way a record light does. */
+/* ---- live mode ---- */
+/* Toolbar row that mirrors edits onto a running ECU; red dot when armed. */
 .tn-live {
   display: flex;
   flex-wrap: nowrap;
@@ -2201,9 +2127,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   width: 100%;
   margin-top: 2px;
 }
-/* live mode's own things that hide and show (buttons, windows, menus,
-   the connecting line) each have a display of their own, which would beat
-   the attribute */
+/* make [hidden] win over these elements' own display */
 .tn-live-open[hidden],
 .tn-live-apps[hidden],
 .tn-live-apps-menu[hidden],
@@ -2222,16 +2146,11 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   background: var(--red);
   border-color: var(--red);
 }
-/* the save to the ECU keeps to the far right of the live row, apart from
-   the things that are safe to press */
+/* save-to-ECU sits apart at the far right */
 .tn-live .tn-live-keep {
   margin-left: auto;
 }
-/* The live row (nowrap, above) at one height and one type size. Its buttons
-   and ticks keep their words on one line and never shrink; when the row runs
-   out of room it is the status sentence that gives way (it ellipsises), not
-   the controls -- squeezed, every button had wrapped to two lines at a
-   different size. */
+/* controls never shrink; the status text ellipsises instead */
 .tn-live > .btn,
 .tn-live .tn-live-apps-btn {
   flex: none;
@@ -2266,7 +2185,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   flex: 1 1 0;
   min-width: 0;
 }
-/* the count of open tables is a switch for the list on the left */
+/* open-tables count toggles the list */
 .tn-live-open {
   padding: 0;
   border: 0;
@@ -2304,15 +2223,11 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   color: var(--red);
 }
 
-/* The live cursor: the cell of the open table the DME is reading. */
-/* the cells the value is blended from: lit by their share (--live-w, set
-   per cell), over whatever heat colour they carry. Shading only. */
+/* Live cursor: cells the DME is reading, shaded by their weight. */
 .tn-modal .tn-table td .tn-cell.tn-cell-deep {
   color: #f4f7fa !important;
 }
-/* !important: a cell outside the definition's range has its own, more
-   specific shadow rules (a red edge, or none with heat on), and those wiped
-   the shading off exactly those cells while their figures still went light */
+/* !important: beats the out-of-range shadow rules */
 .tn-modal .tn-table td .tn-cell.tn-cell-near {
   box-shadow: inset 0 0 0 100px
     rgba(255, 255, 255, calc(var(--live-w, 0.2) * 0.42)) !important;
@@ -2322,9 +2237,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
     inset 0 0 0 2px #2f6fed,
     inset 0 0 0 100px rgba(255, 255, 255, calc(var(--live-w, 0.2) * 0.42)) !important;
 }
-/* the live readout: a strip between the toolbar and the grid, one labelled
-   figure per axis and the table's value there. Fixed-width figures, so the
-   strip does not shuffle as the engine moves. */
+/* live readout strip: axis values and table value, fixed-width figures */
 .tn-cursor-info {
   display: flex;
   align-items: baseline;
@@ -2365,8 +2278,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   color: var(--ink-faint);
 }
 
-/* The table as a surface: a floating window of its own over the dialog,
-   moved by its title bar and sized by its corner. */
+/* floating surface-plot window */
 .tn-surface-win {
   position: fixed;
   z-index: 70;
@@ -2432,8 +2344,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
 .tn-surface.tn-surface-flat:active {
   cursor: default;
 }
-/* "Graph": the table's drawings, picked from a list under one button in the
-   table's own toolbar */
+/* "Graph" picker */
 .tn-graph-pick {
   display: inline-block;
 }
@@ -2467,8 +2378,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   content: '✓ ';
 }
 
-/* The table editor docked in the right-hand pane: it replaces the hex view
-   and the inspector while a table is open, instead of floating over the page. */
+/* table editor docked in place of the hex view */
 .tn-hexpane.tn-has-table > *:not(.tn-modal-back) {
   display: none !important;
 }
@@ -2491,12 +2401,8 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   border: 0;
   border-radius: 0;
 }
-/* The table keeps to the top left; the rest of the pane is ruled into blank
-   cells at the same pitch (measured off the real ones by the editor), so it
-   reads as the filled corner of a sheet. The rules scroll with the table. */
+/* rest of the pane ruled into blank cells at the table's pitch */
 .tn-modal-back.tn-docked .tn-modal-grid.tn-sheet {
-  /* the page's own dark, ruled like the table: the filled corner of a
-     sheet, not a light panel beside it */
   background-color: var(--bg);
   background-image:
     linear-gradient(
@@ -2513,8 +2419,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   background-position: var(--sheet-x) var(--sheet-y);
   background-attachment: local;
 }
-/* on a sheet the table's own outer edges are ruled too, or the blank cells
-   next to it would have no line on that side */
+/* rule the table's outer edges too */
 .tn-modal-back.tn-docked .tn-table tr > *:last-child {
   border-right: 1px solid var(--line-bright, var(--line));
 }
@@ -2541,8 +2446,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   min-width: 0;
 }
 
-/* Live values in floating windows (the surface window's frame): a dial for
-   engine speed, and a list of the rest. */
+/* floating live-value windows */
 .tn-gauge-win {
   min-width: 190px;
   min-height: 130px;
@@ -2560,7 +2464,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   justify-content: center;
   overflow: hidden;
 }
-/* "UI apps": the floating windows, picked from a list under one button */
+/* "UI apps" picker */
 .tn-live-apps {
   position: relative;
 }
@@ -2627,7 +2531,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   color: var(--ink-faint);
 }
 
-/* The fault memory window: a row of controls over the list. */
+/* fault memory window */
 .tn-gauge-win-faults .tn-gauge-body {
   display: flex;
   flex-direction: column;
@@ -2701,13 +2605,12 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   color: var(--ink-faint);
 }
 
-/* Data logging as a page of the Flashing/Tuning & Logging app: it scrolls
-   inside the page like the others. */
+/* data logging page */
 .fb-page-logging {
   padding: 10px 14px 12px;
   overflow: auto;
 }
-/* its heading: one line, the car a choice in it */
+/* one-line heading with a car picker */
 .log-pagehead {
   display: flex;
   align-items: center;
@@ -2755,8 +2658,7 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
   margin-top: 10px;
 }
 
-/* The editor as a page of the Flashing/Tuning app: it fills the page, which
-   scrolls when the window is too short for it. */
+/* tuning editor page */
 #fb-page-tuning {
   overflow: auto;
   padding-bottom: 12px;
@@ -2847,4 +2749,56 @@ body.tn-away .tn-surface-win {
   margin-right: 8px;
   font-size: 10px;
   color: var(--amber);
+}
+
+/* live mode: picker of RAM-backed values */
+.tn-pool-modal {
+  width: min(640px, 96vw);
+}
+.tn-pool-about {
+  margin: 0 0 10px;
+  color: var(--ink-dim);
+  font-size: 12.5px;
+}
+.tn-pool-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.tn-pool-find {
+  flex: 1;
+  min-width: 0;
+}
+.tn-pool-used {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.tn-pool-used.over {
+  color: var(--red);
+}
+.tn-pool-list {
+  max-height: 50vh;
+  overflow-y: auto;
+}
+.tn-pool-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 2px;
+  font-size: 12.5px;
+}
+.tn-pool-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tn-pool-meta {
+  flex: none;
+  color: var(--ink-faint);
+  font-family: var(--mono);
+  font-size: 10.5px;
 }

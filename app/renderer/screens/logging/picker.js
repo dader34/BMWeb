@@ -1,22 +1,14 @@
 /**
- * @file Data logging: choosing what to log -- the module list, the readable
- * jobs on a module, and the result registers a job declares.
+ * @file Data logging: choosing modules, readable jobs and result registers.
  *
- * Fourth piece of screens/logging/ (see store.js for the folder map).
- *
- * NOTHING THAT WRITES IS OFFERED. A logging run polls its selection over and
- * over for as long as the user leaves it going; a write in that rotation
- * would be fired hundreds of times against a live car. isWriteJob
- * (core/bestvm/write-guard.js) is default-deny -- an unrecognised name counts
- * as a write -- so the filter here is the same one the VM's guard uses, and
- * an oddly named job is left out rather than logged.
+ * - Never offer a write job: logging repeats every job (filter: isWriteJob).
  */
 
 /* exported logReadableJobs, logResultKeys, LogSelection */
 
 /**
  * The modules of a chassis, flattened out of its sections.
- * @param {string} chassis - The chassis id, e.g. 'E46'.
+ * @param {string} chassis - e.g. 'E46'
  * @returns {Promise<Array<{sgbd: string, label: string, code: string, group: string|null, section: string}>>}
  */
 async function logModulesFor(chassis) {
@@ -25,8 +17,7 @@ async function logModulesFor(chassis) {
   for (const sec of (ch && ch.sections) || []) {
     for (const ecu of sec.ecus || []) {
       if (!ecu || !ecu.sgbd) continue;
-      // the whole record travels: `group` is what lets a job be routed to the
-      // variant actually fitted, and rebuilding the object later drops it
+      // `group` routes a job to the fitted variant
       out.push({
         sgbd: ecu.sgbd,
         label: ecu.label || ecu.code || ecu.sgbd,
@@ -40,15 +31,9 @@ async function logModulesFor(chassis) {
 }
 
 /**
- * The jobs on a module that are safe to poll: everything the build shipped,
- * minus every write.
- *
- * INITIALISIERUNG and ENDE are excluded by the write classifier already
- * (INITIALISIER is a write token) -- which is correct here for a second
- * reason: the session machinery runs them itself, and scheduling them would
- * fight it.
- * @param {string} sgbd - The module's SGBD.
- * @returns {Promise<string[]>} Readable job names, sorted.
+ * A module's jobs that are safe to poll (no writes), sorted.
+ * @param {string} sgbd
+ * @returns {Promise<string[]>}
  */
 async function logReadableJobs(sgbd) {
   const names = await jobNamesFor(sgbd);
@@ -56,20 +41,11 @@ async function logReadableJobs(sgbd) {
 }
 
 /**
- * The result registers a job declares, with the comment the SGBD carries.
- *
- * /api/ecu/<s>/results/<JOB> ships either "NAME : comment" strings (what the
- * web export writes) or {name, unit} objects (the spec export), so both are
- * normalised. Registers starting with '_' are EDIABAS internals (the raw hex
- * telegrams) and JOB_STATUS is the call's own OK flag -- neither is a
- * measurement, so neither is offered.
- *
- * The unit is usually absent here and only becomes known once the ECU
- * answers (see logUnitFor in store.js); when the spec build did carry one it
- * is passed through so the picker can show it up front.
- * @param {string} sgbd - The module's SGBD.
- * @param {string} job - The job name.
- * @returns {Promise<Array<{name: string, comment: string, unit: string}>>} The keys; [] when none shipped.
+ * The measurement registers a job declares, with their comments; skips raw
+ * '_' registers and JOB_STATUS.
+ * @param {string} sgbd
+ * @param {string} job
+ * @returns {Promise<Array<{name: string, comment: string, unit: string}>>} [] when none
  */
 async function logResultKeys(sgbd, job) {
   let raw;
@@ -78,7 +54,7 @@ async function logResultKeys(sgbd, job) {
       `/api/ecu/${String(sgbd).toLowerCase()}/results/${encodeURIComponent(job)}`
     );
   } catch (e) {
-    return []; // no result schema shipped for this job
+    return [];
   }
   return (Array.isArray(raw) ? raw : [])
     .map((r) => {
@@ -103,13 +79,7 @@ async function logResultKeys(sgbd, job) {
     );
 }
 
-/**
- * What the user has chosen to log, and the rules for changing it.
- *
- * Held as a flat map of series id -> the module/job/key it names, because
- * that is exactly what the store declares and the scheduler groups; the UI's
- * tree shape is rebuilt from it on demand rather than stored twice.
- */
+/** What the user has chosen to log: series id -> module, job and key. */
 class LogSelection {
   constructor() {
     /** @type {Map<string, {sgbd: string, label: string, group: string|null, job: string, key: string}>} */
@@ -118,9 +88,9 @@ class LogSelection {
 
   /**
    * Whether a key is selected.
-   * @param {string} sgbd - The module.
-   * @param {string} job - The job.
-   * @param {string} key - The register.
+   * @param {string} sgbd
+   * @param {string} job
+   * @param {string} key
    * @returns {boolean}
    */
   has(sgbd, job, key) {
@@ -129,10 +99,10 @@ class LogSelection {
 
   /**
    * Select or deselect one key.
-   * @param {{sgbd: string, label: string, group: string|null}} mod - The module.
-   * @param {string} job - The job.
-   * @param {string} key - The register.
-   * @param {boolean} on - Whether it should be selected.
+   * @param {{sgbd: string, label: string, group: string|null}} mod
+   * @param {string} job
+   * @param {string} key
+   * @param {boolean} on
    * @returns {void}
    */
   set(mod, job, key, on) {
@@ -141,9 +111,7 @@ class LogSelection {
       this.items.delete(id);
       return;
     }
-    // a write must never enter the rotation, whatever called this. The
-    // measurement values are no SGBD job at all (packet.js): a read of the
-    // DME's own value table, which the name-based guard cannot know.
+    // Never log a write job.
     if (job !== LOG_PACKET_JOB && isWriteJob(job)) return;
     this.items.set(id, {
       sgbd: mod.sgbd,
@@ -155,15 +123,15 @@ class LogSelection {
   }
 
   /**
-   * Deselect one series by its id (what a chart card knows itself as).
-   * @param {string} id - The series id (logSeriesKey).
-   * @returns {boolean} Whether it was selected.
+   * Deselect one series.
+   * @param {string} id - logSeriesKey
+   * @returns {boolean} whether it was selected
    */
   remove(id) {
     return this.items.delete(id);
   }
 
-  /** @returns {number} How many keys are selected. */
+  /** @returns {number} */
   get size() {
     return this.items.size;
   }
@@ -177,8 +145,7 @@ class LogSelection {
   }
 
   /**
-   * The selection as the scheduler wants it: one entry per (module, job),
-   * carrying every key chosen on it.
+   * The selection grouped by (module, job) for the scheduler.
    * @returns {Array<{sgbd: string, label: string, group: string|null, job: string, keys: string[]}>}
    */
   targets() {
@@ -208,11 +175,9 @@ class LogSelection {
   }
 
   /**
-   * Rebuild from a saved preset, dropping anything that would now be a write
-   * -- the classifier can tighten between builds, and a preset must not be a
-   * way around it.
-   * @param {Array<{sgbd: string, label: string, group: string|null, job: string, key: string}>} rows - Saved rows.
-   * @returns {LogSelection} this.
+   * Rebuild from a saved preset, dropping write jobs.
+   * @param {Array<{sgbd: string, label: string, group: string|null, job: string, key: string}>} rows
+   * @returns {LogSelection} this
    */
   fromJSON(rows) {
     this.items.clear();
@@ -229,7 +194,7 @@ class LogSelection {
   }
 }
 
-// node loads these pieces as modules; the browser gives them one shared scope
+// for node tests
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     logModulesFor,

@@ -1,33 +1,20 @@
 /**
- * @file Tuning screen: the table as a graph. A "Graph" list in the table
- * dialog opens a floating window that draws the map one of two ways, the
- * way a map editor does: the grid shows the figures, the graph shows the
- * shape -- a step, a hole or a ridge is plain there long before it is in a
- * column of numbers. Under live mode the point the DME is reading rides on
- * it.
- *
- * 3D is a shaded sheet, turned by dragging: each cell is a corner, each
- * patch between four cells is filled with the heat colour of their mean and
- * painted back to front. 2D is one line per row over the column axis, on a
- * dark plot. Both on a plain canvas.
+ * @file Tuning screen: a table drawn as a 2D line graph or a draggable 3D
+ * surface, in a floating window, with the live point the DME is reading.
  */
 /* exported tnSurfaceAttach, tnSurfaceDetach, tnSurfaceRequest */
 
-/** The window's size when it first opens. */
+/** Initial window size. */
 const TN_SURFACE_W = 480;
 const TN_SURFACE_H = 440;
-/** How much of the pane's height the value axis takes at full swing. */
+/** Share of the pane height the value axis spans. */
 const TN_SURFACE_Z = 0.55;
-/** Where the choice is remembered between tables and visits: '2d', '3d',
- *  or '0' for no graph ('1' is the 3D tick this list replaced). */
+/** Stored choice: '2d', '3d', or '0' for none ('1' also means 3D). */
 const TN_SURFACE_KEY = 'bmweb.tuning.surface';
-/** Where the window was last left, so the next table's opens there too. */
+/** Last window position, reused for the next table. */
 let tnSurfacePlace = null;
 
-// The floating windows of this screen (the surface, the gauge, the values)
-// stack by use: whichever was pressed or dragged last is on top. One
-// listener for all of them, on the way down, so it runs before the window's
-// own handlers and whatever they do.
+// The last floating window pressed comes to the front.
 let tnFloatTop = 70;
 if (typeof document !== 'undefined' && document.addEventListener)
   document.addEventListener(
@@ -57,11 +44,7 @@ function tnSurfaceWanted() {
 }
 
 /**
- * Add the Graph list to a table dialog that has just been built, and the
- * window it opens: a floating one of its own, moved by its title bar and
- * sized by its corner, so the grid keeps the dialog to itself. A curve (one
- * row or one column) has no surface, so its list offers 2D alone; a single
- * value has nothing to draw and gets no list.
+ * Add the Graph menu and its floating window to a table dialog.
  * @param {TableModal} m
  * @returns {void}
  */
@@ -92,8 +75,7 @@ function tnSurfaceAttach(m) {
   const head = win.querySelector('.tn-surface-head');
   const pane = win.querySelector('.tn-surface');
   const canvas = win.querySelector('canvas');
-  // on the page itself, above everything: the table editor is docked in a
-  // pane that clips, and this window is free to sit anywhere
+  // On the body: the editor pane clips.
   document.body.appendChild(win);
   const place = tnSurfacePlace || {
     left: Math.max(8, window.innerWidth - TN_SURFACE_W - 24),
@@ -153,7 +135,7 @@ function tnSurfaceAttach(m) {
       s.pitch = Math.max(0.12, Math.min(1.45, s.drag.pitch + dy * 0.008));
       tnSurfaceRequest(m);
     } else {
-      // never wholly off the page: the title bar stays reachable
+      // keep the title bar on screen
       win.style.left = `${Math.max(40 - win.offsetWidth, Math.min(window.innerWidth - 40, s.drag.left + dx))}px`;
       win.style.top = `${Math.max(0, Math.min(window.innerHeight - 28, s.drag.top + dy))}px`;
     }
@@ -170,7 +152,6 @@ function tnSurfaceAttach(m) {
   };
   window.addEventListener('mousemove', s.move);
   window.addEventListener('mouseup', s.up);
-  // dragged by its corner: draw again at the new size
   if (typeof ResizeObserver === 'function') {
     s.sized = new ResizeObserver(() => tnSurfaceRequest(m));
     s.sized.observe(pane);
@@ -202,23 +183,22 @@ function tnSurfaceAttach(m) {
     const o = e.target.closest('.tn-graph-opt');
     if (!o) return;
     openMenu(false);
-    // the one that is showing, picked again, closes the window
+    // picking the shown mode again closes it
     set(o.dataset.mode === s.mode ? '' : o.dataset.mode);
   };
-  // a press anywhere else puts the list away
+  // click outside closes the menu
   s.shut = (e) => {
     if (!menu.hidden && !pick.contains(e.target)) openMenu(false);
   };
   document.addEventListener('mousedown', s.shut);
   win.querySelector('.tn-surface-x').onclick = () => set('');
-  // what was left on, where this table can draw it (shown, not re-stored: a
-  // curve opening as 2D must not turn the next map's 3D into 2D)
+  // A curve shows 2D without storing it.
   const wanted = tnSurfaceWanted();
   show(flat && wanted ? '2d' : wanted);
 }
 
 /**
- * The dialog is closing: let go of the window listeners.
+ * Remove the graph window and its listeners.
  * @param {TableModal} m
  * @returns {void}
  */
@@ -235,8 +215,7 @@ function tnSurfaceDetach(m) {
 }
 
 /**
- * Something the surface shows has changed (a cell, the live point, the
- * angle): redraw on the next frame, once however often this is asked.
+ * Redraw once on the next frame.
  * @param {TableModal} m
  * @returns {void}
  */
@@ -252,10 +231,9 @@ function tnSurfaceRequest(m) {
 }
 
 /**
- * Size a pane's canvas to it at the screen's own resolution and clear it.
+ * Size the canvas to its pane at device resolution and clear it.
  * @param {{pane:HTMLElement, canvas:HTMLCanvasElement}} s
- * @returns {{g:CanvasRenderingContext2D, w:number, h:number}|null} null
- *   while the pane is too small to draw in.
+ * @returns {{g:CanvasRenderingContext2D, w:number, h:number}|null} null if too small.
  */
 function tnSurfaceCanvas(s) {
   const w = s.pane.clientWidth;
@@ -278,11 +256,11 @@ function tnSurfaceCanvas(s) {
 }
 
 /**
- * Round steps for an axis: about `n` of them across lo..hi.
+ * About `n` round axis ticks within lo..hi.
  * @param {number} lo
  * @param {number} hi
  * @param {number} n
- * @returns {number[]} The values to mark, within lo..hi.
+ * @returns {number[]}
  */
 function tnGraphTicks(lo, hi, n) {
   const span = hi - lo;
@@ -297,9 +275,7 @@ function tnGraphTicks(lo, hi, n) {
 }
 
 /**
- * Draw the table as lines: one per row over the column axis (a table of one
- * column is drawn as its one line over the row axis). The line of the row
- * the DME is reading in is the bright one, with the point itself on it.
+ * Draw the table as one line per row, the live row highlighted.
  * @param {TableModal} m
  * @param {{pane:HTMLElement, canvas:HTMLCanvasElement}} s
  * @returns {void}
@@ -309,7 +285,7 @@ function tnGraphDraw(m, s) {
   if (!c) return;
   const { g, w, h } = c;
   const t = m.t;
-  // along: the axis under the plot; lines: one per step of the other
+  // a single column is drawn over the row axis
   const upright = t.cols < 2;
   const n = upright ? t.rows : t.cols;
   const lines = upright ? 1 : t.rows;
@@ -318,7 +294,7 @@ function tnGraphDraw(m, s) {
   const cell = (line, i) => (upright ? t.cells[i][0] : t.cells[line][i]);
   const xs = [];
   for (let i = 0; i < n; i++) xs.push(tnAxisPos(labels, i));
-  // break points that do not rise cannot be an axis: fall back to the index
+  // non-rising break points: use the index
   if (xs.some((v, i) => i && v <= xs[i - 1]))
     for (let i = 0; i < n; i++) xs[i] = i;
   const { lo, span, count } = tnCellBounds(t.cells);
@@ -339,7 +315,7 @@ function tnGraphDraw(m, s) {
     box.l + ((v - xs[0]) / (xs[n - 1] - xs[0] || 1)) * (box.r - box.l);
   const Y = (v) => box.b - ((v - y0) / (y1 - y0)) * (box.b - box.t);
 
-  // ---- the grid and its figures --------------------------------------------
+  // ---- grid ----
   g.lineWidth = 1;
   g.strokeStyle = 'rgba(138, 151, 163, 0.22)';
   g.fillStyle = '#8a97a3';
@@ -373,10 +349,10 @@ function tnGraphDraw(m, s) {
   if (axis && axis.units)
     g.fillText(axis.units, (box.l + box.r) / 2, box.b + 19);
 
-  // ---- the lines: the lowest row coolest, the live one last and brightest ---
+  // ---- lines ----
   const live = m.cursor && m.cursor.shown ? m.cursor.pos : null;
   const across = live ? (upright ? live.row : live.col) : null;
-  // a table of one line has no second axis to be read on: its line is it
+  // a one-line table is always on its line
   const down = lines === 1 ? { index: 0 } : live ? live.row : null;
   const liveLine = across && down ? Math.round(down.index) : -1;
   const order = [];
@@ -408,7 +384,7 @@ function tnGraphDraw(m, s) {
       marks.push([x, y]);
     }
     g.stroke();
-    // a square on every break point, where the space allows one
+    // break point markers, if there is room
     if ((box.r - box.l) / n > 9)
       for (const [x, y] of marks) {
         g.fillRect(x - 2.5, y - 2.5, 5, 5);
@@ -417,7 +393,7 @@ function tnGraphDraw(m, s) {
   }
   g.globalAlpha = 1;
 
-  // ---- the live point: where along the axis, and the value read there ------
+  // ---- live point ----
   if (across) {
     const i0 = Math.min(n - 1, Math.floor(across.index));
     const i1 = Math.min(n - 1, i0 + 1);
@@ -449,7 +425,7 @@ function tnGraphDraw(m, s) {
  * Draw the table as a surface.
  * @param {TableModal} m
  * @param {{pane:HTMLElement, canvas:HTMLCanvasElement, yaw:number, pitch:number}} [s] -
- *   Where to draw and from what angle: the floating window's, or a chart's.
+ *   Target and view angle.
  * @returns {void}
  */
 function tnSurfaceDraw(m, s = m.surface) {
@@ -465,10 +441,7 @@ function tnSurfaceDraw(m, s = m.surface) {
   const cp = Math.cos(s.pitch);
   const sp = Math.sin(s.pitch);
   const scale = Math.min(w, h) * 0.6;
-  /**
-   * A point of the unit box (x across the columns, y down the rows, z up the
-   * values, each -0.5..0.5) on the canvas, with how near the viewer it is.
-   */
+  /** Project a unit-box point (each axis -0.5..0.5) to the canvas, with depth. */
   const project = (x, y, z) => {
     const rx = x * cy - y * sy;
     const ry = x * sy + y * cy;
@@ -486,7 +459,7 @@ function tnSurfaceDraw(m, s = m.surface) {
   const px = (c) => c / (t.cols - 1) - 0.5;
   const py = (r) => r / (t.rows - 1) - 0.5;
 
-  // ---- the floor and the value axis, behind the sheet -----------------------
+  // ---- floor and value axis ----
   const ink = '#8a97a3';
   g.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
   g.lineWidth = 1;
@@ -503,7 +476,7 @@ function tnSurfaceDraw(m, s = m.surface) {
   );
   g.closePath();
   g.stroke();
-  // the value axis stands on the corner farthest from the viewer
+  // value axis on the farthest corner
   const back = floor.reduce((a, b) => (b.p.near < a.p.near ? b : a));
   const top = project(back.x, back.y, 0.5);
   g.beginPath();
@@ -517,7 +490,7 @@ function tnSurfaceDraw(m, s = m.surface) {
   g.textBaseline = 'top';
   g.fillText(fmtNum(lo, m.dp), back.p.x, back.p.y + 3);
 
-  // ---- the sheet: patches between four cells, far ones first ----------------
+  // ---- surface, back to front ----
   const patches = [];
   for (let r = 0; r < t.rows - 1; r++)
     for (let c = 0; c < t.cols - 1; c++) {
@@ -546,7 +519,7 @@ function tnSurfaceDraw(m, s = m.surface) {
   g.strokeStyle = 'rgba(0, 0, 0, 0.5)';
   g.lineJoin = 'round';
   for (const p of patches) {
-    // the patch the DME is reading in is the dark one
+    // live patch is dark
     g.fillStyle =
       p.r === liveR && p.c === liveC ? '#0b2a6b' : heatColorBright(p.f).bg;
     g.beginPath();
@@ -556,7 +529,7 @@ function tnSurfaceDraw(m, s = m.surface) {
     g.stroke();
   }
 
-  // ---- the live point itself, riding on the sheet ---------------------------
+  // ---- live point ----
   if (live && live.row && live.col) {
     const v = ltCursorCell(t.cells, live.row.index, live.col.index);
     if (v != null) {
@@ -576,7 +549,7 @@ function tnSurfaceDraw(m, s = m.surface) {
     }
   }
 
-  // ---- the two axes, named along the floor edges nearest the viewer ---------
+  // ---- axis labels on the nearest floor edges ----
   const edge = (a, b, first, last, name) => {
     const pa = project(a[0], a[1], -0.5);
     const pb = project(b[0], b[1], -0.5);

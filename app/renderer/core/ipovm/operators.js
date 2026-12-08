@@ -1,28 +1,17 @@
 /**
- * @file The .IPO VM's operators: truthiness and numeric coercion of boxed
- * values, and the `binop` token's arithmetic, comparison and logic -- with
- * the slot/key identity of an operand carried onto the result so a draw
- * stays bound to the reading it was computed from.
+ * @file The IPO VM's operators. A result keeps its operand's slot and result
+ * key.
  */
 
-/**
- * Text that reads as a number: what `+` and unary minus treat as arithmetic
- * when it arrives in a bound box (a job result is text with a key).
- * @type {RegExp}
- */
+/** Text that `+` and unary minus treat as a number. @type {RegExp} */
 const IPO_NUMERIC_TEXT_RE = /^-?\d+(\.\d+)?$/;
 
-/**
- * The comparison operator names: their operands are recorded as predicate
- * reads (a key a branch decides on) by the offline executor.
- * @type {string[]}
- */
-const IPO_COMPARE_OPS = ['eq', 'ne', 'lt', 'gt', 'le', 'ge'];
+/** @type {Set<string>} */
+const IPO_COMPARE_OPS = new Set(['eq', 'ne', 'lt', 'gt', 'le', 'ge']);
 
 /**
- * INPA truthiness: '' and '0' are false, a boxed float is its number, a bound
- * value is judged by its text.
- * @param {IpoValue} v - any VM value
+ * INPA truthiness: '' and '0' are false.
+ * @param {IpoValue} v
  * @returns {boolean}
  */
 function truthy(v) {
@@ -33,8 +22,8 @@ function truthy(v) {
 }
 
 /**
- * Numeric value of any VM value; unparseable text is 0.
- * @param {IpoValue} v - any VM value
+ * Numeric value; unparseable text is 0.
+ * @param {IpoValue} v
  * @returns {number}
  */
 function num(v) {
@@ -46,9 +35,8 @@ function num(v) {
 }
 
 /**
- * Does x read as a number for arithmetic purposes: an unboxed number, a
- * boxed float, or a bound value whose text is numeric?
- * @param {IpoValue} x - any VM value
+ * Whether x reads as a number.
+ * @param {IpoValue} x
  * @returns {boolean}
  */
 function looksNumeric(x) {
@@ -60,10 +48,9 @@ function looksNumeric(x) {
 }
 
 /**
- * The (slot, key) an arithmetic result should keep from its operands, so a
- * scaled reading (slot13 * scale) keeps STAT_..._WERT's key/slot.
- * @param {IpoValue} a - left operand
- * @param {IpoValue} b - right operand
+ * The slot and key an arithmetic result keeps from its operands.
+ * @param {IpoValue} a
+ * @param {IpoValue} b
  * @returns {[IpoSlot|null, string|null]}
  */
 function carry(a, b) {
@@ -75,12 +62,10 @@ function carry(a, b) {
 }
 
 /**
- * A numeric result, wrapped to keep an operand's slot/key when one had it,
- * and to keep FLOAT identity when the maths is real (either operand a float,
- * or the result non-integral) -- so a later type filter still sees a float.
- * @param {number} value - the computed number
- * @param {IpoValue} a - left operand
- * @param {IpoValue} b - right operand (null for unary minus)
+ * A numeric result, keeping an operand's slot and key.
+ * @param {number} value
+ * @param {IpoValue} a
+ * @param {IpoValue} b - null for unary minus
  * @returns {IpoValue}
  */
 function boundNum(value, a, b) {
@@ -91,13 +76,9 @@ function boundNum(value, a, b) {
 }
 
 /**
- * INPA equality. Strings (plain or bound) compare as text; floats as numbers;
- * and, like Python's `==`, a bool equals its int (True == 1) -- a forced
- * keypress guard is the bool true compared against the const 1, so it must
- * read equal (LSZ's "start" gates STEUERN_IO on `g52 == 1`). JS === would say
- * true !== 1, closing the guard and skipping the job.
- * @param {IpoValue} a - left operand
- * @param {IpoValue} b - right operand
+ * INPA equality: text as text, floats as numbers, true == 1.
+ * @param {IpoValue} a
+ * @param {IpoValue} b
  * @returns {boolean}
  */
 function cmpEq(a, b) {
@@ -114,12 +95,10 @@ function cmpEq(a, b) {
 }
 
 /**
- * `+` on a slot or bound operand: concatenation that keeps the slot's
- * identity and folds every other key into `extra`, so a row built as
- * `<bound slot> + " Werte"` still draws bound to its reading.
- * @param {IpoValue} a - left operand
- * @param {IpoValue} b - right operand
- * @param {IpoSlot} slot - the identity to keep
+ * `+` as concatenation that keeps the slot and collects the other keys.
+ * @param {IpoValue} a
+ * @param {IpoValue} b
+ * @param {IpoSlot} slot
  * @returns {IpoBound}
  */
 function concatBound(a, b, slot) {
@@ -137,14 +116,9 @@ function concatBound(a, b, slot) {
 }
 
 /**
- * The `add` operator. BOTH SIDES NUMERIC -> ARITHMETIC, boxed or not: INPA's
- * + on int variables is addition; the slot/bound boxes exist so the offline
- * derivation can bind draws, and letting a box force concatenation made a
- * live accumulator compute '10'+10='1010' (llerh's setpoint on the second
- * keypress). Otherwise + is concatenation, and a slot concatenated must keep
- * its identity or the draw sees only text.
- * @param {IpoValue} a - left operand
- * @param {IpoValue} b - right operand
+ * `+`: addition when both sides are numeric, else concatenation.
+ * @param {IpoValue} a
+ * @param {IpoValue} b
  * @returns {IpoValue}
  */
 function addOp(a, b) {
@@ -162,11 +136,9 @@ function addOp(a, b) {
 }
 
 /**
- * The `neg` operator (0x6d) is UNARY MINUS (ipo_disasm ground truth): llerh's
- * "-10" is `const 10; neg`, the clamp bounds are `const 128; neg`. Boolean-not
- * only ever fit guard shapes; a numeric operand negates arithmetically.
- * @param {IpoValue} a - the operand when passed first (null from the executor)
- * @param {IpoValue} b - the operand as the executor passes it
+ * `neg`: unary minus on a number, logical not otherwise.
+ * @param {IpoValue} a - operand, or null
+ * @param {IpoValue} b - operand when `a` is null
  * @returns {IpoValue}
  */
 function negOp(a, b) {
@@ -176,11 +148,10 @@ function negOp(a, b) {
 }
 
 /**
- * Apply a `binop` token. Unknown names yield null.
- * @param {string} name - operator name (add, sub, mul, div, eq, ne, lt, gt,
- *   le, ge, and, or, neg)
- * @param {IpoValue} a - left operand (null for neg)
- * @param {IpoValue} b - right operand
+ * Apply a `binop` token; unknown names yield null.
+ * @param {string} name
+ * @param {IpoValue} a - null for neg
+ * @param {IpoValue} b
  * @returns {IpoValue}
  */
 function binop(name, a, b) {

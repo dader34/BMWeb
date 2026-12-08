@@ -18,7 +18,7 @@ ETK bundle knows, at a few build months each, and reports where they differ:
   WDS hides / BMWeb shows   ISTA's rule lacks a condition the WDS name has
                             (mostly an engine or model restriction)
 
-Per DOCUMENT: WDS shows a schematic when ANY of its leaves applies (the same
+Per document: WDS shows a schematic when any of its leaves applies (the same
 SP number hangs under several conditioned leaves). The ISTA side is evaluated
 exactly as the app does it for a VIN-identified car: the type key's
 characteristic ids, the production month as the DATE fact, the rule facts

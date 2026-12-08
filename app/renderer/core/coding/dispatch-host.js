@@ -1,125 +1,98 @@
 /**
- * @file The CDH host: the state and callbacks BMW's coding dispatcher (the
- * derived A_<cabd> program) calls into while it sequences a coding write.
- * Published as the `CodingDispatchHost` global; the interpreter that drives it
- * lives in core/coding/dispatch.js.
+ * @file The state and callbacks BMW's coding script (A_<cabd>) calls during
+ * a coding write; published as `CodingDispatchHost`, run by dispatch.js.
  *
- * NCSEXPER's C layer held this state around a dispatch: the selected SGBD,
- * the data-org (word width / byte order), the netto slot table the coding
- * data lives in, the BinBufs, the system/cabd parameter stores, the last
- * EDIABAS result sets, and the error scratchpad. The CDH_* methods are the
- * callbacks; the interpreter calls them by name and routes their arguments by
- * the signature table at the bottom of this file.
- *
- * The wire packet is built HERE, by CDHGetApiJobData, exactly as BMW's code
- * builds it: the 22-byte header rules (word-unit addresses, data at offset
- * 0x15, the dual count fields, payload round-up, the record cap) come from
- * executing the dispatcher, not from hand-guessing them.
- *
- * AUTHENTICATION is an honest no-op: the SAUTH.DAT seed/key tables are not in
- * the data set, so CDHCallAuthenticate/CDHAuthGetRandom return "no auth" and
- * let the ECU decline at the wire rather than faking an unlock. E46 body/kombi
- * coding does not gate on SecurityAccess.
+ * - Build coding packets only here (CDHGetApiJobData), never by hand.
+ * - Authentication is a no-op: never fake an ECU into unlocking.
  */
 
 /**
- * One netto byte (or word) the dispatcher will transmit.
+ * One word the script will send.
  * @typedef {Object} NettoSlot
- * @property {number} addr - byte address of the word in the coding region.
- * @property {number} value - unused (the data comes from the host's image).
- * @property {number} mask - the mask of the word's first byte.
- * @property {number[]} masks - one mask per byte of the word: which bits are
- *   the selection's own (0xFF throughout for a whole word).
- * @property {boolean[]} own - per byte of the word: selected itself, or only
- *   riding along in a word a neighbour is selected in.
- * @property {number} flags - bit 1 (0x2) = consumed by CDHGetApiJobData.
+ * @property {number} addr - byte address.
+ * @property {number} value - unused.
+ * @property {number} mask - mask of the first byte.
+ * @property {number[]} masks - selected bits per byte.
+ * @property {boolean[]} own - per byte: selected itself, or only riding along.
+ * @property {number} flags - 0x2 = consumed.
  */
 
 /**
- * The data organisation the CABD's SPEICHERORG declares.
+ * The data organisation from the CABD's SPEICHERORG.
  * @typedef {Object} DataOrg
- * @property {number} wortBreite - word width in bytes (1 = byte mode, 2 = word).
- * @property {number} byteFolge - byte order: 0 = low byte first.
- * @property {number} [adrMode] - address mode (0 unless the CABD says otherwise).
+ * @property {number} wortBreite - word width in bytes.
+ * @property {number} byteFolge - 0 = low byte first.
+ * @property {number} [adrMode]
  */
 
 /**
- * A CDH job runner: runs one SGBD job over the bus and returns its result sets.
+ * Runs one SGBD job and returns its result sets.
  * @callback CdhRunJob
- * @param {string} sgbd - the module to run against.
- * @param {string} job - the job name.
- * @param {string} argText - the job arguments (char codes ARE the bytes when
- *   `binary` is set).
- * @param {{allowWrites: boolean, binary?: boolean}} opts - the write gate
- *   for this call, and whether the argument is a binary blob.
- * @returns {Promise<Array<Record<string, string>>>} the result sets.
+ * @param {string} sgbd
+ * @param {string} job
+ * @param {string} argText - char codes are the bytes when `binary`.
+ * @param {{allowWrites: boolean, binary?: boolean}} opts
+ * @returns {Promise<Array<Record<string, string>>>}
  */
 
 /**
- * One wire job the dispatcher issued, for the caller's log.
+ * One wire job issued, for the caller's log.
  * @typedef {Object} WireLogEntry
- * @property {string} job - the job name.
- * @property {string} sgbd - the module it ran against.
- * @property {'text'|'data'} kind - text-argument job or binary-buffer job.
- * @property {number} [bytes] - buffer length for a `data` job.
- * @property {number} [addr] - byte address of the request's first word.
- * @property {number} [words] - how many words the request carries.
+ * @property {string} job
+ * @property {string} sgbd
+ * @property {'text'|'data'} kind
+ * @property {number} [bytes] - buffer length.
+ * @property {number} [addr] - first word's byte address.
+ * @property {number} [words]
  */
 
 /**
- * The growable byte buffer behind a CDHBinBuf* handle.
+ * Growable byte buffer behind a CDHBinBuf* handle.
  * @typedef {Object} BinBuf
- * @property {number[]} bytes - the bytes, sparse until written.
+ * @property {number[]} bytes - sparse until written.
  * @property {number} size - one past the highest written position.
  */
 
 /**
- * A dispatcher out-parameter reference: `['slot', scope, index]`, scope 0 =
- * global, 2 = local frame.
+ * An out-parameter reference; scope 0 = global, 2 = local.
  * @typedef {['slot', number, number]} SlotRef
  */
 
 (function (root) {
   'use strict';
 
-  // ---- values -------------------------------------------------------------
-  // A CABD out-parameter is a reference: the callback writes its result back
-  // through it. On the operand stack an out-ref is ['slot', sc, n]; a computed
-  // value is itself; an unset slot reads as '' (INPA initialises globals to "").
-  // A slot reference an out-param writes back through. It appears two ways in
-  // the bytecode: an unset `var` read yields one, and -- for a CALL's out
-  // params -- a `procref` (02 <kind> <n>) where kind 2 = local scope, 0/other
-  // = global. Both normalise to ['slot', sc, n].
+  // ---- values ----
+  // An unset out-parameter slot reads as ''.
   /**
-   * Is this stack value an out-parameter slot reference?
-   * @param {unknown} x - a stack value.
-   * @returns {x is SlotRef} true for a slot ref.
+   * Is this an out-parameter slot reference?
+   * @param {unknown} x
+   * @returns {x is SlotRef}
    */
   function isRef(x) {
     return Array.isArray(x) && x[0] === 'slot';
   }
   /**
    * Build a slot reference.
-   * @param {number} sc - scope: 0 global, 2 local.
-   * @param {number} n - slot index.
-   * @returns {SlotRef} the reference.
+   * @param {number} sc - 0 global, 2 local.
+   * @param {number} n
+   * @returns {SlotRef}
    */
   function mkRef(sc, n) {
     return ['slot', sc, n];
   }
   /**
-   * Normalise a `procref` token to a slot reference.
-   * @param {number} kind - 2 = local scope, anything else = global.
-   * @param {number} n - slot index.
-   * @returns {SlotRef} the reference.
+   * A `procref` token as a slot reference.
+   * @param {number} kind - 2 = local.
+   * @param {number} n
+   * @returns {SlotRef}
    */
   function procrefToSlot(kind, n) {
     return mkRef(kind === 2 ? 2 : 0, n);
   }
   /**
-   * Dispatcher truthiness: null, '', false and 0 are false.
-   * @param {unknown} v - a stack value.
-   * @returns {boolean} truthiness.
+   * Null, '', false and 0 are false.
+   * @param {unknown} v
+   * @returns {boolean}
    */
   function truthy(v) {
     if (v == null || v === '' || v === false) return false;
@@ -127,10 +100,9 @@
     return true;
   }
   /**
-   * Coerce a stack value to an integer: numbers truncate, decimal strings
-   * parse base 10, bare hex strings parse base 16, anything else is 0.
-   * @param {unknown} v - a stack value.
-   * @returns {number} the integer.
+   * To integer: decimal, then bare hex, else 0.
+   * @param {unknown} v
+   * @returns {number}
    */
   function asInt(v) {
     if (typeof v === 'number') return v | 0;
@@ -142,9 +114,9 @@
     return 0;
   }
   /**
-   * Coerce a stack value to a string; null and unwritten refs read as ''.
-   * @param {unknown} v - a stack value.
-   * @returns {string} the string.
+   * To string; null and unwritten refs read as ''.
+   * @param {unknown} v
+   * @returns {string}
    */
   function asStr(v) {
     if (v == null) return '';
@@ -152,21 +124,19 @@
     return String(v);
   }
 
-  // ---- the binary buffer (BinBuf) -----------------------------------------
-  // CDHBinBufCreate/WriteByte/WriteWord/ReadByte/ReadWord/ToStr and the packet
-  // the write job consumes.
+  // ---- binary buffer ----
   /**
-   * A fresh, empty BinBuf.
-   * @returns {BinBuf} the buffer.
+   * An empty BinBuf.
+   * @returns {BinBuf}
    */
   function makeBinBuf() {
     return { bytes: [], size: 0 };
   }
   /**
-   * Write one byte, growing the buffer's size past `pos` when needed.
-   * @param {BinBuf} buf - the buffer.
-   * @param {number} pos - byte position.
-   * @param {number} val - the byte (masked to 8 bits).
+   * Write one byte, growing the size.
+   * @param {BinBuf} buf
+   * @param {number} pos
+   * @param {number} val
    * @returns {void}
    */
   function binWriteByte(buf, pos, val) {
@@ -174,11 +144,11 @@
     if (pos + 1 > buf.size) buf.size = pos + 1;
   }
   /**
-   * Write one 16-bit word in the data-org's byte order.
-   * @param {BinBuf} buf - the buffer.
-   * @param {number} pos - byte position of the first byte.
-   * @param {number} val - the word (masked to 16 bits).
-   * @param {boolean} lowFirst - true for low byte first.
+   * Write one 16-bit word.
+   * @param {BinBuf} buf
+   * @param {number} pos
+   * @param {number} val
+   * @param {boolean} lowFirst
    * @returns {void}
    */
   function binWriteWord(buf, pos, val, lowFirst) {
@@ -194,19 +164,19 @@
   }
   /**
    * Read one byte (0 when unwritten).
-   * @param {BinBuf} buf - the buffer.
-   * @param {number} pos - byte position.
-   * @returns {number} the byte.
+   * @param {BinBuf} buf
+   * @param {number} pos
+   * @returns {number}
    */
   function binReadByte(buf, pos) {
     return buf.bytes[pos] | 0;
   }
   /**
-   * Read one 16-bit word in the data-org's byte order.
-   * @param {BinBuf} buf - the buffer.
-   * @param {number} pos - byte position of the first byte.
-   * @param {boolean} lowFirst - true for low byte first.
-   * @returns {number} the word.
+   * Read one 16-bit word.
+   * @param {BinBuf} buf
+   * @param {number} pos
+   * @param {boolean} lowFirst
+   * @returns {number}
    */
   function binReadWord(buf, pos, lowFirst) {
     const a = buf.bytes[pos] | 0,
@@ -214,9 +184,9 @@
     return lowFirst ? a | (b << 8) : (a << 8) | b;
   }
   /**
-   * The buffer's contents as a dense byte array up to its size.
-   * @param {BinBuf} buf - the buffer.
-   * @returns {number[]} the bytes.
+   * The buffer as a dense byte array.
+   * @param {BinBuf} buf
+   * @returns {number[]}
    */
   function binToBytes(buf) {
     const out = [];
@@ -225,10 +195,9 @@
   }
 
   /**
-   * Binary blob -> args string whose char codes ARE the bytes (matches the
-   * write module's bytesToArgString / bestvm pary).
-   * @param {ArrayLike<number>} bytes - the blob.
-   * @returns {string} the argument string.
+   * Bytes to an argument string whose char codes are the bytes.
+   * @param {ArrayLike<number>} bytes
+   * @returns {string}
    */
   function bytesToArgString(bytes) {
     let s = '';
@@ -236,9 +205,9 @@
     return s;
   }
   /**
-   * Decode a result field's hex text to bytes.
-   * @param {string} v - the field text (separators ignored).
-   * @returns {number[]|null} the bytes, or null when not an even run of hex.
+   * Hex field text to bytes, separators ignored.
+   * @param {string} v
+   * @returns {number[]|null} null when not an even run of hex.
    */
   function decodeHexField(v) {
     const hex = String(v).replace(/[^0-9a-fA-F]/g, '');
@@ -249,123 +218,87 @@
     return out;
   }
 
-  // ---- the wire packet ----------------------------------------------------
-  //
-  // The request a coding job takes is BMW's "binary buffer": 21 header bytes,
-  // the data, and a closing 0x03 -- 22 + N*wortBreite bytes in all. Checked by
-  // running the coding SGBDs' own jobs offline: C_S_LESEN and C_C_LESEN answer
-  // ERROR_BIN_BUFFER to a buffer one byte short, and the jobs read the byte
-  // count at 0x0D (body module) or the word count at 0x0F (cluster), the
-  // address at 0x11 and the data from 0x15.
-  /** Offset of the data in a request or answer buffer. */
+  // ---- wire packet ----
+  // A coding request: 21 header bytes, the data, and a closing 0x03.
   const PACKET_DATA = 21;
-  /** Bytes around the data: the 21-byte header and the closing 0x03. */
   const PACKET_OVERHEAD = 22;
-  /** The byte that closes a buffer. */
   const PACKET_END = 0x03;
-  /** Header offset of the mask, one byte per byte of a word: which bits of
-   *  each word the request is about. */
+  /** Header offset of the per-byte bit mask. */
   const HDR_MASK = 9;
-  /** Header offset of the byte count (u16 LE). */
+  /** u16 LE. */
   const HDR_BYTE_COUNT = 13;
-  /** Header offset of the word count (u16 LE). */
+  /** u16 LE. */
   const HDR_WORD_COUNT = 15;
-  /** Header offset of the wire address in WORD units: u32 LE, the factory
-   *  tool's own buffer (CDHDATA.CPP, logged as "Adr. %08lX"). A block-
-   *  addressed module's block number rides in its upper bytes (write.js). */
+  /** Address in word units (u32 LE); a block number rides in the upper bytes. */
   const HDR_ADDR = 17;
-  /** The most records one request carries when the script names no limit. */
+  /** Records per request when the script names no limit. */
   const RECORD_CAP = 32;
-  /** Slot flag: consumed by CDHGetApiJobData. */
   const SLOT_CONSUMED = 2;
-  /** CDH return value: fine. */
   const CDH_OK = 0;
-  /** CDH return value: the coding description does not know that name. */
+  /** The coding description does not know that name. */
   const CDH_UNKNOWN_NAME = 1;
-  /** CDH return value: the module's coding index is not this description's. */
+  /** The module's coding index is not this description's. */
   const CDH_WRONG_INDEX = 2;
-  /** Run error: no vehicle order to read an element of (the factory's 0x11A3). */
+  /** Run error: no vehicle order known. */
   const FA_UNKNOWN = 0x11a3;
-  /** Run error: CDHGetInfo was asked for something nobody read. */
+  /** Run error: CDHGetInfo asked for something nobody read. */
   const INFO_UNKNOWN = 0x1001;
-  /** Run error: the script tried to go on to another module (CDHSetSgName). */
+  /** Run error: the script tried to move to another module. */
   const OTHER_MODULE = 0x1002;
-  /** The markers the factory tool splits a vehicle order at. */
+  /** Separators in a vehicle order. */
   const FA_MARKS = '*$#%&-+|';
-  /** Jobs whose buffer is a request to READ, or to check: nothing is written. */
+  /** Jobs that read or check, never write. */
   const NOT_A_WRITE = /LESEN|CHECKSUM|IDENT|STATUS/i;
 
   /**
    * The parts of a coding description (.Cxx) the script selects by name.
    * @typedef {Object} CabdLayout
    * @property {Array<{name: string, word: number, byte: number, block?: number}>} fields -
-   *   every function: its byte address and length.
+   *   byte address and length per function.
    * @property {Array<{name: string, start: number, length: number, block?: number}>} [groups] -
-   *   the named blocks (CODIERDATENBLOCK and its siblings).
-   * @property {number[]} [codingIndex] - the coding indexes this description serves.
-   * @property {'FREI'|'BLOCK'} [typ] - SPEICHERORG's TYP: one address space, or
-   *   numbered blocks each with their own.
+   *   named blocks.
+   * @property {number[]} [codingIndex]
+   * @property {'FREI'|'BLOCK'} [typ] - one address space, or numbered blocks.
    */
 
-  // ---- the CDH host -------------------------------------------------------
+  // ---- CDH host ----
 
   /**
-   * The state NCSEXPER's C layer held around a dispatch, plus the CDH_*
-   * callbacks the dispatcher calls by name.
+   * Host state and the CDH_* callbacks the script calls by name.
    *
-   * WHAT GETS SENT. The script never names an address. It switches functions
-   * and groups on and off (CDHActivate*, CDHInactivate*) and then asks for
-   * "the data" -- all that is switched on (CDHGetNettoDataFromCbd), one
-   * function (CDHGetFswDataFromCbd) or one group (CDHGetGrpDataFromCbd) --
-   * which CDHGetApiJobData then deals out a request at a time. So the host
-   * holds the module's whole image and a per-byte "switched on" map:
-   *
-   *   - the image is what the module should hold afterwards: its coding
-   *     region as just read, with the user's edits laid on;
-   *   - "everything" (CDHActivateAllFsw) is the set of addresses the caller
-   *     hands in. For a write that is the whole coding region -- every
-   *     coding block of the description, as the factory tool sends it -- and
-   *     never the manufacturer or reserved blocks; for a read, what is to be
-   *     read. What the script then switches off is left out of it;
-   *   - a function asked for by name is sent as it stands, changed or not:
-   *     the cluster's script reads CODIERUNG_ERFOLGT and addresses its
-   *     checksum job that way.
+   * The script switches functions and groups on and off, then CDHGetApiJobData
+   * deals out the data a request at a time from the module's image.
+   * - A write sends only the coding blocks, never manufacturer or reserved ones.
+   * - A function asked for by name is sent as it stands, changed or not.
    */
   class CdhHost {
     /**
      * @param {{sgbd?: string, runJob: CdhRunJob, netto?: ArrayLike<number>,
      *   cabd?: CabdLayout, changed?: ArrayLike<number>, readAddrs?: ArrayLike<number>,
      *   systemData?: Record<string, string>, mode?: 'write'|'read'}} opts -
-     *   the coding SGBD, the job runner, the image, the coding description,
-     *   the byte addresses a write may send (`changed`: the coding region)
-     *   or a read wants, and the system data the script asks for.
+     *   `changed` = addresses a write may send; `readAddrs` = what a read wants.
      */
     constructor(opts) {
-      /** @type {string} the coding SGBD name */
+      /** @type {string} */
       this.sgbd = opts.sgbd || '';
-      /** @type {CdhRunJob} async (sgbd, job, argText, {allowWrites}) -> sets */
+      /** @type {CdhRunJob} */
       this.runJob = opts.runJob;
       /** @type {boolean} armed only for the write steps */
       this.allowWrites = false;
       /** @type {'write'|'read'} */
       this.mode = opts.mode === 'read' ? 'read' : 'write';
-      /** @type {Uint8Array} the module's image, one byte per address */
+      /** @type {Uint8Array} the module's image */
       this.netto = Uint8Array.from(opts.netto || []);
-      /** @type {Uint8Array|null} what the module holds now, where known: a
-       *  byte that rides along in a word without being part of the
-       *  selection goes back as this, not as the edited image has it */
+      /** @type {Uint8Array|null} what the module holds; sent for ride-along bytes */
       this.held = opts.held ? Uint8Array.from(opts.held) : null;
       const size = this.netto.length;
       /** @type {CabdLayout} */
       this.cabd = opts.cabd || { fields: [] };
-      /** @type {number} bytes per block of a block-addressed module laid flat
-       *  (write.js flattenBlocked), 0 for an ordinary one. Such a module is
-       *  dealt out a WHOLE block per request: its jobs take the block from the
-       *  address's high byte and always start at the block's first byte. */
+      /** @type {number} bytes per block, 0 when not block-addressed */
       this.blockStride = this.cabd.blockStride | 0;
       /** @type {Map<string, Array<[number, number]>>} function -> [start, end) ranges */
       this.fieldRanges = new Map();
-      /** @type {Map<string, Array<{start: number, masks: number[]}>>} function -> its bits, byte by byte */
+      /** @type {Map<string, Array<{start: number, masks: number[]}>>} function -> bit masks per byte */
       this.fieldMasks = new Map();
       for (const f of this.cabd.fields || []) {
         const key = String(f.name).toUpperCase();
@@ -396,7 +329,7 @@
           .get(key)
           .push([g.start | 0, (g.start | 0) + Math.max(0, g.length | 0)]);
       }
-      /** @type {Uint8Array} what "everything" means: see the class note */
+      /** @type {Uint8Array} the bytes "everything" selects */
       this.everything = new Uint8Array(size);
       const all = this.mode === 'read' ? opts.readAddrs : opts.changed;
       for (const a of all || []) if (a >= 0 && a < size) this.everything[a] = 1;
@@ -404,139 +337,131 @@
       this.on = Uint8Array.from(this.everything);
       /** @type {NettoSlot[]} the current selection, one slot per word */
       this.slots = [];
-      /** @type {number} word width in bytes */
+      /** @type {number} */
       this.wortBreite = 1;
       /** @type {number} 0 = low byte first */
       this.byteFolge = 0;
-      /** @type {number} address mode */
+      /** @type {number} */
       this.adrMode = 0;
-      /** @type {Map<number, BinBuf>} handle -> BinBuf */
+      /** @type {Map<number, BinBuf>} */
       this.bufs = new Map();
       this._nextBuf = 1;
-      /** @type {Map<string, string>} CDHSetSystemData / GetSystemData */
+      /** @type {Map<string, string>} system data */
       this.sys = new Map();
       for (const [k, v] of Object.entries(opts.systemData || {}))
         this.sys.set(k, String(v));
-      /** @type {string} CDHReadSget: the car's module families (its SGET),
-       *  each followed by a comma as NCS hands it over -- the LSZ script
-       *  splits on ',' and only counts a name the comma closes. Unknown is
-       *  empty: a script then takes the car to have none of the others. */
+      /** @type {string} the car's module families, each closed by a comma */
       this.sget = (opts.sget || [])
         .map((f) => String(f).trim().toUpperCase())
         .filter(Boolean)
         .map((f) => `${f},`)
         .join('');
-      /** @type {string} the car's vehicle order (FA) as text, '' unknown:
-       *  CDHGetFaElement reads its elements. */
+      /** @type {string} the vehicle order (FA) as text, '' unknown */
       this.fa = String(opts.fa || '').trim();
-      /** @type {number} where CDHGetFaElement's walk stands in `fa` */
+      /** @type {number} read position in `fa` */
       this._faPos = 0;
-      /** @type {string} set by a callback that cannot serve the script: the
-       *  interpreter ends the run right there (dispatch.js _call), whatever
-       *  the script would do next. */
+      /** @type {string} set when a callback can't serve the script; ends the run */
       this.hostFault = '';
-      /** @type {Map<number, number>} settimer's deadlines, by timer */
+      /** @type {Map<number, number>} deadlines by timer */
       this._timers = new Map();
-      /** @type {number} write telegrams started (CDHapiJobData with data) */
+      /** @type {number} write telegrams started */
       this.writesTried = 0;
       /** @type {Set<string>} what the caller supplied about this car */
       this._given = new Set(this.sys.keys());
-      /** @type {Map<string, string|number>} CDHSetCabdPar / GetCabdPar */
+      /** @type {Map<string, string|number>} */
       this.cabdPar = new Map();
       /** @type {Array<Record<string, unknown>>} last runJob result sets */
       this.lastSets = [];
-      /** @type {number} error scratchpad */
+      /** @type {number} */
       this.err = 0;
-      /** @type {string} the text recorded with the error */
+      /** @type {string} */
       this.errInfo = '';
-      /** @type {number} CDHSetReturnVal */
+      /** @type {number} */
       this.ret = 0;
-      /** @type {WireLogEntry[]} ordered wire jobs, for the caller */
+      /** @type {WireLogEntry[]} */
       this.log = [];
       /** @type {number} slot cursor for CDHGetApiJobData */
       this.cursor = 0;
       /** @type {{start: number, n: number}|undefined} the chunk in flight */
       this._pending = undefined;
-      /** @type {Set<number>} byte addresses a write job carried */
+      /** @type {Set<number>} byte addresses a write carried */
       this._written = new Set();
       /** @type {Set<number>} byte addresses a read filled in */
       this._read = new Set();
     }
 
     /**
-     * Is the data-org low-byte-first?
-     * @returns {boolean} true for byteFolge 0.
+     * Low byte first?
+     * @returns {boolean}
      */
     lowFirst() {
       return this.byteFolge === 0;
     }
-    /** @returns {number[]} the byte addresses a write job carried, ascending. */
+    /** @returns {number[]} byte addresses a write carried, ascending. */
     writtenAddrs() {
       return Array.from(this._written).sort((x, y) => x - y);
     }
-    /** @returns {number[]} the byte addresses a read filled in, ascending. */
+    /** @returns {number[]} byte addresses a read filled in, ascending. */
     readAddrs() {
       return Array.from(this._read).sort((x, y) => x - y);
     }
 
-    // --- error scratchpad -------------------------------------------------
-    /** Clear the error scratchpad. @returns {void} */
+    // --- errors ---
+    /** @returns {void} */
     CDHResetError() {
       this.err = 0;
       this.errInfo = '';
     }
     /**
-     * Record an error: number, the script file, the proc, the line and a text.
-     * @param {unknown} errNr - the error number.
-     * @param {unknown} [file] - the script's name.
-     * @param {unknown} [proc] - the procedure.
-     * @param {unknown} [line] - the line.
-     * @param {unknown} [info] - what failed ("C_KMB46, C_S_AUFTRAG: ERROR_VERIFY").
+     * Record an error.
+     * @param {unknown} errNr
+     * @param {unknown} [file]
+     * @param {unknown} [proc]
+     * @param {unknown} [line]
+     * @param {unknown} [info]
      * @returns {void}
      */
     CDHSetError(errNr, file, proc, line, info) {
-      // a script that records "an error" with an unset number still failed
+      // An unset number still counts as an error.
       this.err = asInt(errNr) || -1;
       this.errInfo = [asStr(proc), asStr(info)].filter(Boolean).join(': ');
     }
-    /** @returns {number} the current error number (0 = none). */
+    /** @returns {number} 0 = none. */
     CDHTestError() {
       return this.err;
     }
     /**
-     * Record the dispatcher's return value.
-     * @param {unknown} v - the value.
+     * Record the script's return value.
+     * @param {unknown} v
      * @returns {void}
      */
     CDHSetReturnVal(v) {
-      // an unset variable arrives as a reference: that is not a 0
+      // An unset variable is not a 0.
       this.ret = isRef(v) ? -1 : asInt(v);
     }
 
-    // --- param stores -----------------------------------------------------
+    // --- param stores ---
     /**
-     * @param {unknown} name - key.
-     * @param {unknown} val - value.
+     * @param {unknown} name
+     * @param {unknown} val
      * @returns {number} 0.
      */
     CDHSetSystemData(name, val) {
       const key = asStr(name);
-      // What the caller supplied about THIS car outranks the script's
-      // placeholders (the cluster's script seeds the central coding keys with
-      // FFs before it asks for them).
+      // Caller-supplied values beat the script's placeholders.
       if (!this._given.has(key)) this.sys.set(key, asStr(val));
       return CDH_OK;
     }
     /**
-     * @param {unknown} name - key.
-     * @returns {string} the value, '' when unset.
+     * @param {unknown} name
+     * @returns {string} '' when unset.
      */
     CDHGetSystemData(name) {
       return this.sys.get(asStr(name)) || '';
     }
     /**
-     * @param {unknown} name - key.
-     * @param {unknown} val - value.
+     * @param {unknown} name
+     * @param {unknown} val
      * @returns {number} 0.
      */
     CDHSetCabdPar(name, val) {
@@ -544,15 +469,15 @@
       return CDH_OK;
     }
     /**
-     * @param {unknown} name - key.
-     * @returns {string|number} the value, '' when unset.
+     * @param {unknown} name
+     * @returns {string|number} '' when unset.
      */
     CDHGetCabdPar(name) {
       return this.cabdPar.get(asStr(name)) || '';
     }
     /**
-     * @param {unknown} name - key.
-     * @param {unknown} val - value, stored as an integer.
+     * @param {unknown} name
+     * @param {unknown} val
      * @returns {number} 0.
      */
     CDHSetCabdWordPar(name, val) {
@@ -560,33 +485,27 @@
       return CDH_OK;
     }
     /**
-     * @param {unknown} name - key.
-     * @returns {number} the integer value, 0 when unset.
+     * @param {unknown} name
+     * @returns {number} 0 when unset.
      */
     CDHGetCabdWordPar(name) {
       return asInt(this.cabdPar.get(asStr(name)));
     }
 
-    // --- SG / data org ----------------------------------------------------
-    /** @returns {string} the coding SGBD name. */
+    // --- module / data org ---
+    /** @returns {string} */
     CDHGetSgbdName() {
       return this.sgbd;
     }
-    /** @returns {string} the car's module families, comma-terminated. */
+    /** @returns {string} module families, comma-terminated. */
     CDHReadSget() {
       return this.sget;
     }
     /**
-     * The next element of the car's vehicle order with a given marker (`&`
-     * upholstery, `%` paint, `$` option ...), the marker included -- as the
-     * factory tool walks it (AT_PROC.C getFaElement): the order is split at
-     * the markers `* $ # % & - + |`, `first` 1 starts from the beginning and
-     * anything else continues after the last element handed out, an empty
-     * marker takes the next element whatever it is, and no such element
-     * hands back ''. No order at all is an error (0x11A3), and ends the run.
-     * @param {unknown} marker - the marker character, '' for any.
+     * Next vehicle-order element with a given marker; no order ends the run.
+     * @param {unknown} marker - '' for any.
      * @param {unknown} first - 1 to start over.
-     * @returns {string} the element with its marker, '' when there is none.
+     * @returns {string} the element with its marker, or ''.
      */
     CDHGetFaElement(marker, first) {
       if (!this.fa) {
@@ -602,7 +521,6 @@
       const isMark = (c) => FA_MARKS.includes(c);
       let i = this._faPos;
       while (i < text.length) {
-        // the element starts at a marker and runs to the next one
         while (i < text.length && !isMark(text[i])) i++;
         if (i >= text.length) break;
         let j = i + 1;
@@ -618,22 +536,18 @@
       return '';
     }
     /**
-     * settimer(timer, ms): the wait a script spins on after a module reset
-     * (KOMBIR50's Sg_Reset). WebKFP's host keeps its own, on its caller's
-     * clock.
-     * @param {unknown} timer - Which timer.
-     * @param {unknown} ms - When it expires, from now.
+     * Start a timer.
+     * @param {unknown} timer
+     * @param {unknown} ms - from now.
      * @returns {void}
      */
     settimer(timer, ms) {
       this._timers.set(asInt(timer), Date.now() + Math.max(0, asInt(ms)));
     }
     /**
-     * testtimer(timer, ->expired). The wait is real: it sleeps a little
-     * before it answers, so the script's spin neither burns the step budget
-     * nor holds up the page.
-     * @param {unknown} timer - Which timer.
-     * @returns {Promise<number>} 1 once it has expired (one never set has).
+     * Has the timer expired? Sleeps briefly so a wait loop doesn't burn the step budget.
+     * @param {unknown} timer
+     * @returns {Promise<number>} 1 once expired (or never set).
      */
     async testtimer(timer) {
       const due = this._timers.get(asInt(timer));
@@ -643,22 +557,17 @@
       return Date.now() >= due ? 1 : 0;
     }
     /**
-     * Pass-through of the factory tool's dump of the read coding to its
-     * fsw_psw.dat trace file (CDH.C CDHGetFswPswFromNettoData): it writes a
-     * file on the PC and nothing else, so there is nothing to do here.
+     * Trace-file dump: a no-op.
      * @returns {number} 0.
      */
     CDHGetFswPswFromNettoData() {
       return CDH_OK;
     }
     /**
-     * What NCS knows about the module it is coding (CDH.C CDHGetInfo):
-     * CODIERINDEX, HARDWARE_NUMMER or SOFTWARE_NUMMER, each a comma list.
-     * `index` 0 hands back the whole list, n its n-th entry. Taken from the
-     * system data the caller supplied under those names; one that was not
-     * supplied is an error, which ends the run before the script uses it.
-     * @param {unknown} name - which list.
-     * @param {unknown} index - 0 for all of it, else 1-based.
+     * A comma list the caller supplied (CODIERINDEX, HARDWARE_NUMMER,
+     * SOFTWARE_NUMMER); a missing one ends the run.
+     * @param {unknown} name
+     * @param {unknown} index - 0 for all, else 1-based.
      * @returns {{text: string, count: number, retVal: number}}
      */
     CDHGetInfo(name, index) {
@@ -683,11 +592,8 @@
       return { text: items[n - 1], count: items.length, retVal: 0 };
     }
     /**
-     * Switch the run to another module of the car (CDH.C CDHSetSgName: load
-     * that module's coding file, SGBD and script). One run here codes the one
-     * module it was started for, so this is refused: the run ends, before
-     * the script sends anything for the other module.
-     * @param {unknown} name - the module.
+     * Switch to another module: refused, the run ends.
+     * @param {unknown} name
      * @returns {number} 1.
      */
     CDHSetSgName(name) {
@@ -698,7 +604,7 @@
     }
     /**
      * Set the data organisation.
-     * @param {unknown} wb - word width (defaults to 1).
+     * @param {unknown} wb - word width, default 1.
      * @param {unknown} bf - byte order.
      * @param {unknown} am - address mode.
      * @returns {number} 0.
@@ -710,20 +616,16 @@
       return CDH_OK;
     }
 
-    // --- BinBuf -----------------------------------------------------------
-    // A BinBuf is plain memory of the PC the tool ran on: its words are
-    // little-endian whatever the module's own byte order is. The cluster's
-    // script patches its checksum request with CDHBinBufWriteWord(buf, 56, 5)
-    // and (182, 7), and the job reads the low byte at 5 and 7 -- written
-    // high-byte-first, the job asked the cluster to sum from address 0.
-    /** @returns {number} a new buffer handle. */
+    // --- BinBuf ---
+    // BinBuf words are little-endian whatever the module's byte order.
+    /** @returns {number} a new handle. */
     CDHBinBufCreate() {
       const h = this._nextBuf++;
       this.bufs.set(h, makeBinBuf());
       return h;
     }
     /**
-     * @param {unknown} h - handle.
+     * @param {unknown} h
      * @returns {number} 0.
      */
     CDHBinBufDelete(h) {
@@ -731,9 +633,9 @@
       return CDH_OK;
     }
     /**
-     * @param {unknown} h - handle.
-     * @param {unknown} val - byte.
-     * @param {unknown} pos - position.
+     * @param {unknown} h
+     * @param {unknown} val
+     * @param {unknown} pos
      * @returns {number} 0, or 1 for a bad handle.
      */
     CDHBinBufWriteByte(h, val, pos) {
@@ -743,9 +645,9 @@
       return CDH_OK;
     }
     /**
-     * @param {unknown} h - handle.
-     * @param {unknown} val - word.
-     * @param {unknown} pos - position.
+     * @param {unknown} h
+     * @param {unknown} val
+     * @param {unknown} pos
      * @returns {number} 0, or 1 for a bad handle.
      */
     CDHBinBufWriteWord(h, val, pos) {
@@ -755,14 +657,12 @@
       return CDH_OK;
     }
     /**
-     * Copy len bytes from one buffer into another (the flash scripts'
-     * WASBufferKopieren, and Authentisierung putting the key at 21 of the
-     * job's data). The IR names it builtin_64; see CALL_ALIASES in dispatch.js.
-     * @param {unknown} src - source handle.
-     * @param {unknown} dst - destination handle.
-     * @param {unknown} srcPos - first source byte.
-     * @param {unknown} dstPos - first destination byte.
-     * @param {unknown} len - byte count.
+     * Copy bytes between buffers (builtin_64).
+     * @param {unknown} src
+     * @param {unknown} dst
+     * @param {unknown} srcPos
+     * @param {unknown} dstPos
+     * @param {unknown} len
      * @returns {number} 0, or 1 for a bad handle.
      */
     CDHBinBufCopy(src, dst, srcPos, dstPos, len) {
@@ -771,19 +671,18 @@
       if (!s || !d) return CDH_UNKNOWN_NAME;
       const from = asInt(srcPos);
       const to = asInt(dstPos);
-      // read first: the two may be the same buffer
+      // Read first: they may be the same buffer.
       const bytes = [];
       for (let k = 0; k < asInt(len); k++) bytes.push(binReadByte(s, from + k));
       bytes.forEach((b, k) => binWriteByte(d, to + k, b));
       return CDH_OK;
     }
     /**
-     * Append `len` bytes of one buffer, from `srcPos`, to the end of
-     * another (the IR's builtin_63; see CALL_ALIASES in dispatch.js).
-     * @param {unknown} src - source handle.
-     * @param {unknown} dst - destination handle.
-     * @param {unknown} srcPos - first source byte.
-     * @param {unknown} len - byte count.
+     * Append bytes of one buffer to another (builtin_63).
+     * @param {unknown} src
+     * @param {unknown} dst
+     * @param {unknown} srcPos
+     * @param {unknown} len
      * @returns {number} 0, or 1 for a bad handle.
      */
     CDHBinBufAppend(src, dst, srcPos, len) {
@@ -798,26 +697,26 @@
       return CDH_OK;
     }
     /**
-     * @param {unknown} h - handle.
-     * @param {unknown} pos - position.
-     * @returns {number} the byte.
+     * @param {unknown} h
+     * @param {unknown} pos
+     * @returns {number}
      */
     CDHBinBufReadByte(h, pos) {
       const buf = this.bufs.get(asInt(h));
       return buf ? binReadByte(buf, asInt(pos)) : 0;
     }
     /**
-     * @param {unknown} h - handle.
-     * @param {unknown} pos - position.
-     * @returns {number} the word.
+     * @param {unknown} h
+     * @param {unknown} pos
+     * @returns {number}
      */
     CDHBinBufReadWord(h, pos) {
       const buf = this.bufs.get(asInt(h));
       return buf ? binReadWord(buf, asInt(pos), true) : 0;
     }
     /**
-     * @param {unknown} h - handle.
-     * @returns {string} the buffer as uppercase hex ('' for a bad handle).
+     * @param {unknown} h
+     * @returns {string} uppercase hex, '' for a bad handle.
      */
     CDHBinBufToStr(h) {
       const b = this.bufs.get(asInt(h));
@@ -829,13 +728,12 @@
         : '';
     }
 
-    // --- what is switched on ------------------------------------------------
+    // --- selection ---
     /**
-     * Switch a set of byte ranges on or off.
-     * @param {Array<[number, number]>|undefined} ranges - [start, end) ranges.
-     * @param {boolean} on - on or off.
-     * @param {boolean} [whole] - on means "send as it stands" (a function
-     *   asked for by name), not "send where it differs".
+     * Switch byte ranges on or off.
+     * @param {Array<[number, number]>|undefined} ranges - [start, end).
+     * @param {boolean} on
+     * @param {boolean} [whole] - send as it stands, not only where it differs.
      * @returns {void}
      */
     _switch(ranges, on, whole) {
@@ -844,7 +742,7 @@
           this.on[a] = on ? (whole ? 1 : this.everything[a]) : 0;
       }
     }
-    /** Everything on (see the class note for what that is). @returns {number} 0. */
+    /** Everything on. @returns {number} 0. */
     CDHActivateAllFsw() {
       this.on = Uint8Array.from(this.everything);
       return CDH_OK;
@@ -854,11 +752,9 @@
       this.on = new Uint8Array(this.on.length);
       return CDH_OK;
     }
-    // A name this coding index does not have is not an error here: one script
-    // serves every index of a module and names functions only some of them
-    // carry. The script asks CDHTestError afterwards, as BMW's does.
+    // An unknown name is not an error: one script serves every coding index.
     /**
-     * @param {unknown} name - the function.
+     * @param {unknown} name
      * @returns {number} 0.
      */
     CDHActivateFsw(name) {
@@ -866,10 +762,8 @@
       return CDH_OK;
     }
     /**
-     * A function's ranges by name. As the factory tool selects (SELECT.C
-     * SelectFsw): a name the description lacks is tried as its indexed
-     * copies, NAME[1], NAME[2] ..., and each one found is switched.
-     * @param {unknown} name - the function.
+     * A function's ranges by name, falling back to its indexed copies (NAME[1] ...).
+     * @param {unknown} name
      * @returns {Array<Array<[number, number]>>}
      */
     _fswRanges(name) {
@@ -881,7 +775,7 @@
       return out;
     }
     /**
-     * @param {unknown} name - the function.
+     * @param {unknown} name
      * @returns {number} 0.
      */
     CDHInactivateFsw(name) {
@@ -889,7 +783,7 @@
       return CDH_OK;
     }
     /**
-     * @param {unknown} name - the group.
+     * @param {unknown} name
      * @returns {number} 0.
      */
     CDHActivateGrp(name) {
@@ -897,7 +791,7 @@
       return CDH_OK;
     }
     /**
-     * @param {unknown} name - the group.
+     * @param {unknown} name
      * @returns {number} 0.
      */
     CDHInactivateGrp(name) {
@@ -905,22 +799,16 @@
       return CDH_OK;
     }
 
-    // --- loading a selection ----------------------------------------------
+    // --- loading a selection ---
     /**
-     * Make the slot table from a per-byte map: one slot per word that has a
-     * byte in it, in address order. In word mode the word goes as a whole --
-     * its other byte from the image, which holds what the module holds.
+     * Build the slot table: one slot per word with a selected byte, in address order.
      * @param {Uint8Array} map - per byte: wanted?
-     * @param {Uint8Array} [bits] - per byte: which bits are the selection's
-     *   own. Without it every word is whole (mask FF).
+     * @param {Uint8Array} [bits] - selected bits per byte; default FF.
      * @returns {void}
      */
     _select(map, bits) {
       const wb = this.wortBreite;
-      // BLOCK MODE: a block the selection touches goes whole -- its jobs write
-      // from the block's first byte whatever the request says -- with the
-      // bytes the selection does not own going as the module holds them (the
-      // same rule as the other byte of a word).
+      // Block mode: a touched block goes whole.
       if (this.blockStride) {
         const stride = this.blockStride;
         const touched = new Set();
@@ -974,7 +862,7 @@
       this._pending = undefined;
     }
     /**
-     * Load everything that is switched on.
+     * Load everything switched on.
      * @returns {number} 0.
      */
     CDHGetNettoDataFromCbd() {
@@ -982,7 +870,7 @@
       return CDH_OK;
     }
     /**
-     * Load what is switched on, to be READ (the script's CODIERDATEN_LESEN).
+     * Load everything switched on, to be read.
      * @returns {number} 0.
      */
     CDHGetNettoMaskFromCbd() {
@@ -991,18 +879,15 @@
     }
     /**
      * Load one function by name, as it stands.
-     * @param {unknown} name - the function.
-     * @returns {number} 0, or 1 when this coding index has no such function.
+     * @param {unknown} name
+     * @returns {number} 0, or 1 when there is no such function.
      */
     CDHGetFswDataFromCbd(name) {
       if (!this.fieldMasks.has(asStr(name).toUpperCase())) {
         this.errInfo = `no function ${asStr(name)} in this coding description`;
         return CDH_UNKNOWN_NAME;
       }
-      // The request then says which bits of each word are this function's
-      // (header 0x09). The cluster's checksum job stores its result through
-      // that mask: with the whole word claimed it overwrote the "coding done"
-      // flag that shares the checksum's word.
+      // Send only this function's bits, so neighbouring flags in its word are kept.
       const map = new Uint8Array(this.netto.length);
       const bits = new Uint8Array(this.netto.length);
       for (const { start, masks } of this.fieldMasks.get(
@@ -1017,10 +902,9 @@
       return CDH_OK;
     }
     /**
-     * Load one group by name: as much of it as is in "everything" (see the
-     * class note).
-     * @param {unknown} name - the group.
-     * @returns {number} 0, or 1 when this coding index has no such group.
+     * Load the selected part of one group by name.
+     * @param {unknown} name
+     * @returns {number} 0, or 1 when there is no such group.
      */
     CDHGetGrpDataFromCbd(name) {
       const group = asStr(name).toUpperCase();
@@ -1029,11 +913,7 @@
         this.errInfo = `no group ${asStr(name)} in this coding description`;
         return CDH_UNKNOWN_NAME;
       }
-      // THE ZCS GROUP IS THE CAR'S KEY, NOT THE MODULE'S. NCS fills it from
-      // the central coding key it holds (system data GM/SA/VN_SCHLUESSEL), so
-      // ZCS_SCHREIBEN writes the key the user entered and ZCS_LOESCHEN the
-      // blank one its script sets (FFFFFFFFP, FFFF..E, FFFFFFFFFFF). Without
-      // this the group went out as the module already held it.
+      // The ZCS group holds the car's central coding key, not the module's.
       if (group === 'ZCS') this._fillZcs(ranges);
       const map = new Uint8Array(this.netto.length);
       for (const [start, end] of ranges)
@@ -1043,13 +923,9 @@
       return CDH_OK;
     }
     /**
-     * Lay the central coding key (system data GM/SA/VN_SCHLUESSEL) into the
-     * ZCS group's bytes: GM 4 bytes + check, SA 8 + check, VN 5 + check, the
-     * 20-byte region (KMB_E46: address 104 or 368). The keys may carry their
-     * check character; the body is what is packed and the check recomputed.
-     * Leaves the image alone unless all three keys are set and the group is
-     * that one 20-byte region.
-     * @param {Array<[number, number]>} ranges - the group's address ranges.
+     * Write the central coding key from system data into the 20-byte ZCS
+     * group; a no-op unless all three keys are set.
+     * @param {Array<[number, number]>} ranges
      * @returns {void}
      */
     _fillZcs(ranges) {
@@ -1080,17 +956,16 @@
       );
     }
     /**
-     * The module's coding index against the description's own list.
-     * @param {unknown} what - 'CODIERINDEX' (other checks pass).
+     * Check the module's coding index against the description's list.
+     * @param {unknown} what - only 'CODIERINDEX' is checked.
      * @param {unknown} value - what the module answered.
-     * @returns {number} 0, or 2 when the description is for another index.
+     * @returns {number} 0, or 2 for another index.
      */
     CDHCheckIdent(what, value) {
       const list = this.cabd.codingIndex;
       if (asStr(what).toUpperCase() !== 'CODIERINDEX' || !list || !list.length)
         return CDH_OK;
-      // the script hands over ID_COD_INDEX's digits, which name the coding
-      // file (34 is C34, index 0x34): read them as hex, as NCS does
+      // The digits name the coding file (34 = C34), so read them as hex.
       const text = asStr(value).trim();
       const index = /^[0-9a-f]{1,2}$/i.test(text) ? parseInt(text, 16) : NaN;
       if (list.includes(index)) return CDH_OK;
@@ -1101,19 +976,17 @@
       return CDH_WRONG_INDEX;
     }
 
-    // --- the netto data pump ----------------------------------------------
+    // --- data pump ---
     /** Rewind the slot cursor. @returns {void} */
     CDHResetApiJobData() {
       this.cursor = 0;
       for (const s of this.slots) s.flags &= ~SLOT_CONSUMED;
     }
     /**
-     * Build the next request from the selection: a run of words at
-     * consecutive addresses, at most `maxData` of them.
-     * @param {unknown} maxData - the script's limit, in words.
-     * @param {unknown} bufHandle - the BinBuf to build into.
-     * @returns {{bufSize: number, nrOfData: number}} buffer length and word
-     *   count; both 0 when the selection is used up.
+     * Build the next request: a run of consecutive words, at most `maxData`.
+     * @param {unknown} maxData - in words.
+     * @param {unknown} bufHandle
+     * @returns {{bufSize: number, nrOfData: number}} both 0 when used up.
      */
     CDHGetApiJobData(maxData, bufHandle) {
       const buf = this.bufs.get(asInt(bufHandle));
@@ -1125,9 +998,7 @@
       const stride = this.blockStride;
       let n = 0;
       if (stride) {
-        // BLOCK MODE: one whole block per request -- contiguous, within one
-        // block, never split by mask or by the script's MaxData (a second
-        // request would land at the block's first byte again).
+        // Block mode: one whole block per request, never split.
         const block =
           ((this.slots[start] ? this.slots[start].addr : 0) / stride) | 0;
         while (
@@ -1156,9 +1027,9 @@
       buf.size = 0;
       for (let k = 0; k < PACKET_DATA; k++) binWriteByte(buf, k, 0);
       binWriteByte(buf, 0, 1); // data type
-      binWriteByte(buf, 1, wb); // word width
-      binWriteByte(buf, 2, this.byteFolge); // byte order
-      binWriteByte(buf, 3, this.adrMode); // addr mode
+      binWriteByte(buf, 1, wb);
+      binWriteByte(buf, 2, this.byteFolge);
+      binWriteByte(buf, 3, this.adrMode);
       for (let k = 0; k < wb; k++)
         binWriteByte(buf, HDR_MASK + k, this.slots[start].masks[k]);
       binWriteWord(buf, HDR_BYTE_COUNT, payloadLen, true);
@@ -1166,12 +1037,7 @@
       const wireAddr = (startAddr / wb) | 0; // WORD units
       binWriteWord(buf, HDR_ADDR, wireAddr & 0xffff, true);
       binWriteWord(buf, HDR_ADDR + 2, (wireAddr >>> 16) & 0xffff, true);
-      // The data: the image's bytes in address order. A word-organised module
-      // stores a word's bytes at consecutive addresses in its own order, so
-      // address order IS its byte order; the job sends them as they come.
-      // A byte that is in a selected word without being selected itself (the
-      // script switched its function off, its neighbour's not) goes as the
-      // module holds it.
+      // A ride-along byte goes as the module holds it.
       for (let k = 0; k < payloadLen; k++) {
         const slot = this.slots[start + ((k / wb) | 0)];
         const a = startAddr + k;
@@ -1182,7 +1048,7 @@
         );
       }
       binWriteByte(buf, PACKET_DATA + payloadLen, PACKET_END);
-      // the header as sent: the answer must carry it back unchanged
+      // The answer must carry this header back unchanged.
       const header = [];
       for (let k = 0; k < PACKET_DATA; k++) header.push(binReadByte(buf, k));
       this._pending = { start, n, header };
@@ -1190,15 +1056,14 @@
       this.cursor = start + n;
       return { bufSize: PACKET_OVERHEAD + payloadLen, nrOfData: n };
     }
-    /** @returns {number} 0 when the whole selection has been dealt out, else 1. */
+    /** @returns {number} 0 when the selection is used up, else 1. */
     CDHCheckDataUsed() {
       return this.slots.every((s) => s.flags & SLOT_CONSUMED) ? CDH_OK : 1;
     }
     /**
-     * An answer buffer (from a read job) into the image, for the request in
-     * flight.
-     * @param {unknown} bufHandle - the BinBuf holding the answer.
-     * @returns {number} 0, or 1 when the answer is not the request's size.
+     * Copy a read answer into the image for the request in flight.
+     * @param {unknown} bufHandle
+     * @returns {number} 0, or 1 when the answer doesn't match the request.
      */
     CDHBinBufToNettoData(bufHandle) {
       const buf = this.bufs.get(asInt(bufHandle));
@@ -1210,9 +1075,7 @@
         this.errInfo = `the answer holds ${Math.max(0, buf.size - PACKET_DATA)} data bytes, the request asked for ${want}`;
         return 1;
       }
-      // As the factory tool checks an answer (CDHBinBufToNettoData,
-      // CDHDATA.CPP): its 21-byte header must be the request's, byte for
-      // byte, and the byte after the data must be the closing 0x03.
+      // The header must match the request's and the data end with 0x03.
       for (let k = 0; k < PACKET_DATA; k++) {
         if (binReadByte(buf, k) !== pend.header[k]) {
           this.errInfo = `the answer's header differs from the request's at byte ${k}`;
@@ -1231,7 +1094,7 @@
       return CDH_OK;
     }
 
-    // --- EDIABAS via CDH --------------------------------------------------
+    // --- jobs ---
     /** @returns {number} 0. */
     CDHapiInit() {
       return CDH_OK;
@@ -1242,9 +1105,9 @@
     }
     /**
      * Run a text-argument job.
-     * @param {unknown} ecu - module ('' = the coding SGBD).
-     * @param {unknown} job - job name.
-     * @param {unknown} para - argument text.
+     * @param {unknown} ecu - '' = the coding SGBD.
+     * @param {unknown} job
+     * @param {unknown} para
      * @returns {Promise<number>} 0.
      */
     async CDHapiJob(ecu, job, para) {
@@ -1256,11 +1119,11 @@
       return CDH_OK;
     }
     /**
-     * Run a job whose argument is a BinBuf: its first `bufSize` bytes.
-     * @param {unknown} ecu - module ('' = the coding SGBD).
-     * @param {unknown} job - job name.
-     * @param {unknown} bufHandle - the BinBuf to send.
-     * @param {unknown} bufSize - how much of it is the argument.
+     * Run a job whose argument is the first `bufSize` bytes of a BinBuf.
+     * @param {unknown} ecu - '' = the coding SGBD.
+     * @param {unknown} job
+     * @param {unknown} bufHandle
+     * @param {unknown} bufSize
      * @returns {Promise<number>} 0.
      */
     async CDHapiJobData(ecu, job, bufHandle, bufSize) {
@@ -1275,16 +1138,14 @@
       }
       const pend = this._pending;
       const carries = pend && !NOT_A_WRITE.test(name);
-      // counted before the job goes out: one that fails on the wire may
-      // still have reached the module
+      // Count before sending: a failed job may still have reached the module.
       if (carries && this.allowWrites) this.writesTried++;
       this.lastSets = await this.runJob(sg, name, bytesToArgString(bytes), {
         allowWrites: this.allowWrites,
         binary: true,
       });
       if (carries) {
-        // only the selection's own bytes count as written: one that rode
-        // along went back as the module held it
+        // Only selected bytes count as written, not ride-along ones.
         const wb = this.blockStride ? 1 : this.wortBreite;
         for (let i = 0; i < pend.n; i++) {
           const slot = this.slots[pend.start + i];
@@ -1302,15 +1163,15 @@
       });
       return CDH_OK;
     }
-    /** @returns {number} how many result sets the last job returned. */
+    /** @returns {number} result sets of the last job. */
     CDHapiResultSets() {
       return this.lastSets.length;
     }
     /**
-     * A result of the last job, from the set that carries it.
-     * @param {unknown} res - result name.
-     * @param {unknown} set - 1-based set index (falls back to any set).
-     * @returns {unknown} the value, undefined when absent.
+     * A result of the last job.
+     * @param {unknown} res
+     * @param {unknown} set - 1-based; falls back to any set.
+     * @returns {unknown} undefined when absent.
      */
     _result(res, set) {
       const key = asStr(res);
@@ -1320,17 +1181,17 @@
       return undefined;
     }
     /**
-     * @param {unknown} res - result name.
-     * @param {unknown} set - 1-based set index.
-     * @returns {string} the result text, '' when absent.
+     * @param {unknown} res
+     * @param {unknown} set - 1-based.
+     * @returns {string} '' when absent.
      */
     CDHapiResultText(res, set) {
       return asStr(this._result(res, set));
     }
     /**
-     * @param {unknown} res - result name.
-     * @param {unknown} set - 1-based set index.
-     * @returns {number} the result as an integer.
+     * @param {unknown} res
+     * @param {unknown} set - 1-based.
+     * @returns {number}
      */
     CDHapiResultInt(res, set) {
       const v = this._result(res, set);
@@ -1338,16 +1199,16 @@
     }
     /**
      * Copy a binary result into a buffer.
-     * @param {unknown} bufHandle - the target BinBuf.
-     * @param {unknown} res - result name.
-     * @param {unknown} set - 1-based set index.
-     * @returns {number} 0, or 1 for a bad handle or a missing result.
+     * @param {unknown} bufHandle
+     * @param {unknown} res
+     * @param {unknown} set - 1-based.
+     * @returns {number} 0, or 1 for a bad handle or missing result.
      */
     CDHapiResultBinary(bufHandle, res, set) {
       const buf = this.bufs.get(asInt(bufHandle));
       if (!buf) return 1;
       const v = this._result(res, set);
-      // the VM hands a binary result over as its bytes; a text one is hex
+      // Bytes, or hex text.
       const bytes =
         v && typeof v === 'object' && typeof v.length === 'number'
           ? Array.from(/** @type {ArrayLike<number>} */ (v), (b) => b & 0xff)
@@ -1361,8 +1222,8 @@
       return CDH_OK;
     }
 
-    // --- authentication: honest no-op (see the header note) ---------------
-    /** @returns {{responseLen: number, retVal: number}} "no auth". */
+    // --- authentication: no-op ---
+    /** @returns {{responseLen: number, retVal: number}} */
     CDHCallAuthenticate() {
       return { responseLen: 0, retVal: 0 };
     }
@@ -1372,18 +1233,16 @@
     }
   }
 
-  // ---- out-parameter routing ----------------------------------------------
+  // ---- out-parameter routing ----
 
   /**
-   * Callbacks that return an object spread across their out refs in
-   * signature order (multi-out callbacks).
+   * Callbacks whose result object is spread across their out refs, in order.
    * @type {Record<string, string[]>}
    */
   const OUT_MULTI = {
-    CDHGetApiJobData: ['bufSize', 'nrOfData'], // plus dataType/retVal ignored
+    CDHGetApiJobData: ['bufSize', 'nrOfData'], // dataType/retVal ignored
     CDHGetApiJobByteData: ['bufSize', 'nrOfData', 'retVal'],
-    // the programming scripts test the retVal: a key that could not be made
-    // has to read as a failure there
+    // A key that could not be made must read as a failure.
     CDHCallAuthenticate: ['responseLen', 'retVal'],
     CDHAuthGetRandom: ['rndBin', 'rndAsc'],
     CDHGetInfo: ['text', 'count', 'retVal'],
@@ -1392,10 +1251,7 @@
     fileread: ['line', 'eof'],
   };
 
-  // Callbacks whose scalar return is the FIRST out-ref while later out-refs are
-  // a retVal/status the dispatcher ignores. Without this, a getter with two out
-  // params (value + retVal) writes nothing and its value-compare always fails
-  // -- which is exactly how cabimain routes JOBNAME to the handler.
+  // Callbacks whose first out-ref takes the value; later ones read 0.
   /** @type {Set<string>} */
   const OUT_FIRST = new Set([
     'CDHGetSystemData',
@@ -1415,13 +1271,8 @@
     'apiErrorText',
     'apiErrorCode',
   ]);
-  // CDHapiResultInt(value, result, set) has ONE out, the value: it is covered
-  // by the single-out rule. CDHBinBufReadByte/ReadWord(buf, value, pos, ret)
-  // are in the list above so the value lands in the first out, ret reads 0.
 
-  // Per-callback arg directions, from ipo_cdh's CABI.H signatures. Only the
-  // callbacks a dispatcher actually calls need entries; the rest default to
-  // "all in" (harmless, since unimplemented ones no-op).
+  // Argument directions per callback; unlisted ones are all in.
   /** @type {Record<string, Array<'in'|'out'>>} */
   const CDH_SIG = {
     CDHapiInit: [],
@@ -1485,7 +1336,7 @@
       'out',
     ],
     CDHAuthGetRandom: ['out', 'out'],
-    // the flash programming calls (WinKFP's scripts; core/kfp/host.js)
+    // flash programming calls (core/kfp/host.js)
     CDHGetApiJobByteData: ['in', 'in', 'out', 'out', 'out'],
     CDHDelay: ['in'],
     settimer: ['in', 'in'],

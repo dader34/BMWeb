@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """ISTA's control-unit functions: what the ECU functions window lists.
 
-The tool's window for one control unit (Diagnosis scan, Component
-triggering) does not read the INPA script at all. Per ECU variant the
-database carries:
+The tool's window for one control unit is driven by the database, not the
+INPA script. Per ECU variant:
 
     XEP_ECUVARFUNCTIONS      the variant by name (kombi46, ms450ds0 ...)
     XEP_REFECUFUNCSTRUCTS    -> its function groups
@@ -18,8 +17,7 @@ database carries:
     XEP_REFECURESULTS/ECURESULTS  the results the leaf shows, with their
                              English title, unit and format
 
-So the window can be driven by the same data the tool uses, in English,
-and each leaf is one job the app's VM already runs. Output, per variant:
+Each leaf is one job the app's VM runs. Output, per variant:
 
     data/ista/ecufn/<variant>.json.gz
       {variant, title, reads: [group], acts: [group]}
@@ -69,8 +67,7 @@ def config_variants(root):
 
 
 def _param_order(name):
-    """Sort key for a job parameter name: P1, P2, ... P10 by the number
-    it carries, names without one after them in text order."""
+    """Sort key for a job parameter name: numbered ones first, by number."""
     m = re.search(r"(\d+)", str(name or ""))
     return (0, int(m.group(1)), str(name)) if m else (1, 0, str(name))
 
@@ -122,9 +119,7 @@ def extract_variant(con, var_id):
                 "WHERE ECUJOBID=?",
                 (jid,),
             ).fetchall()
-            # P1..Pn in NUMERIC order: a lexical sort puts P10 before P2 and
-            # ships a scrambled argument string for any job with ten or more
-            # parameters, and that string is what the window sends to a car
+            # sort P1..Pn by number, never as text: the string is sent to the car
             params.sort(key=lambda nv: _param_order(nv[0]))
             args = ";".join(str(v if v is not None else "") for _n, v in params)
             results = []

@@ -1,27 +1,15 @@
 /**
- * @file The ONE explicitly-coding write path.
+ * @file Coding reads and the one coding write path, under the bus lock.
  *
- * Everything else in this shim runs the VM read-mindedly (webRunJob, the
- * probe with allowWrites:false). A coding write is different: it is the app's
- * most safety-critical action, so it gets its own gate, its own
- * confirmation, and prove-by-re-read.
- *
- * The write permission itself lives in coding-write.js, NOT here: that
- * module is the only place that constructs the VM writeable, and it does so
- * only after this function has checked opts.confirmed. Keeping the
- * write-enabling VM construction out of the shim is deliberate -- webRunJob
- * and every ordinary job run stay provably read-only (test_write_gate.js
- * reads the shim and asserts what it builds).
- *
- * It runs over the SAME bus lock as reads (withBusLock), so a coding sequence
- * cannot interleave with the topbar state poll or any job on the wire.
+ * - Never build a write-enabled VM in the shim; only core/coding/write.js
+ *   does, after the confirmation check here.
  */
 /* exported webWriteCoding, webReadCoding, webCodingReadJob, webCodingBlockProven */
 
 /**
- * A module's coding script, by the file it ships in.
- * @param {string} key - the file key under data/coding-dispatch.
- * @returns {Promise<object|null>} the script, or null when it is not one.
+ * A module's coding script.
+ * @param {string} key - file key under data/coding-dispatch
+ * @returns {Promise<object|null>}
  */
 async function webCodingScript(key) {
   const d = await webFetchJson(
@@ -31,17 +19,12 @@ async function webCodingScript(key) {
 }
 
 /**
- * Read a module's whole coding image through its own coding script
- * (coding-write.js readCoding). A read: the run's write gate is shut, so it
- * needs no confirmation.
- * @param {string} sgbd - The CODING SGBD the car's selection row names.
- * @param {{dispatchKey: string, cabd: object, fa?: string}} opts - which
- *   script file, the module's coding description, and the car's vehicle
- *   order when known.
- * @returns {Promise<{netto: number[], read: number[], size: number}>} the
- *   image and which of its addresses were read.
- * @throws {Error} When no cable is connected, or the SGBD or its script is
- *   not shipped, or the read fails.
+ * Read a module's whole coding image through its coding script; read-only.
+ * @param {string} sgbd - The coding SGBD.
+ * @param {{dispatchKey: string, cabd: object, fa?: string}} opts - script
+ *   file, coding description, vehicle order
+ * @returns {Promise<{netto: number[], read: number[], size: number}>}
+ * @throws {Error} When no cable is connected, nothing is shipped, or the read fails.
  */
 async function webReadCoding(sgbd, opts = {}) {
   if (typeof window.readCoding !== 'function')
@@ -63,7 +46,7 @@ async function webReadCoding(sgbd, opts = {}) {
       session,
       dispatch,
       dataOrg: dispatch.dataOrg || null,
-      // a job the script asks of another SGBD (FA.PRG) runs on that SGBD
+      // Jobs of other SGBDs run on those SGBDs.
       codeFor: jobCodeFor,
       cabd: opts.cabd,
       fa: opts.fa || undefined,
@@ -72,11 +55,9 @@ async function webReadCoding(sgbd, opts = {}) {
 }
 
 /**
- * Run one READ job of a module's coding script (ZCS_LESEN, FGNR_LESEN,
- * FA_READ, ...) and return what the script hands back.
- * @param {string} sgbd - the coding SGBD.
- * @param {{dispatchKey?: string, jobname: string}} opts - the script file
- *   and the job.
+ * Run one read job of a module's coding script (ZCS_LESEN, FA_READ, ...).
+ * @param {string} sgbd - the coding SGBD
+ * @param {{dispatchKey?: string, jobname: string}} opts
  * @returns {Promise<{ok: boolean, pars: object, info: string}>}
  * @throws {Error} When no cable is connected or nothing is shipped for it.
  */
@@ -100,24 +81,20 @@ async function webCodingReadJob(sgbd, opts) {
       session,
       dispatch,
       dataOrg: dispatch.dataOrg || null,
-      // a job the script asks of another SGBD (FA.PRG) runs on that SGBD
       codeFor: jobCodeFor,
       jobname: opts.jobname,
     })
   );
 }
 
-/** @type {Map<string, Promise<boolean>>} sgbd+blocks -> its jobs tell them apart */
+/** @type {Map<string, Promise<boolean>>} sgbd+blocks to the cached answer */
 const _webBlockProof = new Map();
 
 /**
- * Do this coding SGBD's read and write jobs tell the description's blocks
- * apart on the wire (write.js blockOnTheWire)? The factory tool folds the
- * block into the request's address and trusts the jobs; this asks them, in
- * the VM -- no cable needed -- once per SGBD and block set. A description
- * with block 0 only has nothing to get wrong and passes without asking.
- * @param {string} sgbd - the coding SGBD.
- * @param {number[]} [blocks] - the description's block numbers.
+ * Do this coding SGBD's jobs tell the coding blocks apart on the wire?
+ * Checked in the VM, without a cable, once per SGBD and block set.
+ * @param {string} sgbd
+ * @param {number[]} [blocks]
  * @returns {Promise<boolean>}
  */
 function webCodingBlockProven(sgbd, blocks = [0]) {
@@ -142,19 +119,14 @@ function webCodingBlockProven(sgbd, blocks = [0]) {
 }
 
 /**
- * Write coding data to a module through coding-write.js's confirmed path.
- * @param {string} sgbd - The SGBD to code.
- * @param {string} nettoHex - The netto coding bytes as hex.
+ * Write coding data to a module through core/coding/write.js.
+ * @param {string} sgbd
+ * @param {string} nettoHex - netto coding bytes as hex
  * @param {{confirmed?: boolean, jobname?: string, dispatchKey?: string, base?: string, cabd?: object,
- *   vin?: string, fa?: string, systemData?: Record<string, string>}} [opts] - `confirmed` must be true
- *   (the UI's explicit confirmation); `jobname` picks the dispatcher job when
- *   a derived dispatcher is shipped (default SG_CODIEREN). For that path:
- *   `base` is the image the edits were made on, `cabd` the module's coding
- *   description (its functions, named blocks and coding indexes), and
- *   `vin` / `systemData` what the script may ask about the car.
+ *   vin?: string, fa?: string, systemData?: Record<string, string>}} [opts] - `confirmed`
+ *   must be true; `base` is the image the edits were made on.
  * @returns {Promise<any>} Whatever writeCoding resolves with.
- * @throws {Error} When coding-write.js is absent, the write is unconfirmed,
- *   no cable is connected, or no job code is shipped for the SGBD.
+ * @throws {Error} When unconfirmed, not connected, or nothing is shipped for the SGBD.
  */
 async function webWriteCoding(sgbd, nettoHex, opts = {}) {
   if (typeof window.writeCoding !== 'function') {
@@ -169,20 +141,11 @@ async function webWriteCoding(sgbd, nettoHex, opts = {}) {
   if (!webBus.connected) throw new Error('no cable connected');
 
   const key = String(sgbd).toLowerCase();
-  // The SGBD program, its tables, and its job list -- the same sources the
-  // read path uses, so the strategy sees exactly the jobs this module exposes.
   const code = await webFetchJson(`data/job-code/${key}.json`);
   if (!code) throw new Error(`no job code shipped for ${sgbd}`);
   const tables = (await webFetchJson(`data/sgbd-tables/${key}.json`)) || {};
 
-  // THE MODULE'S OWN CODING SCRIPT, always. Every coding screen reads a
-  // module through its script and writes it back the same way; without the
-  // script (not shipped, or the fetch failed) the write is refused rather
-  // than handed to the hand-sequenced strategy, which knows none of the
-  // factory tool's selection rules. opts.dispatchKey names the file when the
-  // script is not the one keyed by this SGBD: the car's selection row names
-  // both, and they differ (the late E46 cluster is KOMBI46R, coded by A_KMB46
-  // or A_AKMB46).
+  // Write only through the module's coding script; without it, refuse.
   const dispatch = await webCodingScript(opts.dispatchKey || key);
   if (!dispatch) {
     throw new Error(
@@ -191,9 +154,7 @@ async function webWriteCoding(sgbd, nettoHex, opts = {}) {
     );
   }
 
-  // One SGBD is loaded at a time, exactly like a read: end the previous
-  // session (its ENDE) before this one initialises, then run the whole write
-  // sequence under the bus lock so nothing else touches the wire mid-coding.
+  // The whole write sequence runs under one bus lock.
   await switchSession(sgbd);
   const session = sessionFor(sgbd);
   return withBusLock(() =>
@@ -202,18 +163,13 @@ async function webWriteCoding(sgbd, nettoHex, opts = {}) {
       code,
       tables,
       jobs: code.jobs,
-      // the bus-locked wire, called from inside the lock we already hold --
-      // webBus.exchange re-enters withBusLock, which the promise chain
-      // serialises, so pass the RAW exchange to avoid queuing behind ourselves
+      // Raw exchange: the bus lock is already held.
       exchange: (out, comm) => webBusRawExchange(out, comm),
       session,
-      // the coding script + its word width
       dispatch: dispatch,
       dataOrg: dispatch.dataOrg || null,
       codeFor: jobCodeFor,
       jobname: opts.jobname || 'SG_CODIEREN',
-      // what the dispatcher path writes from; writeCoding refuses that path
-      // without the coding description rather than guess a selection
       cabd: opts.cabd || null,
       base: opts.base || null,
       systemData: opts.systemData || undefined,

@@ -1,109 +1,72 @@
 /**
- * @file The .IPO executor. Two ways to run a proc: the OFFLINE executor
- * (run / runItem) halts at a `state` yield -- enough to draw a screen or
- * recover a job, byte-identical to ipo_vm.py; and the RESUMABLE driver
- * (stepStart / stepStartItem / stepStartRange + resume) SUSPENDS instead,
- * saving (toks, i, stack, frame) and returning a pending action, so the
- * renderer can show the picker, confirm, send on the wire through the ONE
- * audited safe path, and continue from the next token. Between suspensions
- * it is the same synchronous machine, so headless parity is unaffected (the
- * diff harness never resumes).
- *
- * The public API the app and the harnesses load is exported at the end of
- * this file; it is the last piece of core/ipovm/ in load order.
+ * @file The IPO VM: runs a decoded .IPO proc.
+ * - Offline (run, runItem): stops at the first state; keep identical to ipo_vm.py.
+ * - Live (stepStart*, resume): pauses for jobs, prompts and picks.
+ * The public API is
+ * exported at the end; this file loads last in core/ipovm/.
  */
 
-/** The offline executor's default step budget: a runaway guard per VM. */
+/** Step budget per run. */
 const IPO_DEFAULT_BUDGET = 200000;
 
-/** How many reference hops _refTarget follows before giving up. */
-/**
- * Whether the argument at `i` belongs to a structure read call: the tokens
- * after it up to the call are the remaining arguments.
- * @param {IpoToken[]} toks - the proc's tokens
- * @param {number} i - the argument token's index
- * @returns {boolean}
- */
-function ipoArgFeedsStructRead(toks, i) {
-  for (let j = i + 1; j < toks.length; j++) {
-    const op = toks[j].op;
-    if (op === 'var' || op === 'const' || op === 'procref') continue;
-    return (
-      op === 'call' &&
-      typeof IPO_STRUCT_FNS !== 'undefined' &&
-      IPO_STRUCT_FNS.has(toks[j].name)
-    );
-  }
-  return false;
-}
+/** Most reference hops _refTarget follows. */
+const IPO_REF_MAX_HOPS = 8;
 
-/** the comparisons a never-written local takes its default in */
-const IPO_CMP_OPS = new Set(['eq', 'ne', 'lt', 'gt', 'le', 'ge']);
+/** How many tokens before a result call _harvestReads looks for its key. */
+const IPO_HARVEST_LOOKBACK = 10;
 
 /**
- * What an unwritten local is worth beside `other` at run time: '' beside a
- * string, 0 otherwise.
- * @param {IpoValue} other - the operand on the other side
+ * An unwritten local in a live compare: '' beside a string, else 0.
+ * @param {IpoValue} other - the other operand
  * @returns {IpoValue}
  */
 function ipoSlotDefault(other) {
   return isPlainStr(other) || isBound(other) ? '' : 0;
 }
 
-const IPO_REF_MAX_HOPS = 8;
-
-/** How far back of a Result* call _harvestReads looks for its key. */
-const IPO_HARVEST_LOOKBACK = 10;
-
 /**
- * The saved state of a suspended run.
- * @typedef {object} IpoSuspension
- * @property {IpoToken[]} toks - the tape being run
- * @property {Map<number, IpoValue>} frame - the current frame's slots
- * @property {number} i - token index to continue at
- * @property {IpoValue[]} stack - the operand stack
- * @property {IpoCallRecord[]} callers - the driven call stack
+ * A run in progress.
+ * @typedef {object} IpoRun
+ * @property {IpoToken[]} toks
+ * @property {Map<number, IpoValue>} frame
+ * @property {number} i - next token index
+ * @property {IpoValue[]} stack
  * @property {Map<number, number>} index - byte offset -> token index
- * @property {number} end - token index the run ends at
- * @property {Map<number, number>} remap - segment-rebased jump targets
- * @property {string|null} [pending] - the kind of action it is parked on
- * @property {IpoValue[]|null} [pendingStack] - the parked call's arguments
+ * @property {number} end
+ * @property {Map<number, number>|null} remap - corrected jump targets (live)
+ * @property {boolean} offline
+ * @property {IpoItem|null} [curItem]
+ * @property {IpoCallRecord[]} [callers] - live call stack
+ * @property {string|null} [pending] - action kind it is paused on
+ * @property {IpoValue[]|null} [pendingStack] - the paused call's arguments
  */
 
 /**
- * A driven caller, saved while its callee runs.
+ * A live caller, saved while its callee runs.
  * @typedef {object} IpoCallRecord
- * @property {IpoToken[]} toks - the caller's tape
+ * @property {IpoToken[]} toks
  * @property {number} i - the calluser token's index
- * @property {number} end - the caller's end
- * @property {Map<number, number>} index - the caller's byte index
- * @property {Map<number, number>} remap - the caller's segment remap
- * @property {Map<number, IpoValue>} frame - the caller's frame
- * @property {string|null} inKey - the key carried in through the arguments
- * @property {IpoRef[]} outs - the out-refs the callee may leave unfilled
+ * @property {number} end
+ * @property {Map<number, number>} index
+ * @property {Map<number, number>|null} remap
+ * @property {Map<number, IpoValue>} frame
+ * @property {string|null} inKey - result key passed in
+ * @property {IpoRef[]} outs - out-refs the callee may leave unfilled
  */
 
 /**
- * The picker's answer to a toggle/yield resume: a bare ORT string (component
- * only) or {ort, ein}.
+ * The picker's answer: a bare component string or {ort, ein}.
  * @typedef {string|{ort?: string, ein?: number}} IpoPick
  */
 
-/** Executes {procs, byid, pool} from ipo_exec.py. byid keys are "type:id". */
+/** Runs a decoded script. */
 class IpoVm {
   /**
-   * @param {{procs?: Record<string, IpoToken[]>, byid?: Record<string, string>, pool?: *[]}} exec -
-   *   the decoded script
-   * @param {object} [opts] - options
-   * @param {IpoHost} [opts.host] - where the car's answers come from (default OkHost)
-   * @param {boolean} [opts.wireJobs] - the driven executor suspends on EVERY
-   *   INPAapiJob (and on wartezeit), not only writes -- the driver runs each
-   *   on the real wire and feeds the results back. Never set by the headless
-   *   diff harness, so offline parity is untouched.
-   * @param {(text: string) => void} [opts.onText] - live tap on every printed
-   *   string (ftextout/messagebox) for the driver's running log -- emissions
-   *   can be repainted away by the machine's own setscreen before the driver
-   *   looks, the tap cannot.
+   * @param {{procs?: Record<string, IpoToken[]>, byid?: Record<string, string>, pool?: *[]}} exec
+   * @param {object} [opts]
+   * @param {IpoHost} [opts.host] - default OkHost
+   * @param {boolean} [opts.wireJobs] - live: pause on every job
+   * @param {(text: string) => void} [opts.onText] - sees every printed string
    * @param {number} [opts.budget] - step budget per run
    */
   constructor(exec, opts = {}) {
@@ -116,50 +79,54 @@ class IpoVm {
     this.onText = typeof opts.onText === 'function' ? opts.onText : null;
     this.budget = opts.budget || IPO_DEFAULT_BUDGET;
 
-    /** @type {Map<number|string, IpoValue>} slot n (or a bookkeeping key) -> value */
+    /** @type {Map<number, IpoValue>} global slot -> value */
     this.globals = new Map();
     /** @type {Emissions} */
     this.out = new Emissions();
     this.steps = 0;
-    /** @type {Set<string>} state machines the offline setstate already ran */
+    /** @type {Set<string>} state machines already run offline */
     this.entered = new Set();
-    /** @type {Map<string, string>} "sc:n" -> the result key bound to that slot */
+    /** @type {Map<string, string>} "sc:n" -> result key */
     this.binds = new Map();
-    /** @type {Map<string, string[]>} in-memory files by path */
+    /** @type {Map<string, string[]>} */
     this.files = new Map();
-    /** @type {{path: string, mode: string, line: number}|null} the open file */
+    /** @type {{path: string, mode: string, line: number}|null} */
     this.fh = null;
     /** @type {Map<number, Map<number, string>>} StrArray handle -> entries */
     this.strArrays = new Map();
     this._arrN = 0;
-    /** @type {Map<number, IpoValue>|null} the frame of the proc being executed */
+    /** @type {Map<number, IpoValue>|null} */
     this.frame = null;
-    /** @type {IpoItem|null} the item runItem is executing */
+    /** @type {IpoItem|null} */
     this._itemTarget = null;
-    /** @type {boolean} an input dialog ran: the next job's arg is not static */
+    /** @type {boolean} an input dialog ran */
     this.inputFed = false;
-    /** @type {IpoSuspension|null} the parked driven run */
+    /** @type {IpoRun|null} */
     this._susp = null;
-    /** @type {string|null} the component the picker handed back, for togglelist */
+    /** @type {string|null} picked component */
     this._pickInput = null;
-    /** @type {number|null} the on/off the picker handed back, for getinputstate */
+    /** @type {number|null} for getinputstate */
     this._driveInput = null;
-    /** @type {Map<number, IpoStructure>|null} live binary structures by handle */
+    /** @type {Map<number, IpoStructure>|null} */
     this.structs = null;
-    /** @type {number|null} SetStructureMode's last setting */
+    /** @type {number|null} */
     this._structMode = null;
-    /** @type {Map<number, number>|null} settimer deadlines by timer number */
+    /** @type {Map<number, number>|null} timer deadlines */
     this.timers = null;
-    /** @type {object|null} the last wire job's fed results */
+    /** @type {object|null} */
     this._lastJobSets = null;
+    /** @type {string|null} binary result key awaiting use */
+    this._pendingBinary = null;
+    /** @type {number|null} */
+    this._pendingBinarySet = null;
 
-    // highest global slot touched, so run_item can preseed presence flags
+    // the highest global slot used, so runItem can preset presence flags
     this._maxglobal = 0;
     for (const toks of Object.values(this.procs)) {
       for (const t of toks) {
         if (
           (t.op === 'var' || t.op === 'store') &&
-          (t.sc == null ? GLOBAL : t.sc) === GLOBAL &&
+          ipoScope(t) === GLOBAL &&
           t.n > this._maxglobal
         ) {
           this._maxglobal = t.n;
@@ -171,7 +138,7 @@ class IpoVm {
   /**
    * The name of a proc by type and id.
    * @param {string} type - func | menu | screen | state
-   * @param {number} id - the id the procref carries
+   * @param {number} id
    * @returns {string|undefined}
    */
   byid(type, id) {
@@ -180,12 +147,12 @@ class IpoVm {
 
   /**
    * Resolve a procref on the stack to a proc name.
-   * @param {IpoValue} ref - the stack value
-   * @param {string} kindName - the proc type to look up
+   * @param {IpoValue} ref
+   * @param {string} kindName - proc type
    * @returns {string|null}
    */
   target(ref, kindName) {
-    if (isRef(ref)) return this.byid(kindName, ref[2]);
+    if (isRef(ref)) return this.byid(kindName, refId(ref));
     return null;
   }
 
@@ -220,12 +187,12 @@ class IpoVm {
     this.binds.delete(`${sc}:${n}`);
   }
 
-  // ------------------------------------------------------------- run --
+  // ---- run ----
 
   /**
    * Run a proc offline to its end or first yield.
    * @param {string} proc - proc name
-   * @param {IpoValue[]} [args] - the frame's initial slots
+   * @param {IpoValue[]} [args] - initial frame slots
    * @returns {Emissions}
    * @throws {IpoError} when the proc does not exist
    */
@@ -243,15 +210,12 @@ class IpoVm {
   }
 
   /**
-   * Execute one menu item's body offline as if its F-key were pressed.
-   * start/end are TOKEN INDICES into the full menu token list (so the item's
-   * jumps resolve to real targets). Presets keypress/enable flags true.
-   * Mirrors run_item.
-   * @param {IpoToken[]} menuToks - the menu proc's tokens
+   * Run one menu item's body offline as if its key were pressed.
+   * @param {IpoToken[]} menuToks
    * @param {number} start - first token of the body
-   * @param {number} end - token index the body ends at
-   * @param {IpoItem} item - the item to attribute emissions to
-   * @param {boolean} [presence] - preset every untouched global to true
+   * @param {number} end
+   * @param {IpoItem} item
+   * @param {boolean} [presence] - preset unset globals and keypress flags to true
    * @returns {IpoItem}
    */
   runItem(menuToks, start, end, item, presence = true) {
@@ -280,12 +244,11 @@ class IpoVm {
   }
 
   /**
-   * Execute a tape offline in the given frame, restoring the previous frame
-   * after.
-   * @param {IpoToken[]} toks - the tape
-   * @param {Map<number, IpoValue>} frame - the frame's slots
-   * @param {number} [startAt] - first token index
-   * @param {number|null} [stopAt] - token index to stop at (exclusive)
+   * Run tokens offline in a frame.
+   * @param {IpoToken[]} toks
+   * @param {Map<number, IpoValue>} frame
+   * @param {number} [startAt]
+   * @param {number|null} [stopAt] - exclusive
    * @returns {void}
    */
   _exec(toks, frame, startAt = 0, stopAt = null) {
@@ -299,148 +262,216 @@ class IpoVm {
   }
 
   /**
-   * The offline executor's loop, byte-identical in behaviour to ipo_vm.py:
-   * it records predicate reads and harvests the reads of skipped branches
-   * (for the static lift), attributes a record index to the item, and HALTS
-   * at a `state` yield.
-   * @param {IpoToken[]} toks - the tape
-   * @param {Map<number, IpoValue>} frame - the frame's slots
-   * @param {number} [startAt] - first token index
-   * @param {number|null} [stopAt] - token index to stop at (exclusive)
+   * The offline loop: runs to the end, a `ret`, or a state.
+   * @param {IpoToken[]} toks
+   * @param {Map<number, IpoValue>} frame
+   * @param {number} [startAt]
+   * @param {number|null} [stopAt] - exclusive
    * @returns {void}
    * @throws {Halt} at a yield or when the step budget runs out
    */
   _execIn(toks, frame, startAt = 0, stopAt = null) {
-    const index = ipoByteIndex(toks);
-    const end = Math.min(
-      stopAt == null ? toks.length : stopAt,
-      ipoProcEnd(toks)
-    );
-
-    let stack = [];
-    let i = startAt;
-    let curItem = this._itemTarget;
-
-    while (i < end) {
-      this.steps += 1;
-      if (this.steps > this.budget) throw new Halt('step budget');
-      const t = toks[i];
-      const op = t.op;
-
-      if (op === 'frame') {
-        stack = [];
-      } else if (op === 'const') {
-        // A pool double keeps its float identity so analogout's int/float
-        // argument split matches Python (see mkFloat).
-        stack.push(t.t === 'd' ? mkFloat(t.v) : t.v);
-      } else if (op === 'var') {
-        let val = this._read(t, frame);
-        // see the driven path: a by-reference parameter handed on to a
-        // structure read stays a reference in a live VM (user functions
-        // called from a driven run execute here)
-        if (this.wireJobs && ipoArgFeedsStructRead(toks, i)) {
-          const raw = this._rawSlot(t, frame);
-          if (isRef(raw)) val = raw;
-        }
-        if (val == null) val = mkSlot(t.sc == null ? GLOBAL : t.sc, t.n);
-        stack.push(val);
-      } else if (op === 'procref') {
-        stack.push([
-          'ref',
-          t.kind,
-          t.n,
-          t.kind === IPO_REF_LOCAL ? frame : null,
-        ]);
-      } else if (op === 'store') {
-        let val = stack.length ? stack.pop() : null;
-        const sc = t.sc == null ? GLOBAL : t.sc;
-        // A record index the item selects: `const <v>; store <global>`.
-        if (
-          curItem != null &&
-          sc === GLOBAL &&
-          !('_sel' in curItem) &&
-          (isPlainInt(val) || isPlainStr(val))
-        ) {
-          curItem._sel = [t.n, val];
-        }
-        val = this._bindPendingBinary(sc, t.n, val);
-        this._write(t, frame, val);
-      } else if (op === 'binop') {
-        // neg (0x6d) is UNARY: it takes the top value only. Popping two ate
-        // the operand underneath (`3, 43, 10.0 neg` negated the 43 and lost
-        // the 10.0), shifting every later argument of the call.
-        const b = stack.length ? stack.pop() : null;
-        const a = t.name === 'neg' ? null : stack.length ? stack.pop() : null;
-        if (IPO_COMPARE_OPS.includes(t.name)) {
-          for (const x of [a, b]) {
-            if (isBound(x) && x.key) this.out.predicateReads.add(x.key);
-          }
-        }
-        stack.push(binop(t.name, a, b));
-      } else if (op === 'jfalse') {
-        const cond = stack.length ? stack.pop() : false;
-        if (!truthy(cond)) {
-          const nxt = index.has(t.to) ? index.get(t.to) : end;
-          this._harvestReads(toks, i + 1, nxt);
-          if (nxt >= end) return;
-          i = nxt;
-          continue;
-        }
-      } else if (op === 'jump') {
-        const nxt = index.has(t.to) ? index.get(t.to) : end;
-        if (nxt >= end) return;
-        i = nxt;
-        continue;
-      } else if (op === 'ITEM') {
-        curItem = { nr: t.nr, label: t.label };
-        this.out.items.push(curItem);
-        this.inputFed = false;
-        stack = [];
-      } else if (op === 'LINE') {
-        this.out.lines.push({ label: t.label, elements: [] });
-        stack = [];
-      } else if (op === 'call') {
-        this._builtin(t, stack, curItem);
-        stack = [];
-      } else if (op === 'calluser') {
-        this._callUser(t, stack);
-        stack = [];
-      } else if (op === 'state') {
-        // A yield, not a loop: park at the named state and stop.
+    /** @type {IpoRun} */
+    const run = {
+      toks,
+      frame,
+      i: startAt,
+      stack: [],
+      index: ipoByteIndex(toks),
+      end: Math.min(stopAt == null ? toks.length : stopAt, ipoProcEnd(toks)),
+      remap: null,
+      offline: true,
+      curItem: this._itemTarget,
+    };
+    while (run.i < run.end) {
+      this._tick();
+      const t = toks[run.i];
+      if (t.op === 'state') {
         this.out.states.push(t.name);
         throw new Halt(`yield at ${t.name}`);
-      } else if (op === 'ret') {
-        return;
       }
-      // block/decl/stmt/unk/dllcall/endproc: no runtime effect here
-      i += 1;
+      const sig = this._step(run, t);
+      if (sig === 'ret') return;
+      if (sig !== 'jumped') run.i += 1;
     }
   }
 
   /**
-   * A coding image stored for sliced display (the INPAapiResultBinary path):
-   * the first string stored after the read is bound to the pending key.
-   * @param {number} sc - scope of the store
-   * @param {number} n - slot of the store
-   * @param {IpoValue} val - the value being stored
-   * @returns {IpoValue} the value, boxed when it took the pending key
+   * Count a step against the budget.
+   * @returns {void}
+   * @throws {Halt} when the budget runs out
+   */
+  _tick() {
+    this.steps += 1;
+    if (this.steps > this.budget) throw new Halt('step budget');
+  }
+
+  /**
+   * Run one token other than `state`.
+   * @param {IpoRun} run - changed in place
+   * @param {IpoToken} t
+   * @returns {'ret'|'jumped'|'called'|'stop'|IpoStep|undefined} undefined: go on
+   */
+  _step(run, t) {
+    const op = t.op;
+    const stack = run.stack;
+    if (op === 'frame') {
+      run.stack = [];
+    } else if (op === 'const') {
+      stack.push(t.t === 'd' ? mkFloat(t.v) : t.v);
+    } else if (op === 'var') {
+      stack.push(this._readVar(run, t));
+    } else if (op === 'procref') {
+      stack.push(
+        mkRef(t.kind, t.n, t.kind === IPO_REF_LOCAL ? run.frame : null)
+      );
+    } else if (op === 'store') {
+      this._store(run, t, stack.length ? stack.pop() : null);
+    } else if (op === 'binop') {
+      stack.push(this._binop(run, t, stack));
+    } else if (op === 'jfalse' || op === 'jump') {
+      if (op === 'jfalse' && truthy(stack.length ? stack.pop() : false))
+        return undefined;
+      const nxt = this._jumpIndex(run);
+      if (run.offline && op === 'jfalse')
+        this._harvestReads(run.toks, run.i + 1, nxt);
+      if (nxt >= run.end) return 'ret';
+      run.i = nxt;
+      return 'jumped';
+    } else if (op === 'ITEM') {
+      if (run.offline) {
+        run.curItem = { nr: t.nr, label: t.label };
+        this.out.items.push(run.curItem);
+        this.inputFed = false;
+      }
+      run.stack = [];
+    } else if (op === 'LINE') {
+      this.out.lines.push({ label: t.label, elements: [] });
+      run.stack = [];
+    } else if (op === 'call') {
+      if (run.offline) {
+        this._builtin(t, stack, run.curItem);
+        run.stack = [];
+      } else {
+        const sig = ipoDriveBuiltin(this, t, stack);
+        run.stack = [];
+        if (sig) return sig;
+      }
+    } else if (op === 'dllcall') {
+      // live runs only
+      if (!run.offline) {
+        const sig = this.wireJobs ? ipoDllCall(this, stack) : null;
+        run.stack = [];
+        if (sig) return sig;
+      }
+    } else if (op === 'calluser') {
+      if (run.offline) {
+        this._callUser(t, stack);
+        run.stack = [];
+      } else {
+        const entered = this._pushCall(run, t, stack);
+        run.stack = [];
+        if (entered) return 'called';
+      }
+    } else if (op === 'ret') {
+      return 'ret';
+    }
+    return undefined;
+  }
+
+  /**
+   * A `var` token's value; live, a reference passed to a structure builtin
+   * stays a reference.
+   * @param {IpoRun} run
+   * @param {IpoToken} t
+   * @returns {IpoValue}
+   */
+  _readVar(run, t) {
+    let val = this._read(t, run.frame);
+    if (this.wireJobs && ipoStructReadArgs(run.toks).has(run.i)) {
+      const raw = this._rawSlot(t, run.frame);
+      if (isRef(raw)) val = raw;
+    }
+    return val == null ? mkSlot(ipoScope(t), t.n) : val;
+  }
+
+  /**
+   * A `store` token. Offline, a constant stored to a global inside an item is
+   * the record index that item selects.
+   * @param {IpoRun} run
+   * @param {IpoToken} t
+   * @param {IpoValue} val
+   * @returns {void}
+   */
+  _store(run, t, val) {
+    const sc = ipoScope(t);
+    const item = run.curItem;
+    if (
+      item != null &&
+      sc === GLOBAL &&
+      !('_sel' in item) &&
+      (isPlainInt(val) || isPlainStr(val))
+    ) {
+      item._sel = [t.n, val];
+    }
+    this._write(t, run.frame, this._bindPendingBinary(sc, t.n, val));
+  }
+
+  /**
+   * A `binop` token on the stack's top values.
+   * @param {IpoRun} run
+   * @param {IpoToken} t
+   * @param {IpoValue[]} stack
+   * @returns {IpoValue}
+   */
+  _binop(run, t, stack) {
+    let b = stack.length ? stack.pop() : null;
+    let a = t.name === 'neg' ? null : stack.length ? stack.pop() : null;
+    if (IPO_COMPARE_OPS.has(t.name)) {
+      if (run.offline) {
+        for (const x of [a, b]) {
+          if (isBound(x) && x.key) this.out.predicateReads.add(x.key);
+        }
+      } else if (this.wireJobs) {
+        if (isSlot(a)) a = ipoSlotDefault(b);
+        if (isSlot(b)) b = ipoSlotDefault(a);
+      }
+    }
+    return binop(t.name, a, b);
+  }
+
+  /**
+   * Where the jump at run.i lands; `end` when unresolved.
+   * @param {IpoRun} run
+   * @returns {number} token index
+   */
+  _jumpIndex(run) {
+    const t = run.toks[run.i];
+    const ct = run.remap ? run.remap.get(run.i) : undefined;
+    if (ct !== undefined && run.index.has(ct)) return run.index.get(ct);
+    return run.index.has(t.to) ? run.index.get(t.to) : run.end;
+  }
+
+  /**
+   * After INPAapiResultBinary, the first string stored takes its key.
+   * @param {number} sc
+   * @param {number} n
+   * @param {IpoValue} val
+   * @returns {IpoValue}
    */
   _bindPendingBinary(sc, n, val) {
-    const pend = this.globals.get('__pending_binary__');
+    const pend = this._pendingBinary;
     if (pend && isPlainStr(val)) {
       val = mkBound(mkSlot(sc, n), val, pend);
       this.setBind(sc, n, pend);
-      this.globals.delete('__pending_binary__');
+      this._pendingBinary = null;
     }
     return val;
   }
 
   /**
-   * The key carried in through a call's arguments, and the out-refs the
-   * callee may leave unfilled: a conversion helper turns a keyed value into
-   * a display string through an out-ref, so the input key is carried onto an
-   * out-slot the callee left anonymous (mirrors ipo_vm.py calluser).
-   * @param {IpoValue[]} stack - the call's arguments
+   * A call's frame, the result key its arguments carry, and its out-refs.
+   * @param {IpoValue[]} stack
    * @returns {{inKey: string|null, outs: IpoRef[], frame: Map<number, IpoValue>}}
    */
   _callArgs(stack) {
@@ -453,8 +484,8 @@ class IpoVm {
 
   /**
    * Bind the callee's unfilled out-refs to the key its arguments carried.
-   * @param {string|null} inKey - the carried key
-   * @param {IpoRef[]} outs - the call's out-refs
+   * @param {string|null} inKey
+   * @param {IpoRef[]} outs
    * @returns {void}
    */
   _carryKeyToOuts(inKey, outs) {
@@ -463,10 +494,7 @@ class IpoVm {
       const { dsc, n, map } = this._refTarget(ref, this.frame);
       const cur = map.get(n);
       if (isBound(cur) && cur.key) continue;
-      // Offline the callee's arithmetic is opaque and the lift only needs
-      // the key on the slot. A live run computed the value (E46.IPO's
-      // inttohexstring formats F_ORT_NR through a DLL printf), so the key
-      // rides along with it instead of replacing it.
+      // offline only the key matters; a live run keeps the computed value
       const keep = this.wireJobs && cur != null && cur !== '';
       const val = mkBound(mkSlot(dsc, n), keep ? asStr(cur) : '0', inKey);
       this.setBind(dsc, n, inKey);
@@ -475,10 +503,9 @@ class IpoVm {
   }
 
   /**
-   * Call a user function offline. A call is not a new budget; only the frame
-   * is per-call. An unknown function is a noop.
-   * @param {IpoToken} t - the calluser token
-   * @param {IpoValue[]} stack - the call's arguments
+   * Call a user function offline in a new frame.
+   * @param {IpoToken} t
+   * @param {IpoValue[]} stack
    * @returns {void}
    */
   _callUser(t, stack) {
@@ -489,14 +516,11 @@ class IpoVm {
     this._carryKeyToOuts(inKey, outs);
   }
 
-  // ------------------------------------------- resumable state driver --
+  // ---- live ----
 
   /**
-   * Reset the per-run step budget and fetch a proc's tape. The budget is a
-   * runaway guard PER RUN: a persistent VM (the live runtime cycles a
-   * frequent screen for as long as the module is open) must not hit it by
-   * accumulation.
-   * @param {string} name - proc name
+   * Reset the step budget and fetch a proc's tokens.
+   * @param {string} name
    * @returns {IpoToken[]}
    * @throws {IpoError} when the proc does not exist
    */
@@ -508,9 +532,9 @@ class IpoVm {
   }
 
   /**
-   * Begin a resumable run of proc `name`.
-   * @param {string} name - proc name
-   * @returns {IpoStep} the first pending action, or {kind:'done'}
+   * Start a live run of a proc.
+   * @param {string} name
+   * @returns {IpoStep}
    * @throws {IpoError} when the proc does not exist
    */
   stepStart(name) {
@@ -519,18 +543,9 @@ class IpoVm {
   }
 
   /**
-   * INPA's KEYPRESS: run ONE item's body inside its menu proc. Starts after
-   * the ITEM token, stops at the next one; the body's keypress-guard flags
-   * are preset (pressing the key IS the flag); jumps resolve against the
-   * whole proc, which slicing the body out would lose.
-   *
-   * Only the FLAGS (`if (flag == 1)`) are preset, never a slot the body
-   * compares against a string: IHKA46's digital keys toggle
-   * `if (v37 == "ON") v37 = "OFF" else v37 = "ON"` and send v37, and a
-   * preset of 1 on every press sent ON forever. This VM persists across
-   * presses; that state is the point.
-   * @param {string} procName - the menu proc
-   * @param {number} nr - the item's F-key number
+   * Press a key: run one item's body live, with its keypress flags set.
+   * @param {string} procName - menu proc
+   * @param {number} nr - F-key number
    * @returns {IpoStep}
    * @throws {IpoError} when the proc or the item does not exist
    */
@@ -551,10 +566,10 @@ class IpoVm {
   }
 
   /**
-   * A slice of a proc, driven (a menu's prologue: its title and defaults).
-   * @param {string} procName - proc name
-   * @param {number} i0 - first token index
-   * @param {number} end - token index to stop at (exclusive)
+   * Run a slice of a proc live.
+   * @param {string} procName
+   * @param {number} i0
+   * @param {number} end - exclusive
    * @returns {IpoStep}
    * @throws {IpoError} when the proc does not exist
    */
@@ -564,10 +579,10 @@ class IpoVm {
   }
 
   /**
-   * Park a fresh suspension on a tape range and drive it.
-   * @param {IpoToken[]} toks - the tape
-   * @param {number} i0 - first token index
-   * @param {number} end - token index to stop at (exclusive)
+   * Start a live run on a token range.
+   * @param {IpoToken[]} toks
+   * @param {number} i0
+   * @param {number} end - exclusive
    * @returns {IpoStep}
    */
   _beginRange(toks, i0, end) {
@@ -580,15 +595,14 @@ class IpoVm {
       index: ipoByteIndex(toks),
       end,
       remap: ipoSegRemap(toks),
+      offline: false,
     };
     return this._drive();
   }
 
   /**
-   * Take the picker's answer: builtin_16 writes the component (ORT) into the
-   * toggle out-var, getinputstate returns the on/off. `ein` defaults to the
-   * confirming 0 (the guard `getinputstate == 0` opens on a valid pick).
-   * @param {IpoPick} value - the pick
+   * Take the picker's answer.
+   * @param {IpoPick} value
    * @returns {void}
    */
   _takePick(value) {
@@ -602,15 +616,9 @@ class IpoVm {
   }
 
   /**
-   * Store an input dialog's answer through the parked call's out-refs. A hex
-   * ask answers with a STRING (stored verbatim); a two-field ask answers
-   * with an ARRAY, one element per out-ref -- storing a single number
-   * through the first ref only left every second field (input2hexnum's
-   * number, input2int's Jahr) unset. The out-refs target the SUSPENDED
-   * body's locals; resume runs outside _drive, so the store switches to that
-   * frame.
-   * @param {IpoSuspension} s - the suspension
-   * @param {string|number|Array<string|number>} value - the answer
+   * Store an input dialog's answer through the paused call's out-refs.
+   * @param {IpoRun} s - the paused run
+   * @param {string|number|Array<string|number>} value - an array fills one ref each
    * @returns {void}
    */
   _storeInputAnswer(s, value) {
@@ -636,18 +644,15 @@ class IpoVm {
   }
 
   /**
-   * Resume a suspended run with the result of its pending action: the picked
-   * togglelist row (for a yield that opened a picker, or a toggle), the typed
-   * answer (for an input), or a job's result sets (for a wire job).
-   * @param {*} [value] - the pending action's result
-   * @returns {IpoStep} the next pending action or {kind:'done'}
+   * Resume a paused run with its answer (a pick, input, file name or job results).
+   * @param {*} [value]
+   * @returns {IpoStep}
    */
   resume(value) {
     if (!this._susp) return { kind: 'done' };
     const s = this._susp;
     const wasYield = s.pending === 'yield';
     if (wasYield && value != null) {
-      // the pick drives the machine
       this._takePick(value);
     } else if (s.pending === 'input') {
       if (s.pendingStack) {
@@ -655,7 +660,6 @@ class IpoVm {
         s.pendingStack = null;
       }
     } else if (s.pending === 'file') {
-      // the picker's answer: the chosen name, '' when cancelled
       if (s.pendingStack) {
         const prevFrame = this.frame;
         this.frame = s.frame;
@@ -667,8 +671,7 @@ class IpoVm {
         s.pendingStack = null;
       }
     } else if (s.pending === 'toggle' || s.pending === 'pick') {
-      // the pick: run the parked togglelist (or bmweb_pick) with it, then
-      // step past it
+      // rerun the paused picker builtin with the pick
       if (value != null) {
         this._takePick(value);
         const prevFrame = this.frame;
@@ -677,7 +680,7 @@ class IpoVm {
           this._builtin(s.toks[s.i], s.pendingStack || [], null);
         } finally {
           this.frame = prevFrame;
-          this._pickInput = null; // one pick per togglelist call
+          this._pickInput = null; // one pick per call
         }
       }
       s.pendingStack = null;
@@ -685,21 +688,14 @@ class IpoVm {
       this._susp = null;
       return { kind: 'done', out: this.out };
     } else if (s.pending === 'job') {
-      // the wire answered; fold its result keys in so a later read sees them
       this._lastJobSets = value || {};
-      // ...and serve them to INPAapiResult*: the reads go through the host,
-      // so a host that can be fed (FeedHost) is what closes the loop
       if (this.host && typeof this.host.feed === 'function') {
         this.host.feed(value);
       }
     }
     s.pending = null;
-    s.i += 1; // step past the suspending token
-    // A yield is followed by its WAIT-LOOP back-edge: `state %Z; jump <exit>`
-    // is INPA's %WARTEN -- following that jump leaves the machine. Being
-    // DRIVEN forward (the user's pick) runs the segment body AFTER the jump
-    // instead. So on a yield-resume, step over the immediate unconditional
-    // jump into the body; a job-resume lands mid-body and needs no skip.
+    s.i += 1; // past the token that paused
+    // a resumed state goes on into its body: skip the jump out
     if (wasYield) {
       const jt = s.toks[s.i];
       if (jt && jt.op === 'jump') s.i += 1;
@@ -708,10 +704,7 @@ class IpoVm {
   }
 
   /**
-   * Keypress-flag globals the CURRENT wait segment tests (var N == const ->
-   * jfalse before anything stores N): INPA's "Weiter"/"Start" keys set
-   * these. The driver shows a Continue control when the parked segment has
-   * one.
+   * The keypress flags the current wait segment tests (Continue/Start keys).
    * @returns {Set<number>}
    */
   pendingGuards() {
@@ -728,7 +721,7 @@ class IpoVm {
   }
 
   /**
-   * Press a machine key: set its guard flag so the wait segment opens.
+   * Press a machine key: set its flag so the wait segment opens.
    * @param {number} n - the flag's global slot
    * @returns {void}
    */
@@ -737,10 +730,7 @@ class IpoVm {
   }
 
   /**
-   * The resumable loop. Runs synchronously until it suspends or finishes.
-   * Reads s.toks/s.index/s.end afresh each pass: a driven calluser SWITCHES
-   * the suspension onto the callee, and stale locals would keep stepping the
-   * caller's tape.
+   * The live loop: runs until it pauses or finishes.
    * @returns {IpoStep}
    * @throws {Halt} when the step budget runs out
    */
@@ -757,17 +747,14 @@ class IpoVm {
           }
           break;
         }
-        this.steps += 1;
-        if (this.steps > this.budget) throw new Halt('step budget');
+        this._tick();
         const t = s.toks[s.i];
-        const op = t.op;
-        if (op === 'state') {
-          // suspend: the drawn screen so far IS the picker
+        if (t.op === 'state') {
           this.out.states.push(t.name);
           s.pending = 'yield';
           return { kind: 'yield', name: t.name, out: this.out };
         }
-        const sig = this._stepOne(t, op, s, s.index, s.end);
+        const sig = this._step(s, t);
         if (sig === 'ret') {
           if (s.callers && s.callers.length) {
             this._popCall(s);
@@ -775,12 +762,9 @@ class IpoVm {
           }
           break;
         }
-        if (sig === 'jumped') continue; // _stepOne already moved s.i
-        if (sig === 'called') continue; // switched into a callee
+        if (sig === 'jumped' || sig === 'called') continue;
         if (sig === 'stop') {
-          // INPA's `stop`: leave the body being run. In a helper that is
-          // its return; at the top it skips to the next ITEM/LINE of the
-          // proc (a screen's other lines still draw), or to the end.
+          // `stop` returns from a helper; at top level it skips to the next ITEM/LINE
           if (s.callers && s.callers.length) {
             this._popCall(s);
             continue;
@@ -791,9 +775,6 @@ class IpoVm {
           continue;
         }
         if (sig && IPO_SUSPEND_KINDS.has(sig.kind)) {
-          // a wire job (the renderer runs it), a timed wait (it sleeps), a
-          // user prompt / message / picker (it asks and hands the answer
-          // back), or the script's own exit
           s.pending = sig.kind;
           if (
             sig.kind === 'input' ||
@@ -814,100 +795,8 @@ class IpoVm {
   }
 
   /**
-   * One token of the resumable loop. Mirrors _execIn's handling of every op
-   * EXCEPT `state` (handled in _drive), minus the offline-only bookkeeping
-   * (predicate reads, harvested reads, item record indices), plus the live
-   * dllcall and the driven calluser.
-   * @param {IpoToken} t - the token
-   * @param {string} op - its op
-   * @param {IpoSuspension} s - the suspension ({stack, i, frame} are advanced in place)
-   * @param {Map<number, number>} index - the tape's byte index
-   * @param {number} end - the run's end
-   * @returns {'ret'|'jumped'|'called'|'stop'|IpoStep|undefined} how the loop
-   *   should continue: undefined = advance normally
-   */
-  _stepOne(t, op, s, index, end) {
-    const stack = s.stack;
-    if (op === 'frame') {
-      s.stack = [];
-    } else if (op === 'const') {
-      stack.push(t.t === 'd' ? mkFloat(t.v) : t.v);
-    } else if (op === 'var') {
-      let val = this._read(t, s.frame);
-      // a by-reference parameter handed on to a structure read is the
-      // reference itself, as a procref would carry it: chr() reads the
-      // byte it packed back into the CALLER's string through its parameter
-      if (this.wireJobs && ipoArgFeedsStructRead(s.toks, s.i)) {
-        const raw = this._rawSlot(t, s.frame);
-        if (isRef(raw)) val = raw;
-      }
-      if (val == null) val = mkSlot(t.sc == null ? GLOBAL : t.sc, t.n);
-      stack.push(val);
-    } else if (op === 'procref') {
-      stack.push([
-        'ref',
-        t.kind,
-        t.n,
-        t.kind === IPO_REF_LOCAL ? s.frame : null,
-      ]);
-    } else if (op === 'store') {
-      let val = stack.length ? stack.pop() : null;
-      const sc = t.sc == null ? GLOBAL : t.sc;
-      val = this._bindPendingBinary(sc, t.n, val);
-      this._write(t, s.frame, val);
-    } else if (op === 'binop') {
-      let b = stack.length ? stack.pop() : null;
-      let a = t.name === 'neg' ? null : stack.length ? stack.pop() : null; // unary
-      // a local the script never wrote is 0 (or '' beside a string) when it
-      // runs, as INPA zero-fills its declarations; the offline lift keeps
-      // the slot so a compare on it stays undecided there
-      if (this.wireJobs && IPO_CMP_OPS.has(t.name)) {
-        if (isSlot(a)) a = ipoSlotDefault(b);
-        if (isSlot(b)) b = ipoSlotDefault(a);
-      }
-      stack.push(binop(t.name, a, b));
-    } else if (op === 'jfalse') {
-      const cond = stack.length ? stack.pop() : false;
-      if (!truthy(cond)) {
-        const nxt = this._jumpIndex(s, index, end);
-        if (nxt >= end) return 'ret';
-        s.i = nxt;
-        return 'jumped';
-      }
-    } else if (op === 'jump') {
-      const nxt = this._jumpIndex(s, index, end);
-      if (nxt >= end) return 'ret';
-      s.i = nxt;
-      return 'jumped';
-    } else if (op === 'ITEM') {
-      s.stack = [];
-    } else if (op === 'LINE') {
-      this.out.lines.push({ label: t.label, elements: [] });
-      s.stack = [];
-    } else if (op === 'call') {
-      const sig = ipoDriveBuiltin(this, t, stack);
-      s.stack = [];
-      if (sig) return sig; // a pending action
-    } else if (op === 'dllcall') {
-      // an import32 call: only a live run answers it (see ipoDllCall); the
-      // save-as dialog among them is a pending action like an input
-      const sig = this.wireJobs ? ipoDllCall(this, stack) : null;
-      s.stack = [];
-      if (sig) return sig;
-    } else if (op === 'calluser') {
-      const entered = this._pushCall(s, t, stack);
-      s.stack = [];
-      if (entered) return 'called';
-    } else if (op === 'ret') {
-      return 'ret';
-    }
-    return undefined;
-  }
-
-  /**
-   * Where the body being run ends: the next ITEM or LINE token after the
-   * current one, or the run's end when this is the last body.
-   * @param {IpoSuspension} s - the suspension
+   * The next ITEM or LINE token, or the run's end.
+   * @param {IpoRun} s
    * @returns {number} token index
    */
   _segmentEnd(s) {
@@ -919,17 +808,11 @@ class IpoVm {
   }
 
   /**
-   * DRIVE INTO THE CALLEE. The offline _callUser executes a user function
-   * through the offline executor, so a job inside a helper never suspends --
-   * and INPA puts the send inside helpers routinely (ms450's llerh(delta)
-   * computes the setpoint and calls START_SYSTEMCHECK_LLERH itself). The
-   * driven path keeps a call stack instead: switch the suspension onto the
-   * callee's tokens; _drive pops back on ret/end. An unknown function is a
-   * noop, exactly as offline.
-   * @param {IpoSuspension} s - the suspension
-   * @param {IpoToken} t - the calluser token
-   * @param {IpoValue[]} stack - the call's arguments
-   * @returns {boolean} whether the suspension switched into a callee
+   * Enter a user function in a live run.
+   * @param {IpoRun} s
+   * @param {IpoToken} t
+   * @param {IpoValue[]} stack
+   * @returns {boolean} whether it entered the callee
    */
   _pushCall(s, t, stack) {
     const name = this.byid('func', t.n);
@@ -957,9 +840,8 @@ class IpoVm {
   }
 
   /**
-   * Return from a driven callee: the same conversion-helper key carry the
-   * offline _callUser performs, then the caller's suspension is restored.
-   * @param {IpoSuspension} s - the suspension
+   * Return from a live callee to its caller.
+   * @param {IpoRun} s
    * @returns {void}
    */
   _popCall(s) {
@@ -974,33 +856,14 @@ class IpoVm {
     s.frame = c.frame;
   }
 
-  /**
-   * The driven executor's jump resolution: the segment-rebased target first
-   * (see ipoSegRemap), the walker's raw byte target as the fallback for the
-   * few machines outside the model. A target neither resolves = exit.
-   * @param {IpoSuspension} s - the suspension (its current token is the jump)
-   * @param {Map<number, number>} index - the tape's byte index
-   * @param {number} end - the run's end
-   * @returns {number} the token index to continue at, or `end`
-   */
-  _jumpIndex(s, index, end) {
-    const t = s.toks[s.i];
-    const ct = s.remap ? s.remap.get(s.i) : undefined;
-    if (ct !== undefined && index.has(ct)) return index.get(ct);
-    return index.has(t.to) ? index.get(t.to) : end;
-  }
-
-  // ------------------------------------------------------------ reads --
+  // ---- reads ----
 
   /**
-   * Record result keys an unexecuted branch reads, without running it, so
-   * the union of keys across arms matches a full static decode of every
-   * branch. Follows calluser into the callee (guarded against recursion).
-   * Ported from _harvest_reads.
-   * @param {IpoToken[]} toks - the tape
-   * @param {number} lo - first token index of the skipped branch
-   * @param {number} hi - token index it ends at (exclusive)
-   * @param {Set<string>} [seen] - callees already harvested
+   * Record the result keys a skipped branch would read.
+   * @param {IpoToken[]} toks
+   * @param {number} lo
+   * @param {number} hi - exclusive
+   * @param {Set<string>} [seen] - callees already visited
    * @returns {void}
    */
   _harvestReads(toks, lo, hi, seen) {
@@ -1031,32 +894,27 @@ class IpoVm {
   }
 
   /**
-   * Read a `var` token's slot. A by-reference parameter READS the caller's
-   * value: `strlen(->n, s)` inside `stringappend(string &s, ...)` measures
-   * the string, not the reference. Without this the pad loop never ended
-   * (length 0 forever).
-   * @param {IpoToken} t - the var token
-   * @param {Map<number, IpoValue>} frame - the current frame
-   * @returns {IpoValue|null}
-   */
-  /**
-   * A slot's content as stored, a reference included (what `_read` would
-   * follow).
-   * @param {IpoToken} t - the var token
-   * @param {Map<number, IpoValue>|null} frame - the current frame
+   * A slot's raw content, a reference included.
+   * @param {IpoToken} t
+   * @param {Map<number, IpoValue>|null} frame
    * @returns {IpoValue}
    */
   _rawSlot(t, frame) {
-    const sc = t.sc == null ? GLOBAL : t.sc;
-    if (sc === GLOBAL)
+    if (ipoScope(t) === GLOBAL)
       return this.globals.has(t.n) ? this.globals.get(t.n) : null;
     return frame && frame.has(t.n) ? frame.get(t.n) : null;
   }
 
+  /**
+   * A `var` token's value, following a reference.
+   * @param {IpoToken} t
+   * @param {Map<number, IpoValue>} frame
+   * @returns {IpoValue|null}
+   */
   _read(t, frame) {
-    const sc = t.sc == null ? GLOBAL : t.sc;
     let v;
-    if (sc === GLOBAL) v = this.globals.has(t.n) ? this.globals.get(t.n) : null;
+    if (ipoScope(t) === GLOBAL)
+      v = this.globals.has(t.n) ? this.globals.get(t.n) : null;
     else v = frame.has(t.n) ? frame.get(t.n) : null;
     if (isRef(v)) {
       const tg = this._refTarget(v, frame);
@@ -1066,11 +924,9 @@ class IpoVm {
   }
 
   /**
-   * Where a reference points: the owning frame (or the globals) and the
-   * slot, following a reference stored in a referenced slot (a by-ref
-   * parameter handed on by reference).
-   * @param {IpoRef} ref - the reference
-   * @param {Map<number, IpoValue>|null} frame - the current frame
+   * Where a reference points, following chained references.
+   * @param {IpoRef} ref
+   * @param {Map<number, IpoValue>|null} frame
    * @returns {{dsc: number, n: number, map: Map<number, IpoValue>}}
    */
   _refTarget(ref, frame) {
@@ -1079,7 +935,8 @@ class IpoVm {
       dsc = GLOBAL,
       n = 0;
     for (let hops = 0; hops < IPO_REF_MAX_HOPS && isRef(cur); hops++) {
-      const owner = cur[1] === IPO_REF_LOCAL ? cur[3] || frame : null;
+      const owner =
+        refKind(cur) === IPO_REF_LOCAL ? refFrame(cur) || frame : null;
       if (owner) {
         dsc = LOCAL;
         map = owner;
@@ -1087,7 +944,7 @@ class IpoVm {
         dsc = GLOBAL;
         map = this.globals;
       }
-      n = cur[2];
+      n = refId(cur);
       const next = map.has(n) ? map.get(n) : null;
       if (!isRef(next)) break;
       cur = next;
@@ -1096,16 +953,14 @@ class IpoVm {
   }
 
   /**
-   * Store through a `store` token. A store through an out-parameter (the
-   * slot holds a ref) lands in the CALLER's slot and moves the binding with
-   * it. Mirrors ipo_vm.py _write.
-   * @param {IpoToken} t - the store token
-   * @param {Map<number, IpoValue>|null} frame - the current frame
-   * @param {IpoValue} val - the value
+   * A `store` token's write, through an out-parameter when the slot holds one.
+   * @param {IpoToken} t
+   * @param {Map<number, IpoValue>|null} frame
+   * @param {IpoValue} val
    * @returns {void}
    */
   _write(t, frame, val) {
-    const sc = t.sc == null ? GLOBAL : t.sc;
+    const sc = ipoScope(t);
     if (t.ref) {
       const src =
         sc !== GLOBAL ? (frame ? frame.get(t.n) : null) : this.globals.get(t.n);
@@ -1122,26 +977,24 @@ class IpoVm {
     else frame.set(t.n, val);
   }
 
-  // --------------------------------------------------------- builtins --
+  // ---- builtins ----
 
   /**
-   * Run a `call` token's builtin offline (a name the table lacks is recorded
-   * and skipped).
-   * @param {IpoToken} t - the call token
-   * @param {IpoValue[]} stack - the call's arguments
-   * @param {IpoItem|null} curItem - the item being executed
+   * Run a `call` token's builtin offline; unknown names are only recorded.
+   * @param {IpoToken} t
+   * @param {IpoValue[]} stack
+   * @param {IpoItem|null} curItem
+   * @param {string} [name]
    * @returns {void}
    */
-  _builtin(t, stack, curItem) {
-    const name = ipoBuiltinName(t);
+  _builtin(t, stack, curItem, name = ipoBuiltinName(t)) {
     this.out.calls.push(name);
     const fn = BUILTINS[name];
     if (fn) fn(this, stack, curItem);
   }
 }
 
-// Loaded two ways: as <script>s in the app (globals) and through the verify
-// harnesses' classic-script loader (module.exports, unioned across pieces).
+// Browser globals in the app; module.exports for tests.
 if (typeof window !== 'undefined') {
   window.IpoVm = IpoVm;
   window.IpoError = IpoError;

@@ -1,44 +1,35 @@
 /**
- * @file Where the script's questions about the car get answered. The VM asks
- * its host for job results, JOB_STATUS and the input-dialog state; the
- * offline host answers with placeholders, the fed host serves what the wire
- * returned. The VM does not know the difference.
+ * @file Hosts that answer a script's job results: offline placeholders, or
+ * what the car returned.
  */
 
 /**
- * What a job's answer looks like when fed to the VM: the flat union of every
- * result set's keys, plus -- optionally -- the sets themselves, numbered as
- * EDIABAS numbers them (0 = the system record, 1..n = what the job produced).
+ * A job's merged results, optionally with the sets (0 = system set).
  * @typedef {Map<string, string> & {sets?: Array<Record<string, string>>}} IpoFeed
  */
 
 /**
  * The host interface the VM calls.
  * @typedef {object} IpoHost
- * @property {(sgbd: string|null, job: string|null, arg: string|null, results: null) => object} job -
- *   run a job (offline hosts return nothing; the driven VM suspends instead)
- * @property {(key: string, opts?: {integer?: boolean, set?: number, default?: *}) => (string|number)} result -
- *   INPAapiResult*: the value of a result key, numeric when asked as integer
- * @property {() => string} status - INPAapiCheckJobStatus: the last job's JOB_STATUS
- * @property {() => number} inputstate - getinputstate's placeholder
- * @property {(m: IpoFeed|object) => void} [feed] - accept a job's results (FeedHost)
- * @property {() => number} [count] - INPAapiResultSets: how many sets the job produced
+ * @property {(sgbd: string|null, job: string|null, arg: string|null, results: null) => object} job
+ * @property {(key: string, opts?: {integer?: boolean, set?: number, default?: *}) => (string|number)} result
+ * @property {() => string} status - last JOB_STATUS
+ * @property {() => number} inputstate
+ * @property {(m: IpoFeed|object) => void} [feed]
+ * @property {() => number} [count] - number of result sets
  */
 
 /**
- * The OFFLINE host (mirrors ipo_vm.py's Host): jobs return nothing, reads read
- * empty except the two invariants -- JOB_STATUS is OKAY, an integer read is 1
- * (one of every list) -- which is enough to walk the tree and draw the
- * maximal structure.
+ * The offline host: reads are empty, JOB_STATUS is OKAY, integers are 1.
  * @implements {IpoHost}
  */
 class OkHost {
   /**
-   * A job run offline produces nothing.
-   * @param {string|null} _sgbd - SGBD the script addressed
-   * @param {string|null} _job - job name
-   * @param {string|null} _arg - job argument
-   * @param {null} _results - unused
+   * Does nothing offline.
+   * @param {string|null} _sgbd
+   * @param {string|null} _job
+   * @param {string|null} _arg
+   * @param {null} _results
    * @returns {object}
    */
   job(_sgbd, _job, _arg, _results) {
@@ -46,9 +37,9 @@ class OkHost {
   }
 
   /**
-   * A placeholder read: JOB_STATUS, 1 for an integer, else the default or ''.
-   * @param {string} key - result key
-   * @param {{integer?: boolean, set?: number, default?: *}} [opts] - read options
+   * A placeholder read.
+   * @param {string} key
+   * @param {{integer?: boolean, set?: number, default?: *}} [opts]
    * @returns {string|number}
    */
   result(key, opts = {}) {
@@ -58,7 +49,7 @@ class OkHost {
   }
 
   /**
-   * Offline every job succeeds.
+   * Every job succeeds offline.
    * @returns {string}
    */
   status() {
@@ -66,7 +57,7 @@ class OkHost {
   }
 
   /**
-   * Offline every input is confirmed (the guard tests `== 0`).
+   * Every input is confirmed offline.
    * @returns {number}
    */
   inputstate() {
@@ -75,21 +66,15 @@ class OkHost {
 }
 
 /**
- * A host the driver FEEDS: resume(resultsMap) lands here, and the machine's
- * INPAapiResult* reads serve from the most recent job's results -- including
- * JOB_STATUS, so INPAapiCheckJobStatus sees the wire's own verdict.
+ * The live host: serves reads from the last job's fed results.
  * @implements {IpoHost}
  */
 class FeedHost {
   constructor() {
-    /** @type {Map<string, string>} the flat union of the last job's keys */
+    /** @type {Map<string, string>} all keys of the last job merged */
     this.map = new Map();
     /**
-     * EDIABAS numbers a job's result sets 0..n: set 0 is the system record
-     * (OBJECT, VARIANTE, JOBNAME, SAETZE), sets 1..n are what the job
-     * produced -- one per fault for FS_LESEN, the last one carrying
-     * JOB_STATUS. A feed may carry that array as `sets`; the flat map is the
-     * union of every set and answers a read that names no set.
+     * Result sets when fed (0 = system set).
      * @type {Array<Record<string, string>>|null}
      */
     this.sets = null;
@@ -97,7 +82,7 @@ class FeedHost {
 
   /**
    * Take a job's results as the current answer.
-   * @param {IpoFeed|object} m - a Map (with an optional `sets` array) or a plain object
+   * @param {IpoFeed|object} m
    * @returns {void}
    */
   feed(m) {
@@ -106,12 +91,11 @@ class FeedHost {
   }
 
   /**
-   * The driven VM never runs a job through the host: it suspends and the
-   * driver feeds the answer back.
-   * @param {string|null} _sgbd - SGBD the script addressed
-   * @param {string|null} _job - job name
-   * @param {string|null} _arg - job argument
-   * @param {null} _results - unused
+   * Unused live: the VM pauses and the answer is fed back.
+   * @param {string|null} _sgbd
+   * @param {string|null} _job
+   * @param {string|null} _arg
+   * @param {null} _results
    * @returns {object}
    */
   job(_sgbd, _job, _arg, _results) {
@@ -119,7 +103,7 @@ class FeedHost {
   }
 
   /**
-   * INPAapiResultSets: how many sets the job produced (n, without set 0).
+   * How many result sets the job produced, without set 0.
    * @returns {number}
    */
   count() {
@@ -127,35 +111,39 @@ class FeedHost {
   }
 
   /**
-   * A read served from the numbered set when one is named and carried, else
-   * from the flat map. JOB_STATUS is asked of the last set; the wire's
-   * verdict answers wherever the shim put it.
-   * @param {string} key - result key
-   * @param {{integer?: boolean, set?: number, default?: *}} [opts] - read options
-   * @returns {string|number}
+   * The numbered set a read names, when the feed carries it.
+   * @param {number|undefined} si
+   * @returns {Record<string, string>|null}
    */
+  _set(si) {
+    if (this.sets && si != null && si >= 0 && si < this.sets.length)
+      return this.sets[si] || {};
+    return null;
+  }
+
   /**
-   * The value behind a key as the wire delivered it (a binary result is
-   * bytes, not text): from the numbered set when one is named, else the
-   * flat map.
-   * @param {string} key - the result name
+   * A result's raw value (bytes stay bytes).
+   * @param {string} key
    * @param {{set?: number}} [opts]
    * @returns {*}
    */
   raw(key, opts = {}) {
-    const si = opts.set;
-    if (this.sets && si != null && si >= 0 && si < this.sets.length) {
-      const s = this.sets[si] || {};
+    const s = this._set(opts.set);
+    if (s)
       return Object.prototype.hasOwnProperty.call(s, key) ? s[key] : undefined;
-    }
     return this.map.get(key);
   }
 
+  /**
+   * A result read from the named set, else the merged map.
+   * @param {string} key
+   * @param {{integer?: boolean, set?: number, default?: *}} [opts]
+   * @returns {string|number}
+   */
   result(key, opts = {}) {
     let v;
-    const si = opts.set;
-    if (this.sets && si != null && si >= 0 && si < this.sets.length) {
-      const s = this.sets[si] || {};
+    const s = this._set(opts.set);
+    if (s) {
       v = Object.prototype.hasOwnProperty.call(s, key) ? s[key] : undefined;
       if (v == null && key === 'JOB_STATUS') return this.status();
     } else {
@@ -169,7 +157,7 @@ class FeedHost {
   }
 
   /**
-   * The fed JOB_STATUS, OKAY when the feed carried none.
+   * The fed JOB_STATUS, else OKAY.
    * @returns {string}
    */
   status() {
@@ -178,7 +166,7 @@ class FeedHost {
   }
 
   /**
-   * getinputstate's placeholder when nothing was driven.
+   * getinputstate's placeholder.
    * @returns {number}
    */
   inputstate() {

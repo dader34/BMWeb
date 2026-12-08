@@ -1,45 +1,20 @@
 /**
- * @file The exec form -> real .IPO container bytes, the inverse of
+ * @file Writes an exec object back to .IPO container bytes; the inverse of
  * ipofDecodeExec.
- *
- * exec.js reads an .IPO the way the VM does: it scans for declaration names,
- * walks each proc's tape and inlines the constant pool into every token. That
- * view is what the runtime runs, but it is not the file. The file is a plain
- * block container, and this module writes that container back:
  *
  *     HEADER   <u8 verHi> <u8 verLo> <magic> 0a
  *     BLOCK*   <u8 type> <name> 0a <u16 id> <u16 flags>
  *              <arg1> 0a <arg2> 0a <u8 marker> <u16 size> <payload>
  *
- * The payload grammar follows the block type: a code block is `size` 4-byte
- * little-endian words (opcode | op1<<8 | op2<<16), the global block is `size`
- * type bytes, the constant block is `size` typed literals, and a logic table is
- * `size` 12-byte rows. Blocks are self-delimiting, so the file tiles with no
- * gaps and no padding -- writing them back to back reproduces the input.
- *
- * WHERE THE EXEC AND THE CONTAINER DISAGREE
- *
- * The walker reports a screen's LINE and a menu's ITEM as tokens INSIDE the
- * enclosing proc, because that is how the tape reads. In the file they are
- * their own blocks, and the bytes the walker calls an "inline header" are that
- * block's header: `nr` is its flags, `label` its arg1, `keys` its arg2 and
- * `dwords` its size. Encoding therefore splits every proc at its ITEM / LINE
- * tokens and emits one block per piece, which is what puts those bytes back
- * where they came from.
- *
- * The few header fields the walker has no token for -- the container version,
- * the magic, each block's marker and the sub-block ids -- are carried on the
- * exec as `container` when it came from a file (ipofDecodeExec records them),
- * and defaulted from the corpus when it came from the compiler, which cannot
- * know them. IPOF_ENCODE_DEFAULTS documents each default and why it is safe.
+ * Each ITEM / LINE token starts its own block. Fields with no token come from
+ * `exec.container` when present, else IPOF_ENCODE_DEFAULTS.
  */
 
-/** Block type bytes, as the container numbers them. */
+/** Block type bytes. */
 const IPOF_BLOCK_SCREEN = 0x01;
 const IPOF_BLOCK_MENU = 0x02;
 const IPOF_BLOCK_STATEMACHINE = 0x03;
-// 0x04 is the logic table; no declaration ever names one, so nothing here
-// writes one from tokens -- a file that has one carries it in `container`.
+// 0x04, the logic table, is never written from tokens
 const IPOF_BLOCK_FUNCTION = 0x05;
 const IPOF_BLOCK_GLOBALDATA = 0x11;
 const IPOF_BLOCK_CONSTANTDATA = 0x12;
@@ -48,14 +23,7 @@ const IPOF_BLOCK_LINEFUNC = 0x22;
 const IPOF_BLOCK_MENUITEMFUNC = 0x24;
 const IPOF_BLOCK_STATEFUNC = 0x25;
 
-/**
- * The exec's declaration kind -> the container's block type byte.
- *
- * decls.js labels type 3 "state" and type 4 "statemachine"; the container calls
- * type 3 STATEMACHINE and reserves 4 for a logic table, which never carries a
- * declaration name. Both of the decoder's spellings therefore map onto 3, so a
- * file decoded under either label re-encodes to the byte it was read from.
- */
+/** Declaration kind -> block type byte; both state kinds are type 3. */
 const IPOF_KIND_BLOCK = {
   screen: IPOF_BLOCK_SCREEN,
   menu: IPOF_BLOCK_MENU,
@@ -65,16 +33,10 @@ const IPOF_KIND_BLOCK = {
 };
 
 /**
- * The sub-block type a section of a proc of this kind gets.
- *
- * A screen's first section is its SCREENFUNC and every later one a LINEFUNC; a
- * menu's sections are MENUITEMFUNCs and a state machine's are STATEFUNCs. The
- * whole corpus follows that rule with no exception, which is what lets a file
- * whose sub-block types were never tokenised come back byte-exact.
- *
- * @param {number} parent The enclosing block's type byte.
- * @param {number} index The section's position within the proc, from 0.
- * @returns {number} The sub-block's type byte.
+ * The block type of a proc's section.
+ * @param {number} parent The proc's block type.
+ * @param {number} index The section's position, from 0.
+ * @returns {number}
  */
 function ipofSubBlockType(parent, index) {
   if (parent === IPOF_BLOCK_MENU) return IPOF_BLOCK_MENUITEMFUNC;
@@ -82,14 +44,7 @@ function ipofSubBlockType(parent, index) {
   return index === 0 ? IPOF_BLOCK_SCREENFUNC : IPOF_BLOCK_LINEFUNC;
 }
 
-/**
- * Defaults for the container fields a compiled-from-source exec cannot know.
- *
- * A source file says nothing about the container it will live in, so these come
- * from the corpus: v5.0 is the dialect every current INPA ships and the one the
- * walker's builtin numbering matches, "TEST-Infotext" is the magic on 1788 of
- * the 1790 shipped files, and marker 0 is what every block but four carries.
- */
+/** Container fields for an exec compiled from source. */
 const IPOF_ENCODE_DEFAULTS = {
   verHi: 5,
   verLo: 0,
@@ -97,22 +52,14 @@ const IPOF_ENCODE_DEFAULTS = {
   marker: 0,
 };
 
-/** Pool type letters (the walker's `t`) -> the v5.x ValueType byte. */
+/** Pool type letter -> v5.x ValueType byte. */
 const IPOF_TAG_VT5 = { b: 0x01, y: 0x02, i: 0x03, l: 0x04, d: 0x05, s: 0x06 };
 
-/**
- * Pool type letters -> the v1.x ValueType byte.
- *
- * The v1.x dialect numbers its literals differently: string is 04 where v5 uses
- * 06, int is 02 where v5 uses 03. Encoding a v1 file with the v5 table would
- * write a pool INPA cannot read, so the version picks the table.
- */
+/** Pool type letter -> v1.x ValueType byte. */
 const IPOF_TAG_VT1 = { b: 0x01, i: 0x02, l: 0x03, s: 0x04, d: 0x05 };
 
 /**
- * The literal-type table a container version uses.
- *
- * @param {number} verHi The container's major version byte.
+ * @param {number} verHi Container major version.
  * @returns {Object<string, number>} Type letter -> ValueType byte.
  */
 function ipofVtTable(verHi) {
@@ -120,10 +67,9 @@ function ipofVtTable(verHi) {
 }
 
 /**
- * A growable byte sink with the writes the container needs.
+ * A growable byte buffer.
  */
 class IpofWriter {
-  /** Start empty. */
   constructor() {
     this.buf = new Uint8Array(1024);
     this.len = 0;
@@ -131,7 +77,7 @@ class IpofWriter {
 
   /**
    * Make room for `n` more bytes.
-   * @param {number} n How many bytes are about to be written.
+   * @param {number} n
    * @returns {void}
    */
   need(n) {
@@ -144,8 +90,7 @@ class IpofWriter {
   }
 
   /**
-   * Append one byte.
-   * @param {number} v The value; only the low 8 bits are written.
+   * @param {number} v Low 8 bits are written.
    * @returns {void}
    */
   u8(v) {
@@ -155,8 +100,8 @@ class IpofWriter {
   }
 
   /**
-   * Append a little-endian unsigned 16-bit word.
-   * @param {number} v The value.
+   * Little-endian 16-bit.
+   * @param {number} v
    * @returns {void}
    */
   u16(v) {
@@ -165,8 +110,8 @@ class IpofWriter {
   }
 
   /**
-   * Append a little-endian 32-bit word.
-   * @param {number} v The value.
+   * Little-endian 32-bit.
+   * @param {number} v
    * @returns {void}
    */
   u32(v) {
@@ -175,8 +120,8 @@ class IpofWriter {
   }
 
   /**
-   * Append a little-endian IEEE754 double, the pool's `real`.
-   * @param {number} v The value.
+   * Little-endian double.
+   * @param {number} v
    * @returns {void}
    */
   f64(v) {
@@ -186,8 +131,7 @@ class IpofWriter {
   }
 
   /**
-   * Append raw bytes.
-   * @param {Uint8Array|number[]} b The bytes.
+   * @param {Uint8Array|number[]} b
    * @returns {void}
    */
   raw(b) {
@@ -197,15 +141,9 @@ class IpofWriter {
   }
 
   /**
-   * Append text as Latin-1, the encoding the container stores names and
-   * literals in.
-   *
-   * A character above U+00FF has no Latin-1 byte. Writing a replacement would
-   * put a different string in the file than the caller asked for, so it is an
-   * error naming the text instead.
-   *
-   * @param {string} s The text.
-   * @param {string} what What this string is, for the error message.
+   * Append text as Latin-1; throws on any character above U+00FF.
+   * @param {string} s
+   * @param {string} what For the error message.
    * @returns {void}
    */
   latin1(s, what) {
@@ -225,10 +163,9 @@ class IpofWriter {
   }
 
   /**
-   * Append text then the 0x0a separator that terminates every container
-   * string.
-   * @param {string} s The text.
-   * @param {string} what What this string is, for the error message.
+   * Append text and its 0x0a terminator.
+   * @param {string} s
+   * @param {string} what For the error message.
    * @returns {void}
    */
   strz(s, what) {
@@ -237,8 +174,8 @@ class IpofWriter {
   }
 
   /**
-   * The bytes written so far.
-   * @returns {Uint8Array} A copy sized to the content.
+   * A copy of the bytes written.
+   * @returns {Uint8Array}
    */
   bytes() {
     return this.buf.slice(0, this.len);
@@ -246,26 +183,18 @@ class IpofWriter {
 }
 
 /**
- * Encode one instruction token back to its 4-byte word.
- *
- * This is the exact inverse of the walker's decode ladder: each branch there
- * recognised a (b0, b1) pair and read a u16, so each case here writes that pair
- * and that u16 back. `jump` and `jfalse` are the one place the token is not
- * self-contained -- the walker resolved the target to an absolute byte offset,
- * so the dword index has to be recomputed against the block the jump lives in.
- *
- * @param {IpofWriter} w The sink.
+ * Encode one token as its 4-byte instruction word; the inverse of walk().
+ * @param {IpofWriter} w
  * @param {Object} t The token.
- * @param {number} base The byte offset dword 0 of the enclosing block sits at.
- * @param {string} where The proc name, for error messages.
+ * @param {number} base Byte offset of the block's first word, for jumps.
+ * @param {string} where The proc name, for errors.
  * @returns {void}
  */
 function ipofEncodeToken(w, t, base, where) {
   /**
-   * Write one instruction word.
-   * @param {number} b0 The opcode byte.
-   * @param {number} b1 The first operand byte.
-   * @param {number} u16 The second operand word.
+   * @param {number} b0 Opcode.
+   * @param {number} b1 First operand byte.
+   * @param {number} u16 Second operand word.
    * @returns {void}
    */
   const word = (b0, b1, u16) => {
@@ -294,8 +223,7 @@ function ipofEncodeToken(w, t, base, where) {
       word(0x02, t.kind, t.n);
       return;
     case 'binop':
-      // the operator byte is the token's `n`, which the walker read from the
-      // middle two bytes: b1 is its low half and the u16's low byte its high
+      // the operator sits in the middle two bytes
       w.u8(0x09);
       w.u16(t.n);
       w.u8(0x00);
@@ -334,14 +262,10 @@ function ipofEncodeToken(w, t, base, where) {
       word(0x0c, 0x81, t.n);
       return;
     case 'frame':
-      // The walker matches b0 == 0x0f alone and never reads the operands, so
-      // the token cannot say what they were. Zero is not a guess: every one of
-      // the 582,688 frame instructions in the shipped corpus carries 0f 00
-      // 00 00, so writing that back is what the format actually holds.
       word(0x0f, 0x00, 0);
       return;
     case 'unk': {
-      // bytes the walker could not name, kept verbatim as hex
+      // unknown word, kept as hex
       const hex = String(t.bytes || '');
       if (!/^[0-9a-f]{8}$/i.test(hex))
         throw new Error(`${where}: an unk token carries no 4 bytes ("${hex}")`);
@@ -349,7 +273,7 @@ function ipofEncodeToken(w, t, base, where) {
       return;
     }
     case 'state':
-      // `%NAME \n <u32 index> 0a`, sitting where a token would
+      // `%NAME \n <u32 index> 0a`
       w.strz(t.name, `${where}: state label`);
       w.u32(t.index);
       w.u8(0x0a);
@@ -359,7 +283,7 @@ function ipofEncodeToken(w, t, base, where) {
   }
 }
 
-/** Local declaration type name -> its opcode-08 operand byte. */
+/** Local type name -> opcode-08 operand byte. */
 const IPOF_DECL_LOCAL_CODE = (() => {
   const out = {};
   for (const k of Object.keys(IPOF_DECL_LOCALS))
@@ -368,15 +292,9 @@ const IPOF_DECL_LOCAL_CODE = (() => {
 })();
 
 /**
- * Split one proc's tokens into the blocks the container stores them as.
- *
- * Everything up to the first ITEM / LINE token is the proc's own block; each
- * ITEM / LINE token opens a new block whose header those token fields fill and
- * whose payload is the tokens that follow it.
- *
- * @param {Object[]} toks The proc's tokens.
- * @returns {Array<{head: Object|null, toks: Object[]}>} The pieces, the first
- *   of which is the proc's own body (`head` null).
+ * Split a proc's tokens at each ITEM / LINE into blocks.
+ * @param {Object[]} toks
+ * @returns {Array<{head: Object|null, toks: Object[]}>} First is the proc's own body.
  */
 function ipofSplitSections(toks) {
   const out = [{ head: null, toks: [] }];
@@ -389,11 +307,10 @@ function ipofSplitSections(toks) {
 
 /**
  * Write one block header and its code payload.
- *
- * @param {IpofWriter} w The sink.
+ * @param {IpofWriter} w
  * @param {Object} b The block: type, name, id, flags, arg1, arg2, marker.
- * @param {Object[]} toks The tokens of its payload.
- * @param {string} where The proc name, for error messages.
+ * @param {Object[]} toks
+ * @param {string} where The proc name, for errors.
  * @returns {void}
  */
 function ipofWriteCodeBlock(w, b, toks, where) {
@@ -404,9 +321,7 @@ function ipofWriteCodeBlock(w, b, toks, where) {
   w.strz(b.arg1 || '', `${where}: block arg1`);
   w.strz(b.arg2 || '', `${where}: block arg2`);
   w.u8(b.marker === undefined ? IPOF_ENCODE_DEFAULTS.marker : b.marker);
-  // `size` counts dwords, and a state label is not one: it occupies the space
-  // of a token but the container sizes the payload in 4-byte units, so the
-  // count is the payload's byte length over 4 rather than the token count.
+  // size is in dwords, not tokens
   const body = new IpofWriter();
   const base = 0;
   for (const t of toks) ipofEncodeToken(body, t, base, where);
@@ -421,17 +336,10 @@ function ipofWriteCodeBlock(w, b, toks, where) {
 }
 
 /**
- * Re-base a proc's jump targets onto its own block.
- *
- * The walker resolved every jump to an absolute file offset using the base it
- * was tracking; the encoder writes each block from zero, so the targets are
- * shifted by the block's own start. Doing it here keeps ipofEncodeToken a pure
- * per-token inverse.
- *
- * @param {Object[]} toks The tokens of one block's payload.
- * @param {number} origin The absolute offset the block's dword 0 sat at, or
- *   null when the exec carries no offsets.
- * @returns {Object[]} Tokens whose jump targets count from the block start.
+ * Make jump targets relative to the block start.
+ * @param {Object[]} toks
+ * @param {number} origin The block's absolute start, or null.
+ * @returns {Object[]}
  */
 function ipofRebaseJumps(toks, origin) {
   if (origin === null || origin === undefined) return toks;
@@ -442,10 +350,9 @@ function ipofRebaseJumps(toks, origin) {
 }
 
 /**
- * The byte offset the first token of a token list sat at, or null.
- *
- * @param {Object[]} toks The tokens.
- * @returns {number|null} The offset, or null when none carries one.
+ * The first token offset in a list, or null.
+ * @param {Object[]} toks
+ * @returns {number|null}
  */
 function ipofFirstAt(toks) {
   for (const t of toks) if (typeof t.at === 'number') return t.at;
@@ -454,11 +361,10 @@ function ipofFirstAt(toks) {
 
 /**
  * Encode a constant pool entry.
- *
- * @param {IpofWriter} w The sink.
- * @param {Array} e The entry, `[typeLetter, value]`.
+ * @param {IpofWriter} w
+ * @param {Array} e `[typeLetter, value]`.
  * @param {Object<string, number>} vt Type letter -> ValueType byte.
- * @param {number} i The entry's index, for error messages.
+ * @param {number} i For errors.
  * @returns {void}
  */
 function ipofWritePoolEntry(w, e, vt, i) {
@@ -481,10 +387,7 @@ function ipofWritePoolEntry(w, e, vt, i) {
     return;
   }
   if (tag === 'i') {
-    // An `int` slot is 16 bits. The compiler tags every whole-number literal
-    // `int` without checking the range, so a source saying 65536 would be
-    // written as 0 -- a different program, silently. Refusing it instead is
-    // the only honest option: the caller must widen the literal.
+    // an int is 16 bits; refuse rather than write a different number
     const n = Number(v);
     if (!Number.isInteger(n) || n < -0x8000 || n > 0xffff) {
       throw new Error(
@@ -503,15 +406,9 @@ function ipofWritePoolEntry(w, e, vt, i) {
 }
 
 /**
- * Rebuild the constant pool from the values the walker inlined into tokens.
- *
- * The exec has no pool array of its own: every `const` token carries its index
- * `n`, its type letter `t` and its value `v`. Collecting them by index
- * reconstructs the pool, and the entry count the header declares is the highest
- * index used plus one.
- *
- * @param {Object} exec The exec object.
- * @returns {Array<Array>} The pool entries by index.
+ * Rebuild the constant pool from the `const` tokens.
+ * @param {Object} exec
+ * @returns {Array<Array>} Entries by index.
  */
 function ipofPoolFromTokens(exec) {
   const byIndex = [];
@@ -520,11 +417,7 @@ function ipofPoolFromTokens(exec) {
       if (t.op !== 'const') continue;
       if (byIndex[t.n] !== undefined) continue;
       let tag = t.t;
-      // The compiler tags every whole-number literal `int` without checking
-      // that it fits 16 bits, because the exec form holds a JS number and
-      // never had to. The pool does have to, so a literal too big for an int
-      // slot is stored in the 32-bit one; the value is what the script meant,
-      // and the wider type is the only one that can hold it.
+      // an int too big for 16 bits is stored as a long
       if (tag === 'i') {
         const n = Number(t.v);
         if (Number.isInteger(n) && (n < -0x8000 || n > 0xffff)) tag = 'l';
@@ -533,24 +426,17 @@ function ipofPoolFromTokens(exec) {
     }
   }
   for (let i = 0; i < byIndex.length; i += 1) {
-    // an index no token referenced still needs a slot, or every later index
-    // shifts; a zero int is the smallest filler that keeps the stream legal
+    // fill unused indexes so later ones don't shift
     if (byIndex[i] === undefined) byIndex[i] = ['i', 0];
   }
   return byIndex;
 }
 
 /**
- * Encode an exec object as .IPO container bytes.
- *
- * When `exec.container` is present -- ipofDecodeExec records it for a file it
- * read -- its blocks are written back exactly as they were read, which makes
- * the round trip byte-exact. Without it the container is rebuilt from the
- * tokens alone and the missing header fields take IPOF_ENCODE_DEFAULTS, which
- * is the path a script compiled from source takes.
- *
- * @param {Object} exec The exec object from ipofDecodeExec or the compiler.
- * @param {Object} [opts] Options.
+ * Encode an exec object as .IPO bytes; a recorded `exec.container` is written
+ * back byte-exact, otherwise the file is rebuilt from the tokens.
+ * @param {Object} exec From ipofDecodeExec or the compiler.
+ * @param {Object} [opts]
  * @param {number} [opts.verHi] Container major version.
  * @param {number} [opts.verLo] Container minor version.
  * @param {string} [opts.magic] Container magic string.
@@ -564,11 +450,10 @@ function ipofEncode(exec, opts) {
 }
 
 /**
- * Write a container the decoder recorded, block for block.
- *
- * @param {Object} c The recorded container.
- * @param {Object} o Options overriding the version and magic.
- * @returns {Uint8Array} The .IPO bytes.
+ * Write a recorded container block for block.
+ * @param {Object} c
+ * @param {Object} o Version and magic overrides.
+ * @returns {Uint8Array}
  */
 function ipofEncodeContainer(c, o) {
   const w = new IpofWriter();
@@ -590,11 +475,10 @@ function ipofEncodeContainer(c, o) {
 }
 
 /**
- * Build a container from the exec's tokens alone.
- *
- * @param {Object} exec The exec object.
- * @param {Object} o Options overriding the version and magic.
- * @returns {Uint8Array} The .IPO bytes.
+ * Build a container from the exec's tokens.
+ * @param {Object} exec
+ * @param {Object} o Version and magic overrides.
+ * @returns {Uint8Array}
  */
 function ipofEncodeFromTokens(exec, o) {
   if (!exec || !exec.procs) throw new Error('ipofEncode: not an exec object');
@@ -605,7 +489,7 @@ function ipofEncodeFromTokens(exec, o) {
   w.u8(verHi);
   w.u8(verLo);
   w.strz(magic, 'the file magic');
-  // proc name -> its declared kind and id, from the byid table the exec carries
+  // proc name -> kind and id
   const kindOf = {};
   const idOf = {};
   for (const key of Object.keys(exec.byid || {})) {
@@ -656,7 +540,7 @@ function ipofEncodeFromTokens(exec, o) {
       );
     });
   }
-  // the global-slot type table, then the pool -- the order every file uses
+  // global slot types, then the pool
   const globals = (exec.container && exec.container.globals) || [];
   w.u8(IPOF_BLOCK_GLOBALDATA);
   w.strz('Global Data', 'the global block name');

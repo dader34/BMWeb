@@ -1,10 +1,6 @@
 #!/usr/bin/env node
-// The Control unit tree: the extractor's output shape (when the ISTA DLL is
-// on this machine), and the pure half of the app on a hand-built tree: the
-// layout (every box on its bus line, lines painted to the root), the status
-// join against a whole-car report, and which config row a box opens.
-//
-//   node tools/verify/test_ecu_tree.js
+// The control unit tree: extractor output, layout on bus lines, status from a
+// whole-car report, and which config row a box opens.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -23,7 +19,7 @@ const ok = (what) => {
 global.window = global.window || {};
 const T = loadClassic('screens/tree/');
 
-// ---- a hand-built tree in ISTA's shape --------------------------------------
+// ---- a hand-built tree in ISTA's shape ----
 const tree = {
   series: 'T46',
   mainSgbd: 'zcs_all',
@@ -95,8 +91,7 @@ const tree = {
 
 console.log('1. layout');
 {
-  // one box per cell: ISTA stacks every module that can fill a slot on the
-  // same cell, and the box is their union (addresses, groups)
+  // one box per cell, the union of the modules stacked there
   {
     const stacked = {
       series: 'X',
@@ -205,7 +200,7 @@ console.log('1. layout');
     sI && sI.bus === 'KBUS' && sI.x1 === ihka.x + ihka.w,
     'IHKA connects rightwards to the col-1 K-Bus line'
   );
-  // EWS (col 2): the col-2 line takes only its right column, so EWS hangs on its LEFT
+  // EWS (col 2): the col-2 line takes only its right column, so EWS hangs on its left
   const ews = L.boxes.find((b) => b.ecu.name === 'EWS');
   const sE = stub('EWS');
   assert.ok(
@@ -596,8 +591,7 @@ console.log('6. the live scan (headless program)');
         prog = this;
       }
     }
-    // the script's caption dictionary is installed before it runs, so its
-    // userbox lines (the progress text) read as the module view draws them
+    // the caption dictionary is installed before the script runs
     let installed = null;
     global.irUseTranslations = (ir) => {
       installed = ir;

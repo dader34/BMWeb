@@ -1,8 +1,5 @@
 /**
- * @file Tuning screen: the per-kind editors that open beneath a definition
- * row -- a scalar constant, a flag toggle, a table summary (the grid itself
- * lives in the table editor dialog), and patch apply/revert -- plus the axis
- * labels the table pieces share.
+ * @file Tuning screen: the editors under a definition row, and shared axis labels.
  */
 
 /* exported tnRenderEditor, tnAxisLabels */
@@ -19,11 +16,8 @@ function tnRenderEditor(ed, item, container) {
     container.appendChild(makeNote('Load a BIN to edit this parameter.'));
     return;
   }
-  // LIVE mode: read this parameter's bytes from the ECU on demand (scalars
-  // and flags as well as tables), then re-render so the real value replaces
-  // the not-yet-read 0xFF. Guarded inside tnLiveFillTable to a no-op when the
-  // range is already read or live mode is off, so an ordinary edit session
-  // never re-renders in a loop.
+  // Live mode: read the bytes from the ECU, then re-render (no loop: a
+  // second fill is a no-op).
   if (typeof tnLiveFillTable === 'function' && tnLive && tnLive.armed) {
     tnLiveFillTable(item).then((filled) => {
       if (filled && container.isConnected) {
@@ -45,8 +39,7 @@ function tnRenderEditor(ed, item, container) {
 }
 
 /**
- * A scalar: a number box through the item's MATH, applied on Enter or the
- * Apply button, read back after the write so rounding is reflected honestly.
+ * Scalar editor; the value is read back after writing so rounding shows.
  * @param {TuningEditor} ed
  * @param {XdfConstant} item
  * @param {HTMLElement} container
@@ -120,7 +113,6 @@ function tnRenderConstantEditor(ed, item, container) {
       return;
     }
     tnWriteBytes(ed, enc.address, enc.bytes);
-    // read the value back so scaling/rounding is reflected honestly
     const back = window.XDF.decodeConstant(item, tuningState.bin, h);
     numEl.value = back == null ? '' : fmtNum(back, dp);
     showRaw();
@@ -136,7 +128,7 @@ function tnRenderConstantEditor(ed, item, container) {
 }
 
 /**
- * A flag: one toggle over the masked bit.
+ * Flag editor: one toggle over the masked bit.
  * @param {TuningEditor} ed
  * @param {XdfFlag} item
  * @param {HTMLElement} container
@@ -173,10 +165,7 @@ function tnRenderFlagEditor(ed, item, container) {
 }
 
 /**
- * A table: a summary and the way in. A table's grid does not belong inline
- * in a 5,000-row list: a 16x16 map pushes everything else off screen, and
- * the cells are too cramped to work in. The grid opens in a modal with room
- * to actually tune -- see tnOpenTableModal.
+ * Table summary with a button that opens the grid dialog.
  * @param {TuningEditor} ed
  * @param {XdfTable} item
  * @param {HTMLElement} container
@@ -212,7 +201,7 @@ function tnRenderTableEditor(ed, item, container) {
 }
 
 /**
- * A patch: one row per entry with its current state and Apply / Revert.
+ * Patch editor: one row per entry with Apply and Revert.
  * @param {TuningEditor} ed
  * @param {XdfPatch} item
  * @param {HTMLElement} container
@@ -244,7 +233,7 @@ function tnRenderPatchEditor(ed, item, container) {
         </div>`;
     row.querySelector('.tn-patch-apply').onclick = () => {
       tnWriteBytes(ed, e.address, e.patchdata);
-      tnRenderDefs(ed); // refresh states
+      tnRenderDefs(ed);
     };
     const rev = row.querySelector('.tn-patch-revert');
     if (canRevert)
@@ -258,10 +247,9 @@ function tnRenderPatchEditor(ed, item, container) {
 }
 
 /**
- * Axis display labels: explicit LABELs win, else the decoded axis values
- * read from the image when the axis points at real bytes.
+ * Axis labels: the definition's own labels, else values read from the image.
  * @param {XdfAxis|undefined} axis
- * @param {number} count - Breakpoints to produce.
+ * @param {number} count
  * @param {XdfHeader} header
  * @returns {(string|null)[]}
  */

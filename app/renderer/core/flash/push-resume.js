@@ -1,60 +1,24 @@
-// Flashing/Tuning: the interruptible push, ported from the emulator proof
-// (ms45-emu tools/flash_resume_test.py, ALL OK on the BL image,
-// 2026-10-27). BENCH ONLY (localhost), like the fast flasher it rides on.
+// Resumable flash push: brings a span to its target from whatever state the
+// DME is in after a dropped link or power cut. Bench only.
 //
-// The app's in-push resume assumed the connection died but the DME stayed
-// powered. A power cut -- cable pull, laptop battery, ignition cycle --
-// kills that knowledge. This driver derives everything from what the DME
-// itself reports after BL's line-hold re-entry (the handoff window on a
-// bootable DME, the park window on a cut one), so ONE code path handles
-// every stop:
-//
-//   1. TAIL DISCRIMINATOR: SECTOR_QUERY of the last chunk. Equal to the
-//      target -> the push is complete (VERIFY + MARKS only, nothing sent).
-//      Blank -> the sector was erased; find the resume point. Anything
-//      else -> old or different content: erase first. A blank TARGET tail
-//      cannot announce completion (a blank chip tail is also the erased
-//      state), so blank defers to the prefix search, whose gallop reaching
-//      the end IS completion.
-//   2. CHUNK PREFIX: the first chunk that differs, by exponential-then-
-//      binary search over cumulative QUERY CRCs (~2 lg n probes, not n).
-//   3. TORN-CHUNK GUARD: the chunk at the resume point is READ; if its
-//      content is not AND-compatible with the target (a torn write is,
-//      old content is not) the plan falls back to a full erase --
-//      programming over foreign bits would corrupt. A NAK "read-back
-//      mismatch" on a later chunk falls back the same way, at most twice
-//      before the error stands.
-//   4. COMPLETION: VERIFY over the whole span, then MARKS -- the burn is
-//      idempotent (bit-clear of the same halfwords), so resuming an
-//      already-finished session writes nothing extra.
-//
-// The BL loader carries both windows; on the old ring layout the park window is absent
-// and a mid-push power cut leaves the DME in its factory-KWP park, which
-// only a factory-dialect reflash can reach. fbDmeFastPushWithResume's
-// power-loss message still says that; on a BL DME this driver resumes
-// instead.
+// - Never program over bits a torn write can't explain; erase instead.
 
-// the wire's constants and CRC: a later classic script sees the page's
-// fastFlashWire; the verify harness loads this file as a module
 const pushWire =
   typeof fastFlashWire !== 'undefined'
     ? fastFlashWire
     : require('./fast-flasher-wire.js').fastFlashWire;
 
-/** The protocol's chunk size; the wire's CHUNK caps and READ step at 4 KB. */
 const PR_CHUNK = 0x1000;
-/** How many full-erase restarts a "would not take" chunk may cause. */
+/** Full-erase restarts allowed for a chunk that won't take. */
 const PR_RESTARTS = 2;
 
 /**
- * The first chunk whose bytes differ, by gallop then binary search over
- * cumulative QUERY CRCs. Returns the chunk index (data.length / chunk when
- * the whole span already matches) and the probe count, for the log.
+ * Find the first differing chunk by searching cumulative CRCs.
  * @param {object} client
  * @param {number} base - The span's ext offset.
- * @param {Uint8Array} data - The span's target bytes.
+ * @param {Uint8Array} data - Target bytes.
  * @param {number} chunk
- * @returns {Promise<{k: number, probes: number}>}
+ * @returns {Promise<{k: number, probes: number}>} k is n when all match.
  */
 async function prFirstUnpushed(client, base, data, chunk) {
   const crc = pushWire.crc32;
@@ -90,18 +54,13 @@ async function prFirstUnpushed(client, base, data, chunk) {
 }
 
 /**
- * Bring the span to `data` from whatever state the DME is in: the
- * interruptible push. Safe to run on a fresh DME, a half-pushed one, or a
- * finished one -- each converges, sending only what is missing.
+ * Bring the span to `data`, sending only what is missing.
  * @param {object} client - fastFlashWire.Client on an open link.
  * @param {{base: number, data: Uint8Array, marks?: 0|1|null, chunk?: number}} spec
- *   base  the span's ext offset; data its target bytes, a multiple of
- *   chunk; marks 0 to burn the cal marks on completion, 1 the program's,
- *   null (default) to skip them (the AIF flows manage their own commit).
+ *   marks: 0 burns the cal marks when done, 1 the program's, null skips.
  * @param {{stage: (s: string) => void, progress: (pct: number) => void, note: (msg: string) => void}} cb
  * @returns {Promise<{sent: number, erased: boolean, verdict: string}>}
- * @throws {Error} If the chip refuses a fresh-erased chunk twice, or any
- *   wire error stands.
+ * @throws {Error} When a freshly erased chunk keeps refusing, or on a wire error.
  */
 async function prPush(client, spec, cb) {
   const chunk = spec.chunk || PR_CHUNK;
@@ -124,7 +83,7 @@ async function prPush(client, spec, cb) {
     erased = true;
   };
 
-  // 1. the tail discriminator
+  // last chunk: done, blank (find resume point) or old (erase)
   const tail = data.subarray((n - 1) * chunk);
   const tailCrc =
     (await client.sectorQuery(base + (n - 1) * chunk, chunk)) >>> 0;
@@ -133,15 +92,12 @@ async function prPush(client, spec, cb) {
     verdict = 'push complete';
     k = n;
   } else if (tailCrc === blank) {
-    // 2. the prefix search decides both the resume point and, by galloping
-    //    to the end, completion for a blank-target tail
     const r = await prFirstUnpushed(client, base, data, chunk);
     if (r.k >= n) {
       verdict = `push complete (${r.probes} probes)`;
       k = n;
     } else {
-      // 3. the torn-chunk guard: a torn write is AND-compatible with the
-      //    target, old content is not
+      // a torn write only has bits the target also clears
       const at = base + r.k * chunk;
       const have = await client.read(at, chunk);
       const want = data.subarray(r.k * chunk, (r.k + 1) * chunk);
@@ -170,7 +126,6 @@ async function prPush(client, spec, cb) {
   }
   cb.note(`the DME says: ${verdict}`);
 
-  // the push itself, with the would-not-take fallback
   cb.stage(k >= n ? 'Confirming the push' : 'Pushing');
   while (k < n) {
     const piece = data.subarray(k * chunk, (k + 1) * chunk);
@@ -204,7 +159,6 @@ async function prPush(client, spec, cb) {
   return { sent, erased, verdict };
 }
 
-/** The interruptible push, for dme-fast.js's specs to drive. */
 const pushResume = {
   CHUNK: PR_CHUNK,
   RESTARTS: PR_RESTARTS,

@@ -1,44 +1,31 @@
 /**
- * @file Whole-vehicle sweep: the screen chrome the two sweeps share -- the
- * cable gate, the results panel, the per-module rows, and clearing one
- * module's fault memory with proof.
- *
- * Fourth piece of screens/sweep/.
+ * @file Screen parts shared by both whole-vehicle sweeps: the cable gate,
+ * results panel, module rows, and clearing one module's faults.
  */
 
 /* exported sweepNeedsCable, sweepScreen, sweepBar, addSweepRow, setRowLabel, setRowNoResponse, appendFaultDetailRows */
 
 /**
- * A module with faults, as the error sweep collects it for the deep pass,
- * the clear buttons and the report.
+ * A module with faults.
  * @typedef {object} FaultyModule
- * @property {{ sgbd: string, label: string, code?: string }} ecu - The
- *   module as read (resolved SGBD and the name printed for it).
- * @property {HTMLElement} row - Its sweep row.
- * @property {FaultEntry[]} codes - Its faults.
+ * @property {{ sgbd: string, label: string, code?: string }} ecu - resolved
+ * @property {HTMLElement} row
+ * @property {FaultEntry[]} codes
  */
 
 /**
- * The scaffold of a sweep screen: the panel to draw into and this run's
- * liveness test.
  * @typedef {object} SweepScreen
- * @property {HTMLElement} out - The results panel.
- * @property {() => boolean} alive - True while this run still owns the bus.
- * @property {() => void} leave - Cancel the run and go back to the sections.
+ * @property {HTMLElement} out - results panel
+ * @property {() => boolean} alive - true while this run owns the bus
+ * @property {() => void} leave - cancel and go back
  */
 
 /**
- * A CABLE IS REQUIRED TO SCAN. With nothing connected no module was ever
- * asked, so every row the sweep would print -- "not installed" included --
- * is a claim about a car it never spoke to. (The two groups whose probes
- * identify without wire traffic even split the labels: their reads fail a
- * stage later and said "no response" while everything else said "not
- * installed".) Same gate the coding hub uses.
- * @param {string} id - Chassis id.
- * @param {string} title - The sweep's title, for the crumbs and head.
- * @param {() => void} leave - Back action.
- * @returns {Promise<boolean>} True when blocked, after rendering the
- *   explanation in place of the sweep.
+ * Block the sweep with a notice when no cable is connected.
+ * @param {string} id - chassis id
+ * @param {string} title
+ * @param {() => void} leave
+ * @returns {Promise<boolean>} true when blocked
  */
 async function sweepNeedsCable(id, title, leave) {
   let port = null;
@@ -72,12 +59,11 @@ async function sweepNeedsCable(id, title, leave) {
 }
 
 /**
- * Claim a run and draw the sweep screen: crumbs, head, an empty results
- * panel and the Back action.
- * @param {string} id - Chassis id.
- * @param {string} title - The sweep's title.
- * @param {string} subtitle - The head's subtitle.
- * @returns {SweepScreen} The panel, liveness test and leave action.
+ * Claim a run and draw the empty sweep screen.
+ * @param {string} id
+ * @param {string} title
+ * @param {string} subtitle
+ * @returns {SweepScreen}
  */
 function sweepScreen(id, title, subtitle) {
   const alive = claimSweep();
@@ -101,12 +87,11 @@ function sweepScreen(id, title, subtitle) {
 }
 
 /**
- * Draw the sweep's bar (headline plus buttons) and its empty row list.
- * @param {HTMLElement} out - The results panel.
- * @param {string} headText - The initial headline.
- * @param {string} buttonsHtml - The bar's buttons.
- * @returns {{ rows: HTMLElement, headEl: HTMLElement }} The row container
- *   and the headline element.
+ * Draw the headline bar and an empty row list.
+ * @param {HTMLElement} out
+ * @param {string} headText
+ * @param {string} buttonsHtml
+ * @returns {{ rows: HTMLElement, headEl: HTMLElement }}
  */
 function sweepBar(out, headText, buttonsHtml) {
   out.innerHTML = `<div class="quick-sweep">
@@ -122,10 +107,10 @@ function sweepBar(out, headText, buttonsHtml) {
 }
 
 /**
- * Append a row for a target, in the "scanning" state.
- * @param {HTMLElement} rows - The row container.
- * @param {string} label - The target's label.
- * @returns {HTMLElement} The row.
+ * Append a "scanning" row.
+ * @param {HTMLElement} rows
+ * @param {string} label
+ * @returns {HTMLElement}
  */
 function addSweepRow(rows, label) {
   const row = document.createElement('div');
@@ -136,12 +121,10 @@ function addSweepRow(rows, label) {
 }
 
 /**
- * Rename a row once resolution names the module that actually answered. The
- * note is for the weaker path: an ungrouped row was read without a presence
- * test, and the display should not look identical to one that had one.
- * @param {HTMLElement} row - The row.
- * @param {string|null|undefined} label - The new label.
- * @param {string|null} [note] - A tooltip, for the direct-read case.
+ * Rename a row to the module that answered.
+ * @param {HTMLElement} row
+ * @param {string|null|undefined} label
+ * @param {string|null} [note] - tooltip
  * @returns {void}
  */
 function setRowLabel(row, label, note) {
@@ -152,9 +135,9 @@ function setRowLabel(row, label, note) {
 }
 
 /**
- * Mark a row as one nothing can be said about: absent, unbuilt, duplicate.
- * @param {HTMLElement} row - The row.
- * @param {string} text - The status text.
+ * Mark a row as no response (absent, unbuilt, duplicate).
+ * @param {HTMLElement} row
+ * @param {string} text
  * @returns {void}
  */
 function setRowNoResponse(row, text) {
@@ -163,15 +146,15 @@ function setRowNoResponse(row, text) {
 }
 
 /**
- * The "N faults" fragment.
- * @param {number} n - The count.
- * @returns {string} "1 fault" / "3 faults", bold.
+ * Bold "N faults".
+ * @param {number} n
+ * @returns {string}
  */
 const faultCountHtml = (n) => `<b>${n} fault${n === 1 ? '' : 's'}</b>`;
 
 /**
- * Status cell for a faulty module: fault count plus a Clear button.
- * @param {FaultyModule} f - The module.
+ * Show the fault count and a Clear button.
+ * @param {FaultyModule} f
  * @returns {void}
  */
 function setRowFaultStatus(f) {
@@ -182,15 +165,13 @@ function setRowFaultStatus(f) {
   st.querySelector('.quick-clear').onclick = () => clearModule(f);
 }
 
-/** How long a transient "clear failed" note stays on the row, ms. */
+/** "clear failed" note lifetime, ms. */
 const CLEAR_FAIL_NOTE_MS = 4000;
 
 /**
- * Erase one module's fault memory (FS_LOESCHEN): confirm, clear, then
- * RE-READ to prove it -- "cleared" without evidence hides a live fault that
- * re-enters the memory the moment the ECU sees it again.
- * @param {FaultyModule} f - The module.
- * @returns {Promise<void>} Resolves when the row reflects the outcome.
+ * Confirm, clear a module's fault memory, then re-read to prove it.
+ * @param {FaultyModule} f
+ * @returns {Promise<void>}
  */
 async function clearModule(f) {
   const n = f.codes.length;
@@ -217,7 +198,7 @@ async function clearModule(f) {
       remaining = codes.length;
       if (remaining) f.codes = codes;
     } catch {
-      /* re-read failed; report the clear alone below */
+      /* re-read failed */
     }
     if (remaining) {
       setRowFaultStatus(f);
@@ -236,7 +217,7 @@ async function clearModule(f) {
     if (f.row.nextElementSibling?.classList.contains('quick-detail'))
       f.row.nextElementSibling.remove();
   } catch (e) {
-    setRowFaultStatus(f); // rebuild the count + working Clear button
+    setRowFaultStatus(f);
     const fail = document.createElement('span');
     fail.className = 'quick-clear-fail';
     fail.textContent = ' clear failed';
@@ -247,11 +228,10 @@ async function clearModule(f) {
 }
 
 /**
- * Render the DTCs for one faulty module beneath its sweep row, via the
- * shared faultFields projection (faults.js) so rows and PDF read the same.
- * @param {HTMLElement} row - The module's row.
- * @param {FaultEntry[]} codes - Its faults.
- * @param {string} sgbd - The SGBD they were read from.
+ * List a module's faults under its row.
+ * @param {HTMLElement} row
+ * @param {FaultEntry[]} codes
+ * @param {string} sgbd
  * @returns {void}
  */
 function appendFaultDetailRows(row, codes, sgbd) {

@@ -1,14 +1,4 @@
-// AUFTRAGSAUSDRUCK predicate: lexing, precedence, evaluation.
-//
-// The load-bearing fact this guards is PRECEDENCE: '+' (AND) binds TIGHTER
-// than ',' (OR). Getting that backwards still parses, still round-trips, and
-// silently filters the wrong modules out of the car -- so the tests below
-// pin it with expressions whose two readings actually disagree.
-//
-// The ground truth is a real BMW file, not a fixture: E46SGET.000 carries a
-// 22-byte expression whose text form is "(S99,S92+S3,S287)+!S420".
-//
-//   node tools/verify/test_coding_auftrag.js
+// The coding-order predicate (AUFTRAGSAUSDRUCK): lexing, evaluation and precedence.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -23,7 +13,7 @@ const ok = (what) => {
   if (process.env.V) console.log('  ok', what);
 };
 
-// ---- helpers ---------------------------------------------------------------
+// ---- helpers ----
 
 // build predicate bytes the way BMW does, so tests read as expressions
 function S(id) {
@@ -35,7 +25,7 @@ const AND = 0x2b,
   LP = 0x28,
   RP = 0x29;
 
-// ---- 1. lexer --------------------------------------------------------------
+// ---- 1. lexer ----
 
 {
   const toks = A.lex([...S(902), AND, ...S(903)]);
@@ -71,10 +61,7 @@ const AND = 0x2b,
   ok('lex: truncated token and junk byte both throw');
 }
 
-// ---- 2. PRECEDENCE: '+' (AND) binds tighter than ',' (OR) -----------------
-//
-// "S1,S2+S3" must read as 1 OR (2 AND 3), NOT as (1 OR 2) AND 3.
-// The two readings disagree on {1} alone: correct -> true, swapped -> false.
+// ---- 2. precedence: '+' (AND) binds tighter than ',' (OR) ----
 
 {
   const bytes = [...S(1), OR, ...S(2), AND, ...S(3)];
@@ -96,10 +83,10 @@ const AND = 0x2b,
   ok("precedence: '+' binds tighter than ',' (the swap-detecting case)");
 }
 
-// ---- 3. NOT ---------------------------------------------------------------
+// ---- 3. NOT ----
 
 {
-  // '!' on a BARE ref -- the form the real E46 record ends with ("+!S420")
+  // '!' on a bare ref -- the form the real E46 record ends with ("+!S420")
   const bytes = [...S(5), AND, NOT, ...S(9)];
   assert.strictEqual(A.toText(A.compile(bytes).tree), 'S5+!S9');
   assert.strictEqual(A.matchesAuftrag(bytes, [5]), true);
@@ -108,14 +95,14 @@ const AND = 0x2b,
 }
 
 {
-  // '!' on a GROUP
+  // '!' on a group
   const bytes = [NOT, LP, ...S(1), OR, ...S(2), RP];
   assert.strictEqual(A.matchesAuftrag(bytes, []), true);
   assert.strictEqual(A.matchesAuftrag(bytes, [1]), false);
   ok('not: prefixes a parenthesised group');
 }
 
-// ---- 4. grouping overrides precedence -------------------------------------
+// ---- 4. grouping overrides precedence ----
 
 {
   const grouped = [LP, ...S(1), OR, ...S(2), RP, AND, ...S(3)];
@@ -128,7 +115,7 @@ const AND = 0x2b,
   ok('parens: override the default precedence');
 }
 
-// ---- 5. malformed input throws (a misread container must be loud) ---------
+// ---- 5. malformed input throws ----
 
 {
   assert.throws(() => A.compile([LP, ...S(1)]), /expected \)/);
@@ -138,7 +125,7 @@ const AND = 0x2b,
   ok('malformed: unbalanced, dangling and doubled operands all throw');
 }
 
-// ---- 6. absent predicate = no restriction ---------------------------------
+// ---- 6. absent predicate = no restriction ----
 
 {
   assert.strictEqual(A.matchesAuftrag([], [1]), true);
@@ -146,7 +133,7 @@ const AND = 0x2b,
   ok('empty expression applies to every car');
 }
 
-// ---- 7. code coercion ------------------------------------------------------
+// ---- 7. code coercion ----
 
 {
   const bytes = [...S(902)];
@@ -163,7 +150,7 @@ const AND = 0x2b,
   ok('codes accepted as number / string / padded / Set / predicate fn');
 }
 
-// ---- 8. GROUND TRUTH: the real E46SGET.000 record -------------------------
+// ---- 8. the real E46SGET.000 record ----
 
 {
   const f = path.join(ROOT, 'vendor/EC-APPS/NCSEXPER/DATEN/E39/E46SGET.000');
@@ -185,8 +172,7 @@ const AND = 0x2b,
     assert.deepStrictEqual(refs, [99, 92, 3, 287, 420]);
     ok('ground truth: E46SGET.000 parses to (S99,S92+S3,S287)+!S420');
 
-    // Exhaustive agreement with a hand-built reading of that expression,
-    // written out independently of the parser.
+    // exhaustive check against a hand-written reading
     const ref = (s) =>
       (s.has(99) || (s.has(92) && s.has(3)) || s.has(287)) && !s.has(420);
     const ids = [99, 92, 3, 287, 420];

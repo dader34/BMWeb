@@ -1,29 +1,8 @@
 #!/usr/bin/env node
-// The browser ECU-backup engine (app/renderer/core/flash/flasher.js), exercised
-// offline against simulated DMEs that answer the way the real SGBDs do.
-//
-// WHAT THIS PROVES. Things a real car can only prove slowly and expensively:
-//   1. The crypto is bit-exact. The security-access message is MD5 -> RSA-sign
-//      -> per-word byte swap, mirroring the reference GetSecurityAccessMessage.
-//      MD5 is hand-rolled (WebCrypto has none), so it is pinned to the RFC 1321
-//      vectors -- the length-encoding bug that only bites past 32 bits of
-//      message length was caught by exactly these vectors. Each profile's key
-//      pair is exercised: the MSx70 message must NOT equal the MS45 one.
-//   2. The read loop reassembles a region byte-for-byte across hundreds of
-//      chunks, including a two-segment region (MSx70 external + internal
-//      flash) and the DS2 linear read (MS43: 0x-address + count, *_WERT).
-//   3. The session discipline: the unlock runs before the first read and the
-//      teardown after the last, also when the read fails; BMW-FAST cars skip
-//      the unlock; DS2 DMEs run no security job at all.
-//   4. The safety rails: a short chunk is refused rather than padded into a
-//      silent hole, and a hardware reference must match a profile EXACTLY (a
-//      superstring is not a match).
-//
-// Run: node tools/verify/test_flasher.js
+// Checks the ECU-backup engine (flasher.js) against simulated DMEs: crypto, read order, teardown and safety rails.
 const assert = require('assert');
 const crypto = require('crypto');
 
-// the engine's few browser globals
 global.Settings = { get: () => 'no' };
 
 const F = require('../../app/renderer/core/flash/flasher.js');
@@ -51,7 +30,7 @@ const tel = (u) =>
     .join('-')
     .toUpperCase();
 
-// ── 1. MD5 pinned to RFC 1321 (plus random binary against Node) ─────────────
+// ── 1. MD5 ──
 console.log('\nMD5 (RFC 1321 vectors)');
 for (const [s, want] of [
   ['', 'd41d8cd98f00b204e9800998ecf8427e'],
@@ -78,9 +57,7 @@ for (let n = 0; n < 40; n++) {
 }
 ok('MD5 matches the RFC vectors and Node on 40 random binary inputs');
 
-// the serial answer as the MS45 sent it over the WiFi adapter: format byte
-// 0xB8 with a separate length byte. Read as 0x80 | 56 it keyed the checksum
-// in as the serial's last byte and the DME answered 71 08 00 (refused).
+// serial number from each telegram shape
 {
   const H = (s) => Uint8Array.from(s.split(' ').map((x) => parseInt(x, 16)));
   const serial = '31 30 34 4D';
@@ -100,8 +77,7 @@ ok('MD5 matches the RFC vectors and Node on 40 random binary inputs');
 }
 ok("the serial is the payload's last 4 bytes in every telegram shape");
 
-// the THOR does even parity only up to 25 kBaud: programming mode goes to
-// 19200 on it, and stays at 115200 on a cable
+// programming mode baud: 19200 over the WiFi adapter, 115200 on a cable
 {
   const {
     adapterSetting,
@@ -129,9 +105,9 @@ ok("the serial is the payload's last 4 bytes in every telegram shape");
 }
 ok('programming mode runs at 19200 over the WiFi adapter, 115200 on a cable');
 
-// ── 2. security-access message is byte-identical to the reference layout ─────
+// ── 2. security-access message ──
 console.log('\nsecurity-access message');
-// an independent transcription of the reference GetSecurityAccessMessage
+// independent reference implementation
 function reference(key, userId, serial, seed) {
   const toHash = new Uint8Array([...userId, ...serial, ...seed]);
   const hash = F._md5(toHash);
@@ -175,7 +151,7 @@ for (let n = 0; n < 4; n++) {
     assert.deepStrictEqual(Array.from(got), Array.from(want), `${type} #${n}`);
     msgs[type] = hex(got);
   }
-  // three different key pairs must sign the same challenge differently
+  // each key signs differently
   assert.notStrictEqual(msgs['MS45.1'], msgs.MSV70);
   assert.notStrictEqual(msgs.MSV70, msgs.MSS70);
   assert.notStrictEqual(msgs['MS45.1'], msgs.MSS70);
@@ -195,8 +171,8 @@ ok(
   'MS45, MSV70 and MSS70 messages each match the reference layout with their own key'
 );
 
-// ── 3. simulated DMEs ────────────────────────────────────────────────────────
-// one flash image per family, distinct fill so a cross-wired read would show
+// ── 3. simulated DMEs ──
+// distinct image per family
 const img = (size, k) => {
   const u = new Uint8Array(size);
   for (let i = 0; i < size; i++) u[i] = (i * k + 3) & 0xff;
@@ -208,12 +184,12 @@ const X70_FLASH = img(0x80000, 13);
 const MS43_FLASH = img(0x80000, 17);
 
 let log = [];
-let shortAt = null; // when set, KWP chunks at/after this address come back short
-let protocol = 'KWP2000*'; // what DIAGNOSEPROTOKOLL_LESEN answers on MSx70
+let shortAt = null; // KWP chunks from here come back short
+let protocol = 'KWP2000*'; // MSx70 diag protocol
 let failIdent = false;
-let refuseSeed = false; // the ECU answers the seed request with an error status
+let refuseSeed = false; // seed request answers with an error
 
-let connected = null; // when set, every other SGBD fails like a dead bus
+let connected = null; // other SGBDs fail when set
 global.webRunJob = async (sgbd, job, arg) => {
   log.push([sgbd, job, arg]);
   if (connected && sgbd !== connected) throw new Error('no answer from ECU');
@@ -231,7 +207,7 @@ global.webRunJob = async (sgbd, job, arg) => {
         set.ZUFALLSZAHL = 'AA-BB-CC-DD';
       }
     } else if (job === 'authentisierung_start') {
-      // the key arrives as a BINARY arg: a Latin-1 string, one char per byte
+      // binary arg: one char per byte
       assert.strictEqual(arg.length, 90, '90-byte message');
       assert.strictEqual(arg.charCodeAt(0), 1, 'header byte intact');
       assert.strictEqual(arg.charCodeAt(89), 3, 'level byte intact');
@@ -266,7 +242,7 @@ global.webRunJob = async (sgbd, job, arg) => {
       set.ID_BMW_NR = '7 519 308';
     } else if (job === 'AIF_LESEN') set.AIF_FG_NR = 'WBAMS43';
     else if (job === 'SPEICHER_LIN_LESEN') {
-      // "0xHHHHHH;count": a 0x literal the VM's StringToValue understands
+      // "0xHHHHHH;count"
       const m = /^0x([0-9a-f]{6});(\d+)$/.exec(arg);
       assert.ok(m, `DS2 read arg shape: ${arg}`);
       const s = parseInt(m[1], 16);
@@ -281,7 +257,7 @@ global.webRunJob = async (sgbd, job, arg) => {
 const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
 
 (async () => {
-  // ── MS45 ────────────────────────────────────────────────────────────────
+  // ── MS45 ──
   console.log('\nread engine: MS45');
   let last = 0;
   const r = await F.flashBackup('ms450ds0', {
@@ -316,7 +292,7 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
   assert.deepStrictEqual(Array.from(rf.bytes), Array.from(MS45_FLASH));
   ok(`full flash ${MS45_FLASH.length} bytes identical`);
 
-  // ── MSV70 / MSS70 ────────────────────────────────────────────────────────
+  // ── MSV70 / MSS70 ──
   console.log('\nread engine: MSV70 / MSS70');
   log = [];
   const rv = await F.flashBackup('msv70', { region: 'full' });
@@ -334,7 +310,7 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
   assert.ok(j.includes('authentisierung_start'), 'KWP2000* car unlocked');
   const timing = log.find((l) => l[1] === 'ACCESS_TIMING_PARAMETER');
   assert.strictEqual(timing[2], '00;120;0;240;00', 'MSx70 timing, not MS45');
-  // LAR is read to its end before FLASH starts
+  // LAR fully before FLASH
   const reads = log.filter((l) => l[1] === 'speicher_lesen_ascii');
   const firstFlash = reads.findIndex((l) => l[2].startsWith('FLASH;'));
   assert.ok(firstFlash > 0);
@@ -354,7 +330,6 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
   assert.strictEqual(rs.info.type, 'MSS70');
   ok('MSS70 data region 0x40000–0x5FFFF read with the MSS70 key');
 
-  // BMW-FAST: no unlock, no ramp, no teardown
   log = [];
   protocol = 'BMW-FAST';
   const rfast = await F.flashBackup('msv70', { region: 'data' });
@@ -372,7 +347,6 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
   protocol = 'KWP2000*';
   ok('BMW-FAST car: read straight away, no unlock and no teardown');
 
-  // teardown still runs when the read fails mid-way
   log = [];
   shortAt = 0x40000 + 254 * 3;
   await assert.rejects(
@@ -384,7 +358,7 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
   assert.deepStrictEqual(j.slice(-2), ['diagnose_mode', 'SET_PARAMETER']);
   ok('a failed read still leaves programming mode');
 
-  // ── MS43 (DS2) ───────────────────────────────────────────────────────────
+  // ── MS43 (DS2) ──
   console.log('\nread engine: MS43 (DS2)');
   log = [];
   const r43 = await F.flashBackup('ms430ds0', { region: 'full' });
@@ -417,14 +391,13 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
   );
   ok('calibration block 0x70000–0x7FFFF, first arg "0x070000;128"');
 
-  // MS42's calibration block sits mid-flash
   assert.deepStrictEqual(MS42.regions[0].parts, [
     { segment: 'LIN', start: 0x48000, end: 0x4ffff },
   ]);
   assert.strictEqual(F.flashRegionSize(MS42.regions[1]), 0x80000);
   ok('MS42 profile: calibration 0x48000–0x4FFFF, full 512 KB');
 
-  // ── safety rails ──────────────────────────────────────────────────────────
+  // ── safety rails ──
   console.log('\nsafety rails');
   const ac = new AbortController();
   ac.abort();
@@ -434,8 +407,7 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
   );
   ok('cancel is honoured');
 
-  // a superstring of a known reference is NOT a match, and the refusal
-  // names what the car said
+  // hardware reference must match exactly
   failIdent = true;
   await assert.rejects(
     () => F.flashBackup('ms450ds0', {}),
@@ -447,12 +419,10 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
   assert.strictEqual(F.flashTypeForHwRef(MS45, '44570'), null);
   ok('hardware reference must match exactly; the refusal names the reference');
 
-  // a DS2 DME whose IDENT does not answer is refused, not assumed
   await assert.rejects(() => F.flashBackup('ms430ds0', {}), /no flash profile/);
   failIdent = false;
   ok('DS2 profile needs IDENT to answer before it reads anything');
 
-  // a ramp that fails after the key was accepted still tears the session down
   let failRamp = true;
   const saveRun = global.webRunJob;
   global.webRunJob = async (sgbd, job, arg) => {
@@ -476,8 +446,7 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
   global.webRunJob = saveRun;
   ok('a ramp that fails after the key still leaves programming mode');
 
-  // an ECU that refuses a step is reported by its JOB_STATUS, and the
-  // teardown is not attempted (no programming session was opened)
+  // a refused step reports its JOB_STATUS; no teardown without a session
   refuseSeed = true;
   log = [];
   await assert.rejects(
@@ -489,7 +458,7 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
   refuseSeed = false;
   ok('a non-OKAY JOB_STATUS stops the unlock and names the job and status');
 
-  // ── detect ────────────────────────────────────────────────────────────────
+  // ── detect ──
   console.log('\ndetect');
   for (const [sgbd, type] of [
     ['ms430ds0', 'MS43'],
@@ -504,7 +473,7 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
     assert.strictEqual(d.profile.sgbd, sgbd);
     assert.strictEqual(d.info.type, type);
     assert.ok(stages.length >= 1 && stages[0].startsWith('trying '));
-    // nothing but ident jobs went out: detection must never read or unlock
+    // detection never reads or unlocks
     assert.ok(
       log.every((l) =>
         /^(hardware_referenz_lesen|daten_referenz_lesen|aif_lesen|IDENT|AIF_LESEN)$/.test(
@@ -524,14 +493,10 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
   ok('detect with no supported DME on the bus returns null, does not guess');
   connected = null;
 
-  // ── background-tab hold ─────────────────────────────────────────────────
-  // the read must run inside a held Web Lock so a backgrounded tab is not
-  // throttled; when the Web Locks API exists, flashBackup must take it
+  // ── background-tab hold ──
+  // the read runs inside a Web Lock so a background tab is not throttled
   console.log('\nbackground-tab hold');
-  // Node 21+ ships a real navigator.locks (a LockManager); Node 20 (what CI
-  // runs) has no navigator at all. Provide a minimal locks stub when it is
-  // absent, and spy on request either way, so the hold path is exercised on
-  // every Node version.
+  // stub navigator.locks where Node lacks it
   let heldDuringRead = false;
   let lockName = null;
   let heldNow = false;
@@ -540,13 +505,12 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
       locks: { request: async (name, cb) => cb({ name }) },
     };
   } else if (!globalThis.navigator.locks) {
-    // navigator exists but without locks (older runtimes): add a stub
     try {
       globalThis.navigator.locks = {
         request: async (name, cb) => cb({ name }),
       };
     } catch {
-      /* navigator is read-only and has no locks: skip this check */
+      /* read-only navigator: skip */
     }
   }
   const realRequest = navigator.locks.request.bind(navigator.locks);

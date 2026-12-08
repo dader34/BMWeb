@@ -1,12 +1,6 @@
 /**
- * @file The Vehicle Identification page: enter a VIN (or its last 7) and it
- * resolves to the exact vehicle, or identify the vehicle by series, body and
- * model the way ETK's dealer terminal does. Either path opens the parts
- * catalogue pre-filtered to that vehicle.
- *
- * `opts` retargets the SAME screen for other sections (the wiring picker
- * reuses it 1:1 so the two never drift). Defaults to Parts. The
- * identify-by-attributes group box itself lives in attributes.js.
+ * @file Vehicle identification page: find a car by VIN or by attributes and
+ * open the parts catalogue filtered to it. `opts` lets other sections reuse it.
  */
 
 import { bodyLabel, etkSteerAbbrev, etkYearMonth } from './labels.mjs';
@@ -30,33 +24,31 @@ import {
 } from './shell.mjs';
 
 /**
- * How a section retargets the identification page.
+ * Section overrides for the identification page.
  * @typedef {object} EtkIdentifyOpts
- * @property {string} [eyebrow] - small caption over the title (default "ETK")
- * @property {string} [title] - page title
- * @property {string} [subtitle] - page subtitle
- * @property {{ label: string, fn?: () => void }[]} [crumbs] - breadcrumb trail
- * @property {() => void} [back] - where Esc / Back goes
- * @property {string} [savedKey] - unused since the panel lists the Garage; accepted so older callers keep working
- * @property {(hit: EtkVinHit) => void} [onResolve] - what go / open does with the vehicle
- * @property {(chassis: string) => boolean|Promise<boolean>} [resolvable] - gate: can the section open this chassis?
- * @property {(disp: string) => string} [openLabel] - caption of the open button
- * @property {(disp: string) => string} [unavailable] - message when the gate says no
+ * @property {string} [eyebrow] - caption over the title
+ * @property {string} [title]
+ * @property {string} [subtitle]
+ * @property {{ label: string, fn?: () => void }[]} [crumbs]
+ * @property {() => void} [back]
+ * @property {string} [savedKey] - unused
+ * @property {(hit: EtkVinHit) => void} [onResolve] - opens the vehicle
+ * @property {(chassis: string) => boolean|Promise<boolean>} [resolvable] - can the section open this chassis
+ * @property {(disp: string) => string} [openLabel]
+ * @property {(disp: string) => string} [unavailable] - message when not resolvable
  */
 
 /**
- * The vehicles panel's surface.
  * @typedef {object} EtkSavedPanel
- * @property {HTMLDivElement} el - the panel element
+ * @property {HTMLDivElement} el
  */
 
-/** Shortest date string that still carries a year and a month. */
+/** Shortest date string holding year and month. */
 const ETK_DATE_MIN_LEN = 6;
 
 /**
- * The captions shown for a resolved vehicle: chassis display name, the
- * attribute bits line and the production year-month.
- * @param {EtkVinHit} hit - the resolved vehicle
+ * Captions for a resolved vehicle.
+ * @param {EtkVinHit} hit
  * @returns {{ disp: string, bits: string, date: string }}
  */
 export function etkVinSummary(hit) {
@@ -77,13 +69,12 @@ export function etkVinSummary(hit) {
 
 /**
  * Show the identification page.
- * @param {EtkIdentifyOpts} [opts] - section overrides; omitted = the parts catalogue
+ * @param {EtkIdentifyOpts} [opts] - omitted = parts catalogue
  * @returns {void}
  */
 export function showVinDecoder(opts) {
   opts = opts || {};
-  const onResolve = opts.onResolve || openDecoded; // default: open the parts catalogue
-  // the decoder is the catalogue's landing now: out to Home by default
+  const onResolve = opts.onResolve || openDecoded;
   const backFn = opts.back || showApps;
   setLastScreen(() => showVinDecoder(opts));
   setCrumbs(
@@ -95,9 +86,7 @@ export function showVinDecoder(opts) {
   );
   document.body.classList.add('apps-section');
   dom.sbLeft.textContent = 'vin decoder';
-  // The INPA-style layout draws ETK's own kind of window: Web32's grey, the
-  // VIN and attribute boxes as group boxes, the lists as list views
-  // (styles.css, .etk-win). The modern one is a page under its heading.
+  // The classic layout draws a window; the modern one a page.
   let host = dom.view;
   if (typeof inpaMode === 'function' && inpaMode()) {
     dom.view.innerHTML = `<div class="t32-win etk-win">
@@ -115,16 +104,13 @@ export function showVinDecoder(opts) {
   }
   setActions([etkBackAction(backFn)]);
 
-  // Two columns: the VIN box + attributes selector on the left, a full-height
-  // saved-vehicles panel down the right.
+  // VIN and attribute boxes on the left, Garage cars on the right.
   const layout = document.createElement('div');
   layout.className = 'etk-vin-layout';
   const leftCol = document.createElement('div');
   leftCol.className = 'etk-vin-left';
   layout.appendChild(leftCol);
 
-  // The Garage's cars: a full-height column down the right, alongside both
-  // the VIN box and the attributes selector.
   const saved = etkSavedVehiclesPanel(onResolve);
   layout.appendChild(saved.el);
   host.appendChild(layout);
@@ -137,10 +123,8 @@ export function showVinDecoder(opts) {
 }
 
 /**
- * The vehicles panel down the right: the cars kept in the Garage. Each entry
- * shows the car above its VIN and opens that vehicle in this section, with
- * the variant its VIN decoded to when the Garage knows it.
- * @param {(hit: EtkVinHit) => void} onResolve - opens a saved vehicle
+ * List of Garage cars; a click opens that car.
+ * @param {(hit: EtkVinHit) => void} onResolve
  * @returns {EtkSavedPanel}
  */
 function etkSavedVehiclesPanel(onResolve) {
@@ -206,10 +190,9 @@ function etkSavedVehiclesPanel(onResolve) {
 }
 
 /**
- * ETK's top group box: "Identification by VIN number" -- a labelled input
- * with the go-arrow at the right, inside an etched fieldset.
- * @param {EtkIdentifyOpts} opts - section overrides
- * @param {(hit: EtkVinHit) => void} onResolve - opens the decoded vehicle
+ * The "Identification by VIN number" box.
+ * @param {EtkIdentifyOpts} opts
+ * @param {(hit: EtkVinHit) => void} onResolve
  * @returns {{ el: HTMLFieldSetElement, input: HTMLInputElement }}
  */
 function etkVinBox(opts, onResolve) {
@@ -231,9 +214,7 @@ function etkVinBox(opts, onResolve) {
   const go = card.querySelector('.etk-vin-go');
   const result = card.querySelector('.etk-vin-result');
 
-  /**
-   * Decode what's in the box and show the vehicle (or why not).
-   */
+  /** Decode the VIN and show the result. */
   async function decode() {
     const vin = input.value.trim();
     if (vin.length < VIN_PROD_LEN) {
@@ -264,8 +245,7 @@ function etkVinBox(opts, onResolve) {
       hit.vin = vin.toUpperCase();
       const { disp, bits, date } = etkVinSummary(hit);
       const dateStr = date ? ` · ${date}` : '';
-      // the section may not be able to open every decoded chassis (wiring ships
-      // fewer than the VIN index covers): gate, and say what it found either way
+      // The section may not cover this chassis.
       const canOpen = opts.resolvable
         ? await opts.resolvable(hit.chassis)
         : true;
@@ -295,18 +275,14 @@ function etkVinBox(opts, onResolve) {
 }
 
 /**
- * The index of the catalogue variant that best matches a resolved vehicle.
- * The VIN hit and the drill-down pick share model/body/steer; motor is present
- * only on the VIN path, so match progressively from most to least specific.
- * @param {EtkVariant[]} variants - the chassis's variants
- * @param {EtkVinHit} hit - the resolved vehicle
- * @returns {number} the variant index, or -1 when nothing matches even by model
+ * Index of the variant that best matches a vehicle, most specific first.
+ * @param {EtkVariant[]} variants
+ * @param {EtkVinHit} hit
+ * @returns {number} -1 when not even the model matches
  */
 export function etkMatchVariant(variants, hit) {
   const eq = (a, b) => (a || '') === (b || '');
-  // A FULL VIN NAMES THE TYPE KEY OUTRIGHT (characters 4 to 7), and the
-  // catalogue's variants are type keys: an exact hit beats any match by
-  // model and body, which can land on a sibling type of the same model
+  // A full VIN's characters 4-7 are the type key; an exact match wins.
   const vin = String(hit.vin || '').toUpperCase();
   if (vin.length === 17) {
     const key = vin.slice(3, 7);
@@ -316,8 +292,7 @@ export function etkMatchVariant(variants, hit) {
     });
     if (exact.length) return etkNearestVariant(variants, exact, hit.prod);
   }
-  // steer is known on the VIN path only; a Garage car saved without it must
-  // not be refused a match on that account
+  // Unknown steering matches any.
   const steerOk = (v) => !hit.steer || eq(v.steer, hit.steer);
   const tiers = [
     (v) =>
@@ -340,14 +315,12 @@ export function etkMatchVariant(variants, hit) {
 }
 
 /**
- * Of several variants that all fit the car, the one introduced last before
- * it was built: the catalogue splits a model by introduction date, and the
- * car belongs to the split it was built into. Without a build date (or when
- * every candidate came after it) the first candidate stands.
- * @param {EtkVariant[]} variants - the chassis's variants
- * @param {number[]} found - indexes of the candidates, in catalogue order
- * @param {string|number} [prod] - the car's build date, YYYYMM or YYYYMMDD
- * @returns {number} the chosen index
+ * Of several candidates, the one introduced last before the build date;
+ * else the first.
+ * @param {EtkVariant[]} variants
+ * @param {number[]} found - candidate indexes
+ * @param {string|number} [prod] - build date, YYYYMM or YYYYMMDD
+ * @returns {number}
  */
 export function etkNearestVariant(variants, found, prod) {
   const p = String(prod || '').slice(0, 6);
@@ -365,13 +338,10 @@ export function etkNearestVariant(variants, found, prod) {
 }
 
 /**
- * After a VIN resolves, open its chassis and pre-select the matching variant.
- * @param {EtkVinHit} hit - the resolved vehicle
+ * Open the vehicle's chassis filtered to its variant.
+ * @param {EtkVinHit} hit
  * @returns {Promise<void>}
  */
 async function openDecoded(hit) {
-  // the chassis screen matches the vehicle to a variant once its archive is
-  // in, so its own progress block shows while that loads and the picker is
-  // drawn already set (patching it afterwards was fragile)
   await showEtkChassis(hit.chassis, { hit });
 }

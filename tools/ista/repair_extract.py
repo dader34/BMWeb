@@ -1,82 +1,15 @@
 #!/usr/bin/env python3
-"""Extract ISTA's repair instructions into the app's data folder.
+"""Extract ISTA's repair instructions (and repair notes) into data/ista/repair/.
 
-The Repair/Maintenance section's documents: NODECLASS 46445826
-("Reparaturanleitung", 67,634 rows, every one with English content), plus
-class 99999999996 ("Reparaturhinweis", 185 short notes) which ISTA files in
-the same tree. Service information (46470274) is NOT here: ISTA shows those
-under Troubleshooting, and that is where they belong.
-
-TWO DATABASES AND A PICTURE STORE, the same joins the workshop-reference
-extract uses:
-
-    DiagDocDb.decrypted.sqlite        the STRUCTURE
-      XEP_INFOOBJECTS.NODECLASS -> repair instruction or repair note
-      XEP_INFOOBJECTS.CONTROLID -> XEP_REFCONTENTS.ID
-        -> .CONTENTCONTROLID    -> XEP_IOCONTENTS.CONTROLID
-        -> .CONTENT_ENGB        -> a content id
-      XEP_RULES.ID = the doc id -> the validity blob
-      XEP_INFOSEGMENTS.GRAFIKNUMMER -> .CONTENTID, a picture's stream id
-         │
-         ▼
-    xmlvalueprimitive_ENGB.sqlite     the document BODIES
-    streamdataprimitive_OTHER.sqlite  the PICTURES
-
-TWO SCHEMA GENERATIONS, one document model. 72% of the corpus is the old
-flat <REPAIRMANUALDOCUMENT>: PROCESSTITLE with the group numbers, then
-OPERATINGSTEPs of ILLUSTRATION / PARAGRAPH / HINT. 26% is the newer
-namespaced <rep:REPAIRMANUALDOCUMENT_MOD>, which splits the job into
-PREPROCESSES / KEYPROCESS / POSTPROCESSES, wraps every sentence in
-tf:TEXTFRAGMENT, and -- the reason it is worth parsing properly -- carries
-its tightening torques INLINE, on the step that needs them, as structured
-tigh:TIGHTENING elements rather than as prose. Both are read into the same
-{sections: [{title, steps: [...]}]} shape so the renderer has one job.
-
-WHAT THE PICTURES COST, and how the bill is cut. A GRAPHIC SRC names a PNG
-in the stream store, and those PNGs are photographs saved without
-compression -- 57 KB on average for a 316x238 image, 6.5 GB for the corpus.
-Two things bring that down to something shippable:
-
-  RE-ENCODING   downscaled to 480px and saved as WebP at q65, a picture
-                comes to 17% of its original bytes (measured over 200), so
-                the average shipped illustration is about 10 KB.
-  ONE POOL      chassis share artwork heavily. Across the 23 chassis the
-                app ships, 156,190 per-chassis references resolve to only
-                53,344 DISTINCT pictures -- a folder per chassis would
-                write the same photograph 2.9 times over. They go in one
-                `pics/` pool instead, which cuts the picture payload by 66%
-                and means a reader who has browsed one chassis has already
-                cached what the next one shares.
-
-A build that ships no pictures at all still browses, searches and reads
-every step; the illustration is simply absent rather than broken.
-
-WHAT IS DROPPED FROM THE XML, and why:
-  - GRA-SYM-GRCI0000-*  ISTA's own warning/note icons. 8,253 of the 9,516
-    unresolved picture references are these. They are UI furniture, not
-    content, and the app draws its own hint badges, so shipping 20 copies
-    of a yellow triangle would cost bytes and gain nothing.
-  - SQS-VERIFIED / SQS-DOCUMENT-VERIFIED attributes: BMW's internal
-    editorial review flags. They say nothing to a mechanic.
-  - VALIDITYID / VALIDITYINFO on nested processes: a German-language rule
-    string duplicating the document's own XEP_RULES blob, which is already
-    decoded and evaluated. Keeping both would let them disagree.
-  - LINKID on graphics: an intra-document anchor the flat renderer has no
-    use for; the SRC is what resolves a picture.
-  - st:SPECIALTOOLDOCUMENT subtrees inlined into steps: the tool catalogue
-    is the Workshop tab's job and already ships there. The step keeps the
-    tool's number and name as text so the reference is not lost.
-
-Output, under data/ista/repair/ (gitignored, uploaded to the dataset):
-
-    index.json              the group tree and the per-chassis document lists
-    groups.json             main group / subgroup number -> name
-    <chassis>/index.json    that chassis's documents: id, title, numbers,
-                            validity rule, `unsure`, and its body shard
-    <chassis>/body/NN.json  bodies, sharded by main group
-    pics/<nn>/<id>.webp     the illustrations, pooled across every chassis,
-                            nn = the last two digits of the id
-                            (only when --pictures was given)
+- Reads the document structure from DiagDocDb, bodies from the
+  xmlvalueprimitive store and pictures from the streamdataprimitive store.
+- Both schema generations (flat REPAIRMANUALDOCUMENT and namespaced
+  REPAIRMANUALDOCUMENT_MOD) are read into one {sections: [{title, steps}]} shape.
+- Tightening torques are read from their structured elements, never from prose.
+- Pictures are downscaled and saved as WebP in one pool shared by every
+  chassis (only with --pictures). ISTA's own icons are not shipped.
+- Output: index.json, groups.json, <chassis>/index.json, <chassis>/body/NN.json
+  and pics/<nn>/<id>.webp.
 
 Usage:
     tools/ista/repair_extract.py \\
@@ -107,15 +40,13 @@ from validity_rules import (
 )
 
 # ---- the classes ------------------------------------------------------------
-# NODECLASS -> the short label the app's "Type" column shows, the way ISTA
-# abbreviates them in its own Type/Title table
+# NODECLASS -> the short label the app's "Type" column shows
 CLASSES = {
     46445826: "REP",
     99999999996: "HIN",
 }
 
-# XML namespaces of the newer generation. Only these five carry content; the
-# editor namespace is authoring metadata and never read.
+# XML namespaces of the newer generation that carry content
 NS = {
     "rep": "http://bmw.com/2013/RepairManualDocument_Mod_1.0",
     "proc": "http://bmw.com/2013/Process_Mod_1.1",
@@ -125,10 +56,7 @@ NS = {
     "st": "http://bmw.com/2007/SpecialTool_1.0",
 }
 
-# HINT TYPE / SIGNALWORD -> the kind the renderer styles. Both generations
-# name the same five kinds in different vocabularies, so they are folded
-# here rather than in the app: a warning must look like a warning whichever
-# generation authored it.
+# HINT TYPE / SIGNALWORD -> the kind the renderer styles, both generations.
 HINT_KINDS = {
     "COMMON": "note",
     "NOTE": "note",
@@ -146,33 +74,23 @@ HINT_KINDS = {
     "RECYCLING": "disposal",
 }
 
-# picture-name prefixes the SRC carries that the segment table does not.
-# "GRA-PIX-GRRB-27-001-96.png" is segment "GRRB-27-001-96"; the old style
-# "GRRA4110-42.png" is segment "RA4110-42". Measured over 33,382 references
-# in an 800-document sample: these lift resolution from 62.8% to 71.5%, and
-# 8,253 of the remaining 9,516 misses are the GRCI0000 icons this drops on
-# purpose, leaving 95.0% of real illustrations resolved.
+# picture-name prefixes the SRC carries that the segment table does not:
+# "GRA-PIX-GRRB-27-001-96.png" is segment "GRRB-27-001-96"
 PIC_PREFIXES = ("GRA-PIX-", "GRA-SYM-", "GRA-EGR-", "EGR-EGR-", "PIX-PIX-")
 
-# ISTA's own icon set: UI furniture, never shipped (see the module docstring)
+# ISTA's own icon set, never shipped
 PIC_ICON_MARK = "GRCI0000"
 
-# how wide a shipped illustration is drawn at most, and its WebP quality.
-# The source PNGs are uncompressed photographs; at 480px/q65 they come to
-# 17% of their original bytes, which is what makes a chassis's pictures fit.
+# the widest a shipped illustration is drawn, and its WebP quality
 PIC_MAX_WIDTH = 480
 PIC_QUALITY = 65
 
 
 def _text(el):
-    """Full text of one element, inline children included, space-normalised.
+    """Full text of one element, space-normalised.
 
-    The same reason ista_extract._flat exists: a PARAGRAPH carries inline
-    markup (tf:IMAGENUMBER, EMPHASIZE, HOTSPOT) and .text would stop at the
-    first child, so "Release bolts (1)." would ship as "Release bolts".
-
-    @param el: an Element
-    @returns: the text, or "" when the element is empty
+    @param el
+    @returns: the text, or ""
     """
     if el is None:
         return ""
@@ -182,15 +100,9 @@ def _text(el):
 def _text_outside(el, claimed):
     """Text of one element, skipping subtrees another block already took.
 
-    The new generation nests a step's torque table INSIDE the instruction
-    that tightens the fastener. That table is read as structured torque
-    data, so flattening the instruction with itertext() would print the
-    figure a second time as prose -- and a torque figure printed twice, in
-    two formats, is exactly the ambiguity this extract exists to remove.
-
-    @param el: the element whose text is wanted
-    @param claimed: ids of elements already consumed by another block
-    @returns: the text, or "" when everything under it was claimed
+    @param el
+    @param claimed: ids of elements already taken
+    @returns: the text, or ""
     """
     parts = []
 
@@ -201,7 +113,7 @@ def _text_outside(el, claimed):
         for kid in node:
             if id(kid) not in claimed:
                 walk(kid)
-            # the tail belongs to the parent's flow, so it travels either way
+            # keep the tail even when the child is skipped
             if kid.tail:
                 parts.append(kid.tail)
 
@@ -211,10 +123,6 @@ def _text_outside(el, claimed):
 
 def _local(tag):
     """An element's tag without its namespace.
-
-    Both generations are walked by local name, because they name the same
-    things -- OPERATINGSTEP, HINT, GRAPHIC -- and differ only in whether a
-    namespace is bolted on.
 
     @param tag: the Element.tag string
     """
@@ -236,9 +144,6 @@ def _find(el, *locals_):
 
 def _kids(el, *locals_):
     """The direct children with one of these local names.
-
-    Direct children, not descendants: a PROCESS's STEPS must not pick up the
-    steps of a process nested inside it, or a job would render twice.
 
     @param el: the parent
     @param locals_: local tag names to accept
@@ -271,12 +176,9 @@ def pic_name(src):
 
 
 def hint_kind(raw):
-    """A HINT TYPE or SIGNALWORD as the kind the renderer styles.
+    """A HINT TYPE or SIGNALWORD as the kind the renderer styles; default a note.
 
-    Unknown kinds become a plain note rather than being dropped: the text is
-    what matters, and an unstyled hint still reads.
-
-    @param raw: the TYPE attribute or SIGNALWORD text
+    @param raw: TYPE or SIGNALWORD text
     """
     return HINT_KINDS.get(str(raw or "").strip().upper(), "note")
 
@@ -284,12 +186,6 @@ def hint_kind(raw):
 # ---- the bodies -------------------------------------------------------------
 def parse_torque(el):
     """A tigh:TIGHTENING element as {connection, screws: [...]}.
-
-    Torque is the one thing in a repair instruction that is dangerous to get
-    wrong, so it is read from its own structured elements -- CONNECTION,
-    DIMENSION, the PROPERTY/NUMERICVALUE pairs -- and never flattened into
-    prose. A screw can carry several properties (a jointing torque AND an
-    angle of rotation), and all of them travel.
 
     @param el: a tigh:TIGHTENING Element
     """
@@ -338,12 +234,6 @@ def parse_torque(el):
 def parse_hint(el):
     """A HINT / WARNING / DANGER / TECH_INFO element as one hint block.
 
-    The two generations spell a hint differently -- the old one is a HINT
-    with a TYPE and PARAGRAPHs, the new one a DANGER or TECH_INFO with a
-    SIGNALWORD and TYPE_OF_DANGER / CONSEQUENCES / PROTECTION parts -- and
-    both mean "stop and read this". They fold to the same block so the
-    renderer styles them identically.
-
     @param el: the hint Element
     """
     tag = _local(el.tag)
@@ -391,10 +281,6 @@ def parse_hint(el):
 def parse_step(el):
     """One OPERATINGSTEP as {pics, text, hints, torques}.
 
-    Both generations put the same four things in a step: an illustration or
-    two, the instructions, any hints attached to them, and -- new generation
-    only -- the tightening torques for the fasteners the step touches.
-
     @param el: an OPERATINGSTEP Element
     """
     step = {}
@@ -433,8 +319,7 @@ def parse_step(el):
     if torques:
         step["torques"] = torques
 
-    # the instruction text: everything that is not already inside a hint or
-    # a torque block, so a sentence is never printed twice
+    # the instruction text, minus anything already in a hint or torque block
     claimed = set()
     for h in hint_nodes:
         for n in h.iter():
@@ -449,9 +334,7 @@ def parse_step(el):
             continue
         name = _local(node.tag)
         if name == "INSTRUCTION":
-            # NOT _text: an INSTRUCTION carries its torque table as a child,
-            # and flattening the whole subtree would print the figure twice,
-            # once as prose and once in the torque block below it
+            # not _text: the INSTRUCTION's torque table must not print twice
             s = _text_outside(node, claimed)
             if s:
                 text.append(s)
@@ -504,11 +387,7 @@ def parse_process(el):
 
 
 def parse_body(xml):
-    """A repair document body -> {title, mainGroup, subGroup, job, sections}.
-
-    Returns None when the XML will not parse or carries no steps at all,
-    which is the extractor's way of saying "there is nothing to show here"
-    rather than shipping an empty document the app must apologise for.
+    """A repair document body -> {title, mainGroup, subGroup, job, sections}, or None.
 
     @param xml: the body XML text
     """
@@ -522,8 +401,7 @@ def parse_body(xml):
     out = {}
     kind = _local(root.tag)
 
-    # the old generation states its group numbers; the new one does not, and
-    # its AWNUMBER carries them instead ("2720010" is group 27, subgroup 20)
+    # the new generation's groups come from AWNUMBER ("2720010" is 27/20)
     title_el = _find(root, "PROCESSTITLE")
     if title_el is not None:
         for tag, key in (
@@ -551,9 +429,7 @@ def parse_body(xml):
 
     sections = []
     if kind == "REPAIRMANUALDOCUMENT_MOD":
-        # the new generation splits a job into what must be done first, the
-        # job itself, and what puts the car back together; the labels are
-        # the app's, because the source names them only by element
+        # pre-processes, main job and post-processes
         for holder, label in (
             ("PREPROCESSES", "Preliminary work"),
             ("KEYPROCESS", None),
@@ -588,7 +464,7 @@ def parse_body(xml):
             if sec:
                 sections.append(sec)
 
-    # document-level hints, the ones that apply before any step
+    # document-level hints, which apply before any step
     top = []
     for k in root:
         if _local(k.tag) != "HINTS":
@@ -610,15 +486,10 @@ def parse_body(xml):
 
 # ---- the group tree ---------------------------------------------------------
 def group_number(raw, width=2):
-    """A group number as its bare leading digits, zero-padded.
-
-    The source is not consistent -- "11", "67-1", "13 32", "65 Airbag..." --
-    and they all mean the group the number starts with. Anything with no
-    leading digit files under 00, the same normalisation the workshop
-    extract applies, so the two tabs agree on what group a document is in.
+    """A group number's leading digits, zero-padded; 00 when there are none.
 
     @param raw: the number as authored
-    @param width: how many digits the group has (2 main, 2 sub)
+    @param width: digit count
     """
     text = str(raw or "").strip()
     digits = ""
@@ -631,13 +502,7 @@ def group_number(raw, width=2):
 
 
 def group_names_from_index(path):
-    """Main/sub group number -> name, voted from the workshop extract.
-
-    The workshop reference documents state both the number and the name of
-    their group; the repair instructions state only the number. So the names
-    come from the extract that already ran, by majority vote per number.
-    Returns ({}, {}) when that extract is not present -- the app then shows
-    a group by its number alone, which is still navigable.
+    """Main/sub group number -> name by majority vote of the workshop extract.
 
     @param path: the data/ista/techdata folder, or None
     """
@@ -673,26 +538,8 @@ def group_names_from_index(path):
 def group_names_from_objects(diag):
     """Main/sub group number -> the name ISTA's own tree shows.
 
-    THE AUTHORITATIVE SOURCE, and the reason the vote below it is only a
-    fallback. ISTA does not name a group from the documents in it: it has
-    named objects for exactly this, in XEP_DIAGNOSISOBJECTS --
-
-        NODECLASS 5235202  the 42 main groups, HG_NUMMER + TITLE_ENGB
-        NODECLASS 5236354  the 482 subgroups, HGUG_NUMMER (4 digits,
-                           group and subgroup together) + TITLE_ENGB
-
-    Their names are the ones on ISTA's screen, and they differ from what a
-    vote over document text produces: the objects say "16 Fuel supply" and
-    "17 Cooling" where the documents mostly say "Fuel Tank and Fuel Lines"
-    and "Radiator". The subgroups are the bigger win -- a document states
-    its subgroup NUMBER and almost never its name, so without these the
-    tree shows a bare "2100" where ISTA shows "2100 Clutch, check".
-
-    HG_NUMMER is null on the subgroup rows; their four digits carry both
-    halves, which is also how ISTA prints them.
-
     @param diag: an open DiagDocDb connection
-    @returns: (main, sub) dicts keyed the way group_number pads them
+    @returns: (main, sub) dicts keyed as group_number pads them
     """
     main = {}
     sub = {}
@@ -718,11 +565,6 @@ def group_names_from_objects(diag):
 def merge_group_names(diag, techdata_path):
     """The group names, objects first and the document vote as a fallback.
 
-    A group ISTA has no object for still gets the name most of its
-    documents give it, which is better than a bare number; a group that has
-    an object takes the object's name, because that is the name on ISTA's
-    screen.
-
     @param diag: an open DiagDocDb connection
     @param techdata_path: the workshop extract folder, or None
     @returns: (main, sub) and a small stats dict for the run's summary
@@ -744,10 +586,7 @@ def merge_group_names(diag, techdata_path):
 
 # ---- the pictures -----------------------------------------------------------
 def read_segments(diag):
-    """Picture name -> its stream id, for every PNG segment.
-
-    Upper-cased, first wins: the same GRAFIKNUMMER can appear under two
-    formats (PIX and EGR) pointing at the same artwork.
+    """Upper-case picture name -> stream id for every PNG segment, first wins.
 
     @param diag: an open DiagDocDb connection
     """
@@ -775,11 +614,7 @@ def resolve_pic(names, segments):
 
 
 def pic_shard(cid):
-    """The pool folder a picture lives in: the last two digits of its id.
-
-    The pool is shared by every chassis and the dataset host caps a folder
-    at 10,000 entries, so 54,000 files sit in a hundred folders. The app's
-    repairPicShard applies the same rule; the two must agree.
+    """A picture's pool folder; keep in step with the app's repairPicShard.
 
     @param cid: the stream id
     """
@@ -797,13 +632,7 @@ def pic_path(out_dir, cid):
 
 
 def write_pictures(streams, wanted, out_dir, verbose=False):
-    """Re-encode each wanted picture into out_dir as <stream id>.webp.
-
-    Returns (written, missing, bytes). The source PNGs are photographs saved
-    without compression, so they are downscaled to PIC_MAX_WIDTH and saved
-    as WebP: measured over 200 pictures that is 17% of the original bytes,
-    which is the difference between a chassis fitting the upload budget and
-    not. Skips anything already written, so a re-run is cheap.
+    """Write each wanted picture as <stream id>.webp; returns (written, missing, bytes).
 
     @param streams: an open streamdataprimitive connection
     @param wanted: the stream ids to write
@@ -857,16 +686,11 @@ def write_pictures(streams, wanted, out_dir, verbose=False):
 
 # ---- the extraction ---------------------------------------------------------
 def read_documents(diag, content, limit=None, verbose=False):
-    """Every repair document: its index entry and its parsed body.
-
-    Returns (docs, stats) where a doc is {id, type, rule, unsure, body}.
-    This is the expensive pass -- 67,634 bodies out of a 15 GB store -- and
-    it runs ONCE, with the per-chassis filtering done afterwards against
-    what it produced.
+    """Every repair document with its parsed body; returns (docs, stats).
 
     @param diag: an open DiagDocDb connection
-    @param content: an ista_extract.Content over the body store
-    @param limit: stop after this many documents (a smoke run)
+    @param content: an ista_extract.Content
+    @param limit: stop after this many documents
     @param verbose: print progress
     """
     ids = tuple(CLASSES)
@@ -919,7 +743,7 @@ def write_chassis(docs, chassis, ids, out_root, main_names, sub_names, segments)
     @param out_root: data/ista/repair
     @param main_names: main group number -> name
     @param sub_names: main+sub number -> name
-    @param segments: read_segments output, for resolving illustrations
+    @param segments: read_segments output
     """
     folder = os.path.join(out_root, chassis)
     os.makedirs(os.path.join(folder, "body"), exist_ok=True)
@@ -948,8 +772,7 @@ def write_chassis(docs, chassis, ids, out_root, main_names, sub_names, segments)
         entry["shard"] = main
         index.append(entry)
 
-        # resolve every illustration to its stream id, so the app asks for a
-        # file name rather than re-deriving the naming rules in JavaScript
+        # resolve every illustration to its stream id here, not in the app
         out = json.loads(json.dumps(body))
         for sec in out.get("sections") or []:
             for step in sec.get("steps") or []:
@@ -1083,12 +906,7 @@ def main():
     shipped = {}
     total_bytes = 0
     pic_bytes = 0
-    # ONE POOL, NOT ONE FOLDER PER CHASSIS. Chassis share illustrations
-    # heavily -- across the 23 the app ships, 156,190 per-chassis references
-    # resolve to only 53,344 distinct pictures, so a copy per chassis would
-    # write the same artwork 2.9 times over. Pooling them cuts the picture
-    # payload by 66% and means a reader who has looked at one chassis has
-    # already cached the pictures the next one shares.
+    # one picture pool shared by every chassis
     pool = set()
     for chassis in chassis_list:
         ids = chassis_char_ids(typekeys, char_names, chassis)

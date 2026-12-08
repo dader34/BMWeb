@@ -1,7 +1,4 @@
-// The `job` command against a fake car, and the pieces around it: the
-// write gate (the app's classifier decides; a write goes only with --yes
-// or a y answer, and never without a terminal), the answer table, the port
-// listing, and the module record prepared the way the app prepares it.
+// The `job` command sends a write only with --yes or a y answer; plus the answer table, port list and module record.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CliError } from '../src/args.ts';
@@ -189,8 +186,7 @@ test("openModule: the car's own config row, prepared, and its script loaded", as
     assert.equal(ecu._variantSource, 'ungrouped');
     assert.ok(ecu._ipoKnownSgbds && ecu._ipoKnownSgbds.has('ms450ds0'));
     assert.ok(loaded.procs.inpainit);
-    // a grouped module whose group the build does not ship stays on its
-    // configured SGBD, and says why
+    // a group the build lacks keeps the configured SGBD
     const { ecu: ms } = await openModule('E46', 'ms450ds0', site.api);
     assert.equal(ms.sgbd, 'ms450ds0');
     assert.equal(ms._variantSource, 'nogroup');

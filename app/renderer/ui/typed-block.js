@@ -1,50 +1,31 @@
-// Shared renderer for ISTA "typed blocks" -- the {t:'p'|'bullet'|'h'|'table'}
-// shape the fault viewer and the reference-documents screen both produce. Both
-// used to carry their own near-identical copy of this; this is the single
-// version, with the two behaviours that differed between them made options so
-// each caller keeps its exact output:
-//
-//   opts.legend   detect ISTA "legend" tables (repeating key|label pairs, e.g.
-//                 1|Pedal|2|Sensor) and render them as a key/label list rather
-//                 than a grid. (Fault viewer wants this; the document screen's
-//                 pin tables are real grids, so it does not.)
-//   opts.breaks   turn newlines inside prose/bullets into <br> (the document
-//                 screen keeps a HINT title + its sub-lines as separate lines;
-//                 the fault viewer does not).
-//
-// Block shapes:
-//   {t:'p', s}       prose paragraph
-//   {t:'bullet', s}  list item
-//   {t:'h', s}       sub-heading inside a chapter
-//   {t:'table', rows:[[cell,...], ...]}  first row is the header
+// Renders ISTA typed blocks (paragraph, bullet, heading, table) to HTML.
 
 /**
  * One ISTA typed block.
  * @typedef {Object} TypedBlock
- * @property {'p'|'bullet'|'h'|'table'} t - Block kind.
- * @property {string} [s] - Text (p, bullet, h).
- * @property {string[][]} [rows] - Table rows; the first row is the header.
+ * @property {'p'|'bullet'|'h'|'table'} t
+ * @property {string} [s] - text
+ * @property {string[][]} [rows] - table rows; the first is the header
  */
 
 /**
- * A chapter: a heading and its blocks (or the older flat `paras` list).
+ * A chapter: a heading and its blocks.
  * @typedef {Object} TypedChapter
- * @property {string} [heading] - Chapter title.
- * @property {TypedBlock[]} [blocks] - The blocks.
- * @property {string[]} [paras] - Legacy flat paragraphs ('• ' prefix = bullet).
+ * @property {string} [heading]
+ * @property {TypedBlock[]} [blocks]
+ * @property {string[]} [paras] - flat paragraphs ('• ' prefix = bullet)
  */
 
 /**
  * Rendering options.
  * @typedef {Object} TypedBlockOpts
- * @property {boolean} [legend] - Render ISTA legend tables as key/label lists.
- * @property {boolean} [breaks] - Turn newlines in prose/bullets into <br>.
+ * @property {boolean} [legend] - render key|label tables as lists
+ * @property {boolean} [breaks] - newlines to <br>
  */
 
 /**
- * Whether a cell looks like an ISTA legend marker: a 1-2 digit number, or a
- * short letter code optionally followed by digits (A, X12, ABS3...).
- * @param {any} s - The cell.
+ * Whether a cell looks like a legend key (12, A, X12, ABS3).
+ * @param {any} s
  * @returns {boolean}
  */
 function _tbIsLegendKey(s) {
@@ -53,9 +34,9 @@ function _tbIsLegendKey(s) {
 
 /**
  * Escape inline text, optionally keeping its line breaks.
- * @param {string} s - The text.
- * @param {boolean} [breaks] - Turn newlines into <br>.
- * @returns {string} HTML.
+ * @param {string} s
+ * @param {boolean} [breaks]
+ * @returns {string}
  */
 function _tbInline(s, breaks) {
   const e = esc(s);
@@ -63,10 +44,10 @@ function _tbInline(s, breaks) {
 }
 
 /**
- * One typed block -> HTML string. `esc` is the app-global escaper.
- * @param {TypedBlock} b - The block.
- * @param {TypedBlockOpts} [opts] - Rendering options.
- * @returns {string} HTML ('' for an empty or unknown block).
+ * One typed block to HTML.
+ * @param {TypedBlock} b
+ * @param {TypedBlockOpts} [opts]
+ * @returns {string} '' for an empty or unknown block
  */
 function renderTpBlock(b, opts = {}) {
   if (b.t === 'h') return `<div class="fm-tp-subh">${esc(b.s)}</div>`;
@@ -79,7 +60,7 @@ function renderTpBlock(b, opts = {}) {
   const cols = Math.max(...b.rows.map((r) => r.length));
 
   if (opts.legend) {
-    // even columns are keys, odd are their labels, repeating
+    // Even columns are keys, odd are their labels, repeating.
     const looksLegend =
       cols >= 2 &&
       cols % 2 === 0 &&
@@ -107,7 +88,6 @@ function renderTpBlock(b, opts = {}) {
     }
   }
 
-  // a plain grid, sized to the widest row; first row is the header
   const rows = b.rows
     .map((r, ri) => {
       const cells = [];
@@ -124,11 +104,10 @@ function renderTpBlock(b, opts = {}) {
 }
 
 /**
- * One chapter -> HTML (heading + its blocks). Tolerates the older flat `paras`
- * shape the fault viewer still guards for.
- * @param {TypedChapter} ch - The chapter.
- * @param {TypedBlockOpts} [opts] - Rendering options.
- * @returns {string} HTML.
+ * One chapter to HTML.
+ * @param {TypedChapter} ch
+ * @param {TypedBlockOpts} [opts]
+ * @returns {string}
  */
 function renderTpChapter(ch, opts = {}) {
   const head = ch.heading

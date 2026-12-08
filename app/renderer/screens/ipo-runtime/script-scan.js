@@ -1,18 +1,6 @@
 /**
- * @file Static scans over a decoded script (the exec's procs), used by the
- * runtime without executing anything: a menu's ITEM keys and prologue, the
- * backdrop screen a menu is normally shown with, and a screen's component
- * and logical-line declarations.
- *
- * Live .IPO runtime: the module view IS the running script. The derived IR
- * (data/inpa-ir) approximated what a script would do and was corrected by
- * heuristics; each heuristic was a place the guess differed from a run. This
- * runtime runs the script instead: `inpainit` names the root menu and
- * screen, a menu's ITEMs are the keys, a key press runs its body in the SAME
- * VM the previous press left behind, a screen's LINE blocks paint cells and
- * send their own jobs (keep-alives included), and a frequent screen re-runs
- * its cycle on a timer -- INPA's own INIT -> LINE -> EXIT tick. Nothing
- * above the VM decides what a key does.
+ * @file Static scans over a decoded script, without running it: a menu's
+ * keys and prologue, its usual screen, and a screen's declared lines.
  */
 
 /* exported ipoMenuForScreen */
@@ -21,19 +9,19 @@
 const IPO_SHIFT_BASE = 10;
 
 /**
- * One key of a menu: an ITEM token and where its body lies in the proc.
+ * One key of a menu and where its body lies in the proc.
  * @typedef {object} IpoMenuItem
  * @property {number} nr - F-key number (11..20 = shifted)
- * @property {string} label - the caption as the script wrote it
- * @property {boolean} shift - a Shift+F key
- * @property {boolean} hidden - no caption: INPA's bar shows it blank
- * @property {number} start - first token index of the body
- * @property {number} end - token index the body ends at (exclusive)
- * @property {string} [legendLabel] - the caption the screen's legend gave a hidden key
+ * @property {string} label
+ * @property {boolean} shift
+ * @property {boolean} hidden - no caption
+ * @property {number} start - first token of the body
+ * @property {number} end - token after the body
+ * @property {string} [legendLabel] - caption from the screen's legend
  */
 
 /**
- * ITEM tokens of a menu proc, in proc order.
+ * A menu proc's keys, in order.
  * @param {object} exec - the decoded script ({procs, byid})
  * @param {string} menuName - the menu proc
  * @returns {IpoMenuItem[]}
@@ -65,7 +53,7 @@ function ipoMenuItems(exec, menuName) {
 }
 
 /**
- * Where a menu proc's prologue ends (the first ITEM), or the proc end.
+ * Where a menu proc's prologue ends (its first ITEM).
  * @param {object} exec - the decoded script
  * @param {string} menuName - the menu proc
  * @returns {number} token index
@@ -78,8 +66,7 @@ function ipoPrologueEnd(exec, menuName) {
 }
 
 /**
- * The setscreen call in an ITEM body, walking back from a token: the screen
- * ref and the frequent flag pushed before the call.
+ * The screen and frequent flag passed to a setscreen call.
  * @param {IpoToken[]} toks - the proc's tokens
  * @param {number} j - index of the setscreen call
  * @param {Record<string, string>} byid - the exec's byid table
@@ -99,29 +86,23 @@ function ipoSetscreenArgs(toks, j, byid) {
 }
 
 /**
- * The menu whose prologue shows a screen: the inverse of ipoScreenForMenu,
- * for a link that names a screen but no menu (a search result for the
- * screen itself). The screen's keys are the owning menu's, so landing on the
- * screen under any other menu puts the wrong jobs on the F-keys.
+ * The menu that shows a screen (inverse of ipoScreenForMenu).
  * @param {object} exec - the decoded script
  * @param {string} screen - the screen proc name
- * @returns {string|null} the menu name, or null when no menu shows it
+ * @returns {string|null}
  */
 function ipoMenuForScreen(exec, screen) {
   const byid = (exec && exec.byid) || {};
   for (const [k, name] of Object.entries(byid)) {
     if (!k.startsWith('menu:')) continue;
-    const shown = ipoScreenForMenu(exec, name); // {screen, frequent} or null
+    const shown = ipoScreenForMenu(exec, name);
     if (shown && shown.screen === screen) return name;
   }
   return null;
 }
 
 /**
- * The backdrop a menu is normally shown with: the setscreen the key that
- * opens it performs right before its setmenu. A deep link (the URL route)
- * lands on the menu without pressing that key, so its screen is looked up
- * here rather than left as whatever was current.
+ * The screen a menu is usually shown with: the setscreen before the key's setmenu.
  * @param {object} exec - the decoded script
  * @param {string} menuName - the menu proc
  * @returns {{screen: string, frequent: boolean}|null}
@@ -140,7 +121,7 @@ function ipoScreenForMenu(exec, menuName) {
         continue;
       const nxt = toks[i + 1];
       if (!(nxt && nxt.op === 'call' && nxt.name === 'setmenu')) continue;
-      // walk back within the same ITEM body for a setscreen
+      // Walk back within the same key body for a setscreen.
       for (let j = i - 1; j >= 0 && toks[j].op !== 'ITEM'; j--) {
         const c = toks[j];
         if (c.op === 'call' && c.name === 'setscreen') {
@@ -154,8 +135,7 @@ function ipoScreenForMenu(exec, menuName) {
 }
 
 /**
- * The LINE declarations of a screen that carry a component key: INPA's
- * togglelist offers exactly these.
+ * A screen's LINE declarations with a component key, for the togglelist.
  * @param {object} exec - the decoded script
  * @param {string|null} screen - the screen proc
  * @returns {Array<{label: string, keys: string}>}
@@ -169,7 +149,7 @@ function ipoScreenComponents(exec, screen) {
 }
 
 /**
- * The named logical lines of a screen: what INPA's Select offers.
+ * A screen's named logical lines, for Select.
  * @param {object} exec - the decoded script
  * @param {string|null} screen - the screen proc
  * @returns {string[]}
@@ -186,12 +166,10 @@ function ipoScreenLineNames(exec, screen) {
 }
 
 /**
- * The keys of a menu whose body sets a screen that has named lines: what
- * Select can filter once that key is pressed. Shown in the Select box when
- * the current screen has nothing to choose from.
+ * A menu's keys that lead to a screen with named lines.
  * @param {object} exec - the decoded script
  * @param {string} menuName - the menu proc
- * @param {IpoMenuItem[]} items - the menu's keys (ipoMenuItems)
+ * @param {IpoMenuItem[]} items - the menu's keys
  * @returns {Array<{nr: number, shift: boolean, screen: string, lines: number}>}
  */
 function ipoSelectableKeys(exec, menuName, items) {

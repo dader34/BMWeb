@@ -1,29 +1,5 @@
 #!/usr/bin/env node
-// Live mode's link check (tnLiveBeat in app/renderer/screens/tuning/live-mode.js):
-// the ping that tells a DME that has gone quiet from one that has restarted.
-//
-// WHAT THIS PROVES
-//   1. While the DME is being heard from (an edit, the cursor), nothing extra
-//      is sent; after three quiet seconds its state is asked for.
-//   2. One unanswered check is a lost telegram; two in a row is a disconnect:
-//      the toolbar says so, live mode stays armed and keeps asking, faster.
-//   3. Edits made while disconnected are not sent and not lost: they wait,
-//      and go out when the DME answers again.
-//   4. A DME that answers but holds nothing of ours has restarted: what was
-//      open is dropped (resync), with no disconnect in between.
-//   5. An edit that meets silence marks the link lost and keeps the edit,
-//      instead of dropping out of live mode.
-//   6. Disarming stops the checks.
-//   7. The items that own an open range are what the list narrows to, and
-//      leaving live mode widens it again.
-//   9. A reloaded page goes back into live mode when it was left on: after
-//      the saved session is restored, once the cable is there, and not after
-//      it was switched off by hand.
-//   8. Discard edits asks first, then closes every table, takes back a
-//      requested save, and puts the calibration's bytes back in the editor
-//      without that counting as an edit.
-//
-// Run: node tools/verify/test_livetune_link.js
+// Live mode's link check (tnLiveBeat): disconnects, resyncs and re-arms without losing edits.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -72,6 +48,8 @@ function world() {
     readCal: async (offset, length) => new Uint8Array(length).fill(0x19), // what the calibration holds
     readTable: async () => new Uint8Array(16),
     liveSingle: () => true,
+    canWatch: () => true,
+    canSpan: () => false, // a build-6 client; test_livetune_span.js drives build 7
     singles: null,
   };
   const ctx = {

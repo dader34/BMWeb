@@ -1,9 +1,5 @@
 #!/usr/bin/env node
-// setflt and the config reads were no-ops. setflt sets the significant
-// digits flt2a keeps (ms450ds0's measurement block sets 9 right before it
-// formats every value; the default is 4, so 12.3456 read as 12.35), and
-// cfgig / cfgsg answer the SGBD's questions about the engine: SIMULATION is
-// "0" and BipEcuFile is the SGBD file's stem. A synthetic job pins each.
+// Checks setflt precision for flt2a and the cfgig/cfgsg config reads.
 const assert = require('assert');
 const vm = require('vm');
 const { loadBestvm } = require('./load_bestvm.js');
@@ -17,8 +13,7 @@ const ok = (msg) => {
   console.log(`  ok    ${msg}`);
 };
 
-// operand modes as the job-code files carry them: 7 immediate, 8 pool
-// string, 1 string register, 4 long register, 12 float register
+// operand modes: 7 immediate, 8 pool string, 1 string, 4 long, 12 float register
 const code = {
   format: 1,
   sgbd: 'ms450ds0',
@@ -109,7 +104,7 @@ const code = {
         [4, 'L0'],
       ],
     ],
-    // job U: the string reads (and a job after a setflt keeps the digits)
+    // job U
     ['clear', [[1, 'S2']]],
     [
       'cfgsg',
@@ -170,8 +165,7 @@ const code = {
     ['eoj', []],
   ],
 };
-// the T job runs into U (no eoj between them) on purpose: one pass through
-// every case, then U on its own shows the precision persisting
+// T runs on into U on purpose
 const m = new Best2Vm(code, { tables: {}, args: '', send: () => [] });
 const [t] = m.run('T');
 assert.strictEqual(t.DEFAULT, '12.35', 'four significant digits by default');

@@ -1,17 +1,6 @@
 /**
- * @file The VM's public surface. Loaded two ways: as the last of the
- * bestvm/ <script> tags in the app (publishes the globals other files
- * call) and via require() in the verify suite (module.exports). Both must
- * work from this one file.
- *
- * Load order, which index.html and the node requires below both follow:
- *   write-guard.js  isWriteJob, the classifier the guard rests on
- *   codec.js        Best2Codec, text/number/wire-parameter encodings
- *   machine.js      Best2Vm, VmError, the run loop and result publishing
- *   registers.js    the register file            (extends the prototype)
- *   operands.js     operand addressing modes      (extends the prototype)
- *   environment.js  arguments, pool, tables       (extends the prototype)
- *   executor.js     the opcode `step` switch      (extends the prototype)
+ * @file The EDIABAS VM's public surface, for both <script> tags and
+ * require(). Keep the load order below in index.html too.
  */
 
 if (typeof require === 'function' && typeof module !== 'undefined') {
@@ -41,7 +30,7 @@ if (typeof module !== 'undefined' && module.exports) {
     JUMP_TESTS,
     REG_BYTES,
     isWriteJob,
-    // the classifier's parts, exported for tests and tooling
+    // for tests and tooling
     READ_TOKEN,
     CONFIG_READ_TOKEN,
     WRITE_TOKEN,

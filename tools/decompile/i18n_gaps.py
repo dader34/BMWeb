@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
-"""The untranslated captions of the corpus, as work for translators.
-
-`ipo_i18n.js --gaps` lists every caption no dictionary carries, per ECU.
-This folds that into DISTINCT strings, keeps the ones that carry words (an
-identifier, a number, a bare punctuation mark is not a caption to
-translate), sorts them by how many ECUs show them, and hands out slices:
+"""Hand out the untranslated captions, most-shown first, in slices for translators.
 
     python3 tools/decompile/i18n_gaps.py --slice 3/8 -o /tmp/slice3.json
     python3 tools/decompile/i18n_gaps.py --stats
+    python3 tools/decompile/i18n_gaps.py --merge
 
-A slice is a JSON list of {"s": caption, "n": ECUs showing it, "ecus": up
-to three of them}. Translations go to data/inpa-i18n/_corpus.part<k>.json
-as {"German caption": "English caption"}; `--merge` folds every part file
-into _corpus.json (dropping empty or unchanged entries), removes the parts,
-and reports what it kept.
+Translations go to data/inpa-i18n/_corpus.part<k>.json; --merge folds them
+into _corpus.json and removes the parts.
 """
 import json
 import os
@@ -27,7 +20,7 @@ IDENT = re.compile(r"^[A-Z0-9_./\-:%, ]+$")
 
 
 def gaps():
-    """caption -> set of ECUs, from the resolver's own report."""
+    """caption -> set of ECUs, from `ipo_i18n.js --gaps`."""
     txt = subprocess.run(
         ["node", os.path.join(ROOT, "tools", "decompile", "ipo_i18n.js"), "--gaps"],
         capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
@@ -45,7 +38,7 @@ def gaps():
 
 
 def worth(s):
-    """A caption with words in it, not an identifier, number or mark."""
+    """Whether the caption has words, not just an identifier or number."""
     return bool(re.search(r"[A-Za-zÄÖÜäöüß]{3,}", s)) \
         and not IDENT.match(s)
 
@@ -53,9 +46,7 @@ def worth(s):
 def main():
     argv = sys.argv[1:]
     if "--merge" in argv:
-        # the resolver already reads the part files as dictionaries (its
-        # _corpus*.json glob), so the gap list has shrunk by then and cannot
-        # be the yardstick; the keys came from the gap list to begin with
+        # keep empty or unchanged entries out
         merged = {}
         kept = dropped = 0
         parts = []
@@ -94,7 +85,7 @@ def main():
     if "--slice" in argv:
         k, n = map(int, argv[argv.index("--slice") + 1].split("/"))
     out = argv[argv.index("-o") + 1] if "-o" in argv else None
-    # round-robin so every slice gets the same spread of common and rare
+    # round-robin, so each slice mixes common and rare
     mine = [{"s": s, "n": len(e), "ecus": sorted(e)[:3]}
             for i, (s, e) in enumerate(items) if i % n == k - 1]
     text = json.dumps(mine, ensure_ascii=False, indent=0)

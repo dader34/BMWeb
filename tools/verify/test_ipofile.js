@@ -1,23 +1,6 @@
-// The browser .IPO reader against the Python decoder that produced the
-// shipped dumps.
+// The browser .IPO reader decodes the same tokens as the Python decoder's dumps.
 //
-// core/ipofile/ decodes a script's bytes into the same {procs, byid} the
-// tools/decompile pipeline exports, so a file the user drops runs through the
-// identical runtime as a shipped one. The bar is a byte-identical token
-// stream: same ops, same fields, same jump targets, same order. Anything less
-// and the same script would behave differently depending on where it came
-// from, which is the one thing this reader exists to prevent.
-//
-// Ground truth is data/inpa-ir/<stem>.ipoexec.json[.gz], written by
-// tools/export/ipo_exec.py. A dump older than the decoder that made it can
-// carry a stale builtin NAME (the tables gained names over time); such a file
-// is compared on structure and reported, not failed, because the bytes agree
-// and only the naming table moved.
-//
-//   node tools/verify/test_ipofile.js
 //   V=1 node tools/verify/test_ipofile.js     # per-check output
-//
-// Skips cleanly when vendor/ is absent: CI has no BMW tree.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -42,7 +25,7 @@ if (!fs.existsSync(SGDAT)) {
 const { loadClassic } = require('./lib/load_classic.js');
 const F = loadClassic('core/ipofile/');
 
-/** One ECU's .IPO, tolerating either extension case. */
+/** One ECU's .IPO, either extension case. */
 function ipoPath(stem) {
   for (const ext of ['.IPO', '.ipo']) {
     const p = path.join(SGDAT, stem + ext);
@@ -61,7 +44,7 @@ function reference(stem) {
   return null;
 }
 
-/** A copy of the tokens with every builtin call name dropped. */
+/** The tokens without builtin call names. */
 function withoutCallNames(procs) {
   const out = {};
   for (const name of Object.keys(procs)) {
@@ -75,12 +58,8 @@ function withoutCallNames(procs) {
   return out;
 }
 
-// ---- 1. the named files, token for token ----------------------------------
-//
-// These five are the ones the format was cracked against, plus one of each
-// dialect the reader has to survive: a template (MUST_EXX), a chassis entry
-// script (e46), a big DME (MS450), a climate module (IHKA46) and an emissions
-// script (ABGAS).
+// ---- 1. named files, token for token ----
+// one per dialect
 const NAMED = ['MUST_EXX', 'e46', 'MS450', 'IHKA46', 'ABGAS'];
 let stale = 0;
 for (const stem of NAMED) {
@@ -101,7 +80,7 @@ for (const stem of NAMED) {
     ok(`${stem}: ${Object.keys(got.procs).length} procs byte-identical`);
     continue;
   }
-  // the bytes may still agree with only a builtin's NAME having moved
+  // only a builtin's name may differ
   assert.deepStrictEqual(
     withoutCallNames(got.procs),
     withoutCallNames(ref.procs),
@@ -114,11 +93,8 @@ if (stale && process.env.V) {
   console.log(`  note: ${stale} shipped dump(s) older than the builtin table`);
 }
 
-// ---- 2. the format's own anchors ------------------------------------------
-//
-// From tools/verify/test_disasm.py, which pins these against BMW's own
-// MUST_EXX.SRC shipped beside MUST_EXX.IPO. If the JS reader drifts, it drifts
-// away from the source BMW wrote, not merely from the Python.
+// ---- 2. format anchors ----
+// as in test_disasm.py, pinned against BMW's MUST_EXX.SRC
 {
   const data = new Uint8Array(fs.readFileSync(ipoPath('MUST_EXX')));
   const pool = F.ipofFindPool(data);
@@ -175,11 +151,8 @@ if (stale && process.env.V) {
   ok('includes and DLL imports read out of Constant Data');
 }
 
-// ---- 3. jump targets are absolute byte offsets -----------------------------
-//
-// A jump's target is reported as a byte offset in the same coordinates as
-// `at`, so it must land ON a token. A target that hits no token is how a
-// mis-based block header shows up.
+// ---- 3. jump targets are absolute byte offsets ----
+// every target must land on a token
 {
   const exec = F.ipofDecodeExec(
     new Uint8Array(fs.readFileSync(ipoPath('IHKA46'))),
@@ -204,11 +177,8 @@ if (stale && process.env.V) {
   ok(`IHKA46: ${checked} jump targets land on tokens`);
 }
 
-// ---- 4. the corpus ---------------------------------------------------------
-//
-// Every .IPO that has a shipped dump, so a dialect the named five do not cover
-// cannot regress silently. Structure must match everywhere; a stale name is
-// counted, not failed.
+// ---- 4. the corpus ----
+// structure must match everywhere; a stale name is counted, not failed
 {
   const stems = fs
     .readdirSync(SGDAT)
@@ -231,8 +201,7 @@ if (stale && process.env.V) {
         stem
       );
     } catch (e) {
-      // the Python writes an empty dump for a file with no declarations; the
-      // reader says so instead, which is the better answer for a drop zone
+      // empty dump: the file has no declarations
       if (!Object.keys(ref.procs).length) continue;
       bad.push(`${stem}: ${e.message}`);
       continue;

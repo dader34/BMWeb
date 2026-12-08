@@ -1,16 +1,5 @@
 #!/usr/bin/env python3
-"""Guard: the .IPO decompiler stays correct against ground truth.
-
-Every assertion here was a live failure mode during development:
-  - GSDS2 s_ana2_834: exactly the seven analog keys, none invented
-  - GSDS2 s_code: EXISTS. The old declaration parser missed it and F3 Coding
-    was wrongly reported dead for 38 ECUs; zero dead keys may remain unless a
-    file genuinely lacks the declaration
-  - pool indexing: the MUST_EXX anchor (refs 0x0c3d.. == the two ftextout
-    calls of s_status_analog) -- a shifted pool start breaks every string in
-    the file, silently
-  - corpus floor: decompiled ECUs and keyed fields must not regress
-"""
+"""The .IPO decompiler must match known keys, BMW's own source and corpus floors."""
 import os
 import sys
 import json
@@ -27,14 +16,14 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 
 
 def main():
-    """Run every decoder check; print OK or the failures.
+    """Run every decoder check.
 
     Returns:
-        The process exit code (1 on any failure).
+        Exit code: 1 on any failure.
     """
     failures = []
 
-    # -- MUST_EXX pool anchor ------------------------------------------------
+    # -- MUST_EXX pool anchor --
     data = open(os.path.join(L1.SGDAT, "MUST_EXX.IPO"), "rb").read()
     ps, pool = D.find_pool(data)
     a = pool[0x0c3d] if len(pool) > 0x0c47 else None
@@ -43,17 +32,8 @@ def main():
     print(f"  pool       MUST_EXX anchored at {ps}, "
           f"pool[0x0c3d]={a and a[1]!r}")
 
-    # -- MS450 ground truth: REMOVED -----------------------------------------
-    # reference/ms45-handwired/ held a layout verified against INPA screen by
-    # screen, and this checked that the decompiler still recalled every result
-    # key in it. The directory was deleted, so the check went with it.
-    #
-    # Nothing replaces it: it was the only INDEPENDENT check on ipo_disasm.py.
-    # Everything below derives from BMW's own files, so a decoder bug that
-    # changes what those files mean cannot be caught here. The knowns below
-    # (GSDS2, RDC) are narrower spot checks, not recall over a whole ECU.
 
-    # -- GSDS2 knowns --------------------------------------------------------
+    # -- GSDS2 knowns --
     g = D.decompile("GSDS2")
     ana = {f["key"] for f in g["screens"]["s_ana2_834"]["fields"]}
     want = {"STAT_RADDREHZAHL_VL_WERT", "STAT_RADDREHZAHL_VR_WERT",
@@ -68,9 +48,7 @@ def main():
           f"s_code {'present' if 's_code' in g['screens'] else 'MISSING'} "
           f"({len(ck)} fields)")
 
-    # long proc names: a 30-char cap once hid every longer declaration.
-    # AFS_60 declares two that INPA's own .ini lists, and the fix recovered
-    # 59 screens corpus-wide.
+    # long proc names (AFS_60 declares two longer than 30 characters)
     a = D.decompile("AFS_60")
     for want in ("s_afs_fahrgestellnummern_vergleich",
                  "s_afs_motorlagewinkeloffset_lesen"):
@@ -79,12 +57,7 @@ def main():
     print(f"  longnames  AFS_60 {len(a['screens'])} screens, "
           f"34-char declarations decoded")
 
-    # -- the control-flow layer, against BMW's own source --------------------
-    # BMW ships MUST_EXX.SRC/.IPO side by side and BMW_STD.H carries full
-    # function bodies, so `instr` is decodable line-for-line: five local
-    # declarations (string,int,int,int,bool), the while's comparison chain
-    # (== < && then jfalse), and `pos = i` through the out-param. If any of
-    # this drifts, the binop table or the jump decoding regressed.
+    # -- control flow, against MUST_EXX's shipped source --
     data = open(os.path.join(L1.SGDAT, "MUST_EXX.IPO"), "rb").read()
     ps, pool = D.find_pool(data)
     decls = D.find_decls(data, ps)
@@ -116,11 +89,8 @@ def main():
     print(f"  flow       MUST_EXX instr byte-exact ({len(ops)} binops, "
           f"{len(dtypes)} decls), file {mu['coverage']}% covered")
 
-    # -- inline STATE labels and the numeric result reader -------------------
-    # builtin 06 names a state INLINE ("%Z_TOGGLE\n" after the call, then a
-    # 5-byte tail). Not consuming it desynchronised the rest of the proc, which
-    # was the whole of LWS5's missing coverage: its state machines read 87%
-    # unknown and the file sat at 72.7% where every other ECU was above 90%.
+    # -- inline STATE labels --
+    # builtin 06 is followed by an inline state name and a 5-byte tail
     lw = D.decompile("LWS5")
     if lw.get("coverage", 0) < 95:
         failures.append(f"LWS5 coverage regressed: {lw.get('coverage')}%")
@@ -128,14 +98,8 @@ def main():
           f"(inline %STATE labels consumed)")
 
 
-    # -- corpus floor --------------------------------------------------------
-    # Counted from data/inpa-ir/*.json, the decompiled corpus that feeds the
-    # per-ECU caption dictionaries. The old floor read
-    # data/inpa-screens/_decompiled.json -- a snapshot frozen on Aug 2 that
-    # nothing regenerated -- so the guard passed forever and could never
-    # catch a shrunken rebuild. Measured 2026-08-17: 1124 ECUs, 21393
-    # screens, 105657 keyed elements; floors sit ~10% under that so a
-    # legitimate pruning pass has room but a broken corpus walk does not.
+    # -- corpus floor --
+    # floors sit about 10% under the current corpus
     n_ecus = fields = 0
     for p in glob.glob(os.path.join(ROOT, "data/inpa-ir/*.json")):
         ir = json.load(open(p, encoding="utf-8"))
@@ -152,11 +116,6 @@ def main():
         failures.append(f"IR keyed elements shrank: {fields} (< 90000)")
     print(f"  corpus     {n_ecus} IR ECUs, {fields} keyed elements "
           f"(floors 1000 / 90000)")
-
-    # -- statusMenu pages: REMOVED -------------------------------------------
-    # This counted layouts under data/inpa-layouts/generated that carried
-    # per-page fields. That tree was the OLD screen generator's output; the app
-    # renders from the IR now, so the data was deleted and the check with it.
 
     if failures:
         print("\nFAIL")

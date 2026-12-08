@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// BMWeb Scanner's Car ident window (app/renderer/screens/scanner/
-// scanner-carinfo.js): the reference's reads answered with the E46's own
-// answers from the USB capture (fixtures/scanner-carinfo.json, keyed by the
-// telegram the reference's adapter put on the line), decoded and looked up
-// the reference's way, must give what its window showed for that car.
-//
-// Run: node tools/verify/test_scanner_carinfo.js
+// Checks the Scanner's Car ident window matches the reference tool on captured answers.
 const assert = require('assert');
 const path = require('path');
 const SCANNER_FA_TABLES =

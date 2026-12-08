@@ -1,32 +1,6 @@
-// The DME-relay client: servicing the transmission with no CAN hardware
-// on this side. A patched full flash plants a small PPC stub in the DME's
-// external image and hooks the 10 ms frame task into it; booted, the DME
-// alone drives the whole GS20 service over PT-CAN (0x7DD out, 0x7DC back)
-// while its own diagnostics stay alive -- it stages the transmission's RAM
-// monitor word by word, redirects its stack pointer mid-answer, then
-// write, read, a DPP window, a flash read, the echo, and LAST a stock
-// 0x20 readback of the payload's own first word. That word is the marker
-// ladder's cell (car run 3 read it back one byte corrupted: the payload
-// survived, the code didn't -- so the monitor now rewrites it with a
-// block number at every structural boundary). The readback is the
-// post-mortem: a live monitor answers [20 9F 00...] -- its unknown-
-// command tag, which the stock program never sends -- and a dead one
-// leaves the post-reset stock program answering instead, its reply
-// carrying word 0: pristine staged bytes = died before or at the first
-// instruction, a marker value = ran and died in that named block,
-// zeros/junk = the payload never survived or the span is dirty. One
-// step, four verdicts. Emu-proven ALL PASS 2026-11-07 (gs20-emu tools/
-// dme_relay_p1.py) on these exact bytes: one build for chip and
-// emulator, watchdog in the firmware-proven 4-byte form.
-//
-// This side's whole job: patch a read pair (relayPatchPair), flash it by
-// the usual program path (flash-ops checksums and signs the result like
-// any full flash), wait out the service (relayServiceMs), then read the
-// 24-byte verdict block out of SRAM with the stock read-by-address
-// (relayReadState) and judge it (relayVerdict). No CAN frame is ever sent
-// from here -- the only wire is the K-line the flash itself used.
-//
-// Load relay-blob.js (core/generated) before this file.
+// DME relay: a patched DME services the GS20 transmission over PT-CAN by
+// itself. This side patches the pair, then reads and judges the verdict
+// block the DME leaves in RAM. Load relay-blob.js first.
 /* exported relayPatchPair, relayDecodeState, relayReadState, relayVerdict,
    relayDiagnoseLast, relayServiceMs, relayAwaitVerdict */
 
@@ -39,22 +13,15 @@ const oneClick_ =
     ? oneClick
     : require('./oneclick.js').oneClick;
 
-// the same image sizes flash-ops takes (MS45_FULL_FLASH_LENGTH and
-// MS45_MPC_LENGTH in core/ms45/ms45.js; hardcoded here so the node test
-// needs no script shims)
 const RELAY_FLASH_LENGTH = 0x100000;
 const RELAY_MPC_LENGTH = 0x70000;
 
 /**
- * Patch a read external/MPC pair into the relay pair: the blob's runs
- * spliced into the free window and the hook word (a bl to the stub) into
- * the MPC. Throws when either image is the wrong size or the target region
- * is not erased -- a tune that squatted the window must not be silently
- * overwritten. The images are copied; the inputs stay untouched.
- * @param {Uint8Array} flash - the read 1 MB external image
- * @param {Uint8Array} mpc - the read 448 KB MPC image
- * @returns {{flash: Uint8Array, mpc: Uint8Array}} the patched pair, ready
- *   for flash-ops' dme-program (which checksums and signs it)
+ * Copies of the pair with the relay blob and hook patched in.
+ * Never overwrite a window that isn't erased.
+ * @param {Uint8Array} flash - external image
+ * @param {Uint8Array} mpc - MPC image
+ * @returns {{flash: Uint8Array, mpc: Uint8Array}} still to be checksummed and signed
  */
 function relayPatchPair(flash, mpc) {
   if (!(flash instanceof Uint8Array) || flash.length !== RELAY_FLASH_LENGTH)
@@ -75,11 +42,7 @@ function relayPatchPair(flash, mpc) {
     first = Math.min(first, at);
     end = Math.max(end, at + bytes);
   }
-  // the hook site tells whose payload this program carries: the stock word
-  // the blob was built and proven against, or our own hook word (a previous
-  // relay run -- the payload is then already in the window and gets written
-  // over in place). Anything else is a different program build, and a hook
-  // planted into it could land mid-instruction. Refuse, name both.
+  // refuse unless the hook site holds the stock word or our own hook
   const w0 = b.stockHookWord;
   const w1 = b.hookWord >>> 0;
   const found =
@@ -96,10 +59,7 @@ function relayPatchPair(flash, mpc) {
         `the relay payload is not built for that program`
     );
 
-  // erased check, guard bytes before the window included -- the same span
-  // the builder asserted against the stock image. Skipped when the hook is
-  // already ours: the window then holds a relay payload (ours), and this
-  // run replaces it -- the diff push writes only the bytes that differ.
+  // the window must be erased unless it holds our payload
   if (!alreadyOurs)
     for (let i = first - b.guardBefore; i < end; i++)
       if (out.flash[i] !== 0xff)
@@ -120,9 +80,7 @@ function relayPatchPair(flash, mpc) {
 }
 
 /**
- * Decode the 24-byte verdict block (big-endian halfwords, the PPC's own
- * stores): step, phase (0 tx / 1 wait / 2 done), magic, replies, good,
- * digest, and the last 8-byte answer.
+ * Decode the 24-byte verdict block; phase is 0 send, 1 wait, 2 done.
  * @param {Uint8Array} bytes
  */
 function relayDecodeState(bytes) {
@@ -139,11 +97,8 @@ function relayDecodeState(bytes) {
 }
 
 /**
- * Read the verdict block out of the booted relay DME. Works in the plain
- * diagnostic session, no login -- the stock read-by-address the one-click
- * client already speaks.
- * @param {(data: number[]) => Promise<number[]|Uint8Array|null>} sender -
- *   ms45LiveTuneSender-shaped send path
+ * Read the verdict block from the booted relay DME; no login needed.
+ * @param {(data: number[]) => Promise<number[]|Uint8Array|null>} sender
  * @returns {Promise<ReturnType<typeof relayDecodeState>>}
  */
 async function relayReadState(sender) {
@@ -153,24 +108,9 @@ async function relayReadState(sender) {
 }
 
 /**
- * Poll the verdict block until the question is settled: the block says done
- * (or the DME turns out not to run the relay program at all), or the
- * deadline passes. The DME may still be booting or mid-service right after
- * the flash, so a failed read is retried, not fatal -- but the last error is
- * kept and named, so silence, a refusal and a busy cable are told apart.
- *
- * Patient by default: the service itself is seconds, but the real
- * transmission can sit minutes on a single answer (the 2026-11-07 car run
- * stalled at step 127/240 and self-healed -- the stub's bounded resend
- * carried it; a 25 s poll window would have called it dead).
- *
- * NO BUS CLAIM here, deliberately: the sender's telegrams already queue
- * through the bus lock, which refuses EVERYONE while a claim stands -- a
- * claim here would refuse our own reads before a byte left the machine
- * (exactly the car's first two runs, 2026-11-06: 18 attempts, all "the
- * cable is busy: GS20 relay ...", not one telegram on the wire).
- * @param {(data: number[]) => Promise<number[]|Uint8Array|null>} sender -
- *   ms45LiveTuneSender-shaped send path
+ * Poll the verdict block until done, not a relay, or the deadline passes.
+ * Don't claim the bus here; the sender already takes the bus lock.
+ * @param {(data: number[]) => Promise<number[]|Uint8Array|null>} sender
  * @param {{deadlineMs?: number, sleepMs?: number}} [opts]
  * @returns {Promise<{state: ReturnType<typeof relayDecodeState>|null,
  *   attempts: number, lastWhy: string}>} state null when nothing was read
@@ -188,12 +128,9 @@ async function relayAwaitVerdict(sender, opts = {}) {
       state = await relayReadState(sender);
       lastWhy = '';
     } catch (e) {
-      state = null; // still booting: the K-line init gets no answer yet --
-      // but a refusal (7F) is a different disease than silence, and the
-      // error names it; keep the last one for the no-verdict message
+      state = null; // maybe still booting; keep the error
       lastWhy = (e && e.message) || String(e);
     }
-    // done, or a settled blank block (no relay program), or out of time
     if (
       state &&
       (state.magic !== relayBlob_.magic ||
@@ -208,15 +145,7 @@ async function relayAwaitVerdict(sender, opts = {}) {
 }
 
 /**
- * Name what the last answer says when the blob is the SAFE PROBE (no
- * redirect, no monitor: the box's own firmware ran the whole time and
- * the stock program answered every frame). The last answer is stock's
- * read of word 0, the pad, so it is a two-way verdict the v10 runs never
- * lived to give: the pad intact (cc 00) = the payload SURVIVED staging
- * at monitorBase on the real transmission -- the killer of the three
- * service builds is the redirect itself, not the span; any other word =
- * the span did not hold on real silicon (the clean-span bitmap was
- * measured on the emulator's GS20 model, not this box).
+ * What the last answer says for the probe build.
  * @param {number[]} last
  * @returns {string}
  */
@@ -259,16 +188,7 @@ function relayDiagnoseProbe(last) {
 }
 
 /**
- * Name what the last answer says about the run, whatever it is. The final
- * step is the post-mortem readback (a stock 0x20 read of the payload's
- * own first word -- the marker ladder's cell), so the answer is a
- * four-way verdict: the monitor's [20 9F] unknown-command tag (stock
- * never sends it -- liveness), the staged word pristine (the code was
- * fine; the monitor died before or at its first instruction), a small
- * marker value 0x000k (the monitor RAN and died in block k -- the
- * ladder names it), or zeros/junk (the payload never survived, or the
- * span is written by something on the real unit). Older and odder
- * flavors are named too.
+ * What the last answer (readback of the payload's first word) says about the run.
  * @param {number[]} last
  * @returns {string}
  */
@@ -303,11 +223,7 @@ function relayDiagnoseLast(last) {
       'deadline fired, so the box came back by itself -- the monitor ' +
       'lives; its CAN receive never armed on this box'
     );
-  // 01 00 doubles as the boot's own reset counter: on real silicon every
-  // reset flavor (the deaf monitor's deadline SRST, or a dead monitor's
-  // watchdog) funnels through the boot, which rewrites the span -- so a
-  // readback of 1 means "the box reset", and the two tell apart only by
-  // how the run FELT (below), not by this word
+  // 01 00 is the boot's reset counter
   if (last[0] === 0x20 && last[1] === 0x81 && last[2] === 1 && last[3] === 0)
     return (
       'word 0 came back 01 00 -- a boot value, not the staged pad: the ' +
@@ -355,15 +271,10 @@ function relayDiagnoseLast(last) {
 }
 
 /**
- * Judge a read state block against the blob's expectations: the service
- * ran to its last step and finished, every answering step was answered,
- * and all but two were acked -- the SP-redirect step answers nothing by
- * design, and the final readback is answered with the monitor's 0x9F
- * tag rather than an 0x81 ack, hence good = steps - 2. The last answer
- * must be the monitor's own readback reply: byte-exact liveness.
+ * Judge a verdict block against the blob's expected counts and last answer.
  * @param {ReturnType<typeof relayDecodeState>} s
  * @returns {{ok: boolean, checks: {what: string, ok: boolean}[],
- *   note: string}} note describes the last answer's meaning
+ *   note: string}}
  */
 function relayVerdict(s) {
   const b = relayBlob_;
@@ -387,8 +298,7 @@ function relayVerdict(s) {
   };
 }
 
-/** The service's own duration once the patched DME boots (ms).
- * Add reconnect slack before reading the verdict block. */
+/** The service's run time in ms, before reconnect slack. */
 function relayServiceMs() {
   return relayBlob_.steps * relayBlob_.stepMs;
 }

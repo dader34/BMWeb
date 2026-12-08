@@ -1,14 +1,12 @@
 /**
- * @file Tuning screen: the pure side of the hex view's find box -- pattern
- * parsing and the byte search. No DOM, so it can be checked in isolation.
+ * @file Tuning screen: pattern parsing and byte search for the hex find box.
  */
 
 /* exported tnLowerBound, tnSearchAll, tnParseHexPattern, tnParseTextPattern */
 
 /**
- * Index of the first hit >= off, or hits.length. Used both to jump between
- * matches and to find where a row's matches begin.
- * @param {Int32Array|number[]} hits - Sorted match offsets.
+ * Index of the first hit >= off, or hits.length.
+ * @param {Int32Array|number[]} hits - sorted
  * @param {number} off
  * @returns {number}
  */
@@ -24,13 +22,10 @@ function tnLowerBound(hits, off) {
 }
 
 /**
- * Every offset at which `pat` occurs in `bytes`. A naive scan: a firmware
- * image is at most a couple of MB and patterns are short, so the worst case
- * is a few million byte compares -- well under a frame, and it saves
- * carrying a KMP table around.
+ * Every offset where `pat` occurs in `bytes`.
  * @param {Uint8Array} bytes
  * @param {Uint8Array|null} pat
- * @returns {number[]} Sorted start offsets.
+ * @returns {number[]}
  */
 function tnSearchAll(bytes, pat) {
   const out = [];
@@ -47,9 +42,7 @@ function tnSearchAll(bytes, pat) {
 }
 
 /**
- * "DE AD BE EF", "deadbeef" and "DE-AD" all mean the same four bytes. An odd
- * number of hex digits is a half-typed byte, not an error worth shouting
- * about -- we just decline to search until it is complete.
+ * Hex text to bytes, ignoring separators; null on an odd digit count.
  * @param {string} text
  * @returns {Uint8Array|null}
  */
@@ -63,11 +56,9 @@ function tnParseHexPattern(text) {
 }
 
 /**
- * Text as Latin-1 bytes, not UTF-8: firmware strings are single-byte, and a
- * UTF-8 encode would silently turn a typed 'é' into two bytes that are not
- * in the image.
+ * Text as Latin-1 bytes (firmware strings are single-byte).
  * @param {string} text
- * @returns {Uint8Array|null} null for an empty query.
+ * @returns {Uint8Array|null}
  */
 function tnParseTextPattern(text) {
   if (!text.length) return null;

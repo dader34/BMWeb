@@ -1,10 +1,9 @@
 /* exported runJob, stopLive */
 
-// raw job runner: argument dialogs, runJob, generic result cards
+// Raw job runner: argument dialogs, runJob, generic result cards.
 
 /**
- * Hand-tuned argument handling for jobs whose SGBD schema is not enough: a
- * fixed value, or a prompt with a placeholder and an optional fixed suffix.
+ * Argument handling for jobs whose SGBD schema is not enough.
  * @type {Object<string, {fixed?: string, prompt?: string, placeholder?: string, suffix?: string}>}
  */
 const JOB_ARGS = {
@@ -35,11 +34,11 @@ const JOB_ARGS = {
 /**
  * A single text-input modal.
  * @param {Object} opts
- * @param {string} opts.title - Dialog title (trusted HTML).
- * @param {string} opts.body - Prompt text (trusted HTML).
- * @param {string} [opts.placeholder=''] - Field placeholder.
- * @param {string} [opts.value=''] - Initial value.
- * @returns {Promise<string|null>} The trimmed value, or null when cancelled/empty.
+ * @param {string} opts.title - trusted HTML
+ * @param {string} opts.body - trusted HTML
+ * @param {string} [opts.placeholder='']
+ * @param {string} [opts.value='']
+ * @returns {Promise<string|null>} null when cancelled or empty
  */
 function promptDialog({ title, body, placeholder = '', value = '' }) {
   return new Promise((resolve) => {
@@ -79,20 +78,18 @@ function promptDialog({ title, body, placeholder = '', value = '' }) {
 }
 
 /**
- * An argument spec from a job's declared _ARGUMENTS, with any table-backed
- * options resolved.
+ * One declared job argument.
  * @typedef {Object} JobArgSpec
- * @property {string} ARG - Argument name.
- * @property {string} [ARGTYPE] - EDIABAS type (string, int, binary, ...).
- * @property {Array<{value: string, label: string}>} [_options] - Values from a referenced SGBD table.
+ * @property {string} ARG
+ * @property {string} [ARGTYPE] - string, int, binary, ...
+ * @property {Array<{value: string, label: string}>} [_options] - from an SGBD table
  */
 
 /**
- * Fetch a job's declared _ARGUMENTS from the SGBD, resolving "table X" hints
- * into option lists.
- * @param {{sgbd: string}} ecu - The ECU.
- * @param {string} job - The job name.
- * @returns {Promise<JobArgSpec[]>} The specs; [] when none or on error.
+ * Fetch a job's declared arguments, with table-backed options filled in.
+ * @param {{sgbd: string}} ecu
+ * @param {string} job
+ * @returns {Promise<JobArgSpec[]>} [] when none or on error
  */
 async function fetchJobArgs(ecu, job) {
   try {
@@ -100,8 +97,7 @@ async function fetchJobArgs(ecu, job) {
       `/api/ecu/${ecu.sgbd}/arguments/${encodeURIComponent(job)}`
     );
     const specs = (d.arguments || []).filter((a) => a.ARG); // header row has no ARG
-    // an arg documented "table BITS NAME TEXT" draws its values from that SGBD
-    // table (NAME to send, TEXT the label)
+    // "table T VALUE LABEL" in a comment: take the options from that table.
     await Promise.all(
       specs.map(async (a) => {
         const ref = Object.keys(a)
@@ -117,7 +113,7 @@ async function fetchJobArgs(ecu, job) {
             .map((r) => ({ value: r[ref[2]], label: r[ref[3]] || r[ref[2]] }))
             .filter((o) => o.value);
         } catch {
-          /* table unreadable: fall back to a free-text field */
+          /* free-text field instead */
         }
       })
     );
@@ -127,13 +123,11 @@ async function fetchJobArgs(ecu, job) {
   }
 }
 
-// group table-backed options by the first word of their label (INPA's Activate
-// layout). Groups of one collapse into an "Other" bucket.
 /**
- * `<optgroup>` markup for table-backed options, grouped by label prefix.
- * @param {Array<{value: string, label: string}>} options - The options.
- * @param {(s: string) => string} tr - Label translator.
- * @returns {string} HTML.
+ * Options grouped by the first word of their label; singletons go to "Other".
+ * @param {Array<{value: string, label: string}>} options
+ * @param {(s: string) => string} tr - label translator
+ * @returns {string} HTML
  */
 function optGroupHtml(options, tr) {
   const groups = new Map();
@@ -170,25 +164,24 @@ function optGroupHtml(options, tr) {
 }
 
 /**
- * A multi-field argument dialog built from the _ARGUMENTS schema.
- * @param {string} job - The job name (for the title).
- * @param {JobArgSpec[]} argSpecs - The argument specs.
- * @returns {Promise<string|null>} The ';'-joined argument string EDIABAS expects, or null if cancelled.
+ * A dialog with one field per declared argument.
+ * @param {string} job
+ * @param {JobArgSpec[]} argSpecs
+ * @returns {Promise<string|null>} ';'-joined, or null if cancelled
  */
 function argsDialog(job, argSpecs) {
   return new Promise((resolve) => {
     const tr = (s) =>
-      (typeof phraseText === 'function' ? phraseText(s) : s) || s; // argument comments
+      (typeof phraseText === 'function' ? phraseText(s) : s) || s;
     const fieldHtml = argSpecs
       .map((a, i) => {
         const hint = tr((a.ARGCOMMENT0 || '').replace(/^'|'$/g, ''));
-        // enumerated values: ARGCOMMENT0/1/2 each a quoted token
+        // Quoted comment tokens are the allowed values.
         const enumVals = Object.keys(a)
           .filter((k) => /^ARGCOMMENT\d+$/.test(k))
           .map((k) => a[k])
           .filter((v) => /^'.*'$/.test(v))
           .map((v) => v.replace(/^'|'$/g, ''));
-        // a value the SGBD spelled out in a table beats guessing from comments
         const tableOpts = a._options || [];
         const isEnum =
           tableOpts.length > 0 ||
@@ -246,7 +239,7 @@ function argsDialog(job, argSpecs) {
       fields
         .map((f) => {
           let v = f.value.trim();
-          // binary args: normalize hex to the "0xAABBCC" form EDIABAS accepts
+          // Binary: "0xAABBCC".
           if (f.dataset.binary === '1' && v) {
             const hex = v.replace(/0x/gi, '').replace(/[^0-9a-fA-F]/g, '');
             v = hex ? '0x' + hex.toUpperCase() : '';
@@ -260,38 +253,31 @@ function argsDialog(job, argSpecs) {
   });
 }
 
-// The ECU's second fault store: shadow memory survives a clear of the main
-// memory, so it's what's still there after someone clears codes before a sale.
-// Three job names for the one thing (a single-name search misses most):
-// FS_SHADOW_LESEN, FS_LESEN_SHADOW (newer DDEs), READ_SHADOW (E65 tailgate).
-// Decodes to the same F_* results as a normal read, so renderFaults handles it.
-/** The three names of the shadow fault-memory read. */
+/** Reads of the shadow fault memory, which survives a clear. */
 const SHADOW_JOB_RE = /^(FS_SHADOW_LESEN|FS_LESEN_SHADOW|READ_SHADOW)$/i;
 
 /**
  * Whether a job reads the shadow fault memory.
- * @param {string|null|undefined} job - The job name.
+ * @param {string|null|undefined} job
  * @returns {boolean}
  */
 const isShadowJob = (job) => SHADOW_JOB_RE.test(String(job || ''));
 
 /**
- * Run a job (prompting for arguments and confirming a dangerous one) and
- * render its result sets: fault jobs get the fault-card view, others a generic
- * key/value table. A clear is followed by a re-read, as INPA does.
- * @param {{sgbd: string, label: string, group?: string}} ecu - The ECU.
- * @param {string} job - The job name.
- * @param {HTMLElement} container - Where the result renders.
- * @param {boolean} [danger] - Confirm before running.
- * @param {string|null} [presetArg] - An argument to use instead of prompting.
+ * Run a job, asking for arguments and confirming a dangerous one, and show
+ * its results; a clear is followed by a re-read.
+ * @param {{sgbd: string, label: string, group?: string}} ecu
+ * @param {string} job
+ * @param {HTMLElement} container
+ * @param {boolean} [danger] - confirm first
+ * @param {string|null} [presetArg]
  * @returns {Promise<void>}
  */
 async function runJob(ecu, job, container, danger, presetArg) {
   if (job === 'FS_LESEN' || job === 'FS_LESEN_DETAIL' || isShadowJob(job)) {
-    loadFaultDb(); // warm the name db
+    loadFaultDb();
   }
-  // hand-tuned JOB_ARGS overrides win (they encode specials like CBS_RESET's
-  // tail); otherwise ask the SGBD.
+  // JOB_ARGS wins over the SGBD's declared arguments.
   let arg = presetArg;
   const spec = JOB_ARGS[job];
   if (arg == null && spec) {
@@ -302,20 +288,19 @@ async function runJob(ecu, job, container, danger, presetArg) {
         body: spec.prompt,
         placeholder: spec.placeholder || '',
       });
-      if (arg == null) return; // cancelled
-      if (spec.suffix) arg += spec.suffix; // e.g. CBS_RESET service code + tail
+      if (arg == null) return;
+      if (spec.suffix) arg += spec.suffix;
     }
   } else if (arg == null) {
     const argSpecs = await fetchJobArgs(ecu, job);
     if (argSpecs.length) {
       arg = await argsDialog(job, argSpecs);
-      if (arg == null) return; // cancelled
+      if (arg == null) return;
     }
   }
   if (danger) {
     const isClear = job === 'FS_LOESCHEN';
-    // describe what the job actually does — not everything flagged is a write
-    // (a flash-session read is cautioned for disrupting a sequence, not writing).
+    // Say what the job does; not every flagged job writes.
     const j = job.toUpperCase();
     let effect;
     if (/LESEN/.test(j) && /FLASH|AUTHENTIS|SIGNATUR|CRC|PRUEF/.test(j))
@@ -342,9 +327,7 @@ async function runJob(ecu, job, container, danger, presetArg) {
   sbLeft.textContent = `${job}…`;
   try {
     let q = arg != null && arg !== '' ? `?arg=${encodeURIComponent(arg)}` : '';
-    // fault jobs load via the diagnostic-address group so EDIABAS picks the exact
-    // variant (see server LoadForJob). isShadowJob too: READ_SHADOW is a fault
-    // read but does not start FS_, so it needs the same routing.
+    // Fault reads go through the address group so the exact variant answers.
     if (ecu.group && (/^FS_/.test(job) || isShadowJob(job))) {
       q += `${q ? '&' : '?'}group=${encodeURIComponent(ecu.group)}`;
     }
@@ -352,22 +335,17 @@ async function runJob(ecu, job, container, danger, presetArg) {
       method: 'POST',
     });
     if (job === 'FS_LESEN' || job === 'FS_LESEN_DETAIL' || isShadowJob(job)) {
-      const codes = dataSets(data.sets); // minus EDIABAS's system set, if present
-      await loadFaultDb(); // names resolve synchronously in the render
+      const codes = dataSets(data.sets);
+      await loadFaultDb();
       renderFaults(codes, container, ecu);
-      // say WHICH store: a shadow read showing 0 is a different statement from
-      // the main memory showing 0, easy to confuse once the cards look identical.
       sbLeft.textContent = isShadowJob(job)
         ? `shadow memory · ${codes.length} entr${codes.length === 1 ? 'y' : 'ies'}`
         : `${codes.length} fault(s)`;
     } else if (job === 'FS_LOESCHEN') {
-      // INPA re-reads after a clear; do the same, so a fault that re-set
-      // immediately shows instead of hiding behind "cleared".
+      // Re-read so a fault that came straight back shows.
       container.innerHTML = `<div class="empty"><span class="loader"></span><span>Cleared · re-reading…</span></div>`;
       try {
-        // same query the first read used, argument included, or a module
-        // that answers only to ALL_BLOCKS would read clean straight after a
-        // clear and hide a fault that re-set immediately
+        // Same query as the first read, argument included.
         const rq = await faultReadQuery(ecu);
         const rr = await api(`/api/ecu/${ecu.sgbd}/run/FS_LESEN${rq}`, {
           method: 'POST',
@@ -392,15 +370,13 @@ async function runJob(ecu, job, container, danger, presetArg) {
   }
 }
 
-// a screen change stops whatever polling loop was running; the live .IPO
-// runtime owns its own cycle now, so this only has a timer left to clear
-/** The legacy polling timer handle. @type {ReturnType<typeof setTimeout>|null} */
+/** @type {ReturnType<typeof setTimeout>|null} */
 let liveTimer = null;
 /** Bumped on every stop so an in-flight poll knows it is stale. */
 let _liveToken = 0;
 
 /**
- * Stop whatever polling loop was running (called on every screen change).
+ * Stop any polling loop; called on every screen change.
  * @returns {void}
  */
 function stopLive() {
@@ -412,10 +388,10 @@ function stopLive() {
 }
 
 /**
- * Generic result renderer: one card per data set, key/value rows.
- * @param {object[]|null|undefined} sets - The job's result sets.
- * @param {HTMLElement} container - Where the cards render.
- * @param {string} job - The job name (for the empty state).
+ * Show a job's results, one key/value card per data set.
+ * @param {object[]|null|undefined} sets
+ * @param {HTMLElement} container
+ * @param {string} job
  * @returns {void}
  */
 function renderResultSets(sets, container, job) {
@@ -425,7 +401,7 @@ function renderResultSets(sets, container, job) {
   }
   container.className = 'results-panel stagger';
   container.innerHTML = '';
-  const real = dataSets(sets); // skip set 0 (system summary)
+  const real = dataSets(sets); // Without the system set.
   real.forEach((set, idx) => {
     const card = document.createElement('div');
     card.className = 'result-card';

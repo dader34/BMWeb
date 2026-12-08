@@ -1,23 +1,6 @@
 #!/usr/bin/env node
-// The corpus-wide job search: the exported index's shape, and the matcher
-// over it.
-//
-// TWO HALVES, TWO KINDS OF PROOF.
-//
-// The BUILDER half runs tools/export/search_index.py over real chassis
-// folders into a temp dir and asserts the shape the app reads: the version
-// stamp, one module record per SGBD with the cars that carry it, key entries
-// carrying the menu and F-key number a deep link needs, screen entries
-// carrying their result keys, and -- the thing most likely to rot -- both the
-// German label and its English, because a script whose captions are German
-// with a dictionary beside it must answer an English query.
-//
-// The MATCHER half runs against a hand-built index, so a ranking assertion
-// says what it means instead of depending on which BMW script happens to
-// hold a word. All-words matching, the EN/DE pairing, and the ranking order
-// are pinned here.
-//
-//   node tools/verify/test_search.js
+// Checks the job search index built from real chassis and the matcher's rules
+// and ranking.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -35,35 +18,25 @@ const ok = (what) => {
 };
 
 // ---- the matcher, loaded the way the page loads it -------------------------
-// screens/search/ is a folder of classic scripts sharing one scope. Only the
-// pure halves are exercised here; render.js and bar.js touch the DOM.
+// only the parts without DOM are loaded
 global.window = global.window || {};
 const S = loadClassic('screens/search/');
 
 // ---- half 1: the builder's output shape ------------------------------------
-// Two chassis with very different scripts: E46 is the reference car (German
-// captions with dictionaries), E90 is a later one whose scripts print
-// English. A builder that only ever saw one of those would pass on a
-// language assumption that does not hold.
-// 'vehicle' holds INPA's whole-vehicle scripts (E46.IPO and friends), which
-// the index must carry as modules of their own.
+// German (E46) and English (E90) captions, plus the whole-vehicle scripts
 const CHASSIS = ['E46', 'E90', 'vehicle'];
 const tree = path.join(ROOT, 'data', 'chassis');
 const haveTree = CHASSIS.every((c) => fs.existsSync(path.join(tree, c)));
 
 if (!haveTree) {
-  // data/chassis is DERIVED and gitignored: a fresh checkout has none until
-  // build_ecu_tree.py runs. Skipping loudly beats a red test that means
-  // "you have not built the tree yet".
+  // data/chassis is derived and gitignored: skip loudly when it is not built
   console.log(
     '  skip  builder half: data/chassis missing ' +
       '(run tools/export/build_ecu_tree.py)'
   );
 } else {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bmweb-search-'));
-  // The builder walks the whole tree, so it is pointed at a scratch copy
-  // holding only the two chassis under test -- a two-chassis run is seconds,
-  // and the assertions below can then be exact about what is in it.
+  // build over a scratch copy holding only the two chassis under test
   const scratch = path.join(tmp, 'tree');
   fs.mkdirSync(scratch);
   for (const c of CHASSIS) {
@@ -113,8 +86,7 @@ if (!haveTree) {
   }
   ok('chassis ids are upper-case, as the deep link writes them');
 
-  // THE REFERENCE MODULE. ms450ds0 is the E46 MS45.1 -- German captions with
-  // a dictionary -- so it pins the language pairing and the deep-link fields.
+  // ms450ds0 pins the language pairing and deep-link fields
   const ms45 = bySgbd.get('ms450ds0');
   assert.ok(ms45, 'the E46 MS45.1 is indexed');
   assert.ok(ms45.chassis.includes('E46'), 'ms450ds0 belongs to the E46');
@@ -143,32 +115,26 @@ if (!haveTree) {
   );
   ok('a German key carries label, English, jobs, menu, screen and key number');
 
-  // A WRITE KEY IS MARKED, NOT DROPPED. Finding the clear key is the point;
-  // pressing it for the user is not (screens/search/open.js never does).
+  // a write key is kept and marked; the app never presses it for the user
   const clear = ms45Entries.find(
     (e) => e.t === 'k' && (e.j || []).includes('FS_LOESCHEN')
   );
   assert.ok(clear, 'the clear-fault-memory key is indexed');
   ok('a write key is indexed');
 
-  // SCREEN ENTRIES CARRY WHAT THEY READ. A key's label does not mention
-  // DATEN_ASCII; the screen it opens is where that name lives.
+  // screen entries carry the result keys they read (DATEN_ASCII)
   const withKeys = ms45Entries.filter((e) => e.t === 's' && (e.k || []).length);
   assert.ok(withKeys.length > 5, 'screens carry their result keys');
   ok(`${withKeys.length} MS45 screens carry result keys`);
 
-  // INPA'S CHROME IS NOT INDEXED. "Print screen" and "Exit INPA" sit on
-  // nearly every menu of every script; 17k copies would bury every real
-  // answer under boilerplate.
+  // INPA's own chrome keys ("Print screen", "Exit INPA") are not indexed
   const chrome = doc.entries.filter(
     (e) => e.a === 'exit' || e.a === 'printscreen' || e.a === 'select'
   );
   assert.strictEqual(chrome.length, 0, 'chrome keys are dropped');
   ok('exit / print / select keys are not indexed');
 
-  // THE WHOLE-VEHICLE SCRIPTS. INPA's E46.IPO reads every module's fault
-  // memory through the group SGBDs; it is reached by the chassis stem, so it
-  // must be indexed as a module like any other.
+  // whole-vehicle scripts are modules named by the chassis stem
   const veh = bySgbd.get('e46');
   if (veh) {
     assert.strictEqual(veh.vehicle, 1, 'the vehicle script is flagged');
@@ -176,8 +142,7 @@ if (!haveTree) {
     ok('the whole-vehicle script is indexed under its chassis');
   }
 
-  // the runtime download budget: the whole corpus must stay in single-digit
-  // MB, and two chassis of it in a small fraction of that
+  // the whole corpus stays in single-digit MB
   const size = fs.statSync(out).size;
   assert.ok(size < 2 * 1024 * 1024, `two chassis fit in 2 MB (${size} bytes)`);
   ok(`two chassis index to ${Math.round(size / 1024)} KB gzipped`);
@@ -186,8 +151,7 @@ if (!haveTree) {
 }
 
 // ---- half 2: the matcher ---------------------------------------------------
-// A hand-built index, so each assertion pins one rule rather than one BMW
-// script's wording.
+// A hand-built index, so each assertion pins one rule.
 const IX = {
   v: 1,
   modules: [
@@ -247,8 +211,7 @@ const IX = {
 
 const run = (q, opts) => S.searchRun(IX, q, opts);
 
-// ALL WORDS MUST MATCH. "clear fault" must not answer with the read key just
-// because it holds "fault".
+// all words must match: "clear fault" does not answer with the read key
 {
   const r = run('clear fault');
   const labels = r.groups.flatMap((g) =>
@@ -262,7 +225,7 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
   ok('a word matching nothing kills the result');
 }
 
-// BOTH LANGUAGES. The same key answers a German and an English query.
+// the same key answers a German and an English query
 {
   const de = run('fehlerspeicher lesen');
   const en = run('read fault memory');
@@ -272,21 +235,20 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
   ok('a German key answers both a German and an English query');
 }
 
-// SUBSTRINGS, because German compounds. "fehler" must reach
-// "Fehlerspeicher".
+// substrings, for German compounds: "fehler" reaches "Fehlerspeicher"
 {
   assert.ok(run('fehler').total >= 2, 'a substring matches inside a compound');
   ok('substring matching (fehler -> Fehlerspeicher)');
 }
 
-// CASE-INSENSITIVE, both ways round.
+// case-insensitive both ways
 {
   assert.strictEqual(run('FEHLERSPEICHER').total, run('fehlerspeicher').total);
   assert.ok(run('fs_lesen').total > 0, 'a lower-cased job name matches');
   ok('matching is case-insensitive');
 }
 
-// A JOB NAME WINS OUTRIGHT. Someone typing FS_LESEN knows what they want.
+// a job name wins outright
 {
   const r = run('FS_LESEN');
   const first = r.groups[0].modules[0].hits[0];
@@ -295,8 +257,7 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
   ok('an exact job name outranks label matches');
 }
 
-// RESULT KEYS ARE SEARCHABLE. The angle sensor's screen says "Status"; the
-// name a user knows it by is in its keys.
+// result keys are searchable
 {
   const r = run('lenkwinkel');
   assert.strictEqual(r.total, 2, 'the screen is offered in both its cars');
@@ -305,7 +266,7 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
   ok('a result key is searchable, in every car that carries the module');
 }
 
-// A KEY OUTRANKS A SCREEN saying the same thing: one is something to press.
+// a key outranks a screen saying the same thing
 {
   const key = S.searchRank(IX.entries[0], IX.modules[0], ['fehlerspeicher']);
   const scr = S.searchRank(
@@ -317,7 +278,7 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
   ok('a key outranks an equally-worded screen');
 }
 
-// A WORD-START HIT OUTRANKS ONE BURIED MID-WORD.
+// a word-start hit outranks one mid-word
 {
   const start = S.searchRank(
     { t: 's', i: 0, ti: 'Lambda sensor' },
@@ -331,17 +292,14 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
   ok('a word-boundary hit outranks a buried substring');
 }
 
-// TOO SHORT IS NOT A QUERY: one letter matches most of the corpus.
+// one letter is not a query
 {
   assert.deepStrictEqual(S.searchTerms('f'), []);
   assert.strictEqual(run('f').total, 0);
   ok('a one-letter query runs nothing');
 }
 
-// A MODULE NO CAR CARRIES SINKS. Over half the corpus is .prg files no menu
-// names -- real scripts, findable, but with no car the deep link can name. On
-// a broad query they used to lead the page with rows that could not be
-// opened at all.
+// a module no car carries sinks below openable rows
 {
   const owned = S.searchRank(IX.entries[0], IX.modules[0], ['read']);
   const orphan = S.searchRank(IX.entries[3], IX.modules[2], ['read']);
@@ -350,7 +308,7 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
   ok('a module no car carries ranks below an openable one');
 }
 
-// THE CHASSIS FILTER narrows to one car.
+// the chassis filter narrows to one car
 {
   const r = run('lenkwinkel', { chassis: 'E46' });
   assert.strictEqual(r.groups.length, 1);
@@ -358,7 +316,7 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
   ok('the chassis filter narrows to one car');
 }
 
-// THE ROW CAP holds, and the true total is still reported.
+// the row cap holds, and the true total is reported
 {
   const r = run('lenkwinkel', { max: 1 });
   assert.strictEqual(r.shown, 1);
@@ -367,8 +325,7 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
 }
 
 // ---- the deep link a result opens ------------------------------------------
-// This is the whole point of the feature: a row must become the exact route
-// the router already resolves.
+// A row becomes the exact route the router resolves.
 {
   const hit = { entry: IX.entries[0], module: IX.modules[0] };
   assert.strictEqual(
@@ -378,23 +335,19 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
   ok('a key becomes #car/<CHASSIS>/<SGBD>/<MENU>/<SCREEN>');
 }
 {
-  // a screen has no menu of its own: the empty part keeps the screen in the
-  // position the router reads it from
+  // a screen's empty menu part keeps its position in the route
   const hit = { entry: IX.entries[2], module: IX.modules[1] };
   assert.strictEqual(S.searchHitRoute(hit, 'E46'), 'car/E46/lws5_1b//s_status');
   ok('a screen with no menu keeps its position in the route');
 }
 {
-  // a module no car owns has no route: the row cannot be opened, and saying
-  // so beats linking at a page that would 404
+  // a module no car owns has no route, and the row says it cannot be opened
   const hit = { entry: IX.entries[3], module: IX.modules[2] };
   assert.strictEqual(S.searchHitRoute(hit, ''), null);
   ok('a module no car owns yields no route');
 }
 
-// THE ROUTE THE ROUTER PARSES BACK. The link is only useful if resolveRoute
-// splits it into the same four parts -- pinned here against the real regex
-// and tail split, so a change to either surfaces as this test.
+// The router parses the link back into the same four parts.
 {
   const src = fs.readFileSync(
     path.join(ROOT, 'app/renderer/core/router.js'),
@@ -406,8 +359,7 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
     decodeURIComponent,
     console,
   };
-  // lift resolveRoute's #car arm by evaluating the file's own regex against
-  // the routes above rather than re-typing the pattern here
+  // evaluate resolveRoute's own regex against the routes above
   const m = src.match(/const c = (\/\^car[^\n]*?)\.exec\(/);
   assert.ok(m, 'the #car route regex is where this test expects it');
   const re = new RegExp(m[1].slice(1, m[1].lastIndexOf('/')));
@@ -427,8 +379,7 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
   assert.strictEqual(tail[1], 's_fs_kurz');
   ok('the router parses a search route back into chassis/sgbd/menu/screen');
 
-  // AND THE OLD LINKS STILL WORK. Every #car link written before the screen
-  // part existed is a two-part tail, and must stay menu-only.
+  // two-part #car links stay menu-only
   const old = re.exec('car/E46/kombi46/MENU_FS');
   assert.strictEqual(old[3].split('/')[0], 'MENU_FS');
   assert.strictEqual(old[3].split('/')[1], undefined);
@@ -438,8 +389,7 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
 }
 
 // ---- the app's own route ---------------------------------------------------
-// Job search is an app under the hub, and its query rides in the hash so a
-// search is a link. Both halves are pinned against router.js itself.
+// Job search's query rides in the hash.
 {
   const src = fs.readFileSync(
     path.join(ROOT, 'app/renderer/core/router.js'),
@@ -455,8 +405,7 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
   );
   ok('#apps/job-search is an exact route, both ways');
 
-  // the query arm: the whole tail, encoded, so a query may hold spaces and
-  // the slashes an SGBD-shaped term can carry
+  // the query is the whole tail, encoded (spaces and slashes allowed)
   const m = src.match(/const js = (\/\^apps[^\n]*?)\.exec\(/);
   assert.ok(m, 'the query route regex is where this test expects it');
   const re = new RegExp(m[1].slice(1, m[1].lastIndexOf('/')));
@@ -470,9 +419,7 @@ const run = (q, opts) => S.searchRun(IX, q, opts);
   );
   ok('#apps/job-search/<query> round-trips a query with a space');
 
-  // THE HOME SCREEN IS UNTOUCHED. The bar used to mount into showChassis and
-  // fought INPA's fixed F1..F10 vehicle list; nothing in nav.js may reach
-  // into this app any more.
+  // nav.js does not reach into this app
   const nav = fs.readFileSync(
     path.join(ROOT, 'app/renderer/core/nav.js'),
     'utf8'

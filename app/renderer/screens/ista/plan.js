@@ -3,34 +3,22 @@
    istaAblLoad istaAblUrls istaPlanStateFor */
 /* global Settings webRealFetch */
 
-// The Test plan: what this car's diagnosis decided to test, and where the
-// procedures behind those rows come from.
-//
-// PER CAR, AND IT OUTLIVES THE SESSION. A technician who calculates a plan,
-// drives the car onto the ramp and comes back after lunch should find it;
-// keyed by the Garage car id the way the scans are, a plan belongs to
-// exactly one car and never follows the wrong one.
-//
-// A ROW IS A POINTER, NOT A COPY. It carries the module's identifier, its
-// title, the component it sits under and its priority; the recovered graph
-// itself is fetched when the row is opened. A plan row therefore stays a
-// few hundred bytes whether the module is 12 KB or 200 KB.
+// The Test plan, stored per Garage car, and loading of the test modules
+// behind its rows.
 
-/** Settings key holding the per-car test plans. */
+/** Settings key for the per-car test plans. */
 const ISTA_PLAN_KEY = 'bmweb.ista.testplan';
-
-/** Hosted copy of the recovered test modules. */
 
 /**
  * @typedef {object} IstaPlanRow
- * @property {string} id - the module identifier (ABL-DIT-B1362_D6LDF)
- * @property {string} type - always ABL here; the tool's Type column
- * @property {string} title - what the row reads as
- * @property {string} component - the heading row it sits under
- * @property {number} priority - the tool's Priority column, lower first
- * @property {string} state - none | performed | canceled | suspected
- * @property {string} [fault] - the fault code that put it here
- * @property {object} [doc] - a linked document, when the row came from one
+ * @property {string} id - module identifier (ABL-DIT-B1362_D6LDF)
+ * @property {string} type - Type column, usually ABL
+ * @property {string} title
+ * @property {string} component - the heading it sits under
+ * @property {number} priority - lower first
+ * @property {string} state - none | performed | minimized | canceled | suspected
+ * @property {string} [fault] - the fault code that added it
+ * @property {object} [doc] - a linked document
  */
 
 /**
@@ -46,7 +34,7 @@ function istaPlanAll() {
 /**
  * One car's test plan.
  * @param {object|string|null} car - the GarageCar, or its id
- * @returns {IstaPlanRow[]} the rows, oldest first
+ * @returns {IstaPlanRow[]} oldest first
  */
 function istaPlanRows(car) {
   const id = car && typeof car === 'object' ? car.id : car;
@@ -57,8 +45,8 @@ function istaPlanRows(car) {
 
 /**
  * Write one car's plan back.
- * @param {string} id - the car id
- * @param {IstaPlanRow[]} rows - the plan
+ * @param {string} id - car id
+ * @param {IstaPlanRow[]} rows
  * @returns {void}
  */
 function istaPlanWrite(id, rows) {
@@ -70,22 +58,9 @@ function istaPlanWrite(id, rows) {
 }
 
 /**
- * Add rows to a car's plan, skipping what is already there.
- *
- * A module reached from two faults is ONE row. The tool's plan is a list of
- * work, and the same procedure listed twice is two technicians doing it.
- * @param {object|string|null} car - the GarageCar, or its id
- * @param {IstaPlanRow[]} rows - what to add
- * @returns {number} how many were actually added
- */
-/**
- * One caller's row as the store holds it.
- *
- * A row is a POINTER, so every field is flattened to the primitive the
- * store round-trips through Settings; handing in a live object would
- * otherwise put whatever it referenced into the saved plan.
- * @param {IstaPlanRow} r - the caller's row
- * @returns {IstaPlanRow} the stored shape
+ * A row flattened to plain values for storage.
+ * @param {IstaPlanRow} r
+ * @returns {IstaPlanRow}
  */
 function istaPlanRowOf(r) {
   return {
@@ -93,8 +68,7 @@ function istaPlanRowOf(r) {
     type: String(r.type || 'ABL'),
     title: String(r.title || r.id || ''),
     component: String(r.component || r.title || ''),
-    // F (from a fault pattern) and M (added by hand) are priorities too,
-    // and outrank every number
+    // F (fault pattern) and M (manual) rank before every number.
     priority:
       r.priority === 'F' || r.priority === 'M'
         ? r.priority
@@ -104,26 +78,28 @@ function istaPlanRowOf(r) {
     state: String(r.state || 'none'),
     fault: r.fault ? String(r.fault) : '',
     doc: r.doc || null,
-    // a row that came from a fault pattern is a diagnosis document, opened
-    // from the structure it was found in
+    // diagnosis document, for rows from a fault pattern
     diag: r.diag || null,
-    // the diagnosis object the row belongs to, where the plan was calculated
-    // from the tool's own links; two components may share a title
+    // owning diagnosis object; titles may repeat
     group: r.group ? String(r.group) : '',
   };
 }
 
 /**
- * The key that makes two rows the same piece of work.
- * @param {IstaPlanRow} r - a row
- * @returns {string} its identity
+ * The key that makes two rows the same work: one per component and document.
+ * @param {IstaPlanRow} r
+ * @returns {string}
  */
 function istaPlanKeyOf(r) {
-  // the tool keeps one row per (component, document): the same document
-  // under two components is two rows, so the component is part of the key
   return `${r.type || 'ABL'}\u0000${r.id || r.title}\u0000${r.group || ''}`;
 }
 
+/**
+ * Add rows to a car's plan, skipping ones already there.
+ * @param {object|string|null} car - the GarageCar, or its id
+ * @param {IstaPlanRow[]} rows
+ * @returns {number} how many were added
+ */
 function istaPlanAdd(car, rows) {
   const id = car && typeof car === 'object' ? car.id : car;
   if (!id || !Array.isArray(rows) || !rows.length) return 0;
@@ -143,28 +119,14 @@ function istaPlanAdd(car, rows) {
 }
 
 /**
- * REPLACE a car's plan with these rows.
- *
- * WHY REPLACE RATHER THAN APPEND. "Calculate test plan" calculates A plan,
- * for the fault the technician just picked, and the tool's own frames show
- * it doing exactly that: the Test plan's hit count counts UP FROM ZERO
- * (0/0 -> 1/2 -> 2/3 -> 3/4) as the rows build, so what lands is that one
- * calculation's result and nothing else. Appending instead accumulated
- * every fault ever calculated on the car -- one picked code came back with
- * 59 rows, which is not a test plan, it is a pile.
- *
- * The work a technician already DID is not thrown away with the rows: a
- * module carried over from the previous plan keeps the state its run left
- * it in, so recalculating never silently un-performs a finished test.
+ * Replace a car's plan; rows carried over keep their run state.
  * @param {object|string|null} car - the GarageCar, or its id
  * @param {IstaPlanRow[]} rows - the whole new plan
- * @returns {number} how many rows the plan now holds
+ * @returns {number} rows now in the plan
  */
 function istaPlanSet(car, rows) {
   const id = car && typeof car === 'object' ? car.id : car;
   if (!id) return 0;
-  // what the old plan knew about each module's run, keyed the same way the
-  // de-duplication is, so a recalculated row is recognised as the same work
   const was = new Map();
   for (const r of istaPlanRows(id)) was.set(istaPlanKeyOf(r), r.state);
   const seen = new Set();
@@ -175,8 +137,7 @@ function istaPlanSet(car, rows) {
     if (seen.has(key)) continue;
     seen.add(key);
     const row = istaPlanRowOf(r);
-    // a row the caller left at 'none' takes back the verdict its last run
-    // reached; an explicit state from the caller wins over the old one
+    // A state the caller set wins.
     if (row.state === 'none' && was.has(key)) row.state = was.get(key);
     out.push(row);
   }
@@ -186,18 +147,6 @@ function istaPlanSet(car, rows) {
 
 /**
  * The plan state a finished module's result leaves the row in.
- *
- * A module ends on one of ISTA's six CollectiveResult values, and the plan
- * has five states with their own colour in the legend. The mapping is what
- * each result MEANS for the row, not a rename:
- *  - Ok, Verified, Repaired: the test ran and settled. performed.
- *  - NotOk: the test ran and found the thing it was looking for, which is
- *    what puts a component under suspicion. suspected.
- *  - Unknown, None: it ran but reached no verdict, usually because a step
- *    was skipped. minimized, the tool's state for a test that did not
- *    complete on its own terms.
- *  - anything else, including a module the technician closed or a step
- *    this build could not run. canceled.
  * @param {string} result - the engine's verdict
  * @returns {string} none | performed | minimized | canceled | suspected
  */
@@ -218,10 +167,10 @@ function istaPlanStateFor(result) {
 }
 
 /**
- * Record what a run of a plan row came to.
+ * Record a plan row's run state.
  * @param {object|string|null} car - the GarageCar, or its id
- * @param {string} rowId - the module identifier
- * @param {string} state - none | performed | canceled | suspected
+ * @param {string} rowId - module identifier
+ * @param {string} state - none | performed | minimized | canceled | suspected
  * @returns {void}
  */
 function istaPlanSetState(car, rowId, state) {
@@ -248,12 +197,8 @@ function istaPlanClear(car) {
 }
 
 /**
- * Sort a plan the way the tool's Priority column does.
- *
- * The frames sort ascending by default and the header carries the arrow.
- * Rows of equal priority keep the order they were added, which is the order
- * the faults were read in.
- * @param {IstaPlanRow[]} rows - the plan
+ * Stable sort by priority, ascending by default.
+ * @param {IstaPlanRow[]} rows
  * @param {boolean} [desc] - largest first
  * @returns {IstaPlanRow[]} a new array
  */
@@ -268,12 +213,8 @@ function istaPlanSort(rows, desc) {
 }
 
 /**
- * The plan as the Service plan's group list wants it.
- *
- * Rows are grouped under their component, and the heading carries the
- * group's own priority, because that is what the frames show: a grey
- * heading row with a number in the Priority column and its ABL rows beneath.
- * @param {IstaPlanRow[]} rows - the plan, already sorted
+ * Rows grouped by component, each group taking its best priority.
+ * @param {IstaPlanRow[]} rows - already sorted
  * @returns {object[]} the groups
  */
 function istaPlanGroupRows(rows) {
@@ -295,11 +236,9 @@ function istaPlanGroupRows(rows) {
 }
 
 /**
- * Where a recovered module is looked for: the local extract, then the
- * dataset. The same rule the diagnosis structures follow, so a build with
- * the extract never reaches the network and the hosted site still finds it.
- * @param {string} rel - the path under data/ista/abl/
- * @returns {string[]} the urls to try, in order
+ * URLs to try for a module file, in order.
+ * @param {string} rel - path under data/ista/abl/
+ * @returns {string[]}
  */
 function istaAblUrls(rel) {
   return hfUrls(`ista/abl/${rel}`);
@@ -307,13 +246,12 @@ function istaAblUrls(rel) {
 
 /**
  * Fetch and gunzip one JSON under data/ista/abl/.
- * @param {string} rel - the path under data/ista/abl/
- * @returns {Promise<object|null>} null when neither source answers
+ * @param {string} rel - path under data/ista/abl/
+ * @returns {Promise<object|null>} null when no source answers
  */
 async function istaAblFetch(rel, chassis) {
   if (typeof fflate === 'undefined') return null;
-  // the car's bundle carries its own modules and index; the flat pool is
-  // still there for a build that ships the loose layout
+  // The car's bundle first, then the loose files.
   if (chassis && typeof istaBundleFile === 'function') {
     const hit = await istaBundleFile(chassis, `abl/${rel}`);
     if (hit) {
@@ -352,21 +290,14 @@ async function istaAblFetch(rel, chassis) {
 }
 
 /**
- * The per-chassis index of recovered modules, when one ships.
- *
- * The index answers two questions the plan needs: which modules apply to
- * this car at all, and which of them a fault code points at. A build
- * without the index is not broken -- the plan then carries whatever the
- * fault-to-procedure links already give it, and Display says which modules
- * it cannot open.
- * @param {string} chassis - the development code
+ * The per-chassis module index: which modules apply and which faults point
+ * at them.
+ * @param {string} chassis - development code
  * @returns {Promise<object|null>}
  */
 async function istaAblIndex(chassis) {
   const code = String(chassis || '').toUpperCase();
   if (!code) return null;
-  // gzipped since the indexes grew to 1.5 MB; the plain name stays as a
-  // fallback so a build carrying older data still opens
   return (
     (await istaAblFetch(`${code}.json.gz`, code)) ||
     (await istaAblFetch(`${code}.json`, code))
@@ -375,18 +306,13 @@ async function istaAblIndex(chassis) {
 
 /**
  * One recovered module's step graph.
- * @param {string} id - the module identifier (ABL-DIT-B1362_D6LDF)
- * @returns {Promise<object|null>} null when this build does not ship it
+ * @param {string} id - module identifier (ABL-DIT-B1362_D6LDF)
+ * @returns {Promise<object|null>} null when not shipped
  */
 async function istaAblLoad(id, chassis) {
   const name = String(id || '').trim();
   if (!name) return null;
-  // the car's bundle holds the graph flat under abl/; failing that the
-  // sharded pool, and failing that the flat name an older extract used.
-  // THE POOL SPELLS A MODULE THE WAY ITS DLL IS NAMED: the database's
-  // ABL-IDE-ASC_MK60_E46 is the pool's ABL_IDE_ASC_MK60_E46 (the first two
-  // dashes are underscores), so both spellings are tried; the shard is the
-  // same for both.
+  // Bundle, sharded pool, then flat; both spellings of the name.
   const names = [name, istaAblDllName(name)].filter(
     (n, i, a) => n && a.indexOf(n) === i
   );
@@ -412,21 +338,8 @@ function istaAblDllName(id) {
 }
 
 /**
- * Which sub-directory a module's graph lives in.
- *
- * THE POOL DOES NOT FIT IN ONE DIRECTORY. Hugging Face caps a directory at
- * 10,000 files and the corpus is 20,831; the push is rejected outright at the
- * limit ("too many files per directory"). Splitting per chassis was the
- * obvious alternative and the wrong one -- 48% of modules are shared between
- * chassis and one appears in 20 of them, so it would have stored half the
- * corpus twice. A hash keeps the single pool and spreads it evenly: 256
- * shards, 53 to 118 files each.
- *
- * The rule is a plain character hash rather than a real digest so the browser
- * can compute it synchronously -- crypto.subtle is async and this sits on the
- * path of every row the user opens. tools/ista/abl_batch.py writes the same
- * layout with the same rule.
- * @param {string} id - the module identifier (ABL-DIT-B1362_D6LDF)
+ * The pool shard a module lives in. Must match tools/ista/abl_batch.py.
+ * @param {string} id - module identifier (ABL-DIT-B1362_D6LDF)
  * @returns {string} two lower-case hex digits
  */
 function istaAblShard(id) {

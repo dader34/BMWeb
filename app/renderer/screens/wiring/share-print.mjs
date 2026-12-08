@@ -1,23 +1,20 @@
 /**
- * @file Sharing and printing a document: the Share button copies the current
- * deep link, and Print hands the schematic or description to the shared
- * print helper as a clean sheet.
+ * @file Wiring Share (copy the deep link) and Print.
  */
 
 import { dispChassis, printDoc, printHtml, printSvg } from './shell.mjs';
 
-/** How long the Share button shows its "Copied" confirmation, ms. */
+/** "Copied" confirmation time, ms. */
 export const WIRING_COPY_FLASH_MS = 1600;
-/** A schematic wider than this many times its height is sliced for print. */
+/** Width-to-height ratio per print slice. */
 export const WIRING_PRINT_SLICE_ASPECT = 1.8;
-/** The most slices a schematic is cut into for print. */
 export const WIRING_PRINT_MAX_SLICES = 3;
-/** Overlap between adjacent print slices, as a fraction of a slice's width. */
+/** Slice overlap, as a fraction of slice width. */
 export const WIRING_PRINT_SLICE_OVERLAP = 0.03;
 
 /**
- * A Share button for a document bar or the zoom controls.
- * @param {boolean} classic - INPA mode: WDS's button class
+ * A Share button.
+ * @param {boolean} classic - Use the classic button style.
  * @returns {HTMLButtonElement}
  */
 export function wiringShareButton(classic) {
@@ -30,10 +27,9 @@ export function wiringShareButton(classic) {
 }
 
 /**
- * Copy text to the clipboard: the async clipboard API where it exists, else
- * a hidden-textarea copy (file://, older browsers).
- * @param {string} text - what to copy
- * @returns {Promise<boolean>} whether the copy succeeded
+ * Copy text to the clipboard, with a textarea fallback.
+ * @param {string} text
+ * @returns {Promise<boolean>} Whether it worked.
  */
 export async function wiringCopyText(text) {
   try {
@@ -42,7 +38,7 @@ export async function wiringCopyText(text) {
       return true;
     }
   } catch {
-    /* fall through to the textarea copy */
+    /* try the fallback */
   }
   try {
     const ta = document.createElement('textarea');
@@ -60,10 +56,8 @@ export async function wiringCopyText(text) {
 }
 
 /**
- * Copy a shareable link to the document on screen. The app already reflects
- * the open document in the address bar (#apps/wiring/<CHASSIS>/<DOC>), so the
- * link is just the current URL. Flash the button to confirm the copy.
- * @param {HTMLButtonElement | null} btn - the Share button to flash
+ * Copy the current URL (the document's deep link) and flash the button.
+ * @param {HTMLButtonElement | null} btn
  * @returns {Promise<void>}
  */
 export async function wiringShareCurrent(btn) {
@@ -80,21 +74,16 @@ export async function wiringShareCurrent(btn) {
 }
 
 /**
- * The print section for a schematic. A WDS schematic is a wide strip (4:1
- * and wider). Width-fitted to one sheet -- even landscape -- it prints a few
- * cm tall with the lower page empty. Slice a wide strip into stacked
- * full-width segments, each with a little overlap so a component at a cut
- * shows whole on one of the two sides; every segment then prints 2-3x
- * larger.
- * @param {SVGSVGElement} svg - the live schematic
+ * Print section for a schematic; wide ones are cut into overlapping slices.
+ * @param {SVGSVGElement} svg
  * @returns {{html: string}}
  */
 export function wiringPrintSection(svg) {
-  // clone so restoring the home viewBox for print doesn't disturb the live one
+  // a clone at the unzoomed view
   const clone = svg.cloneNode(true);
   if (clone.dataset.homeViewbox)
     clone.setAttribute('viewBox', clone.dataset.homeViewbox);
-  clone.removeAttribute('style'); // drop any on-screen zoom transform
+  clone.removeAttribute('style');
   const vb = (clone.getAttribute('viewBox') || '').split(/[\s,]+/).map(Number);
   const aspect = vb.length === 4 && vb[3] > 0 ? vb[2] / vb[3] : 1;
   const slices = Math.min(
@@ -117,12 +106,8 @@ export function wiringPrintSection(svg) {
 }
 
 /**
- * Print the DOCUMENT via the shared theme-agnostic helper (core/print.js): a
- * clean sheet built from the diagram/description, not the styled app. A
- * wiring diagram prints as its inlined SVG (whole circuit, not the zoomed
- * view); a description prints as its HTML. Either way the printout ignores
- * the current theme and layout entirely.
- * @param {string} chassisId - chassis code, for the sheet's meta and footer
+ * Print the open diagram (whole, unzoomed) or description.
+ * @param {string} chassisId
  * @returns {void}
  */
 export function printWiring(chassisId) {
@@ -137,7 +122,7 @@ export function printWiring(chassisId) {
   let section;
   if (svg) section = wiringPrintSection(svg);
   else if (doc)
-    section = printHtml(doc.innerHTML); // a description document
+    section = printHtml(doc.innerHTML);
   else section = printHtml('');
 
   printDoc({
@@ -147,7 +132,7 @@ export function printWiring(chassisId) {
       ['Type', kindText],
     ],
     sections: [section],
-    landscape: !!svg, // a diagram wants landscape; a description reads portrait
+    landscape: !!svg,
     footer: `BMWeb · ${dispChassis(chassisId)} · printed ${new Date().toLocaleDateString()}`,
   });
 }

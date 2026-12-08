@@ -5,11 +5,10 @@ SA option numbers -> English names, off the ETK parts catalogue.
     tools/etk_sa_names.py --db etk.sqlite        # -> data/sa-names.json
                                                  #    app/renderer/data/sanames.js
 
-BMW reuses SA numbers: 199 was "without catalytic converter" until 1999-08 and
-"Equipment for leaded fuel" after. So an SA number alone does not name an
-option -- the number AND the build date do. Every validity window is kept and
-the renderer picks the one the car's production date falls in
-(VehicleIdentity.saName). Never collapse the windows to one name per number.
+BMW reuses SA numbers (199 meant two different options before and after
+1999-08), so every validity window is kept and the renderer picks by the
+car's production date (VehicleIdentity.saName). Never collapse the windows
+to one name per number.
 
 Source tables (w_bed_sala rows are the option/country/package/... codes,
 w_bed carries each one's text code, w_ben_gk the text in every language):

@@ -1,10 +1,4 @@
-// What an SGBD declares, read with no cable: `job --info`, `sgbd jobs`,
-// `sgbd tables` and `sgbd table`, plus the `--results` filter `job` gained.
-// The site behind them is a fake one written here, in the shapes the real
-// export writes (jobs.json a name array, results/<JOB>.json "NAME : comment"
-// strings, arguments/<JOB>.json {job, arguments:[{ARG, ARGTYPE, ...}]},
-// data/sgbd-tables/<sgbd>.json a table map, a group file with jobs and
-// tables). No BMW data: every name below was made up for this test.
+// The offline SGBD commands (`job --info`, `sgbd jobs/tables/table`) and `--results` read a fake site correctly.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CliError } from '../src/args.ts';
@@ -22,9 +16,8 @@ import {
 } from '../src/sgbd.ts';
 import { fakeCar, sysSet } from './helpers.ts';
 
-/** The routes a fake site answers, in the shapes the real export writes. */
+/** A fake site's routes, in the real export's shapes. */
 const SITE_ROUTES: Record<string, unknown> = {
-  // jobs.json: the sorted names, as the web build writes them
   '/api/ecu/probe/jobs': ['PROBE_LESEN', 'PROBE_SCHREIBEN', 'STATUS_LESEN'],
   '/api/ecu/probe/results/PROBE_LESEN': [
     'JOB_STATUS : OKAY when the read succeeded',
@@ -33,7 +26,7 @@ const SITE_ROUTES: Record<string, unknown> = {
   ],
   '/api/ecu/probe/results/PROBE_SCHREIBEN': ['JOB_STATUS : OKAY when written'],
   '/api/ecu/probe/results/STATUS_LESEN': [
-    // a spec-build shape, to prove both are read
+    // the spec-build shape
     { name: 'STAT_A', comment: 'first value' },
     { name: 'STAT_B', unit: '1/min' },
   ],
@@ -56,9 +49,9 @@ const SITE_ROUTES: Record<string, unknown> = {
     ],
     UNITS: [{ NR: '1', TEXT: 'volt' }],
   },
-  // the shipped group list, which is what says a name is a group
+  // the group list decides what is a group
   '/data/groups/index.json': { format: 1, groups: ['d_9999', 'g_probe'] },
-  // a group file: job names and the tables its probe reads, no declarations
+  // a group file: job names and tables, no declarations
   '/data/groups/d_9999.json.gz': {
     format: 1,
     sgbd: 'D_9999',
@@ -86,7 +79,7 @@ test('the job names come off jobs.json in either shape', async () => {
     'PROBE_SCHREIBEN',
     'STATUS_LESEN',
   ]);
-  // the spec object {jobs:[...]}, whose entries may be objects
+  // the spec shape {jobs:[...]}
   const spec = fakeCar(() => new Error('no car'), {
     '/api/ecu/other/jobs': {
       jobs: [{ name: 'B_LESEN' }, 'A_LESEN', { name: 'A_LESEN' }],
@@ -112,7 +105,7 @@ test('job --info reads the declaration and sends nothing', async () => {
   assert.deepEqual(info.results, [
     { name: 'JOB_STATUS', comment: 'OKAY when written' },
   ]);
-  // a read job, both result shapes normalised, and no arguments declared
+  // a read job with no arguments
   const read = await jobInfo('probe', 'STATUS_LESEN', api);
   assert.equal(read.write, false);
   assert.deepEqual(read.args, []);
@@ -120,7 +113,7 @@ test('job --info reads the declaration and sends nothing', async () => {
     { name: 'STAT_A', comment: 'first value' },
     { name: 'STAT_B', comment: '1/min' },
   ]);
-  // a job the SGBD does not declare is named, with the near misses
+  // an undeclared job is named, with near misses
   await assert.rejects(
     jobInfo('probe', 'PROBE_XYZ', site()),
     (e: unknown) =>
@@ -144,7 +137,7 @@ test('job --info prints its arguments and results, and the same as JSON', async 
   );
   assert.match(text, /MODE\s+string/);
   assert.match(text, /results \(1\)\n\s+JOB_STATUS\s+OKAY when written/);
-  // a job with neither says so rather than printing an empty table
+  // no arguments says so
   const bare = (
     await jobInfoCommand('probe', 'PROBE_LESEN', { apiFn: site() })
   ).join('\n');
@@ -183,7 +176,7 @@ test('sgbd jobs: a row per job, the write column from the app classifier', async
   assert.equal(json.sgbd, 'probe');
   assert.equal(json.group, false);
   assert.equal(json.jobs.length, 3);
-  // the JSON keeps every result name, however many the table cell showed
+  // the JSON keeps every result name
   assert.deepEqual(
     json.jobs.find((j: { job: string }) => j.job === 'PROBE_LESEN').results
       .length,
@@ -227,8 +220,7 @@ test('sgbd tables: every table with its shape, and one table printed', async () 
 });
 
 test('a group is read from its group file, not resolved on the wire', async () => {
-  // the shipped index decides, not the shape of the name: a group not in it
-  // is looked for as a module, and a listed one that is not d_XXXX is a group
+  // the group index decides, not the name's shape
   const api = site();
   assert.equal(await isGroupName('D_9999', api), true);
   assert.equal(await isGroupName('g_probe', api), true);
@@ -243,8 +235,7 @@ test('a group is read from its group file, not resolved on the wire', async () =
     '\n'
   );
   assert.match(tables, /^HW_TABELLE\s+2\s+2\s+HARDWARENR, VARIANTE$/m);
-  // a listed group whose file the site does not serve is the site's fault,
-  // and is reported as that rather than as a name the user got wrong
+  // a listed group with no file is reported as the site's fault
   await assert.rejects(
     sgbdJobsCommand('g_probe', { apiFn: site() }),
     (e: unknown) =>
@@ -270,8 +261,7 @@ test('--results keeps only the named results, in the set order, warning on a mis
   const warned: string[] = [];
   const lines = await jobCommand('probe', 'STATUS_LESEN', {
     apiFn: car.api,
-    // typed in the other order and in the other case: the set's own order
-    // decides, and the match ignores case
+    // the set's order wins; case is ignored
     results: ['job_status', 'STAT_A', 'STAT_ZZ'],
     warn: (l) => warned.push(l),
   });
@@ -282,7 +272,7 @@ test('--results keeps only the named results, in the set order, warning on a mis
   assert.doesNotMatch(text, /STAT_C/);
   assert.equal(warned.length, 1);
   assert.match(warned[0] as string, /returned no result named STAT_ZZ/);
-  // the JSON is filtered the same way, so the two never disagree
+  // the JSON is filtered the same way
   const json = JSON.parse(
     (
       await jobCommand('probe', 'STATUS_LESEN', {
@@ -294,7 +284,7 @@ test('--results keeps only the named results, in the set order, warning on a mis
     ).join('')
   );
   assert.deepEqual(json.sets, [{ STAT_A: 1 }, { STAT_A: 3 }]);
-  // no --results at all leaves every set whole
+  // no --results: sets whole
   const all = await jobCommand('probe', 'STATUS_LESEN', { apiFn: car.api });
   assert.match(all.join('\n'), /STAT_B\s+2/);
 });

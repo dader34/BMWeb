@@ -1,19 +1,9 @@
-// Custom coding parameters: validation, overlay, and -- the point of the
-// whole thing -- that a user-defined row encodes through the REAL codec
-// exactly like a BMW-described one.
-//
-// The dangerous property here is address correctness. A custom row carries a
-// mask the user typed; if shift is computed wrong, or the overlay hands the
-// codec a shape it does not expect, the write lands on the wrong bits. So the
-// last section runs custom fields through the codec (core/coding/encode.js) itself rather than
-// asserting on the object.
-//
-//   node tools/verify/test_coding_custom.js
+// Custom coding parameters: validation, overlap checks, and encoding onto
+// exactly their own bits.
 
 const assert = require('assert');
 
-// localStorage stand-in -- the module degrades to no-op without one, and we
-// want the real persistence path under test.
+// localStorage stand-in
 const _mem = {};
 global.localStorage = {
   getItem: (k) => (k in _mem ? _mem[k] : null),
@@ -66,7 +56,7 @@ const BMW = [
   },
 ];
 
-// ---- 1. validation ---------------------------------------------------------
+// ---- 1. validation ----
 
 {
   reset();
@@ -118,7 +108,7 @@ const BMW = [
   ok('validate: 10 bad shapes rejected, a good one accepted');
 }
 
-// ---- 2. overlap detection --------------------------------------------------
+// ---- 2. overlap detection ----
 
 {
   // same byte, overlapping bits -> reported
@@ -133,7 +123,7 @@ const BMW = [
   ok('overlaps: reports bit collisions, ignores other bytes');
 }
 
-// ---- 3. add / list / remove, scoped per variant ---------------------------
+// ---- 3. add / list / remove, scoped per variant ----
 
 {
   reset();
@@ -160,7 +150,7 @@ const BMW = [
   assert.strictEqual(r.field.shift, 2, 'mask 0x0C has 2 trailing zeros');
 
   assert.strictEqual(C.list('alc_ds2', 'E46', 'C04').length, 1);
-  // a DIFFERENT variant must not see it -- same byte, different meaning
+  // a different variant must not see it -- same byte, different meaning
   assert.strictEqual(C.list('alc_ds2', 'E46', 'C05').length, 0);
   assert.strictEqual(C.list('alc_ds2', 'E39', 'C04').length, 0);
   assert.strictEqual(C.list('gm5', 'E46', 'C04').length, 0);
@@ -185,7 +175,7 @@ const BMW = [
   ok('remove: deletes by id, reports unknown ids');
 }
 
-// ---- 4. the overlay never mutates vendor data ------------------------------
+// ---- 4. the overlay never mutates vendor data ----
 
 {
   reset();
@@ -217,12 +207,12 @@ const BMW = [
   );
   ok('mergeCustom: pure -- new array, vendor data unchanged');
 
-  // no overlay -> the SAME array back (no needless copying on every redraw)
+  // no overlay -> the same array back
   assert.strictEqual(C.mergeCustom(BMW, 'nothing', 'E46', 'C04'), BMW);
   ok('mergeCustom: returns the input untouched when there is no overlay');
 }
 
-// ---- 5. THE POINT: a custom field encodes like a real one -----------------
+// ---- 5. a custom field encodes like a BMW-described one ----
 
 {
   reset();
@@ -275,7 +265,7 @@ const BMW = [
   ok('full-byte custom field round-trips');
 }
 
-// ---- 6. export / import ----------------------------------------------------
+// ---- 6. export / import ----
 
 {
   reset();
@@ -300,7 +290,7 @@ const BMW = [
   ok('export/import round-trips the overlay');
 }
 
-// ---- 7. degrades without storage ------------------------------------------
+// ---- 7. degrades without storage ----
 
 {
   const saved = global.localStorage;

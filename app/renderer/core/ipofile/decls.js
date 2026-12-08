@@ -1,17 +1,10 @@
 /**
- * @file Procedure declarations and the Constant Data metadata of an .IPO.
+ * @file Finds procedure declarations and Constant Data metadata in an .IPO.
  *
- * Port of tools/decompile/ipo_disasm.py's find_decls / body_start and of
- * tools/decompile/ipo_source.py's _constant_data. A declaration is
- *
- *     <type u8> <name> \n <u32 id> \n [version] \n \x00 <u16 dwords>
- *
- * and it is the trailing block header that makes it one -- anchoring on that
- * is what separates real declarations from the tens of thousands of
- * name-shaped byte runs a file contains.
+ * A declaration is `<type u8> <name> \n <u32 id> \n [version] \n \x00 <u16 dwords>`.
  */
 
-/** Declaration type byte -> the table its id indexes. */
+/** Declaration type byte -> kind. */
 const IPOF_DECL_TYPES = {
   1: 'screen',
   2: 'menu',
@@ -21,8 +14,6 @@ const IPOF_DECL_TYPES = {
 };
 
 /**
- * Whether a byte can start a declaration name.
- *
  * @param {number} c Byte value.
  * @returns {boolean} True for A-Z, a-z or underscore.
  */
@@ -31,8 +22,6 @@ function ipofNameStart(c) {
 }
 
 /**
- * Whether a byte can continue a declaration name.
- *
  * @param {number} c Byte value.
  * @returns {boolean} True for A-Z, a-z, 0-9 or underscore.
  */
@@ -41,22 +30,16 @@ function ipofNameChar(c) {
 }
 
 /**
- * Where a declaration's CODE begins.
- *
- * The version string between the id and the block is normally EMPTY (the two
- * newlines sit side by side). One shipped file fills it in, and those extra
- * bytes would put each of its procs three bytes into its own body, so the
- * field's real length is read rather than assumed.
- *
- * @param {Uint8Array} data The file bytes.
- * @param {number} off Offset of the declaration's type byte.
- * @param {string} name The declared name.
- * @returns {number} The offset of the first code byte.
+ * Where a declaration's code begins, past any version string.
+ * @param {Uint8Array} data
+ * @param {number} off Offset of the type byte.
+ * @param {string} name
+ * @returns {number}
  */
 function ipofBodyStart(data, off, name) {
   const i = off + 1 + name.length + 1 + 4;
   if (data[i] === 0x0a) {
-    // a non-empty version string: skip its content, leave its newline
+    // skip a non-empty version string
     for (let j = i + 1; j < Math.min(data.length, i + 64); j += 1) {
       if (data[j] === 0x0a) return j > i + 1 ? j : i + 1;
     }
@@ -66,16 +49,9 @@ function ipofBodyStart(data, off, name) {
 
 /**
  * Match one declaration at `at`, or null.
- *
- * The name length is bounded only by INPA's own limit: a 30-character cap
- * silently hides procs whose names are longer, and a minimum length hides the
- * one- and two-character procs some ECU families declare, whose bodies then
- * decode as garbage inside whichever proc preceded them.
- *
- * @param {Uint8Array} data The file bytes.
+ * @param {Uint8Array} data
  * @param {number} at Offset of the candidate type byte.
- * @returns {{off: number, typ: string, name: string, id: number}|null} The
- *   declaration, or null.
+ * @returns {{off: number, typ: string, name: string, id: number}|null}
  */
 function ipofMatchDecl(data, at) {
   const typ = IPOF_DECL_TYPES[data[at]];
@@ -93,7 +69,7 @@ function ipofMatchDecl(data, at) {
   i += 4;
   if (data[i] !== 0x0a) return null;
   i += 1;
-  // the optional version string, then the mandatory \x00 block header
+  // optional version string, then the \x00 block header
   let j = i;
   const cap = Math.min(data.length, i + 33);
   while (j < cap && data[j] !== 0x0a) {
@@ -106,12 +82,10 @@ function ipofMatchDecl(data, at) {
 }
 
 /**
- * Every procedure declaration in the code region.
- *
- * @param {Uint8Array} data The file bytes.
- * @param {number} end End of the code region (the pool start or code end).
- * @returns {Array<{off: number, typ: string, name: string, id: number}>} The
- *   declarations, in file order.
+ * Every procedure declaration in the code region, in file order.
+ * @param {Uint8Array} data
+ * @param {number} end End of the code region.
+ * @returns {Array<{off: number, typ: string, name: string, id: number}>}
  */
 function ipofFindDecls(data, end) {
   const out = [];
@@ -119,22 +93,17 @@ function ipofFindDecls(data, end) {
   for (let i = 0; i < cap; i += 1) {
     if (!IPOF_DECL_TYPES[data[i]]) continue;
     const d = ipofMatchDecl(data, i);
-    // ids above this are not proc ids; the Python drops them the same way
+    // larger ids are not proc ids
     if (d && d.id <= 2000) out.push(d);
   }
   return out;
 }
 
 /**
- * The include list and the DLL import table from the Constant Data entries.
- *
- * The leading string entries are the `#include` names; any entry shaped like
- * `lib::Function:signature%...` is an import32 signature, and `dllcall #n`
- * names entry n.
- *
+ * The include names (leading strings) and DLL imports (`lib::Function:sig%...`)
+ * from the Constant Data entries.
  * @param {Array<Array>} entries The pool entries.
- * @returns {{includes: string[], imports: Object<number, string>}} The include
- *   names in order, and imports by pool index.
+ * @returns {{includes: string[], imports: Object<number, string>}} Imports by pool index.
  */
 function ipofConstantData(entries) {
   const includes = [];
@@ -152,11 +121,9 @@ function ipofConstantData(entries) {
 }
 
 /**
- * The include names as the Constant Data region lists them, read straight from
- * the bytes for the dialects whose pool did not decode.
- *
- * @param {Uint8Array} data The file bytes.
- * @returns {string[]} The include names.
+ * The include names read straight from the bytes, for when the pool didn't decode.
+ * @param {Uint8Array} data
+ * @returns {string[]}
  */
 function ipofIncludesFromBytes(data) {
   const marker = [0x12].concat(

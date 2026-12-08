@@ -1,18 +1,10 @@
 /**
- * @file Encodings the VM shares with its callers: CP1252 text <-> bytes,
- * the engine's number parsers (StringToValue, float constants), the float
- * formatter behind `flt2a`, little-endian byte folding, and the
- * set_communication_pars decoder. Pure functions; no VM state.
- *
- * Best2Vm re-exposes the text and number codecs as static methods
- * (machine.js) because callers outside the VM address them that way.
+ * @file Text, number and byte codecs shared by the EDIABAS VM and its
+ * callers. Pure functions.
  */
 
 /**
- * The upper half of Windows-1252, the engine's ambient Encoding -- NOT
- * latin-1. Bytes 0x80..0x9F are printable there (0x96 is an en dash), and
- * decoding them as latin-1 control characters turned "LLR - Solldrehzahl"
- * into a C1 escape. Index = byte - 0x80, value = the Unicode code point.
+ * Code points for CP1252 bytes 0x80..0x9F (index = byte - 0x80).
  * @type {number[]}
  */
 const CP1252_HIGH = [
@@ -22,42 +14,35 @@ const CP1252_HIGH = [
   0x017e, 0x0178,
 ];
 
-/** The byte a character outside CP1252 becomes when written back: '?'. */
+/** Byte for a character outside CP1252: '?'. */
 const CP1252_REPLACEMENT = 0x3f;
 
-/**
- * Significant digits `flt2a` keeps: the engine's _floatPrecision default.
- */
+/** Default significant digits for `flt2a`. */
 const FLOAT_PRECISION = 4;
 
 /**
- * Wire parameters decoded from a set_communication_pars blob (`xsetpar`).
- * The transport reads the concept to frame, checksum and pace an exchange;
- * the VM never touches the port itself.
+ * Wire parameters decoded from set_communication_pars.
  * @typedef {Object} CommParams
- * @property {number} concept - The protocol concept (1..6 K-line variants,
- *   0x10B..0x10D KWP2000, 0x10F BMW-FAST, 0x110 D-CAN).
- * @property {number} baud - Line speed in baud.
- * @property {?number} timeout - Answer timeout (time to first byte), ms.
- * @property {?number} regen - Regeneration gap between telegrams, ms.
- * @property {?number} telEnd - Telegram-end / response-pending timeout, ms.
- * @property {?number} timeoutNr78 - The 0x78 busy-wait timeout, ms.
- * @property {number[]} params - The raw CommParameter words.
- * @property {number[]} [answerLen] - set_answer_length pairs (`xawlen`).
- * @property {number} [waitMs] - A `wait`/`waitex` pause owed before the
- *   next exchange.
+ * @property {number} concept - Protocol concept (1..6 K-line, 0x10B..0x10D
+ *   KWP2000, 0x10F BMW-FAST, 0x110 D-CAN).
+ * @property {number} baud
+ * @property {?number} timeout - Time to first answer byte, ms.
+ * @property {?number} regen - Gap between telegrams, ms.
+ * @property {?number} telEnd - Telegram-end timeout, ms.
+ * @property {?number} timeoutNr78 - Response-pending (0x78) timeout, ms.
+ * @property {number[]} params - Raw words.
+ * @property {number[]} [answerLen] - set_answer_length pairs.
+ * @property {number} [waitMs] - Pause owed before the next exchange.
  */
 
-/**
- * Text and number codecs, namespaced so the pieces share one implementation.
- */
+/** Text and number codecs. */
 const Best2Codec = {
   CP1252_HIGH,
 
   /**
-   * Bytes -> text, CP1252.
-   * @param {Uint8Array|number[]} b - Raw bytes.
-   * @returns {string} The decoded text, one character per byte.
+   * Bytes to text, CP1252.
+   * @param {Uint8Array|number[]} b
+   * @returns {string}
    */
   bytesStr(b) {
     let s = '';
@@ -70,10 +55,9 @@ const Best2Codec = {
   },
 
   /**
-   * Text -> bytes, CP1252: the inverse of bytesStr, for text written back
-   * into a byte buffer. A character with no CP1252 byte becomes '?'.
-   * @param {string} str - The text.
-   * @returns {Uint8Array} One byte per character.
+   * Text to bytes, CP1252; unmapped characters become '?'.
+   * @param {string} str
+   * @returns {Uint8Array}
    */
   strBytesCp1252(str) {
     const out = new Uint8Array(str.length);
@@ -90,19 +74,18 @@ const Best2Codec = {
   },
 
   /**
-   * Any value -> CP1252 bytes of its string form (null/undefined -> empty).
-   * @param {*} s - The value to encode.
-   * @returns {Uint8Array} The encoded bytes.
+   * Any value to CP1252 bytes of its string form.
+   * @param {*} s
+   * @returns {Uint8Array}
    */
   strBytes(s) {
     return Best2Codec.strBytesCp1252(String(s ?? ''));
   },
 
   /**
-   * NUL-terminated text, the way result strings are published: decode up to
-   * the first NUL byte.
-   * @param {Uint8Array|number[]} b - Raw bytes.
-   * @returns {string} The text before the first NUL.
+   * Decode text up to the first NUL.
+   * @param {Uint8Array|number[]} b
+   * @returns {string}
    */
   cstr(b) {
     const z = b.indexOf(0);
@@ -110,17 +93,10 @@ const Best2Codec = {
   },
 
   /**
-   * EDIABAS's StringToValue: 0x hex, 0y binary, else decimal truncated at
-   * the first '.' or ','. Unparseable yields 0. This is what table cells
-   * are run through by tabseeku, so "0x10" seeks as 16.
-   *
-   * StringToValue uses Convert.ToInt64, which is ALL-OR-NOTHING: it
-   * throws on trailing junk and the caller catches it as 0. parseInt
-   * happily takes a valid prefix, and that difference is visible --
-   * y2bcd renders a non-BCD nibble as '*', so LSZ's ID_HW_NR is the text
-   * "2*", which the engine reports as 0 and parseInt would call 2.
-   * @param {*} s - The text to parse.
-   * @returns {number} The integer value, or 0.
+   * EDIABAS StringToValue: 0x hex, 0y binary, else decimal cut at '.' or ','.
+   * Anything not wholly a number gives 0.
+   * @param {*} s
+   * @returns {number}
    */
   strToValue(s) {
     const t = String(s ?? '').replace(/\s+$/, '');
@@ -139,9 +115,7 @@ const Best2Codec = {
       return Number.isFinite(v) ? v : 0;
     }
     if (low === '-' || low === '--') return 0;
-    if (/^[a-z]/i.test(low)) return 0; // a leading letter rejects it
-    // decimal, truncated at the first '.' or ',' -- then it must be a
-    // COMPLETE integer or the conversion fails
+    if (/^[a-z]/i.test(low)) return 0;
     const cut = t.trimStart().split(/[.,]/)[0];
     if (!/^[+-]?[0-9]+$/.test(cut)) return 0;
     const v = parseInt(cut, 10);
@@ -149,9 +123,9 @@ const Best2Codec = {
   },
 
   /**
-   * A float constant. EDIABAS writes them with either decimal separator.
-   * @param {*} s - The text to parse.
-   * @returns {number} The value, or 0 when it does not parse.
+   * Parse a float with either decimal separator.
+   * @param {*} s
+   * @returns {number} 0 when it does not parse.
    */
   parseNum(s) {
     if (s === undefined || s === null) return 0;
@@ -160,31 +134,22 @@ const Best2Codec = {
   },
 
   /**
-   * OpFlt2A, ported faithfully: round to floatPrecision (default 4)
-   * SIGNIFICANT digits (RoundToSignificantDigits, Math.Round = half-even),
-   * format invariant, then CUT THE STRING after the Nth digit character --
-   * including the engine's own quirk of truncating an exponent's digits.
-   * JS shortest-roundtrip formatting ("0.30000000000000004") never appears:
-   * the rounding and the cut both bound it.
-   * @param {number} value - The float to format.
-   * @param {number} [digits] - Significant digits to keep: the job's
-   *   setflt value, the engine default when it never set one.
-   * @returns {string} The engine's text for it.
+   * Float to text as EDIABAS flt2a does: round half-even to `digits`
+   * significant digits, then cut after the last kept digit.
+   * @param {number} value
+   * @param {number} [digits] - Significant digits (setflt).
+   * @returns {string}
    */
   fltText(value, digits = FLOAT_PRECISION) {
     let v = Number(value);
     if (Number.isFinite(v) && v !== 0) {
       const scale = 10 ** (Math.floor(Math.log10(Math.abs(v))) + 1);
       const x = (v / scale) * 10 ** digits;
-      let r = Math.round(x); // JS rounds half toward +inf...
-      if (Math.abs(x % 1) === 0.5 && r % 2 !== 0) r -= 1;
-      v = scale * (r / 10 ** digits); // ...Math.Round is half to even
+      let r = Math.round(x);
+      if (Math.abs(x % 1) === 0.5 && r % 2 !== 0) r -= 1; // half to even
+      v = scale * (r / 10 ** digits);
     }
-    // string.Format("{0}", double) on the engine's runtime is the "G"
-    // format, 15 significant digits, which hides the binary artifact the
-    // rounding leaves (100 * 0.123457 is 12.345699999999999 in a double);
-    // JS's shortest-roundtrip String() shows it, and the cut below would
-    // then keep "12.3456" where the engine prints "12.3457"
+    // Format to 15 significant digits to hide binary rounding noise.
     let s = Number.isFinite(v) ? String(Number(v.toPrecision(15))) : String(v);
     const em = /^(-?[\d.]+)e([+-])(\d+)$/.exec(s);
     if (em) s = `${em[1]}E${em[2]}${em[3].padStart(2, '0')}`;
@@ -202,13 +167,11 @@ const Best2Codec = {
   },
 
   /**
-   * Fold `n` bytes at `offset` into an unsigned number, LITTLE-endian (byte
-   * 0 is the low byte), zero-padding when the slice is short -- the way
-   * Register.GetValueData and Operand.GetValueData assemble a value.
-   * @param {Uint8Array|number[]} buf - The bytes.
-   * @param {number} offset - Index of the low byte.
-   * @param {number} n - How many bytes to fold.
-   * @returns {number} The unsigned value.
+   * Read `n` bytes at `offset` as an unsigned little-endian number.
+   * @param {Uint8Array|number[]} buf
+   * @param {number} offset
+   * @param {number} n
+   * @returns {number}
    */
   leValue(buf, offset, n) {
     let v = 0;
@@ -217,11 +180,10 @@ const Best2Codec = {
   },
 
   /**
-   * Serialize an unsigned number as `n` bytes, LITTLE-endian (low byte
-   * first); higher bytes are dropped.
-   * @param {number} value - The value (already non-negative).
-   * @param {number} n - How many bytes to write.
-   * @returns {Uint8Array} The bytes.
+   * Write an unsigned number as `n` little-endian bytes.
+   * @param {number} value - Non-negative.
+   * @param {number} n
+   * @returns {Uint8Array}
    */
   leBytes(value, n) {
     const out = new Uint8Array(n);
@@ -234,19 +196,10 @@ const Best2Codec = {
   },
 
   /**
-   * set_communication_pars, decoded the way EdInterfaceObd.cs reads it: the
-   * answer timeout, the regeneration gap and the response-pending timeout
-   * sit at a concept-specific index in the CommParameter words. The old
-   * "largest plausible timing word" guess picked ParTimeoutNr78 (5000 ms,
-   * the 0x78 busy-wait) as the answer timeout on every 0x1xx concept, so a
-   * silent KWP2000* probe cost 5 s where EDIABAS waits 500 ms -- the whole
-   * "MS45 takes ages to identify the first time".
-   *   concepts 1,2,3,5,6  (ISO 9141, KWP1281, DS1/DS2): [5] [6] [7]
-   *   0x10B/0x10C/0x10D   (KWP2000 std/BMW/*):          [2] [3] [4], Nr78 [7]
-   *   0x10F               (BMW-FAST):                    [2] [3] [4], Nr78 [6]
-   *   0x110               (D-CAN):                       [7] [8],     Nr78 [9]
-   * @param {number[]} words - The CommParameter words, concept first.
-   * @returns {CommParams} The decoded wire parameters.
+   * Decode set_communication_pars; the timing words sit at a
+   * concept-specific index.
+   * @param {number[]} words - Concept first.
+   * @returns {CommParams}
    */
   decodeCommParams(words) {
     const c = words[0];
@@ -274,9 +227,7 @@ const Best2Codec = {
       regen = at(8);
       timeoutNr78 = at(9);
     }
-    // a K-line SGBD that writes ParTimeoutStd as an explicit 0 means "no
-    // time limit": the GS20's FLASH_LOESCHEN does, for an erase that takes
-    // seconds, where every other job of it says 1000 ms -- not "unset"
+    // K-line timeout written as 0 means no limit (e.g. a long flash erase).
     const unbounded =
       c >= 0x1 && c <= 0x6 && words.length > 5 && words[5] === 0;
     return {

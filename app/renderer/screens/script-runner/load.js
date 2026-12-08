@@ -1,30 +1,21 @@
 /**
- * @file Turning dropped files into a runnable script, and picking the module
- * it drives.
- *
- * The two front ends -- a compiled `.IPO` and a source `.IPS` / `.SRC` -- meet
- * here and produce the same exec object the shipped scripts run as. Nothing is
- * stored: the files live in memory for as long as the screen is open.
+ * @file Turns dropped INPA files (.IPO, or .IPS / .SRC source) into a
+ * runnable script and picks the module it drives.
  */
 
 /**
- * Read every dropped file, sorting it into the script and its includes.
- *
- * A `.SRC` is ambiguous -- BMW writes both scripts and libraries with that
- * extension -- so the one the user named as the script wins and the rest are
- * offered as includes.
- *
- * @param {File[]} files The dropped or picked files.
+ * Sort dropped files into the script, its includes and the unusable rest.
+ * @param {File[]} files
  * @returns {Promise<{script: {name: string, bytes: Uint8Array}|null,
- *   includes: Object<string, string>, ignored: string[]}>} The script, the
- *   include texts by file name, and anything unusable.
+ *   includes: Object<string, string>, ignored: string[]}>} Includes are texts
+ *   by file name.
  */
 async function scriptRunnerRead(files) {
   const list = Array.from(files || []);
   const includes = {};
   const ignored = [];
   let script = null;
-  // a compiled file is unambiguous, so it claims the script slot first
+  // A compiled file takes the script slot first.
   const compiled = list.filter((f) => ipofIsCompiled(f.name));
   const sources = list.filter((f) => ipofIsSource(f.name));
   const pick = compiled[0] || sources[0] || null;
@@ -44,13 +35,9 @@ async function scriptRunnerRead(files) {
 }
 
 /**
- * Decode bytes as the latin-1 text INPA's own tooling writes.
- *
- * The sources are CP1252 and carry accented German; decoding them as UTF-8
- * would replace those bytes and change string literals the car may be shown.
- *
- * @param {Uint8Array} bytes The file bytes.
- * @returns {string} The text.
+ * Decode bytes as latin-1 so German string literals stay intact.
+ * @param {Uint8Array} bytes
+ * @returns {string}
  */
 function scriptRunnerText(bytes) {
   let s = '';
@@ -59,13 +46,11 @@ function scriptRunnerText(bytes) {
 }
 
 /**
- * Build a runnable exec from what the user supplied.
- *
- * @param {{name: string, bytes: Uint8Array}} script The script file.
- * @param {Object<string, string>} includes The include texts by name.
+ * Decode or compile the script into a runnable exec.
+ * @param {{name: string, bytes: Uint8Array}} script
+ * @param {Object<string, string>} includes - Include texts by name.
  * @returns {{ok: boolean, exec: Object|null, kind: string, errors: Object[],
- *   missing: string[], includes: string[]}} The result; `kind` is 'compiled'
- *   or 'source', and `errors` each carry a line and a ready-to-show text.
+ *   missing: string[], includes: string[]}} `kind` is 'compiled' or 'source'.
  */
 function scriptRunnerBuild(script, includes) {
   const stem = ipofStem(script.name);
@@ -106,20 +91,11 @@ function scriptRunnerBuild(script, includes) {
 }
 
 /**
- * The SGBD a script drives, taken from the script itself.
- *
- * A script's entry proc names the modules it accepts -- the same list
- * ipoScriptVariants reads for a scriptchange -- so the module is the script's
- * own choice, not a guess from the file name. Where the car can be asked (the
- * script names a group's variants), the group is resolved live and the car's
- * answer wins; otherwise the first name the script mentions that this build
- * ships is taken, and failing that the file's own stem, so the first job
- * fails with the shim's own message about an SGBD it does not have.
- *
- * @param {Object} exec The script.
- * @param {string} stem The file's name without its extension.
- * @returns {Promise<{sgbd: string, how: string, choices: string[]}>} The SGBD,
- *   how it was chosen, and every candidate the script named.
+ * Pick the SGBD a script drives: the car's group answer, else the first
+ * shipped module the script names, else the file's stem.
+ * @param {Object} exec
+ * @param {string} stem - File name without extension.
+ * @returns {Promise<{sgbd: string, how: string, choices: string[]}>}
  */
 async function scriptRunnerSgbd(exec, stem) {
   let known;
@@ -167,7 +143,7 @@ async function scriptRunnerSgbd(exec, stem) {
           };
         }
       } catch (e) {
-        /* no cable, or the group did not answer: fall through to the list */
+        /* no answer: fall through to the list */
       }
     }
   }

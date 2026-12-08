@@ -1,69 +1,40 @@
-// Remote diagnostics: an owner with the cable shares a live session; a helper
-// with the code drives the WHOLE app against the owner's car.
+// Remote diagnostics: an owner with the cable shares a session, and a helper
+// with the code drives the app against the owner's car. Only car routes
+// cross, over a WebRTC DataChannel; the owner runs each through its own shim.
+// Signaling goes through the beta worker (tools/beta/worker.js).
 //
-// THE SEAM IS THE JOB, NOT THE SCREEN. Both run the same static app -- same
-// screens, same VM, same data -- so nothing about the UI travels. The only
-// thing the helper's browser lacks is the physical transport, and the app
-// funnels every car-touching request through window.fetch to two routes:
-//   /api/ecu/<sgbd>/run/<job>   run a job (and the coding write route)
-//   /api/port                    which cable is attached
-// The helper forwards exactly those to the owner; everything else it answers
-// locally. The owner runs each forwarded job through its own real shim -- so
-// every telegram, retry and K-line timing stays on the owner's machine, and
-// only the finished result crosses the wire. One round trip per JOB.
-//
-// The transport is a WebRTC DataChannel, so once the two browsers are
-// introduced the car data flows peer-to-peer with no server in the path.
-// Signaling (offer/answer/ICE, matched by a one-shot code) rides the beta
-// worker; a public STUN server reflects each side's address; Cloudflare's
-// free TURN carries the ~10% of strict-NAT pairs that cannot punch through.
-// See tools/beta/worker.js for the signaling routes.
+// - The helper is untrusted: every safety check happens on the owner (_ownerHandle).
 
-// The car-touching routes that cross the wire: job runs and the coding
-// write/clear/flash routes, the cable-port probe, and /api/state (the topbar's
-// battery/ignition poll -- the owner's car's KL30/KL15, so it crosses too, or
-// the helper sees dashes for a live car). Everything else is answered locally.
-// Used by BOTH the owner-side gate (_ownerHandle, below) and the helper's fetch
-// shim (remote-ui.js), so it lives here in the engine.
 /**
- * The car-touching routes that cross the wire: job runs and the coding
- * write/clear/flash routes, the cable-port probe, and /api/state.
+ * Car routes forwarded to the owner; everything else is answered locally.
  * @type {RegExp}
  */
 const REMOTE_CAR_ROUTE =
   /\/api\/(ecu\/[^/]+\/(run|clear|write|flash)\/|port\b|state\b|flash\/)/;
 /**
- * A whole flashing OPERATION the owner runs for the helper (core/flash/flash-ops.js
- * registers them on window.flashOperations): the helper sends the
- * prepared images once instead of one job per 253-byte segment. Always
- * asked about, whatever the confirm setting.
+ * A whole flashing operation run by the owner (window.flashOperations).
+ * Always asks the owner.
  * @type {RegExp}
  */
 const REMOTE_OPERATION_ROUTE = /^\/api\/flash\/([a-z0-9-]+)/;
-/** Silence from the owner during an operation after which the helper gives up (the owner's prompt counts). */
+/** Owner silence during an operation before the helper gives up. */
 const REMOTE_OPERATION_IDLE_MS = 10 * 60 * 1000;
-/** A channel message is kept well under the browsers' limit; bigger ones go as ordered parts. */
+/** Larger channel messages are split into ordered parts. */
 const REMOTE_PART_SIZE = 48 * 1024;
 const REMOTE_PART_MAX = 256;
 const REMOTE_PART_TOTAL_MAX = 6 * 1024 * 1024;
 /**
- * Jobs a script sends on its own to hold a session -- never a car command, so
- * they never prompt the owner.
+ * Session-keeping jobs that never prompt the owner.
  * @type {RegExp}
  */
 const REMOTE_PLUMBING =
   /^(INITIALISIERUNG|IDENT|IDENT_\w+|INFO|DIAGNOSE_(AUFRECHT|ENDE|MODE)|ENDE)$/i;
-/** How long an owner's approval of a user action stays valid, in ms. */
+/** How long an owner's approval of an action lasts, ms. */
 const REMOTE_APPROVAL_MS = 15 * 60 * 1000;
 
-// THE APP VERSION BOTH ENDS MUST SHARE. The helper drives the owner's car
-// through the owner's shim, so both sides must speak the same routes, job
-// classifier and runtime; a helper on an older build could ask for things
-// the owner's build no longer means. A build ships version.js
-// (BMWEB_VERSION); a dev checkout has none and reports 'dev'.
 /**
- * The app version both ends of a session must share.
- * @returns {string} The build's version, or 'dev'.
+ * The app version both ends must share, or 'dev'.
+ * @returns {string}
  */
 function remoteVersion() {
   if (typeof window === 'undefined') return 'dev';
@@ -72,37 +43,34 @@ function remoteVersion() {
 }
 
 /**
- * The user action a helper's runtime tags a job with, so the owner approves
- * the action once rather than each job it sends. Helper-supplied DATA: it can
- * only widen consent the owner already gave, never grant it.
+ * The user action a helper tags a job with, so the owner approves it once.
+ * Helper-supplied: it may only reuse consent already given, never grant it.
  * @typedef {Object} RemoteAction
- * @property {string} id - Stable id for the action (<=64 chars).
- * @property {string} label - Human label shown to the owner (<=80 chars).
- * @property {string[]} jobs - The jobs this key can send (<=30, each <=40 chars).
+ * @property {string} id - Up to 64 chars.
+ * @property {string} label - Up to 80 chars.
+ * @property {string[]} jobs - Up to 30, each up to 40 chars.
  */
 
 /**
- * A message on the data channel between the two peers. The protocol is
- * byte-compatible across builds; these are the exact shapes on the wire.
+ * A data channel message.
  * @typedef {Object} RemoteMessage
- * @property {'hello'|'admit'|'req'|'res'|'prog'|'part'} t - Message type (prog: the owner's progress during an operation; part: a piece of a message too big for the channel).
- * @property {string} [id] - Request/response id (req, res).
- * @property {string} [path] - The forwarded route (req).
- * @property {{method?: string, body?: string, action?: RemoteAction}} [init] - fetch init (req).
- * @property {number} [status] - HTTP status (res).
- * @property {any} [body] - Response JSON (res).
- * @property {number} [took] - ms the job spent on the owner's cable (res).
- * @property {boolean} [ok] - Whether the helper was admitted (admit).
- * @property {'version'} [reason] - Why admission failed (admit).
- * @property {string} [ua] - Helper user agent (hello).
- * @property {string} [v] - Helper app version (hello).
- * @property {'rw'|'ro'} [access] - The access the owner granted (admit).
+ * @property {'hello'|'admit'|'req'|'res'|'prog'|'part'} t - prog: operation progress; part: piece of a large message.
+ * @property {string} [id] - req, res.
+ * @property {string} [path] - req.
+ * @property {{method?: string, body?: string, action?: RemoteAction}} [init] - req.
+ * @property {number} [status] - res.
+ * @property {any} [body] - res.
+ * @property {number} [took] - ms on the owner's cable (res).
+ * @property {boolean} [ok] - admit.
+ * @property {'version'} [reason] - admit.
+ * @property {string} [ua] - hello.
+ * @property {string} [v] - hello.
+ * @property {'rw'|'ro'} [access] - admit.
  */
 
 /**
  * The remote-diagnostics engine: signaling, WebRTC, session state and the
- * owner-side security gate. A single object (not a class) because it is one
- * long-lived session actor; the UI in remote-ui.js drives it through hooks.
+ * owner-side security gate. remote-ui.js drives it through hooks.
  */
 const Remote = {
   role: null, // 'owner' | 'helper' | null
@@ -117,40 +85,27 @@ const Remote = {
   onLog: null, // owner console hook
   onState: null, // UI hook: 'connecting'|'live'|'closed'
   jobs: 0,
-  ending: false, // set while end() runs, so onclose does not re-host
+  ending: false, // set during end(), so onclose does not re-host
   waiters: [], // helper: resolvers parked until the channel opens
 
-  // ---- OWNER-SIDE ACCESS POLICY (the security boundary) --------------------
-  // The helper's browser is outside this host's control, so NONE of the
-  // safety decisions may live there. These are set by the OWNER at host() time and
-  // enforced in _ownerHandle before a single telegram touches the car:
-  //   access        'rw' | 'ro'  -- 'ro' refuses every write/actuator route
-  //   confirmActions bool         -- writes/actuators wait for owner approval
-  //   accepted       bool         -- the owner has admitted THIS helper
-  // Defaults are the safe ones: read-only is not the default (a session is
-  // usually meant to help), but confirm-actions IS on, and a helper is never
-  // accepted until the owner clicks accept. onGate/onAccept are UI hooks.
-  access: 'rw',
-  confirmActions: true,
+  // ---- owner-side access policy, enforced in _ownerHandle ----
+  // Keep confirm on and the helper unaccepted until the owner clicks accept.
+  access: 'rw', // 'ro' refuses every write and actuator
+  confirmActions: true, // writes and actuators wait for owner approval
   accepted: false,
-  onGate: null, // (job, sgbd, arg) -> Promise<bool>  owner approves a write
-  onAwait: null, // helper: (waiting: bool, path) -- a request awaits the owner
-  onOperation: null, // owner: ({phase, label, what, write, stage, pct, ok, status}) -- a helper's flashing operation on this cable
-  awaiting: 0, // helper: how many such requests are outstanding
-  onAccept: null, // (info) -> Promise<bool>            owner admits a helper
-  peerInfo: null, // {ip, ua, at} best-effort helper details for the prompt
-  approved: new Map(), // action id -> {label, at}: actions the owner allowed
+  onGate: null, // owner approves a write: (req) -> Promise<bool>
+  onAwait: null, // helper: (waiting, path), a request awaits the owner
+  onOperation: null, // owner: progress of a helper's flashing operation
+  awaiting: 0, // helper: outstanding awaited requests
+  onAccept: null, // owner admits a helper: (info) -> Promise<bool>
+  peerInfo: null, // {ip, ua, at} for the admit prompt
+  approved: new Map(), // action id -> {label, at}
 
-  // signaling endpoint: the beta worker, /rtc/*. Reuses the same base the
-  // report endpoint uses so there is one worker to run, not two.
   /**
-   * The signaling base (`.../rtc`), derived from the beta report endpoint.
-   * @returns {string} The base URL, or '' when none is configured.
+   * The signaling base URL, from the beta report endpoint; '' when unset.
+   * @returns {string}
    */
   base() {
-    // the SAME endpoint the beta kit posts to; its default is baked in at
-    // deploy so a fresh visitor on the hosted site needs no setup. Settings
-    // 'betaEndpoint' overrides per install.
     const dflt =
       typeof BETA_ENDPOINT_DEFAULT === 'string' ? BETA_ENDPOINT_DEFAULT : '';
     const ep =
@@ -162,12 +117,10 @@ const Remote = {
   },
 
   /**
-   * The ICE configuration: Google's public STUN, plus a configured TURN.
+   * ICE servers: public STUN, plus TURN from Settings 'turn' when set.
    * @returns {{iceServers: object[]}}
    */
   ICE() {
-    // Google's public STUN (address reflection, free) + Cloudflare's free
-    // TURN when configured (Settings 'turn' = {urls, username, credential}).
     const servers = [{ urls: 'stun:stun.l.google.com:19302' }];
     const turn =
       typeof Settings !== 'undefined' ? Settings.get('turn', null) : null;
@@ -176,22 +129,20 @@ const Remote = {
   },
 
   /**
-   * A fresh session code: 8 unambiguous characters (no 0/O/1/I/L).
+   * A fresh session code: 8 unambiguous characters.
    * @returns {string}
    */
   newCode() {
-    // 8 unambiguous chars: a one-shot capability to command a car, so no
-    // 0/O/1/I/L, and short enough to read aloud.
     const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
     const a = crypto.getRandomValues(new Uint8Array(8));
     return Array.from(a, (b) => abc[b % abc.length]).join('');
   },
 
   /**
-   * POST to a signaling route, tagged with the session code.
-   * @param {string} action - The route under `/rtc/` (offer, answer, poll).
-   * @param {object} body - The JSON payload.
-   * @returns {Promise<any>} The parsed response.
+   * POST to a signaling route with the session code.
+   * @param {string} action - Route under `/rtc/`.
+   * @param {object} body
+   * @returns {Promise<any>}
    * @throws {Error} When no endpoint is configured or the request fails.
    */
   async sig(action, body) {
@@ -211,22 +162,18 @@ const Remote = {
   },
 
   /**
-   * Record a session log line: the owner sees the helper's cadence; the helper
-   * echoes to the console and the status bar.
-   * @param {string} text - The line (a leading gap is prefixed for slow ones).
+   * Log a session line (owner console; helper browser console and status bar).
+   * @param {string} text
    * @returns {void}
    */
   log(text) {
     this.jobs += /job/.test(text) ? 1 : 0;
-    // the gap since the previous line: on the owner it shows the helper's
-    // cadence (how long the cable sat idle between its requests)
+    // prefix the idle gap since the previous line
     const now = Date.now();
     const gap = this._lastLogAt ? now - this._lastLogAt : 0;
     this._lastLogAt = now;
     if (gap >= 700 && /running/.test(text)) text = `+${gap} ms · ${text}`;
     if (this.onLog) this.onLog(text);
-    // the helper has no console panel: its lines go to the browser console
-    // (and a timing line to the status bar) so a slow session can be read
     if (this.role === 'helper') {
       if (typeof console !== 'undefined') console.log('[remote] ' + text);
       if (/^(slow|helper idle)/.test(text) && typeof sbLeft !== 'undefined')
@@ -234,50 +181,38 @@ const Remote = {
     }
   },
 
-  // ---- owner: run a forwarded request through the REAL shim ----------------
+  // ---- owner: run forwarded requests ----
 
   /**
-   * OWNER: run a helper's forwarded request through the real shim, after the
-   * route allowlist, the access level and (for a write/actuator) the owner's
-   * per-action approval. The single security boundary; the helper is untrusted.
-   * @param {RemoteMessage} msg - The helper's `req` message.
+   * Owner: run a helper's request after the route allowlist, access level and
+   * approval checks. The single security boundary.
+   * @param {RemoteMessage} msg - The helper's `req`.
    * @returns {Promise<void>}
    */
   async _ownerHandle(msg) {
     if (msg.t !== 'req') return;
-    // EVERYTHING below runs on the OWNER, the only party at the car and the
-    // only one that cannot be spoofed. The helper's request is DATA, never a
-    // command we trust: validate the route, enforce the access level, and get
-    // owner approval for writes -- all before window.fetch touches the wire.
     const reply = (status, body, took) =>
       this._send({ t: 'res', id: msg.id, status, body, took });
 
-    // (1) ROUTE ALLOWLIST on the owner side. The helper-side filter is on the
-    // wrong side of the trust boundary; this is the one that counts. Only the
-    // sanctioned car routes may run -- anything else is refused, never fetched.
+    // (1) Route allowlist: refuse anything else, never fetch it.
     const rel = String(msg.path || '');
     if (!REMOTE_CAR_ROUTE.test(rel)) {
       this.log(`refused (not a car route): ${rel.slice(0, 80)}`);
       return reply(403, { error: 'remote: route not permitted' });
     }
 
-    // a whole flashing operation: its own gate, always asked about
     const opM = REMOTE_OPERATION_ROUTE.exec(rel);
     if (opM) return this._ownerOperation(msg, opM[1], reply);
 
-    // classify what this request would do to the car
     const runM = /\/api\/ecu\/([^/]+)\/(run|clear|write|flash)\/([^/?]+)/.exec(
       rel
     );
     const sgbd = runM ? runM[1] : '';
     const verb = runM ? runM[2] : /\/(port|state)\b/.test(rel) ? 'read' : '';
     const job = runM ? decodeURIComponent(runM[3]) : '';
-    // clear/write/flash routes are writes by definition; a /run/ job is a write
-    // when the classifier says so (same isWriteJob the local write-guard uses),
-    // and STEUERN_/STELL_ actuator drives count as dangerous too. Routes with
-    // NO job (/port, /state) are always reads -- never pass an empty name to
-    // isWriteJob, whose default-deny would wrongly flag it as a write.
-    const isRunFamily = !!runM; // /run|clear|write|flash/<job>
+    // Writes: clear/write/flash routes, write jobs and actuators. Never pass an
+    // empty job name to isWriteJob (it denies by default).
+    const isRunFamily = !!runM;
     const isW =
       isRunFamily && typeof isWriteJob === 'function' && isWriteJob(job);
     const isActuator = isRunFamily && /^(STEUERN|STELL|START)/i.test(job);
@@ -288,28 +223,14 @@ const Remote = {
       isW ||
       isActuator;
 
-    // (2) ACCESS LEVEL. A read-only share refuses every write/actuator, so the
-    // car cannot be written no matter what the helper's browser sends.
+    // (2) Read-only refuses every write and actuator.
     if (this.access === 'ro' && dangerous) {
       this.log(`blocked (read-only session): ${sgbd} ${job || verb}`);
       return reply(403, { error: 'remote: this session is read-only' });
     }
 
-    // (3) PER-ACTION CONFIRM. When on (default), a write/actuator waits for the
-    // owner's approval before it runs -- the confirm lives here, not in the
-    // helper's UI which this side cannot trust. Reads never prompt, so a
-    // normal session stays frictionless.
-    //
-    // The unit of consent is the USER ACTION, not the job: one INPA key
-    // press is several jobs (stop, start with the new setpoint, the screen's
-    // keep-alive every tick), and asking for each made a session
-    // unusable. The helper's runtime tags every job with the action it
-    // serves; the owner approves that action once and its later jobs pass
-    // until the session ends or the approval ages out. Session plumbing a
-    // script sends on its own (INITIALISIERUNG, IDENT, DIAGNOSE_AUFRECHT...)
-    // is not a car command and never prompts. The tag is helper-supplied
-    // DATA: it can only widen consent the owner already gave to that action,
-    // never grant it, and a read-only session still refuses every write.
+    // (3) Writes wait for the owner's approval, given once per user action
+    // (one key press may send several jobs) until it expires.
     const act = this._actionOf(msg);
     const plumbing = isRunFamily && REMOTE_PLUMBING.test(job);
     if (
@@ -344,9 +265,6 @@ const Remote = {
       }
     }
 
-    // approved -- run it through the owner's REAL shim and return the JSON.
-    // Timed, so a slow session can be read: the owner's line is the time on
-    // this machine's cable; the helper's line is the whole round trip.
     this.log(`job ${sgbd || ''} ${job || verb} · running…`);
     const t0 = Date.now();
     let status, body;
@@ -367,14 +285,10 @@ const Remote = {
   },
 
   /**
-   * OWNER: run a whole flashing operation for the helper, on this cable.
-   * The payload is the helper's prepared images (DATA: decoded and checked
-   * by the operation itself); the owner is asked every time, read-only
-   * sessions refuse, and stages / progress / log lines go back as `prog`
-   * messages while it runs. The result is the operation's {ok, status}.
-   * @param {RemoteMessage} msg - The helper's `req` message.
-   * @param {string} op - The operation name from the route.
-   * @param {(status: number, body: object, took?: number) => void} reply - Answers the request.
+   * Owner: run a whole flashing operation for the helper, reporting progress.
+   * @param {RemoteMessage} msg
+   * @param {string} op - Operation name.
+   * @param {(status: number, body: object, took?: number) => void} reply
    * @returns {Promise<void>}
    */
   async _ownerOperation(msg, op, reply) {
@@ -398,9 +312,7 @@ const Remote = {
       this.log(`refused (bad payload): ${handler.label}: ${e.message}`);
       return reply(400, { error: `remote: ${e.message}` });
     }
-    // a write is asked about EVERY time, whatever the confirm setting: it is
-    // the one thing a helper can do that can leave the car not starting. A
-    // read runs like any other read, logged.
+    // Always ask before a write, whatever the confirm setting.
     if (handler.write) {
       if (typeof this.onGate !== 'function')
         return reply(403, {
@@ -427,7 +339,6 @@ const Remote = {
       }
     }
     this.log(`${handler.label} · running on this cable…`);
-    // the owner watches it happen: a write must not be interrupted
     const show = (ev) => {
       if (typeof this.onOperation !== 'function') return;
       try {
@@ -438,7 +349,7 @@ const Remote = {
           ...ev,
         });
       } catch {
-        /* the screen's slip must not stop the operation */
+        /* a UI error must not stop the operation */
       }
     };
     show({ phase: 'start' });
@@ -483,8 +394,8 @@ const Remote = {
   },
 
   /**
-   * The validated action tag the helper's runtime put on a request.
-   * @param {RemoteMessage} msg - The request.
+   * The request's action tag, validated.
+   * @param {RemoteMessage} msg
    * @returns {RemoteAction|null}
    */
   _actionOf(msg) {
@@ -502,9 +413,8 @@ const Remote = {
   },
 
   /**
-   * A still-fresh approval the owner gave for an action, or null (expired ones
-   * are dropped).
-   * @param {string} id - The action id.
+   * The owner's unexpired approval of an action, or null.
+   * @param {string} id
    * @returns {{label: string, at: number}|null}
    */
   _approvedAction(id) {
@@ -518,7 +428,7 @@ const Remote = {
   },
   /**
    * Record the owner's approval of an action.
-   * @param {RemoteAction} act - The approved action.
+   * @param {RemoteAction} act
    * @returns {void}
    */
   _approveAction(act) {
@@ -526,12 +436,11 @@ const Remote = {
   },
 
   /**
-   * Best-effort argument of a request, to show the owner what a write would do.
-   * @param {RemoteMessage} msg - The request.
+   * A request's job argument, best effort, to show the owner.
+   * @param {RemoteMessage} msg
    * @returns {string}
    */
   _argOf(msg) {
-    // best-effort: show the owner the job's argument if the helper sent one
     try {
       const q = String(msg.path || '').split('?')[1] || '';
       const p = new URLSearchParams(q);
@@ -541,18 +450,9 @@ const Remote = {
     }
   },
 
-  // ---- helper: turn a car fetch into a peer request -----------------------
-
-  // The channel is not open for a moment after join() (ICE is still running)
-  // and again after a reconnect. A request in that window must WAIT, not go
-  // to the local shim: on the helper's machine the local shim has no cable,
-  // and "no cable" is exactly the wrong answer for "the owner is not here
-  // yet". Rejects if the session ends or the peer never shows.
   /**
-   * HELPER: resolve once the channel is open, parking the caller while ICE or a
-   * reconnect is still in flight (a car request must wait for the owner, not
-   * fall through to the cable-less local shim).
-   * @param {number} [ms=20000] - How long to wait before rejecting.
+   * Helper: resolve once the channel is open; never fall through to the local shim.
+   * @param {number} [ms=20000]
    * @returns {Promise<void>}
    */
   _ready(ms = 20000) {
@@ -570,8 +470,8 @@ const Remote = {
     });
   },
   /**
-   * Resolve or reject every parked `_ready` waiter.
-   * @param {Error} [err] - Reject with this; resolve when absent.
+   * Settle every parked `_ready` waiter.
+   * @param {Error} [err] - Reject with this; else resolve.
    * @returns {void}
    */
   _wake(err) {
@@ -583,15 +483,9 @@ const Remote = {
     }
   },
 
-  // A request the owner may have to approve: the same shape the owner's gate
-  // classifies (a clear/write/flash route, or a run job the write classifier
-  // or the actuator prefix flags). Used only to tell the helper it is waiting
-  // on a person, not on the car.
   /**
-   * Whether a route would need the owner's approval (a clear/write/flash, or a
-   * run job the write classifier or actuator prefix flags). Used only to tell
-   * the helper it is waiting on a person.
-   * @param {string} path - The route.
+   * Whether a route needs the owner's approval; only for the helper's wait UI.
+   * @param {string} path
    * @returns {boolean}
    */
   _needsApproval(path) {
@@ -607,18 +501,15 @@ const Remote = {
   },
 
   /**
-   * HELPER: turn a car fetch into a peer request and resolve with a Response
-   * the shim consumes exactly like a real one.
-   * @param {string} path - The car route.
-   * @param {RequestInit & {action?: RemoteAction}} [init] - fetch init, plus the tagged action.
+   * Helper: send a car fetch to the owner and resolve with a Response.
+   * @param {string} path
+   * @param {RequestInit & {action?: RemoteAction}} [init]
    * @returns {Promise<Response>}
    * @throws {Error} On timeout or a dropped session.
    */
   async request(path, init) {
     await this._ready();
-    // where a slow session spends its time when the owner's cable is quick:
-    // the gap between the last answer and this request is the helper's own
-    // think time -- a background tab's throttled timers show up here
+    // log the helper's own idle time (e.g. a throttled background tab)
     if (this._lastRes) {
       const idle = Date.now() - this._lastRes;
       if (idle > 800) {
@@ -630,7 +521,7 @@ const Remote = {
         );
       }
     }
-    // tell the helper why this one may take a moment: a person is asked
+    // tell the helper it waits on a person
     const gated = this._needsApproval(path) && this.access !== 'ro';
     if (gated) {
       this.awaiting = (this.awaiting || 0) + 1;
@@ -660,9 +551,7 @@ const Remote = {
         at: Date.now(),
         path,
       });
-      // strip method/body to a structured-clonable shape
-      // ...plus the user action the runtime tagged the job with (id, label,
-      // the jobs the key can send), so the owner approves the action once
+      // method, body and the action tag only
       const act =
         init && init.action && typeof init.action === 'object'
           ? {
@@ -687,21 +576,15 @@ const Remote = {
   },
 
   /**
-   * HELPER: ask the owner to run a whole flashing operation (the prepared
-   * images in `text`, as core/flash/flash-ops.js encodes them) and report as it
-   * goes. Resolves with a Response whose JSON is the operation's
-   * {ok, status}; rejects when the owner falls silent for
-   * REMOTE_OPERATION_IDLE_MS (its approval prompt counts as silence).
-   * @param {string} path - The operation route, /api/flash/<op>.
-   * @param {string} text - The payload.
+   * Helper: ask the owner to run a whole flashing operation.
+   * @param {string} path - /api/flash/<op>.
+   * @param {string} text - Payload from flash-ops.js.
    * @param {{action?: RemoteAction, onProgress?: (m: {stage?: string, pct?: number, what?: string, note?: string}) => void}} [opts]
    * @returns {Promise<Response>}
    */
   async requestOperation(path, text, opts = {}) {
     await this._ready();
-    // the wait is for the owner's answer to the prompt, not for the whole
-    // operation: it ends at the first progress report (a read needs no
-    // answer, so its first report comes at once), or at the response
+    // awaiting ends at the first progress report or the response
     this.awaiting = (this.awaiting || 0) + 1;
     if (this.onAwait) this.onAwait(true, path);
     let waiting = true;
@@ -762,9 +645,8 @@ const Remote = {
   },
 
   /**
-   * HELPER: the owner's progress during an operation: hand it to the
-   * request's listener and keep the request alive.
-   * @param {RemoteMessage} msg - The owner's `prog` message.
+   * Helper: pass operation progress on and keep the request alive.
+   * @param {RemoteMessage} msg
    * @returns {void}
    */
   _helperProgress(msg) {
@@ -781,15 +663,14 @@ const Remote = {
           note: msg.note != null ? String(msg.note) : undefined,
         });
       } catch {
-        /* a listener's slip must not break the request */
+        /* a listener error must not break the request */
       }
     }
   },
 
   /**
-   * HELPER: settle the pending request a `res` message answers, logging a slow
-   * round trip and handing back a Response.
-   * @param {RemoteMessage} msg - The owner's `res` message.
+   * Helper: settle the request a `res` answers.
+   * @param {RemoteMessage} msg
    * @returns {void}
    */
   _helperResponse(msg) {
@@ -797,7 +678,6 @@ const Remote = {
     if (!p) return;
     clearTimeout(p.timer);
     this.pending.delete(msg.id);
-    // where a slow answer spent its time: on the owner's cable, or between
     const total = Date.now() - (p.at || Date.now());
     this._lastRes = Date.now();
     if (total > 1500) {
@@ -809,7 +689,6 @@ const Remote = {
             : '')
       );
     }
-    // hand back a Response the shim/api() consumes exactly like a real one
     p.resolve(
       new Response(JSON.stringify(msg.body), {
         status: msg.status || 200,
@@ -819,8 +698,8 @@ const Remote = {
   },
 
   /**
-   * Send a message over the data channel when it is open.
-   * @param {RemoteMessage} obj - The message.
+   * Send a message if the channel is open.
+   * @param {RemoteMessage} obj
    * @returns {void}
    */
   _send(obj) {
@@ -830,8 +709,7 @@ const Remote = {
       this.chan.send(text);
       return;
     }
-    // a flashing operation carries whole images, far over a channel
-    // message's limit: ordered parts, joined by the other end
+    // too big: send ordered parts
     const id = `${++this.partSeq}`;
     const n = Math.ceil(text.length / REMOTE_PART_SIZE);
     for (let i = 0; i < n; i++) {
@@ -848,10 +726,8 @@ const Remote = {
   },
 
   /**
-   * One part of a message that came in pieces: the whole message once the
-   * last part is in, else null. Bounded: too many parts, or too much in all,
-   * drops the message.
-   * @param {{id?: string, i?: number, n?: number, s?: string}} part - The part.
+   * Collect one part; the whole message once complete, else null. Oversize messages are dropped.
+   * @param {{id?: string, i?: number, n?: number, s?: string}} part
    * @returns {RemoteMessage|null}
    */
   _joinPart(part) {
@@ -881,9 +757,8 @@ const Remote = {
   },
 
   /**
-   * Route an inbound channel message by role: owner admits then handles;
-   * helper takes admit/res.
-   * @param {MessageEvent} ev - The channel message event.
+   * Route an inbound channel message by role.
+   * @param {MessageEvent} ev
    * @returns {void}
    */
   _onMessage(ev) {
@@ -898,8 +773,7 @@ const Remote = {
       if (!msg) return;
     }
     if (this.role === 'owner') {
-      // the helper's greeting: hold it for the owner to accept before ANY job
-      // is honoured. Until accepted, every request is refused.
+      // Refuse every request until the owner admits the helper.
       if (msg.t === 'hello') {
         this._ownerAccept(msg);
         return;
@@ -924,19 +798,13 @@ const Remote = {
     }
   },
 
-  // OWNER: a helper's channel opened and it said hello. Do NOT go live or run
-  // anything until the owner clicks accept -- connecting the DataChannel is not
-  // consent. Show who is asking (best-effort details) and wait.
   /**
-   * OWNER: a helper's channel opened and greeted; refuse a version mismatch,
-   * else ask the owner to admit. Nothing runs until they accept.
-   * @param {RemoteMessage} hello - The helper's `hello` message.
+   * Owner: refuse a version mismatch, else ask the owner to admit the helper.
+   * @param {RemoteMessage} hello
    * @returns {Promise<void>}
    */
   async _ownerAccept(hello) {
-    // VERSIONS MUST MATCH before the owner is even asked: a mismatched
-    // helper is refused outright, told both versions, and the code stays
-    // live for a helper on the right build.
+    // refuse a version mismatch; the code stays live
     const mine = remoteVersion();
     const theirs = String((hello && hello.v) || '').slice(0, 40) || 'unknown';
     if (theirs !== mine) {
@@ -965,18 +833,17 @@ const Remote = {
       }
     } else {
       ok = true;
-    } // no UI hook (headless/tests): admit
+    } // no UI hook (headless): admit
     if (this.ending || this.role !== 'owner') return;
     if (!ok) {
       this.log('you declined the helper');
       this._send({ t: 'admit', ok: false });
-      // drop this helper but keep the code alive for another try
+      // keep the code alive for another try
       this._rehost().catch((e) => this.end(e.message));
       return;
     }
     this.accepted = true;
-    // the share is now established: it no longer expires, and a reload should
-    // resume it silently rather than starting a fresh 5-minute window.
+    // established: no expiry, and a reload resumes it
     if (this._expiry) {
       clearTimeout(this._expiry);
       this._expiry = null;
@@ -989,23 +856,20 @@ const Remote = {
       }
     } catch {}
     this.log('you admitted the helper');
-    // one driver on the cable: close the owner's own live module so the
-    // helper's jobs are not queued behind its screen cycles
+    // one driver on the cable: pause the owner's live module
     if (typeof ipoPauseForRemote === 'function') ipoPauseForRemote();
     if (this.onState) this.onState('live');
     this._send({ t: 'admit', ok: true, access: this.access });
   },
 
-  // HELPER: the owner accepted (or refused). Only now is the session usable.
   /**
-   * HELPER: the owner accepted or refused; reveal the app or end the session.
-   * @param {RemoteMessage} msg - The owner's `admit` message.
+   * Helper: the owner admitted or refused.
+   * @param {RemoteMessage} msg
    * @returns {void}
    */
   _helperAdmitted(msg) {
     if (msg.ok) {
       this.access = msg.access || 'rw';
-      // let the helper in: drop the full-screen wait, reveal the app + badge
       if (typeof document !== 'undefined') {
         document.getElementById('remote-overlay')?.remove();
         if (typeof showRemoteBar === 'function') showRemoteBar();
@@ -1023,38 +887,34 @@ const Remote = {
     }
   },
 
-  // ---- connection lifecycle ------------------------------------------------
+  // ---- connection lifecycle ----
 
   /**
-   * Wire a data channel's open/close/message handlers for the current role.
-   * @param {RTCDataChannel} chan - The channel.
+   * Wire a data channel's handlers for the current role.
+   * @param {RTCDataChannel} chan
    * @returns {void}
    */
   _wire(chan) {
     this.chan = chan;
     chan.onopen = () => {
       if (this.role === 'owner') {
-        // wait for the helper's hello, then for the owner to accept. Not live
-        // yet, and _wake stays parked so no queued helper request runs.
+        // not live until the owner admits the helper
         this.accepted = false;
         this.log('someone is connecting. Waiting to admit them…');
         if (this.onState) this.onState('connecting');
       } else {
-        // HELPER: greet the owner; the session is not usable until admitted.
         this.log('connected. Waiting for the owner to admit you…');
         this._send({
           t: 'hello',
           ua: (typeof navigator !== 'undefined' && navigator.userAgent) || '',
           v: remoteVersion(),
         });
-        // do NOT _wake here; _helperAdmitted does once the owner accepts.
+        // Don't _wake here; _helperAdmitted does.
       }
     };
     chan.onclose = () => {
       if (this.ending) return;
-      // The helper closing its tab, or losing the network, must not end the
-      // OWNER's share: the code they were given should keep working. Put a
-      // fresh offer under the same code and wait again.
+      // a lost helper doesn't end the share: re-offer under the same code
       if (this.role === 'owner')
         this._rehost().catch((e) => this.end(e.message));
       else this.end('the owner disconnected');
@@ -1062,20 +922,14 @@ const Remote = {
     chan.onmessage = (ev) => this._onMessage(ev);
   },
 
-  // A closed data channel is not always reported (a peer that vanishes mid-
-  // ICE, a laptop lid): the connection state is. 'disconnected' gets a grace
-  // period since it flaps on WiFi; 'failed'/'closed' are final.
   /**
-   * Watch a peer connection's state for a loss the channel's onclose never
-   * reported, routing every loss through that one decision point.
-   * @param {RTCPeerConnection} pc - The connection.
+   * Catch connection losses the channel's onclose misses; 'disconnected' gets a grace period.
+   * @param {RTCPeerConnection} pc
    * @returns {void}
    */
   _watch(pc) {
     let grace = null;
-    // The channel's onclose is the one place that decides "re-host or end";
-    // route every loss through it. A helper whose ICE never completed has no
-    // channel at all, and used to sit with the red border forever.
+    // route losses through onclose, which decides re-host or end
     const lost = (why) => {
       if (this.ending || pc !== this.pc) return;
       if (this.chan && this.chan.onclose) this.chan.onclose();
@@ -1084,7 +938,7 @@ const Remote = {
       else this.end(why);
     };
     pc.onconnectionstatechange = () => {
-      if (pc !== this.pc) return; // an old connection
+      if (pc !== this.pc) return; // stale
       const st = pc.connectionState;
       if (st === 'connected' && grace) {
         clearTimeout(grace);
@@ -1101,19 +955,15 @@ const Remote = {
     };
   },
 
-  // Drop every piece of a previous session so a new host()/join() starts
-  // clean. Silent: no hooks, no log. end() is the loud version.
   /**
-   * Drop every piece of the current session so a new host()/join() starts
-   * clean. Silent; end() is the loud version.
+   * Drop the current session silently; end() is the loud version.
    * @returns {void}
    */
   _teardown() {
-    // a new/reconnecting helper must be admitted afresh -- consent never
-    // carries across peers or across a re-host under the same code.
+    // Consent never carries across peers or re-hosts.
     this.accepted = false;
     this.peerInfo = null;
-    this.approved.clear(); // consent to an action ends with the session
+    this.approved.clear();
     if (this.poll) {
       clearInterval(this.poll);
       this.poll = null;
@@ -1142,12 +992,8 @@ const Remote = {
     }
   },
 
-  // OWNER: the helper went away; offer again under the SAME code so the code
-  // they already have still connects. The worker treats a new offer as a new
-  // round (it clears the old answer), so the helper's next join is accepted.
   /**
-   * OWNER: the helper went away; offer again under the SAME code so the code
-   * already given out still connects.
+   * Owner: re-offer under the same code after the helper left.
    * @returns {Promise<void>}
    */
   async _rehost() {
@@ -1161,8 +1007,7 @@ const Remote = {
   },
 
   /**
-   * OWNER: create the peer connection, gather ICE, post the offer, and poll for
-   * the helper's answer.
+   * Owner: post an offer and poll for the helper's answer.
    * @returns {Promise<void>}
    */
   async _offer() {
@@ -1172,9 +1017,8 @@ const Remote = {
     const offer = await this.pc.createOffer();
     await this.pc.setLocalDescription(offer);
     await this._gathered(this.pc);
-    // localDescription now carries every candidate: one write, nothing to race
+    // one write with every candidate
     await this.sig('offer', { offer: this.pc.localDescription });
-    // poll for the helper's answer (candidates ride inside it too)
     let answered = false;
     const pc = this.pc;
     this.poll = setInterval(async () => {
@@ -1184,24 +1028,17 @@ const Remote = {
         answered = true;
         await this.pc.setRemoteDescription(r.answer);
         this.log('helper joined. Negotiating');
-        // older clients still trickle; keep draining for them
+        // older clients trickle
         await this._drainIce('helperIce');
       }
     }, 1500);
   },
 
-  // Trickle ICE through KV does not work across edge locations: the mailbox
-  // is eventually consistent (a write can take up to a minute to show at
-  // another PoP) and the candidate list was a read-modify-write on one key,
-  // so concurrent posts overwrote each other and the read-once poll raced
-  // the writes. Same-LAN peers hit one PoP and never saw it; a phone on
-  // data or a parent across town did, every first attempt. So: gather
-  // first, then post ONE description with every candidate inside it.
   /**
-   * Resolve once ICE gathering completes, so the description carries every
-   * candidate (a slow TURN lookup must not stall past `ms`).
-   * @param {RTCPeerConnection} pc - The connection.
-   * @param {number} [ms=3000] - Cap on the wait.
+   * Resolve once ICE gathering completes (capped), so one description carries
+   * every candidate. Don't trickle: the signaling store is eventually consistent.
+   * @param {RTCPeerConnection} pc
+   * @param {number} [ms=3000]
    * @returns {Promise<void>}
    */
   _gathered(pc, ms = 3000) {
@@ -1211,7 +1048,7 @@ const Remote = {
         clearTimeout(t);
         resolve();
       };
-      const t = setTimeout(done, ms); // a slow TURN lookup must not stall
+      const t = setTimeout(done, ms);
       pc.onicegatheringstatechange = () => {
         if (pc.iceGatheringState === 'complete') done();
       };
@@ -1219,9 +1056,9 @@ const Remote = {
   },
 
   /**
-   * Apply any trickled ICE candidates an older client posted under `fromKey`.
-   * @param {string} fromKey - The signaling key to poll (helperIce, ownerIce).
-   * @returns {Promise<any>} The poll response, or null.
+   * Apply trickled ICE candidates an older client posted.
+   * @param {string} fromKey - helperIce or ownerIce.
+   * @returns {Promise<any>} Poll response, or null.
    */
   async _drainIce(fromKey) {
     const r = await this.sig('poll', { want: fromKey }).catch(() => null);
@@ -1237,15 +1074,11 @@ const Remote = {
     return r;
   },
 
-  // OWNER: create the session, wait for the helper's answer + ICE.
-  // opts.access ('rw'|'ro') and opts.confirmActions (bool) are the owner's
-  // policy for THIS session, enforced in _ownerHandle. Defaults: full access,
-  // confirm on -- the safe pair.
   /**
-   * OWNER: start a new session under a fresh code with a chosen policy.
+   * Owner: start a session under a fresh code.
    * @param {Object} [opts]
-   * @param {'rw'|'ro'} [opts.access='rw'] - Access ceiling for the helper.
-   * @param {boolean} [opts.confirmActions=true] - Ask before each write/actuator.
+   * @param {'rw'|'ro'} [opts.access='rw']
+   * @param {boolean} [opts.confirmActions=true] - Ask before each write.
    * @returns {Promise<string>} The session code.
    */
   async host(opts = {}) {
@@ -1256,12 +1089,9 @@ const Remote = {
     });
   },
 
-  // Re-host an EXISTING share (page reload / auto-reconnect) under the SAME
-  // code and the SAME policy, so the code the owner already gave out keeps
-  // working. The worker re-offer clears the stale answer/ICE for us.
   /**
-   * OWNER: re-host a saved share (a reload) under the same code and policy.
-   * @param {{code: string, access?: string, confirmActions?: boolean, startedAt?: number}} saved - A saved share.
+   * Owner: re-host a saved share under the same code and policy.
+   * @param {{code: string, access?: string, confirmActions?: boolean, startedAt?: number}} saved
    * @returns {Promise<string>} The session code.
    * @throws {Error} When there is no session to resume.
    */
@@ -1274,20 +1104,17 @@ const Remote = {
     });
   },
 
-  // The share worker for host()/resume(): set the owner policy, remember it so
-  // a reload can restore it, arm the "no helper in 5 min" expiry, then offer.
   /**
-   * The shared worker for host()/resume(): set the owner policy, remember it so
-   * a reload can restore it, arm the "no helper in 5 min" expiry, then offer.
-   * @param {string} code - The session code.
-   * @param {{access: 'rw'|'ro', confirmActions: boolean, startedAt: number}} policy - The owner policy.
+   * Set and persist the owner policy, arm the expiry, then offer.
+   * @param {string} code
+   * @param {{access: 'rw'|'ro', confirmActions: boolean, startedAt: number}} policy
    * @returns {Promise<string>} The session code.
    * @throws {Error} When no signaling endpoint is configured.
    */
   async _share(code, policy) {
     if (!this.base())
       throw new Error('no signaling endpoint — set one in Settings');
-    this._teardown(); // whatever came before
+    this._teardown();
     if (
       this.role === 'helper' &&
       typeof uninstallRemoteHelperShim === 'function'
@@ -1299,24 +1126,20 @@ const Remote = {
     this.startedAt = policy.startedAt;
     this.accepted = false;
     this.code = code;
-    this._persist(); // survive a reload
-    this._armExpiry(); // end if nobody joins in 5 min
+    this._persist();
+    this._armExpiry();
     if (this.onState) this.onState('connecting');
     await this._offer();
     return this.code;
   },
 
-  // ---- share persistence + auto-reconnect ---------------------------------
-  // Only the OWNER's SHARE persists (code + policy + when it started) -- never
-  // a live connection (an RTCPeerConnection dies with the page). On the next
-  // load we re-host under the same code. Ends 5 min after startedAt if no
-  // helper was ever admitted.
+  // ---- share persistence ----
+  // A share nobody was admitted to ends after EXPIRE_MS.
   SHARE_KEY: 'bmweb.remote.share',
   EXPIRE_MS: 5 * 60 * 1000,
 
   /**
-   * Persist the owner's share (code + policy + start time) so a reload can
-   * re-host it.
+   * Save the owner's share so a reload can re-host it.
    * @returns {void}
    */
   _persist() {
@@ -1342,15 +1165,13 @@ const Remote = {
     } catch {}
   },
   /**
-   * The resumable saved share, or null (an unjoined share older than the expiry
-   * is not resumable and is cleared).
+   * The resumable saved share, or null; clears an expired one.
    * @returns {{code: string, access?: string, confirmActions?: boolean, startedAt?: number, everJoined?: boolean}|null}
    */
   savedShare() {
     try {
       const s = JSON.parse(localStorage.getItem(this.SHARE_KEY) || 'null');
       if (!s || !s.code) return null;
-      // an expired share (>5 min, never joined) is not resumable
       if (!s.everJoined && Date.now() - (s.startedAt || 0) > this.EXPIRE_MS) {
         this._clearPersist();
         return null;
@@ -1361,13 +1182,11 @@ const Remote = {
     }
   },
   /**
-   * Arm the "no helper in 5 min" timer (an admitted helper cancels it).
+   * Arm the expiry timer; admitting a helper cancels it.
    * @returns {void}
    */
   _armExpiry() {
     if (this._expiry) clearTimeout(this._expiry);
-    // once a helper is admitted the share is "established" and does not expire;
-    // until then, end it EXPIRE_MS after it first started.
     const left = this.EXPIRE_MS - (Date.now() - (this.startedAt || Date.now()));
     this._expiry = setTimeout(
       () => {
@@ -1379,18 +1198,16 @@ const Remote = {
     );
   },
 
-  // HELPER: join by code, answer the owner's offer.
   /**
-   * HELPER: join by code, answer the owner's offer, and install the car-fetch
-   * shim; a full-screen wait covers the app until the owner admits.
-   * @param {string} code - The session code.
+   * Helper: join by code, answer the offer and install the car-fetch shim.
+   * @param {string} code
    * @returns {Promise<boolean>} true once the answer is posted.
    * @throws {Error} On a missing/expired session or a taken slot.
    */
   async join(code) {
     if (!this.base())
       throw new Error('no signaling endpoint. Set one in Settings');
-    this._teardown(); // a second connect starts clean
+    this._teardown();
     this.role = 'helper';
     this.code = String(code || '')
       .trim()
@@ -1415,25 +1232,21 @@ const Remote = {
         }
       );
     } catch (e) {
-      // never leave a half-joined helper behind: role set, no channel, and
-      // every car fetch quietly answered by the local (cable-less) shim
+      // never leave a half-joined helper
       this._teardown();
       this.role = this.code = null;
       throw e;
     }
     if (this.onState) this.onState('connecting');
     if (typeof installRemoteHelperShim === 'function')
-      installRemoteHelperShim(); // route car fetches to the peer
-    // the REMOTE badge waits until the owner admits (showHelperWaiting covers
-    // the screen until then); _helperAdmitted brings it up.
+      installRemoteHelperShim();
     this.poll = setInterval(() => this._drainIce('ownerIce'), 1500);
     return true;
   },
 
   /**
-   * End the session loudly: clear the persisted share, tear down, drop the
-   * helper shim/overlays, and notify via the state hook.
-   * @param {string} [why] - Reason, logged for the user.
+   * End the session: forget the share, tear down, remove shim and overlays, notify.
+   * @param {string} [why] - Logged for the user.
    * @returns {void}
    */
   end(why) {
@@ -1443,7 +1256,7 @@ const Remote = {
       clearTimeout(this._expiry);
       this._expiry = null;
     }
-    this._clearPersist(); // an ended share never auto-resumes
+    this._clearPersist();
     this._teardown();
     const wasHelper = this.role === 'helper';
     this.role = this.code = null;
@@ -1454,7 +1267,6 @@ const Remote = {
     if (this.onState) this.onState('closed');
     if (typeof document !== 'undefined') {
       document.body.classList.remove('remote-helper');
-      // drop any full-screen wait/admit/approve overlay still up
       document.getElementById('remote-overlay')?.remove();
     }
     if (why && this.onLog) this.onLog(`session ended: ${why}`);

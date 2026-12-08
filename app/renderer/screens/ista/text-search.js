@@ -1,41 +1,6 @@
 /**
- * @file ISTA's Text Search, as the tool runs it.
- *
- * A PORT OF DatabaseProviderSQLite.GetOccurrences and what it calls. The
- * tool's text search does not search a tree; it searches every document in
- * the database, in up to four ways at once:
- *
- *   title      the title holds the term
- *   number     the document number, or a special tool's number, holds it
- *   structure  a diagnosis object's title holds it, and every document
- *              under that object is a hit
- *   content    a word of the body begins with the term
- *
- * WHAT A TERM IS (FormatSearchTerms): the typed string with quotes,
- * semicolons, brackets and backslashes removed, split on spaces, upper
- * case. A title must hold EVERY term; a number hit needs any one of them.
- * Each term also stands for its synonyms (GetPreferedTermForSearchTerm),
- * so a title matches a term when it holds the term or any of them.
- *
- * WHAT IS KEPT: a hit valid for the car, of a type the tool lists, and of a
- * type the page's filter passes; the search stops at a hundred
- * (Textsearch.MaxHitNumber) and says so.
- *
- * tools/ista/search_index_extract.py ships the documents the title and
- * number searches run over; the structure search runs over the trees
- * info-tree.js already holds.
- *
- * THE CONTENT SEARCH WITHOUT THE BODIES. The tool asks a full-text index
- * over fifteen gigabytes of bodies for each term as a prefix. What that
- * needs is which documents hold which words, and
- * tools/ista/search_content_extract.py ships exactly that, with exactly
- * the tool's words (its tokenizer, over the stored text as it is), cut
- * into small files by a word's first two characters. A search fetches the
- * files its terms start with, takes every word beginning with the term,
- * and joins the documents; the chassis's index then decides, as for any
- * other hit, which of them this car may see. A term of ONE character is a
- * prefix like any other, and has a list of its own: every document with a
- * word beginning with it.
+ * @file ISTA's Text Search over document titles, numbers, structure node
+ * titles and body words, filtered for the car and capped at ISTA_SEARCH_MAX.
  */
 
 /* exported ISTA_SEARCH_MAX istaSearchLoad istaSearchSynonyms istaSearchTerms
@@ -43,10 +8,9 @@
    istaSearchWordDocs istaSearchContentJoin istaSearchWords
    istaSearchShardOf */
 
-/** BMW.Rheingold.ISTAGUI.Textsearch.MaxHitNumber. */
 const ISTA_SEARCH_MAX = 100;
 
-/** DatabaseUtil.IsDocumentTypeHidden: never listed, whatever matched. */
+/** Document types never listed. */
 const ISTA_SEARCH_HIDDEN = new Set([
   'VUL',
   'GPI',
@@ -63,8 +27,8 @@ const istaSearchCache = new Map();
 let istaSearchSynCache = null;
 
 /**
- * A chassis's search index, or null when this build ships none.
- * @param {string} chassis - the chassis id
+ * A chassis's search index, or null when none ships.
+ * @param {string} chassis
  * @returns {Promise<{docs: Array, rules: object[]}|null>}
  */
 function istaSearchLoad(chassis) {
@@ -83,9 +47,7 @@ function istaSearchLoad(chassis) {
 }
 
 /**
- * The synonym table: a term, upper case, to the terms that stand beside it.
- * Empty when the build ships none, and the search then runs on the typed
- * terms alone.
+ * The synonym table (upper-case term to synonyms), possibly empty.
  * @returns {Promise<Object<string, string[]>>}
  */
 function istaSearchSynonyms() {
@@ -100,9 +62,9 @@ function istaSearchSynonyms() {
 }
 
 /**
- * FormatSearchTerms: the typed string as the terms the search runs on.
- * @param {string} text - what was typed
- * @returns {string[]} upper case, in order
+ * Split typed text into upper-case search terms, dropping quotes and brackets.
+ * @param {string} text
+ * @returns {string[]}
  */
 function istaSearchTerms(text) {
   return String(text || '')
@@ -115,10 +77,10 @@ function istaSearchTerms(text) {
 }
 
 /**
- * BuildSearchTerms: each term with its synonyms, upper case.
+ * Each term with its synonyms.
  * @param {string[]} terms - istaSearchTerms output
- * @param {Object<string, string[]>} synonyms - the table
- * @returns {string[][]} one list of alternatives per term
+ * @param {Object<string, string[]>} synonyms
+ * @returns {string[][]} alternatives per term
  */
 function istaSearchVariants(terms, synonyms) {
   return terms.map((t) => {
@@ -129,9 +91,8 @@ function istaSearchVariants(terms, synonyms) {
 }
 
 /**
- * Whether a title answers the search: it holds, for every term, the term
- * or one of its synonyms.
- * @param {string} title - a title
+ * Whether a title holds every term or a synonym of it.
+ * @param {string} title
  * @param {string[][]} variants - istaSearchVariants output
  * @returns {boolean}
  */
@@ -147,7 +108,7 @@ let istaSearchContentIds = null;
 
 /**
  * One file of the content index.
- * @param {string} rel - the path under ista/search/content/
+ * @param {string} rel - path under ista/search/content/
  * @returns {Promise<any|null>}
  */
 function istaSearchContentFile(rel) {
@@ -159,10 +120,7 @@ function istaSearchContentFile(rel) {
 }
 
 /**
- * A term as the words the tool looks up for it: lower-cased whole, as the
- * tool lower-cases a term before asking (the bodies were lower-cased when
- * they were indexed), then split the way its tokenizer splits (FTS4
- * "simple"): runs of ASCII letters and digits and of anything above ASCII.
+ * Lower-case words of a term, split as SQLite's FTS "simple" tokenizer does.
  * @param {string} text - a term or a synonym
  * @returns {string[]}
  */
@@ -174,10 +132,9 @@ function istaSearchWords(text) {
 }
 
 /**
- * The index file a word is looked up in: its first two characters, or for
- * a word of one character the list of everything beginning with it.
- * @param {string} word - a lower-case word
- * @returns {string} the file's name, without its extension
+ * The content index file a word is looked up in.
+ * @param {string} word - lower case
+ * @returns {string} file name without extension
  */
 function istaSearchShardOf(word) {
   const plain = (c) => /^[0-9a-z]$/.test(c);
@@ -187,19 +144,17 @@ function istaSearchShardOf(word) {
 }
 
 /**
- * The places (in the index's document order) of every document holding a
- * word that begins with `prefix`, from one shard's table.
- * @param {Object<string, number[]>|null} table - a shard: word -> the
- *   first place, then the gap to each next one
+ * Document positions holding a word that begins with `prefix`.
+ * @param {Object<string, number[]>|null} table - a shard: word -> first
+ *   position, then gaps
  * @param {string} prefix - lower case
- * @param {boolean} [whole] - the word itself, not everything it begins
+ * @param {boolean} [whole] - match the word exactly
  * @returns {Set<number>}
  */
 function istaSearchWordDocs(table, prefix, whole) {
   const out = new Set();
   for (const word of Object.keys(table || {})) {
-    // (the one-character list is filed under the empty word, which every
-    // prefix it is asked for begins)
+    // A one-character shard files its list under the empty word.
     if (word !== '' && (whole ? word !== prefix : !word.startsWith(prefix)))
       continue;
     let at = 0;
@@ -212,18 +167,11 @@ function istaSearchWordDocs(table, prefix, whole) {
 }
 
 /**
- * Join what each term found: a document must answer EVERY term, by the
- * term itself or by one of its synonyms.
- *
- * A SYNONYM OF SEVERAL WORDS is asked of the tool's index as a phrase whose
- * last word is a prefix ("connecting rod*"): the words in a row, the
- * earlier ones whole. The word index holds no positions, so here the
- * earlier words must be there whole and the last as a prefix, anywhere in
- * the body. That finds everything the tool finds and, for such a synonym,
- * sometimes a document where the words are apart.
- * @param {string[][]} variants - per term, its alternatives
- * @param {(word: string, whole?: boolean) => Set<number>} docsOf - the
- *   documents holding this (lower-case) word, or a word beginning with it
+ * Documents matching every term or a synonym. Multi-word alternatives match
+ * as words anywhere, not as a phrase.
+ * @param {string[][]} variants - alternatives per term
+ * @param {(word: string, whole?: boolean) => Set<number>} docsOf - documents
+ *   holding the word, or one beginning with it
  * @returns {Set<number>|null} null when no term could be searched
  */
 function istaSearchContentJoin(variants, docsOf) {
@@ -240,7 +188,7 @@ function istaSearchContentJoin(variants, docsOf) {
       }
       term = term ? new Set([...term, ...hit]) : hit;
     }
-    // a term with nothing to look up (all punctuation) does not narrow
+    // an all-punctuation term does not narrow
     if (!term) continue;
     all = all ? new Set([...all].filter((d) => term.has(d))) : term;
   }
@@ -248,11 +196,11 @@ function istaSearchContentJoin(variants, docsOf) {
 }
 
 /**
- * "Search in document": the ids of the documents whose body answers.
- * @param {string} text - what was typed
- * @param {Object<string, string[]>} synonyms - the synonym table
- * @returns {Promise<Set<string>|null>} null when the build ships no content
- *   index, or nothing typed can be looked up
+ * Ids of documents whose body matches the typed text.
+ * @param {string} text
+ * @param {Object<string, string[]>} synonyms
+ * @returns {Promise<Set<string>|null>} null without a content index or a
+ *   searchable term
  */
 async function istaSearchContent(text, synonyms) {
   const variants = istaSearchVariants(istaSearchTerms(text), synonyms || {});
@@ -261,7 +209,7 @@ async function istaSearchContent(text, synonyms) {
     istaSearchContentIds = istaSearchContentFile('ids.json.gz');
   const ids = await istaSearchContentIds;
   if (!Array.isArray(ids)) return null;
-  // every file the words begin with, fetched once and together
+  // Fetch every needed shard once, in parallel.
   const keyOf = istaSearchShardOf;
   const need = new Set();
   for (const alts of variants)
@@ -276,8 +224,7 @@ async function istaSearchContent(text, synonyms) {
   );
   const tables = new Map();
   for (const k of need) tables.set(k, await istaSearchShards.get(k));
-  // a whole word of one character is looked up among the two-character
-  // files' neighbours no better than as a prefix, so it stays one
+  // A whole one-character word is looked up as a prefix.
   const places = istaSearchContentJoin(variants, (w, whole) =>
     istaSearchWordDocs(tables.get(keyOf(w)), w, whole && [...w].length > 1)
   );
@@ -287,19 +234,17 @@ async function istaSearchContent(text, synonyms) {
 
 /**
  * Run a text search.
- * @param {object} o - the search
- * @param {string} o.text - what was typed
+ * @param {object} o
+ * @param {string} o.text
  * @param {{title: boolean, number: boolean, structure: boolean,
  *   content?: boolean}} o.modes
- * @param {Set<string>|null} [o.content] - istaSearchContent's answer, when
- *   the content search is on
- * @param {object|null} o.index - istaSearchLoad's result
- * @param {object|null} o.trees - istaInfoTreeLoad's result, for structure
- * @param {Object<string, string[]>} o.synonyms - the synonym table
- * @param {(rule: object|undefined) => boolean} o.holds - the car's rules
- * @param {string|null} o.types - the page's type filter (a comma list, or
- *   null for every type)
- * @param {number} [o.max] - where to stop
+ * @param {Set<string>|null} [o.content] - istaSearchContent result
+ * @param {object|null} o.index - istaSearchLoad result
+ * @param {object|null} o.trees - istaInfoTreeLoad result
+ * @param {Object<string, string[]>} o.synonyms
+ * @param {(rule: object|undefined) => boolean} o.holds - the car's rule check
+ * @param {string|null} o.types - comma list, or null for all
+ * @param {number} [o.max]
  * @returns {{hits: Array<{id: string, type: string, title: string,
  *   ident?: string}>, exceeded: boolean}}
  */
@@ -319,7 +264,7 @@ function istaSearchRun(o) {
     hits.push(doc);
   };
 
-  // the documents themselves, by title and by number
+  // documents by title, number and content
   const rules = (o.index && o.index.rules) || [];
   if (o.index && (o.modes.title || o.modes.number || o.modes.content))
     for (const d of o.index.docs) {
@@ -341,7 +286,7 @@ function istaSearchRun(o) {
       add({ id: String(id), type, title });
     }
 
-  // the structure: every document under a node whose title answers
+  // every document under a matching structure node
   if (o.modes.structure && o.trees && typeof istaInfoNodes === 'function')
     for (const which of Object.keys(o.trees.trees || {})) {
       const walk = (nodes) => {

@@ -1,7 +1,5 @@
-/* Workspace (screens/workspace.js): the grid of panes, the tile picker over
-   a pane, a pane floating as a window, and the pane mode a frame's own
-   document takes (body.pane, set by core/webshim/install.js when the
-   document is a pane of a BMWeb shell). */
+/* Workspace: the pane grid, tile picker, floating panes, and the in-pane
+   page mode (body.pane). */
 
 .ws {
   position: absolute;
@@ -200,8 +198,7 @@
   line-height: 1.3;
 }
 
-/* the frame is laid out at the scale width and shrunk to the box
-   (screens/workspace.js, fit): absolute, scaled from its top-left corner */
+/* frame scaled down from its top-left to fit the box */
 .ws-frame-box {
   flex: 1;
   position: relative;
@@ -219,9 +216,7 @@
   transform-origin: top left;
 }
 
-/* a floating pane: out of the grid and fixed to the window, so it can be
-   dragged over the app's top bar right up to the top; dragged by its
-   header and resized from its corner; its grid cell stays empty */
+/* floating pane, fixed to the window; its grid cell stays empty */
 .ws-pane.ws-float {
   position: fixed;
   grid-area: auto;
@@ -239,8 +234,7 @@
   pointer-events: none;
 }
 
-/* A pane's own document: the shell's bar holds the cable, so the pane shows
-   only the cable state and drops the chrome it does not need. */
+/* inside a pane: show only the cable state in the top bar */
 body.pane .topbar-right > :not(.status) {
   display: none;
 }

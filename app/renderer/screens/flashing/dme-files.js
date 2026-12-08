@@ -1,11 +1,8 @@
-// Flashing/Tuning, the DME's files: loading what is to be flashed (raw
-// binaries, BMW's .0PA / .0DA exchange files, a built pair), the pills that
-// show them, and the immobilizer checks around every load (a tune and a
-// program must agree with each other and with the car). Part of the DME
-// screen with dme.js; one scope.
+// DME file loading (binaries, .0PA/.0DA, built pairs) and the immobilizer
+// checks on every load. Shares scope with dme.js.
 /* exported fbDmeFullOneFile, fbDmeSaveRead, fbDmeFullBinChanged, fbDmeProgramHasNoTune, fbDmeLoadFile1, fbDmeLoadFile2, fbDmeRemovePairedTune, fbDmeClearExchangeFile, fbDmeLoadBuiltPair, fbDmeMatchImmobilizer, fbDmeGateLoadedFiles, fbDmeStoredMapsHaveStockImmobilizer, fbDmeStoredMapsWithoutImmobilizer, fbDmeProgramTuneNote, fbDmeProgramLead */
 
-// ---- loading files ------------------------------------------------------------------------------------
+// ---- loading files ----
 function fbDmeFullBinChanged() {
   const d = fbState.dme;
   d.fullBin = fbEls['dme-fullbin'].checked;
@@ -26,25 +23,19 @@ function fbDmeProgramHasNoTune() {
 }
 
 /**
- * What a Flash Program confirm says about the tune: a program file that
- * carries one has its calibration written along with the program -- which
- * the dialogs did not say, so a Flash Program quietly replaced the tune on
- * the car with the file's.
- * @param {boolean} hasCal - Whether this flash writes the calibration too
- *   (the same test the flash itself makes).
- * @returns {string}
- */
-/**
- * The first line of every Flash Program confirm: what the button does, in
- * the same words whichever route it takes -- "Fast flash ..." through the
- * fast flasher (resident or one-click), "Flash ..." through the stock loader.
- * @param {boolean} fast - Whether the flash goes through the fast flasher.
+ * First line of a Flash Program confirm.
+ * @param {boolean} fast - through the fast flasher
  * @returns {string}
  */
 function fbDmeProgramLead(fast) {
   return `${fast ? 'Fast flash' : 'Flash'} a selected Flash + MPC or 0PA/0DA file.`;
 }
 
+/**
+ * What a Flash Program confirm says about the tune.
+ * @param {boolean} hasCal - the flash writes the calibration too
+ * @returns {string}
+ */
 function fbDmeProgramTuneNote(hasCal) {
   return hasCal
     ? 'The program file carries a tune as well: the tune inside it is flashed along with the program, replacing the one on the DME.'
@@ -64,8 +55,7 @@ function fbDmeProgramMismatchPrompt() {
 }
 
 /**
- * Whether a Full Binary read saves one file (the external flash, then the
- * MPC) instead of two (Settings > Files).
+ * Whether a full read saves one file (flash then MPC) instead of two.
  * @returns {boolean}
  */
 function fbDmeFullOneFile() {
@@ -73,11 +63,9 @@ function fbDmeFullOneFile() {
 }
 
 /**
- * Save what a read returned under the names Read DME always used: the tune
- * as <VIN>_<hw>.bin; a full read as <VIN>_<hw>_Flash.bin + _MPC.bin, or as
- * one <VIN>_<hw>_Full.bin (flash then MPC) with the setting on.
- * @param {Uint8Array} flash - The tune, or the 1 MB external flash.
- * @param {?Uint8Array} mpc - The MPC for a full read, else null.
+ * Save a read under the usual <VIN>_<hw> names.
+ * @param {Uint8Array} flash - tune or external flash
+ * @param {?Uint8Array} mpc - null for a tune read
  */
 function fbDmeSaveRead(flash, mpc) {
   const d = fbState.dme;
@@ -132,7 +120,7 @@ async function fbDmeLoadFile1() {
         return;
       }
     } else if (bytes.length === MS45_FULL_FLASH_LENGTH + MS45_MPC_LENGTH) {
-      // a one-file full read: the external flash, then the MPC
+      // One-file full read: flash, then MPC.
       const flash = bytes.slice(0, MS45_FULL_FLASH_LENGTH);
       const mpc = bytes.slice(MS45_FULL_FLASH_LENGTH);
       if (
@@ -156,7 +144,6 @@ async function fbDmeLoadFile1() {
       }
       d.flash = flash;
       d.mpc = mpc;
-      // one file, one name: the MPC line under it stays empty
       d.flashName = file.name;
       d.mpcName = file.name;
     } else {
@@ -235,7 +222,7 @@ async function fbDmeLoadFile2() {
   }
 }
 
-/** A .0PA (Full Binary ticked) or a .0DA (unticked) as the file to flash. */
+/** Load a .0PA (Full Binary) or .0DA (tune) as the file to flash. */
 async function fbDmeLoadExchangeFile(file) {
   const d = fbState.dme;
   const isProgram = ms45ExchangeFile.isProgramFile(file.name);
@@ -305,7 +292,7 @@ function fbDmeShowExchangeFile(kind, name, reference) {
     : '';
 }
 
-/** Pair a .0DA with the loaded .0PA; only a data file built for that program is accepted. */
+/** Pair a matching .0DA with the loaded .0PA. */
 async function fbDmeLoadPairedDataFile() {
   const d = fbState.dme;
   const file = await fbPickFile('.0DA,.0da');
@@ -355,8 +342,8 @@ function fbDmeRemovePairedTune() {
 }
 
 /**
- * Take the exchange file away and hand the load buttons back.
- * @param {boolean} clearFiles - Also drop the loaded images.
+ * Remove the exchange file.
+ * @param {boolean} clearFiles - also drop the loaded images
  */
 function fbDmeClearExchangeFile(clearFiles) {
   const d = fbState.dme;
@@ -374,11 +361,8 @@ function fbDmeClearExchangeFile(clearFiles) {
   fbRefreshAll();
 }
 
-// ---- the immobilizer around every load ----------------------------------------------------------------
-/**
- * Whatever was just loaded, checked against the immobilizer state it will
- * meet, with a mismatch offered to put right. A refused load is cleared.
- */
+// ---- immobilizer checks ----
+/** Check a load against the car's immobilizer state and offer a fix. */
 async function fbDmeGateLoadedFiles() {
   const d = fbState.dme;
   if (!d.flash) return;
@@ -476,15 +460,13 @@ async function fbDmeGateTuneAgainstCar() {
 }
 
 /**
- * Offer to switch the immobilizer off in the tunes of an image whose program
- * is (or is about to be) EWS-deleted. Map 1 is asked about; map 2, when the
- * image has one, is matched without asking. Returns the image to use.
- * @param {Uint8Array} flash - A full image.
- * @param {Uint8Array} mpc - The MPC.
- * @param {boolean} programDeleted - Whether the program will be EWS-deleted.
- * @param {boolean} checkMap1 - Whether to ask about map 1.
- * @param {string} title - The dialog title.
- * @param {string[]} [log] - Where to add what was done.
+ * Match the tunes' immobilizer flags to an EWS-deleted program.
+ * @param {Uint8Array} flash
+ * @param {Uint8Array} mpc
+ * @param {boolean} programDeleted
+ * @param {boolean} checkMap1 - ask about map 1
+ * @param {string} title
+ * @param {string[]} [log]
  * @returns {Promise<Uint8Array>}
  */
 async function fbDmeMatchImmobilizer(
@@ -539,8 +521,7 @@ function fbDmeStoredMapsHaveStockImmobilizer(flash, mpc) {
 }
 
 /**
- * The image with the immobilizer flags cleared in every stored map that has
- * them, the maps laid out again. `changed` names the maps, or is null.
+ * Clear the immobilizer flags in every stored map; `changed` names them.
  * @returns {{flash: Uint8Array, changed: string|null}}
  */
 function fbDmeStoredMapsWithoutImmobilizer(flash, mpc) {
@@ -554,8 +535,7 @@ function fbDmeStoredMapsWithoutImmobilizer(flash, mpc) {
   });
   if (!which.length) return { flash, changed: null };
   const replaced = mapSwitch.replaceStoredMaps(flash, mpc, cleared);
-  // the immobilizer flags are table data, so the maps' load sites, and with
-  // them the MPC, stay as they are; anything else would need a rebuild
+  // The MPC must not change.
   for (let i = 0; i < mpc.length; i++)
     if (replaced.mpc[i] !== mpc[i])
       throw new Error(
@@ -568,12 +548,10 @@ function fbDmeStoredMapsWithoutImmobilizer(flash, mpc) {
 }
 
 /**
- * Take a pair as the full binary to flash: the map switch build (from Custom
- * Options), or the recovery's chosen program and MPC.
- * @param {{flash: Uint8Array, mpc: Uint8Array}} built - The pair.
+ * Load a built flash + MPC pair as the full binary to flash.
+ * @param {{flash: Uint8Array, mpc: Uint8Array}} built
  * @param {{flashName?: string, mpcName?: string, status?: string}} [as] -
- *   What the pills and the status line call it; the map switch build's
- *   names without.
+ *   display names; defaults to the map switch build
  */
 async function fbDmeLoadBuiltPair(built, as = {}) {
   const d = fbState.dme;

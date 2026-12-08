@@ -1,44 +1,31 @@
 /**
- * @file Data logging: a run kept in the History, and looked at again there.
- *
- * The Logging page shows a run as it happens, one card a reading, over a
- * window that slides. What a log is FOR comes afterwards: putting two
- * readings over each other, finding the moment something happened, going
- * through it slowly. So a run that is paused is saved, whole, as an entry in
- * the app's History (core/flash/flash-history.js), and opening it there gives the
- * other view of it: every reading on one time axis, a cursor that reads all
- * of them at once, and playback.
- *
- * This file is both halves: taking the run out of the store (logSnapshot,
- * logSaveToHistory) and the viewer (logReplayOpen). The arithmetic in
- * between -- the value at a time, the shared scales, the CSV -- has no page
- * in it and is tested on its own.
+ * @file Saves a paused data-logging run to the History and replays it there,
+ * with a shared time axis, cursor and playback.
  */
 
 /* exported logReplayPanes, logReplayStats, logReplayTicks, logSnapshot, logSaveToHistory, logResetWatch, LOG_RESET_BEFORE_MS, LOG_RESET_AFTER_MS, logReplayOpen, logReplayCsv, logReplayValueAt, logReplayScales, logReplayClock */
 
 /**
  * @typedef {Object} ReplaySeries
- * @property {string} label - The reading's plain name.
+ * @property {string} label
  * @property {string} unit
  * @property {string} sgbd
  * @property {string} job
  * @property {string} key
- * @property {number[]} t - Sample times, ms since the epoch, rising.
- * @property {number[]} v - The values, one a time.
+ * @property {number[]} t - sample times in ms, rising
+ * @property {number[]} v - values
  */
 /**
  * @typedef {Object} ReplayLog
- * @property {number} from - First sample's time.
- * @property {number} to - Last sample's time.
+ * @property {number} from - first sample time
+ * @property {number} to - last sample time
  * @property {ReplaySeries[]} series
- * @property {{t: number, label: string}[]} [marks] - Moments worth a line on
- *   the time axis: a DME reset the run caught.
+ * @property {{t: number, label: string}[]} [marks] - marked moments, e.g. a DME reset
  */
 
-/** The History's name for a saved logging run. */
+/** The History's operation name for a logging run. */
 const LOG_HISTORY_OPERATION = 'data-log';
-/** Colours for the overlaid traces: told apart on the app's dark panels. */
+/** Trace colours. */
 const LOG_REPLAY_COLOURS = [
   '#f4d35e',
   '#5ec8f4',
@@ -54,9 +41,7 @@ const LOG_REPLAY_COLOURS = [
   '#d98a6a',
 ];
 /**
- * The viewer's colours from the page's theme, read once per open: it draws
- * on a canvas, which sees no CSS. A light theme (the page's background
- * brighter than its ink) gets the traces darkened so they read on it.
+ * The viewer's colours from the page's theme, for canvas use.
  * @param {HTMLElement} host
  * @returns {{light: boolean, bg: string, panel: string, line: string, ink: string, inkDim: string, grid: string, cursor: string}}
  */
@@ -88,9 +73,8 @@ function logReplayTheme(host) {
 }
 
 /**
- * The trace colours for a theme: as they are on a dark page, darkened and
- * saturated a little for a light one, where a pale yellow is invisible.
- * @param {string[]} base - Hex colours.
+ * The trace colours for a theme; darkened on a light one.
+ * @param {string[]} base - hex colours
  * @param {boolean} light
  * @returns {string[]}
  */
@@ -140,11 +124,11 @@ function logReplayPalette(base, light) {
 
 /** Playback speeds offered. */
 const LOG_REPLAY_SPEEDS = [0.5, 1, 2, 4, 8];
-/** How much the view scales per unit the wheel turns (about 4% a notch). */
+/** Zoom per wheel unit. */
 const LOG_REPLAY_WHEEL_RATE = 0.0008;
-/** How far an arrow key slides the view, as a share of what is in view. */
+/** Arrow-key slide, as a share of the view. */
 const LOG_REPLAY_KEY_STEP = 0.1;
-/** The views of a run: id, name on its button, what it is. */
+/** The views: id, button name, tooltip. */
 const LOG_REPLAY_MODES = [
   ['single', 'Single', 'Every channel on one plot'],
   ['split', 'Split', 'A pane a unit, on one time axis'],
@@ -152,19 +136,19 @@ const LOG_REPLAY_MODES = [
   ['map', 'Map', 'A table of the tune, with where the run spent its time'],
   ['raw', 'Raw', 'The samples as a table'],
 ];
-/** The least height a Split pane is drawn at; more panes than fit scroll. */
+/** Least Split pane height; extra panes scroll. */
 const LOG_REPLAY_PANE_MIN = 120;
-/** The most rows the Raw table is built with: more are thinned. */
+/** Most Raw table rows; more are thinned. */
 const LOG_REPLAY_RAW_ROWS = 1500;
-/** The narrowest stretch of a log the time axis zooms in to. */
+/** Narrowest zoom. */
 const LOG_REPLAY_MIN_SPAN_MS = 500;
 
 /**
- * A run out of the store: every reading's samples between two times.
+ * Every reading's samples between two times, out of the store.
  * @param {{series: Map<string, {t: number[], v: number[], unit?: string}>, meta: Map<string, {sgbd: string, job: string, key: string, label: string}>}} store
- * @param {number} from - Earliest time kept.
- * @param {number} to - Latest time kept.
- * @returns {ReplayLog|null} null when nothing was sampled in that stretch.
+ * @param {number} from
+ * @param {number} to
+ * @returns {ReplayLog|null} null when nothing was sampled
  */
 function logSnapshot(store, from, to) {
   const series = [];
@@ -200,16 +184,14 @@ function logSnapshot(store, from, to) {
  * Keep a run in the History.
  * @param {ReplayLog} log
  * @param {{chassis?: string, module?: string, reset?: number, record?: object}} [about] -
- *   `reset`: the run was cut out around a DME reset at that time (ms);
- *   `record`: what the DME's own self-reset record said afterwards.
- * @returns {Promise<object|null>} The entry, or null when there is no History
- *   to keep it in.
+ *   `reset`: time (ms) of a DME reset the run was cut around; `record`: the
+ *   DME's self-reset record
+ * @returns {Promise<object|null>} the entry, or null with no History
  */
 async function logSaveToHistory(log, about = {}) {
   if (typeof flashHistory === 'undefined' || !log) return null;
   const seconds = Math.round((log.to - log.from) / 100) / 10;
   const samples = Math.max(...log.series.map((s) => s.t.length));
-  // intervals, not samples: three samples span two of them
   const rate = seconds > 0 && samples > 1 ? (samples - 1) / seconds : 0;
   const names = log.series.map((s) => s.label);
   let details =
@@ -239,27 +221,25 @@ async function logSaveToHistory(log, about = {}) {
   return entry;
 }
 
-/** The reading that counts the DME's running time: it starts over at a reset. */
+/** The DME running-time reading; it restarts at a reset. */
 const LOG_UPTIME_LABEL = /time since start|betriebszeit|laufzeit|uptime/i;
-/** How much of the run the black box keeps on either side of a reset, ms. */
+/** Run kept either side of a DME reset, ms. */
 const LOG_RESET_BEFORE_MS = 30000;
 const LOG_RESET_AFTER_MS = 5000;
-/** A fall of the running time by at least this many seconds is a restart. */
+/** A running-time drop of at least this many seconds is a restart. */
 const LOG_RESET_DROP_S = 2;
-/** Two restarts closer than this are one: the counter settles after one. */
+/** Two restarts closer than this count as one. */
 const LOG_RESET_APART_MS = 10000;
 
 /**
- * The black box: watch the run for a DME reset, which shows as the running
- * time falling back towards zero, and say when one happened. Called after
- * each answer is ingested; cheap when the run logs no running time.
+ * Watch the run's running-time reading for a DME reset.
  * @param {{series: Map<string, {t: number[], v: number[]}>, meta: Map<string, {label: string}>}} store
- * @param {(at: number) => void} onReset - Told the time (ms) of the reset.
- * @returns {() => void} The check to run after every sample.
+ * @param {(at: number) => void} onReset - gets the reset time (ms)
+ * @returns {() => void} the check to run after every sample
  */
 function logResetWatch(store, onReset) {
   let id = null;
-  let seen = 0; // samples of the running time looked at so far
+  let seen = 0;
   let lastAt = 0;
   return () => {
     if (id == null || !store.series.has(id)) {
@@ -275,13 +255,12 @@ function logResetWatch(store, onReset) {
     const ring = store.series.get(id);
     const n = ring.t.length;
     if (n < 2 || n === seen) return;
-    // the window may have been trimmed: only the newest pair matters
+    // only the newest pair matters
     seen = n;
     const prev = ring.v[n - 2];
     const cur = ring.v[n - 1];
     if (!(prev - cur >= LOG_RESET_DROP_S)) return;
-    // the reset fell between the two samples; the counter restarted `cur`
-    // seconds before the newer one
+    // the counter restarted `cur` seconds before the newer sample
     const at = Math.max(ring.t[n - 2], ring.t[n - 1] - cur * 1000);
     if (lastAt && at - lastAt < LOG_RESET_APART_MS) return;
     lastAt = at;
@@ -290,11 +269,10 @@ function logResetWatch(store, onReset) {
 }
 
 /**
- * A reading's value at a time: the latest sample at or before it (what the
- * car had last said), the first sample for a time before any.
+ * A reading's value at a time: the latest sample at or before it, else the first.
  * @param {{t: number[], v: number[]}} s
  * @param {number} time
- * @returns {number|null} null for a series with no samples.
+ * @returns {number|null} null with no samples
  */
 function logReplayValueAt(s, time) {
   const n = s.t.length;
@@ -311,11 +289,9 @@ function logReplayValueAt(s, time) {
 }
 
 /**
- * The value scale each reading is drawn to. Readings in the same unit share
- * one, so two of a kind (both front oxygen sensors) can be compared by eye;
- * a reading with no unit, or the only one in its unit, has its own.
+ * Each reading's value scale; readings in one unit share it.
  * @param {ReplaySeries[]} series
- * @returns {Array<{lo: number, hi: number}>} One per series, in order.
+ * @returns {Array<{lo: number, hi: number}>} one per series
  */
 function logReplayScales(series) {
   const byUnit = new Map();
@@ -336,7 +312,7 @@ function logReplayScales(series) {
   });
   return series.map((s, i) => {
     const r = s.unit ? byUnit.get(s.unit) : own[i];
-    // a flat reading still needs a band to be drawn in
+    // pad a flat reading
     if (!(r.hi > r.lo)) {
       const pad = Math.abs(r.lo) > 1 ? Math.abs(r.lo) * 0.05 : 0.5;
       return { lo: r.lo - pad, hi: r.hi + pad };
@@ -359,8 +335,7 @@ function logReplayClock(ms) {
 }
 
 /**
- * The log as a CSV: a row a sample time, a column a reading, each cell the
- * value sampled at exactly that time (blank when that reading was not).
+ * The log as CSV: a row per sample time, a column per reading.
  * @param {ReplayLog} log
  * @returns {string}
  */
@@ -391,12 +366,12 @@ function logReplayCsv(log) {
 }
 
 /**
- * A reading's lowest, highest and mean value over a stretch of the run.
+ * A reading's min, max and mean over a stretch.
  * @param {{t: number[], v: number[]}} s
  * @param {number} from
  * @param {number} to
  * @returns {{min: number, max: number, avg: number, n: number}|null} null
- *   when it was not sampled in that stretch.
+ *   when not sampled
  */
 function logReplayStats(s, from, to) {
   let min = Infinity;
@@ -434,11 +409,10 @@ function logReplayTicks(lo, hi, n) {
 }
 
 /**
- * The panes of the split view: the shown channels that share a unit share a
- * pane (and a scale), a channel with no unit has one to itself.
+ * The Split view's panes: one per unit, or per unitless channel.
  * @param {ReplaySeries[]} series
  * @param {boolean[]} shown
- * @returns {number[][]} Each pane's channels, by index, in list order.
+ * @returns {number[][]} each pane's channel indexes
  */
 function logReplayPanes(series, shown) {
   const panes = [];
@@ -454,34 +428,16 @@ function logReplayPanes(series, shown) {
 }
 
 /**
- * Show a saved run the way a log viewer does: the channels listed down the
- * left with their figures, the run drawn beside them, and a crosshair that
- * reads every channel at once. Four views of the same run:
- *
- *   Single    every channel over the others on one plot
- *   Split     a pane a unit, stacked on one time axis, each with its scale
- *   Scatter   one channel against another instead of against time
- *   Raw       the samples themselves, a row a moment
- *
- *   move over the plot      the crosshair follows and reads the values
- *   drag across it          zoom to that stretch (Reset zoom, or double click)
- *   shift + drag            slide the zoomed stretch along
- *   wheel                   zoom about the pointer
- *   left / right            slide the zoomed stretch (shift: further)
- *   click a channel's name  Single: its scale is the one on the left axis;
- *                           Scatter: it is the one plotted
- *
- * @param {HTMLElement} host - Emptied and filled.
+ * Show a saved run: channel list, plot views (see LOG_REPLAY_MODES), and a
+ * crosshair that reads every channel.
+ * @param {HTMLElement} host - emptied and filled
  * @param {ReplayLog} log
  * @param {{title?: string, onClose?: () => void, save?: (name: string, text: string) => void}} [opts]
  * @returns {{close: () => void}}
  */
 function logReplayOpen(host, log, opts = {}) {
   const span = Math.max(1, log.to - log.from);
-  // Over time, channels in one unit share a scale so they can be compared.
-  // Against each other (Scatter) each fills the plot on its own: a target
-  // that moves 90 rpm, drawn to the scale of an engine that moves 8000, is
-  // a flat line along the bottom.
+  // shared per-unit scales over time; own scales for Scatter
   const sharedScales = logReplayScales(log.series);
   const ownScales = logReplayScales(
     log.series.map((s) => ({ ...s, unit: '' }))
@@ -496,17 +452,16 @@ function logReplayOpen(host, log, opts = {}) {
     viewFrom: log.from,
     viewTo: log.to,
     shown: log.series.map(() => true),
-    focus: 0, // Single: the channel whose scale the left axis shows
-    xAxis: 0, // Scatter: the channel the others are drawn against
+    focus: 0, // Single: the channel on the left axis
+    xAxis: 0, // Scatter: the x channel
     playing: false,
     speed: 1,
     raf: 0,
     lastFrame: 0,
-    drag: null, // {x0, x1, t0, pan, from, to} while the button is down on the plot
+    drag: null, // {x0, x1, t0, pan, from, to} while dragging
     rawKey: '', // what the Raw table was last built for
     closed: false,
-    // Map: the table (decoded), which channels drive its axes, which is
-    // averaged over it (-1: dwell), and the bins for the current window
+    // Map view: table, axis channels, averaged channel (-1: dwell), bins
     map: { item: null, d: null, xi: -1, yi: -1, zi: -1, bins: null, key: '' },
   };
 
@@ -590,7 +545,7 @@ function logReplayOpen(host, log, opts = {}) {
     return v.toFixed(a >= 1000 ? 0 : a >= 10 ? 1 : a >= 1 ? 2 : 3);
   };
 
-  // ---- the channel list: a row a reading -------------------------------------
+  // ---- channel list ----
   legend.innerHTML = log.series
     .map(
       (s, i) =>
@@ -599,7 +554,7 @@ function logReplayOpen(host, log, opts = {}) {
         `<i style="background:${colour(i)}"></i>` +
         `<button type="button" class="log-replay-name" data-i="${i}" title="Show this channel's scale on the axis">${esc(s.label)}</button>` +
         `<b></b><span class="log-replay-unit">${esc(s.unit)}</span>` +
-        // where the value sits between the lowest and highest it reached
+        // value between its min and max
         `<span class="log-replay-meter"><span style="background:${colour(i)}"></span></span>` +
         `<span class="log-replay-stats"></span></div>`
     )
@@ -624,7 +579,6 @@ function logReplayOpen(host, log, opts = {}) {
     const name = e.target.closest('.log-replay-name');
     if (!name) return;
     state.focus = Number(name.dataset.i);
-    // its trace is no use hidden
     state.shown[state.focus] = true;
     boxes[state.focus].checked = true;
     draw();
@@ -637,7 +591,7 @@ function logReplayOpen(host, log, opts = {}) {
   q('.log-replay-all').onclick = () => showAll(true);
   q('.log-replay-none').onclick = () => showAll(false);
 
-  // Scatter: the channel the others are drawn against
+  // Scatter's X channel picker
   if (typeof lookupDropdown === 'function') {
     const xPick = lookupDropdown(
       'X axis…',
@@ -657,7 +611,7 @@ function logReplayOpen(host, log, opts = {}) {
     q('.log-replay-x-slot').replaceWith(xPick.el);
   }
 
-  // ---- Map: the run over a table of the tune -----------------------------------
+  // ---- Map: the run over a tune table ----
   const mapRows = q('.log-replay-maprows');
   const mapNote = q('.log-replay-map-note');
   const mapEl = q('.log-replay-map');
@@ -675,7 +629,7 @@ function logReplayOpen(host, log, opts = {}) {
       meta: s.unit,
     })),
   ];
-  /** Fill the pickers the first time the view is opened. */
+  /** Fill the pickers on first open. */
   const mapSetup = async () => {
     if (mapTables) return;
     let ready = typeof logTracerReady === 'function' && logTracerReady();
@@ -747,7 +701,7 @@ function logReplayOpen(host, log, opts = {}) {
       })
     );
   };
-  /** A table picked: decode it and match its axes to the run's readings. */
+  /** Decode a picked table and match its axes to the run's readings. */
   const mapChoose = (item) => {
     const m = state.map;
     m.item = item;
@@ -760,7 +714,7 @@ function logReplayOpen(host, log, opts = {}) {
       return;
     }
     const match = logTracerMatch(m.d, log);
-    // a pick made before for this table wins over the guess
+    // a remembered pick wins over the guess
     const kept = logTracerRemembered(m.d.offset);
     const byKey = (key) => log.series.findIndex((s) => s.key === key);
     m.xi = m.d.x
@@ -816,7 +770,7 @@ function logReplayOpen(host, log, opts = {}) {
       cursor: state.cursor,
       mean: m.zi >= 0,
       fmt,
-      // a cell pressed: go to the first moment the run was in it
+      // seek to the first moment in the cell
       onCell: (r, c) => {
         const p =
           m.bins &&
@@ -828,7 +782,7 @@ function logReplayOpen(host, log, opts = {}) {
     });
   };
 
-  // ---- which view --------------------------------------------------------------
+  // ---- view mode ----
   const modeBtns = [...host.querySelectorAll('.log-replay-modes .seg-btn')];
   const setMode = (mode) => {
     state.mode = mode;
@@ -860,10 +814,7 @@ function logReplayOpen(host, log, opts = {}) {
   };
 
   /**
-   * Scatter's Y channel: the focused one. When that is the channel on the
-   * X axis (nothing has been picked yet), the first channel in another unit:
-   * a second reading of the same thing (a target beside its actual) against
-   * itself tells nothing.
+   * Scatter's Y channel: the focused one, unless it is the X channel.
    * @returns {number}
    */
   const scatterY = () => {
@@ -876,7 +827,7 @@ function logReplayOpen(host, log, opts = {}) {
     return other >= 0 ? other : (state.xAxis + 1) % log.series.length;
   };
 
-  /** The area the panes share, for a canvas of w by h. */
+  /** The plot area for a w by h canvas. */
   const boxOf = (w, h) => ({ l: 58, r: w - 10, t: 10, b: h - 24 });
   const yOf = (pane, sc, v) =>
     pane.b - 4 - ((v - sc.lo) / (sc.hi - sc.lo)) * (pane.b - pane.t - 8);
@@ -884,9 +835,7 @@ function logReplayOpen(host, log, opts = {}) {
   const INK = theme.inkDim;
 
   /**
-   * The samples as a table: a row a moment in view, a column a shown channel.
-   * Built again only when what it shows has changed; the row at the cursor is
-   * marked on every draw.
+   * The samples in view as a table, rebuilt only when its content changes.
    * @returns {void}
    */
   function drawRaw() {
@@ -899,7 +848,6 @@ function logReplayOpen(host, log, opts = {}) {
         for (const t of log.series[i].t)
           if (t >= state.viewFrom && t <= state.viewTo) times.add(t);
       let list = [...times].sort((a, b) => a - b);
-      // a long run is thinned to what a page can hold: zoom in for every row
       const stride = Math.ceil(list.length / LOG_REPLAY_RAW_ROWS);
       const thinned = stride > 1;
       if (thinned) list = list.filter((_, k) => k % stride === 0);
@@ -929,7 +877,7 @@ function logReplayOpen(host, log, opts = {}) {
           .join('') +
         '</tbody></table>';
     }
-    // the row the cursor is on: the last one at or before it
+    // highlight the last row at or before the cursor
     let at = null;
     for (const tr of rawEl.querySelectorAll('tbody tr')) {
       if (Number(tr.dataset.t) > state.cursor) break;
@@ -951,13 +899,11 @@ function logReplayOpen(host, log, opts = {}) {
   };
 
   /**
-   * The plot (or the table), the clock and the list's figures for where the
-   * cursor is.
+   * Draw the channel list, clock and current view at the cursor.
    * @returns {void}
    */
   function draw() {
     if (state.closed) return;
-    // the list first: it is the same whatever the view
     log.series.forEach((s, i) => {
       const v = logReplayValueAt(s, state.cursor);
       const text = fmt(v);
@@ -990,8 +936,7 @@ function logReplayOpen(host, log, opts = {}) {
 
     const w = plot.clientWidth;
     if (w < 80 || plot.clientHeight < 60) return;
-    // Split gives every pane room to be read: with many units on at once
-    // the panes do not shrink to slivers, the plot grows and scrolls
+    // Split grows and scrolls with many panes
     const paneCount =
       state.mode === 'split'
         ? logReplayPanes(log.series, state.shown).length
@@ -1025,9 +970,7 @@ function logReplayOpen(host, log, opts = {}) {
           ((t - state.viewFrom) / (state.viewTo - state.viewFrom)) *
             (box.r - box.l);
 
-    // the panes: Split stacks one a unit, the other views have the one.
-    // Scatter draws ONE channel against the X channel: every channel at
-    // once, each to a scale of its own, is a cloud that says nothing.
+    // Split: a pane per unit; others: one pane
     const groups =
       state.mode === 'split'
         ? logReplayPanes(log.series, state.shown)
@@ -1043,7 +986,7 @@ function logReplayOpen(host, log, opts = {}) {
       return { idx, l: box.l, r: box.r, t, b: t + each };
     });
 
-    // the bottom axis: round seconds of the run, or the X channel's values
+    // bottom axis: run time, or the X channel in Scatter
     const ticksX = [];
     if (scatter) {
       for (const v of logReplayTicks(
@@ -1081,8 +1024,7 @@ function logReplayOpen(host, log, opts = {}) {
     const cxv = scatter ? logReplayValueAt(xs, state.cursor) : state.cursor;
     const cx = cxv == null ? null : X(cxv);
 
-    // a moment the run caught, a DME reset: a dashed line through every
-    // pane with its name at the top (on the time axis only)
+    // marks (DME resets) as dashed lines
     if (!scatter && log.marks)
       for (const m of log.marks) {
         if (m.t < state.viewFrom || m.t > state.viewTo) continue;
@@ -1103,8 +1045,7 @@ function logReplayOpen(host, log, opts = {}) {
       }
 
     for (const pane of panes) {
-      // the pane's value axis: Split, the unit its channels share; else the
-      // focused channel's, in its colour
+      // value axis: the pane's unit in Split, else the focused channel
       const lead =
         state.mode === 'split'
           ? pane.idx[0]
@@ -1159,14 +1100,12 @@ function logReplayOpen(host, log, opts = {}) {
         g.strokeStyle = colour(i);
         g.fillStyle = colour(i);
         g.lineWidth = bold ? 2.25 : 1.4;
-        // dots that land on each other show as denser, not as one
         g.globalAlpha = scatter
           ? 0.55
           : state.mode === 'single' && !bold
             ? 0.85
             : 1;
         if (scatter) {
-          // against a channel: a dot a sample, where that channel was then
           for (let k = 0; k < s.t.length; k++) {
             if (s.t[k] < state.viewFrom || s.t[k] > state.viewTo) continue;
             const xv = logReplayValueAt(xs, s.t[k]);
@@ -1180,7 +1119,7 @@ function logReplayOpen(host, log, opts = {}) {
         g.beginPath();
         let pen = false;
         for (let k = 0; k < s.t.length; k++) {
-          // one sample either side of the view, so the line runs off its edges
+          // include one sample either side of the view
           if (k + 1 < s.t.length && s.t[k + 1] < state.viewFrom) continue;
           const x = X(s.t[k]);
           const y = yOf(pane, sc, s.v[k]);
@@ -1193,8 +1132,7 @@ function logReplayOpen(host, log, opts = {}) {
       }
       g.globalAlpha = 1;
 
-      // the crosshair, a dot on every trace where it crosses, and (Split)
-      // each channel's name and value written beside it
+      // crosshair, a dot per trace, and in Split a readout box
       if (cx != null) {
         g.strokeStyle = theme.cursor;
         g.lineWidth = 1;
@@ -1218,10 +1156,7 @@ function logReplayOpen(host, log, opts = {}) {
           marks.push({ i, v });
         }
         if (!scatter && marks.length) {
-          // the readout: the pane's channels at the cursor, in a quiet box
-          // pinned to the pane's top right corner, where it never covers
-          // the point being read and never jumps about with the cursor.
-          // More channels than the pane is tall go into further columns.
+          // top-right box, more columns when needed
           g.font = '10.5px ui-sans-serif, system-ui, sans-serif';
           const lineH = 14;
           const rowsFit = Math.max(
@@ -1261,7 +1196,7 @@ function logReplayOpen(host, log, opts = {}) {
           marks.forEach((m, k) => {
             const c = Math.floor(k / rows);
             const r = k % rows;
-            if (r >= rowsFit) return; // a pane too short for even the columns: the list has it
+            if (r >= rowsFit) return;
             const x = left + c * colW;
             const y = top + 4 + lineH * r + lineH / 2;
             g.fillStyle = colour(m.i);
@@ -1277,7 +1212,7 @@ function logReplayOpen(host, log, opts = {}) {
       g.restore();
     }
 
-    // the stretch being dragged out, across every pane
+    // the zoom selection
     if (state.drag && !state.drag.pan) {
       const a = Math.min(state.drag.x0, state.drag.x1);
       const b = Math.max(state.drag.x0, state.drag.x1);
@@ -1297,7 +1232,7 @@ function logReplayOpen(host, log, opts = {}) {
   function seek(t) {
     state.cursor = Math.min(log.to, Math.max(log.from, t));
     const view = state.viewTo - state.viewFrom;
-    // a zoomed view follows the cursor out of its edges
+    // the view follows the cursor
     if (state.cursor > state.viewTo) {
       state.viewTo = Math.min(log.to, state.cursor + view * 0.1);
       state.viewFrom = state.viewTo - view;
@@ -1322,7 +1257,7 @@ function logReplayOpen(host, log, opts = {}) {
   }
   resetBtn.onclick = () => zoomTo(log.from, log.to);
 
-  // ---- playback ---------------------------------------------------------------
+  // ---- playback ----
   function frame(now) {
     state.raf = 0;
     if (!state.playing || state.closed) return;
@@ -1340,7 +1275,7 @@ function logReplayOpen(host, log, opts = {}) {
     state.raf = 0;
     if (!on) return;
     tip.hidden = true;
-    if (state.cursor >= log.to) seek(log.from); // from the end: again from the start
+    if (state.cursor >= log.to) seek(log.from);
     state.lastFrame = 0;
     state.raf = requestAnimationFrame(frame);
   }
@@ -1354,8 +1289,8 @@ function logReplayOpen(host, log, opts = {}) {
   };
   scrub.oninput = () => seek(log.from + (Number(scrub.value) / 1000) * span);
 
-  // ---- the pointer on the plot ---------------------------------------------------
-  /** Whether the bottom axis is time: what zooming and sliding work on. */
+  // ---- pointer ----
+  /** Whether the bottom axis is time, so zoom and slide apply. */
   const timed = () =>
     state.mode === 'single' || state.mode === 'split' || state.mode === 'map';
   const pointer = (ev) => {
@@ -1372,7 +1307,7 @@ function logReplayOpen(host, log, opts = {}) {
         ((x - box.l) / (box.r - box.l)) * (state.viewTo - state.viewFrom),
     };
   };
-  /** Single: the box of values beside the pointer (Split writes them in its panes). */
+  /** Single view: the value tooltip beside the pointer. */
   const showTip = (p) => {
     const lines = log.series
       .map((s, i) => ({ s, i, v: logReplayValueAt(s, state.cursor) }))
@@ -1391,7 +1326,7 @@ function logReplayOpen(host, log, opts = {}) {
         ? `<div class="log-replay-tip-more">+${lines.length - 16} more</div>`
         : '');
     tip.hidden = false;
-    // beside the pointer, on whichever side has the room
+    // on whichever side has room
     const tw = tip.offsetWidth;
     const th = tip.offsetHeight;
     tip.style.left = `${p.x + 14 + tw > p.w ? Math.max(4, p.x - 14 - tw) : p.x + 14}px`;
@@ -1418,7 +1353,6 @@ function logReplayOpen(host, log, opts = {}) {
       const p = pointer(ev);
       d.x1 = p.x;
       if (d.pan) {
-        // the run slides under the pointer
         const box = boxOf(p.w, p.h);
         const shift = ((d.x0 - p.x) / (box.r - box.l)) * (d.to - d.from);
         zoomTo(d.from + shift, d.to + shift);
@@ -1436,7 +1370,7 @@ function logReplayOpen(host, log, opts = {}) {
     state.drag = null;
     if (d.pan) return draw();
     const p = pointer(ev);
-    // a real drag zooms to it; a press that went nowhere is a click
+    // a drag zooms; a click seeks
     if (Math.abs(d.x1 - d.x0) > 6)
       zoomTo(Math.min(d.t0, p.time), Math.max(d.t0, p.time));
     else seek(d.t0);
@@ -1454,8 +1388,7 @@ function logReplayOpen(host, log, opts = {}) {
       ev.preventDefault();
       const about = pointer(ev).time;
       const view = state.viewTo - state.viewFrom;
-      // by how far the wheel turned, gently: a trackpad sends a stream of
-      // small steps and a fixed jump per event ran away with the view
+      // proportional to wheel travel
       const turn = Math.max(-60, Math.min(60, ev.deltaY));
       const next = Math.min(
         span,
@@ -1470,9 +1403,7 @@ function logReplayOpen(host, log, opts = {}) {
     { passive: false }
   );
 
-  // left and right slide the view along the run a tenth at a time (half
-  // with shift); with the whole run in view there is nowhere to slide, so
-  // they step the crosshair instead
+  // arrows slide the view, or step the cursor when fully zoomed out
   const onKey = (ev) => {
     if (state.closed || (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight'))
       return;
@@ -1515,7 +1446,7 @@ function logReplayOpen(host, log, opts = {}) {
   return { close };
 }
 
-// node loads these pieces as modules; the browser gives them one shared scope
+// for node tests
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     LOG_HISTORY_OPERATION,

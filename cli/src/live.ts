@@ -1,14 +1,8 @@
 /**
- * @file The car end: the cable, the module record, and the `ports` and
- * `job` commands.
+ * @file The cable connection, module lookup, and the `ports` and `job` commands.
+ * All wire work runs the app's own code.
  *
- * Everything on the wire is the app's: the bus (WebSerialBus over the Node
- * port), the exchange and framing, the sessions, the group resolver and
- * the job VM, reached through the shim's own fetch exactly as the browser
- * reaches them. What the CLI adds is choosing the port, saying no cable in
- * plain words, and the write gate in front of `job`: the app's classifier
- * decides what a write is, and a write needs --yes or a y/N answer. A
- * write is never sent silently.
+ * - Never send a write silently: it needs --yes or a y answer.
  */
 import { createInterface } from 'node:readline';
 import { CliError } from './args.ts';
@@ -34,47 +28,32 @@ import {
 } from './serial.ts';
 import { configureSite } from './site.ts';
 
-/** How a live command reaches the car. */
 export interface LiveOptions {
   /** the device path; the single candidate when absent */
   port?: string;
-  /** a gateway's host:port or ws:// URL: the cable is on another machine */
+  /** a gateway's host:port or ws:// URL */
   gateway?: string;
   /** the site the data comes from */
   api?: string;
   /** refetch cached data */
   refresh?: boolean;
-  /** how a binding is opened (a test hands in a fake car) */
+  /** how a binding is opened (tests pass a fake) */
   opener?: BindingOpener;
-  /** the candidates, when a test supplies them */
+  /** port candidates (tests) */
   ports?: PortInfo[];
 }
 
-/**
- * The hint an echo failure carries: on a Mac the FTDI driver's default
- * latency timer batches bytes so the echo arrives late and mismatched.
- */
+/** Hint shown on an echo failure. */
 export const FTDI_HINT =
   'If this is an FTDI cable, set its latency timer to 1 ms (Linux: done for you; ' +
   'macOS: FTDI D2XX/driver setting; Windows: Device Manager, Port Settings, Advanced).';
 
-/**
- * The gateway port this process dialled, if any, so disconnectBus can drop
- * the socket after the bus has closed the remote cable.
- */
+/** The gateway port this process dialled, if any. */
 let dialled: GatewayPort | null = null;
 
 /**
- * Connect the app's bus to the chosen port, local or remote.
- *
- * The site is configured first (the shim fetches its archives on the
- * first job), then navigator.serial is given the port so the bus's own
- * connect() opens it, sets the idle lines and resets its wire state
- * exactly as it does in the browser. WHICH port is the only difference a
- * gateway makes: --gateway dials a machine that owns the cable and hands
- * the bus a port with the same Web Serial shape, so not one line of the
- * transport, the framing or the write gate changes.
- * @param opts - the port, gateway and site options
+ * Connect the app's bus to a local or gateway port.
+ * @param opts
  * @returns the runtime and the port label
  */
 export async function connectBus(
@@ -114,25 +93,20 @@ export async function connectBus(
     }
     throw new CliError(`cannot open ${path}: ${(e as Error).message}`);
   }
-  // the chip and the status line say where the car is, not just that it is
   if (port instanceof GatewayPort)
     label = `gateway ${path}${port.remoteDevice ? ` (${port.remoteDevice})` : ''}`;
   return { R, label, path };
 }
 
 /**
- * Let every queued exchange finish, then close the port. A menu's release
- * job is fired without being awaited (activations.js), so the lock is
- * taken once more before the wire goes. A gateway socket is hung up after
- * the bus has closed the remote cable, never before: the close travels
- * over that very socket.
- * @param R - the runtime
+ * Let queued exchanges finish, close the port, then hang up any gateway.
+ * @param R
  */
 export async function disconnectBus(R: Runtime): Promise<void> {
   try {
     await R.withBusLock(async () => {});
   } catch {
-    /* the queue drained with an error; leaving anyway */
+    /* leaving anyway */
   }
   if (R.webBus.connected) await R.webBus.disconnect();
   if (dialled) {
@@ -142,10 +116,10 @@ export async function disconnectBus(R: Runtime): Promise<void> {
 }
 
 /**
- * `ports`: the candidate devices.
- * @param json - machine-readable output
- * @param ports - the candidates (listPorts() unless a test supplies them)
- * @returns the lines
+ * `ports`: list the candidate devices.
+ * @param json
+ * @param ports - default listPorts()
+ * @returns
  */
 export async function portsCommand(
   json: boolean,
@@ -161,10 +135,9 @@ export async function portsCommand(
 }
 
 /**
- * Ask y/N on the terminal. Without a terminal the answer is no: a script
- * piping into bmweb cannot consent to a write by accident.
- * @param question - what to ask
- * @param io - the streams (tests inject theirs)
+ * Ask y/N on the terminal; no terminal means no.
+ * @param question
+ * @param io - streams (tests)
  * @returns true for y or yes
  */
 export async function askYesNo(
@@ -185,35 +158,26 @@ export async function askYesNo(
   return /^y(es)?$/i.test(answer.trim());
 }
 
-/** How `job` is steered. */
 export interface JobOptions {
-  /** the job argument */
   arg?: string;
-  /** consent to a write given on the command line */
+  /** consent to a write */
   yes?: boolean;
-  /** machine-readable output */
   json?: boolean;
-  /** how consent is asked; askYesNo unless a test answers */
+  /** how consent is asked; default askYesNo */
   confirm?: (question: string) => Promise<boolean>;
-  /** the engine client; the runtime's own unless a test fakes the car */
+  /** the engine client (tests pass a fake) */
   apiFn?: ApiFn;
-  /** only these result names, case-insensitively (empty: all of them) */
+  /** only these result names, any case (empty: all) */
   results?: string[];
-  /** where a name that matched nothing is reported */
+  /** reports names that matched nothing */
   warn?: (line: string) => void;
 }
 
 /**
- * Keep only the wanted result keys of every set.
- *
- * A name is matched without regard to case, and the set's own key order is
- * kept, so a filtered set reads like the unfiltered one with rows removed
- * rather than reordered by whatever order the flag was typed in. A set left
- * with nothing still comes back, because "set 3 answered, none of the keys
- * you asked for" is a different fact from "there were two sets".
- * @param sets - the job's result sets
- * @param want - the names asked for
- * @returns the filtered sets, and every name that matched nothing
+ * Keep only the wanted result keys of every set, any case.
+ * @param sets
+ * @param want
+ * @returns the filtered sets and the names that matched nothing
  */
 export function filterResults(
   sets: ResultSet[],
@@ -236,15 +200,11 @@ export function filterResults(
 }
 
 /**
- * `job`: one raw job on one module, like the app's Tool32.
- *
- * The write gate is the app's classifier (isWriteJob: read tokens win,
- * write tokens next, unknown names are writes). A write goes out only with
- * --yes or a y answer; a refusal is the command's result, not an error.
- * @param sgbd - the SGBD (a group name such as D_MOTOR resolves on the wire)
- * @param job - the job name
- * @param opts - argument, consent, output
- * @returns the lines to print
+ * `job`: run one raw job on one module; a write needs --yes or a y answer.
+ * @param sgbd - an SGBD or group name
+ * @param job
+ * @param opts
+ * @returns lines to print
  */
 export async function jobCommand(
   sgbd: string,
@@ -280,9 +240,7 @@ export async function jobCommand(
       `${name} on ${target}: ${m}${/IFH-0003/.test(m) ? `\n${FTDI_HINT}` : ''}`
     );
   }
-  // --results narrows what is shown, never what was asked of the car: the
-  // job ran whole, and the same rows are dropped from the table and from
-  // the JSON so the two never disagree about what was read
+  // --results filters only the output
   const want = (opts.results || []).filter((n) => n);
   if (want.length) {
     const f = filterResults(d.sets || [], want);
@@ -299,10 +257,9 @@ export async function jobCommand(
 }
 
 /**
- * A job's answer as text: the system record on one line, then each result
- * set as a KEY VALUE table.
- * @param d - what the run route answered
- * @returns the lines
+ * A job's answer as text: a summary line, then a table per result set.
+ * @param d
+ * @returns
  */
 export function formatAnswer(d: JobAnswer): string[] {
   const sys = d.system || {};
@@ -322,9 +279,9 @@ export function formatAnswer(d: JobAnswer): string[] {
 }
 
 /**
- * A result value as text: byte arrays as dashed hex, the rest as is.
- * @param v - the value
- * @returns the text
+ * A result value as text; byte arrays as dashed hex.
+ * @param v
+ * @returns
  */
 export function valueText(v: unknown): string {
   if (v == null) return '';
@@ -338,7 +295,7 @@ export function valueText(v: unknown): string {
   return String(v);
 }
 
-/** One row of a chassis config: a module the car may carry. */
+/** A module row of a chassis config. */
 interface ConfigEcu {
   code?: string;
   label?: string;
@@ -348,17 +305,12 @@ interface ConfigEcu {
 }
 
 /**
- * The module record for a chassis and SGBD, prepared the way the app's
- * showEcu prepares it: found in the chassis config (by SGBD or INPA code),
- * the shipped SGBDs noted for the wire-target rule, the diagnostic group
- * asked which variant the car carries, the SGBD retargeted to that variant
- * when a script ships for it, and the caption dictionary taken from the
- * variant's archive, else the configured base's. The chassis stem itself
- * names INPA's whole-vehicle script.
- * @param chassis - the chassis id
- * @param sgbd - the SGBD or INPA code, any case
- * @param api - the engine client
- * @returns the record and the script it runs
+ * Look up a module in the chassis config and prepare it; the chassis id itself
+ * names the whole-vehicle script.
+ * @param chassis
+ * @param sgbd - SGBD or INPA code, any case
+ * @param api
+ * @returns the record and its script
  */
 export async function openModule(
   chassis: string,
@@ -413,20 +365,16 @@ export async function openModule(
 }
 
 /**
- * Prepare a module record the way showEcu does before the program opens
- * it, and load the script it runs. Shared by openModule and the home's
- * picks (a picked module is the car's own config row, prepared the same).
- * @param ecu - the record (mutated: known SGBDs, variant, dictionary)
- * @param api - the engine client
- * @returns the record and the script
+ * Resolve a module's variant and load its script, as the app does.
+ * @param ecu - mutated
+ * @param api
+ * @returns the record and its script
  */
 export async function prepareModule(
   ecu: EcuRecord,
   api: ApiFn = runtimeGlobals().api as ApiFn
 ): Promise<{ ecu: EcuRecord; exec: IpoExec }> {
   const R = loadRuntime();
-  // the shipped SGBDs, for the wire-target rule (a script naming another
-  // shipped module explicitly keeps that name)
   try {
     const idx = (await api('/api/ecu-index.json')) as Record<string, string>;
     ecu._ipoKnownSgbds = new Set(
@@ -463,13 +411,10 @@ export async function prepareModule(
 }
 
 /**
- * Let the module's diagnostic-address group name the variant the car
- * carries (ecu.js irResolveGroupVariant): the answer is recorded as the
- * variant inpainit checks, and the SGBD is retargeted only when a script
- * actually ships for the variant.
- * @param ecu - the record, mutated
- * @param api - the engine client
- * @param R - the runtime
+ * Resolve the module's variant through its group; retarget the SGBD only when that variant has jobs.
+ * @param ecu - mutated
+ * @param api
+ * @param R
  */
 async function resolveGroupVariant(
   ecu: EcuRecord,
@@ -482,8 +427,6 @@ async function resolveGroupVariant(
     ecu._variantSource = 'ungrouped';
     return;
   }
-  // the shipped group index, through the engine client: the shim hands a
-  // non-/api/ path to the site fetch, and a test's fake car answers it
   let idx: { groups?: string[] } | null = null;
   try {
     idx = (await api('/data/groups/index.json')) as { groups?: string[] };
@@ -519,7 +462,7 @@ async function resolveGroupVariant(
 }
 
 /**
- * The whole-vehicle scripts the site ships, by chassis.
+ * Chassis with a whole-vehicle script.
  * @returns the chassis ids, upper-case
  */
 export const SCAN_CHASSIS = [

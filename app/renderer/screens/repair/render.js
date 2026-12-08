@@ -1,28 +1,13 @@
 /**
- * @file Drawing a repair instruction, and the two panes that find one.
+ * @file Repair instruction document model to HTML. No DOM.
  *
- * Everything here is pure: a document model in, HTML out. The screen wires
- * the clicks; this decides what a step, a hint, a torque table and a group
- * row look like, so all of it can be tested without a DOM.
- *
- * THE VISUAL LANGUAGE IS ISTA'S, deliberately, and not the rest of the app's.
- * A mechanic reading a repair instruction is cross-checking it against a
- * printed manual or a colleague's screen, and a step numbered differently or
- * a torque laid out differently is a step they have to re-find. So: white
- * content, grey banded rows, dark grey header bars, teal for what is
- * selected, square corners, no shadows. The scoping class `.ista-repair`
- * keeps that vocabulary from leaking into screens that use the app's own.
- *
- * TORQUE IS NEVER PROSE. A tightening figure is the one thing in a repair
- * instruction that injures someone when it is wrong, so it is drawn as its
- * own table with the unit in the same cell as the number -- never as a
- * column heading a narrow screen can scroll away from, and never folded
- * into the sentence that mentions it.
+ * - Styled ISTA's way, scoped by `.ista-repair`.
+ * - Each torque figure is its own table row, unit beside the number.
  */
 
 /* exported repairDocHtml repairStepHtml repairHintHtml repairTorqueHtml */
 
-/** What each hint kind is called, and the order of severity it reads in. */
+/** Hint kind captions, most severe first. */
 const REPAIR_HINT_LABELS = {
   danger: 'Danger',
   warning: 'Warning',
@@ -34,11 +19,7 @@ const REPAIR_HINT_LABELS = {
 };
 
 /**
- * One hint block: a titled, coloured call-out.
- *
- * The kind drives only the colour and the default title. The text is never
- * reworded, abbreviated or merged -- a safety note is the author's sentence
- * or it is not a safety note.
+ * One hint call-out. Never reword, shorten or merge its text.
  * @param {object} hint - {kind, title, text}
  * @returns {string} HTML
  */
@@ -59,12 +40,8 @@ function repairHintHtml(hint) {
 }
 
 /**
- * One step's tightening torques, as their own table.
- *
- * A connection can carry several screws and a screw several figures (a
- * jointing torque AND an angle of rotation, which are two instructions, not
- * one), so both nest rather than being flattened to one row each.
- * @param {Array<object>} torques - the torque blocks
+ * A step's tightening torques as tables: connection, screws, figures.
+ * @param {Array<object>} torques
  * @returns {string} HTML
  */
 function repairTorqueHtml(torques) {
@@ -74,7 +51,7 @@ function repairTorqueHtml(torques) {
       const rows = [];
       for (const screw of t.screws || []) {
         const vals = screw.values || [];
-        // one row per figure, the thread named once down the side
+        // One row per figure; thread named on the first.
         vals.forEach((v, i) => {
           const figure = [v.value, v.unit].filter(Boolean).join(' ');
           rows.push(
@@ -108,14 +85,10 @@ function repairTorqueHtml(torques) {
 }
 
 /**
- * One operating step: its number, its pictures, its text and its extras.
- *
- * The number is the reader's place in the job, so it is drawn even when the
- * source did not number the step -- a mechanic says "I'm on four", and a
- * list of unnumbered paragraphs cannot answer that.
- * @param {object} step - the step model
- * @param {number} n - the step's number within its section
- * @param {string} chassis - the development code, for picture URLs
+ * One numbered step: pictures, text, hints and torques.
+ * @param {object} step
+ * @param {number} n - number within its section
+ * @param {string} chassis
  * @returns {string} HTML
  */
 function repairStepHtml(step, n, chassis) {
@@ -146,10 +119,10 @@ function repairStepHtml(step, n, chassis) {
 }
 
 /**
- * A whole document: its title bar's text is the screen's job, this is the body.
- * @param {object} doc - the index entry
- * @param {object|null} body - the body model, or null when it did not load
- * @param {string} chassis - the development code, for picture URLs
+ * A whole document's body, without the title bar.
+ * @param {object} doc - index entry
+ * @param {object|null} body - null when it did not load
+ * @param {string} chassis
  * @returns {string} HTML
  */
 function repairDocHtml(doc, body, chassis) {

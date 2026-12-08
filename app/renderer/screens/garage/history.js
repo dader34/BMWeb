@@ -1,20 +1,13 @@
 /**
- * @file One car's scan history: the list of reads kept against it, and a
- * stored read drawn exactly as the live module view draws it.
- *
- * The renderer is not duplicated. screens/ipo-runtime/protocol.js's
- * ipoProtocolRender(el, p) reads only `p.view` off the program it is handed,
- * so a stored scan is drawn by handing it a stand-in carrying the same view
- * shape. Printing goes the same way through ipoProtocolPrintSections.
+ * @file One car's scan history, and a stored scan drawn and printed by the
+ * live view's own protocol renderer.
  */
 
 /* exported showGarageCar, showGarageScan, garageViewFor */
 
 /**
- * The stand-in the protocol renderer takes in place of a running program. It
- * carries the one field that file reads, so the stored report draws through
- * the same code path as a live one.
- * @param {GarageScan} scan - the stored scan
+ * A stand-in for a running program that the protocol renderer accepts.
+ * @param {GarageScan} scan
  * @returns {{view: {report: object, lines: string[]}}}
  */
 function garageViewFor(scan) {
@@ -27,14 +20,8 @@ function garageViewFor(scan) {
 }
 
 /**
- * Take the live controls off a redrawn stored report.
- *
- * The shared renderer puts a Clear button on every module that had faults,
- * and that button runs FS_LOESCHEN on the car currently on the cable. A
- * stored scan is history -- possibly of a different car entirely -- so
- * offering to erase from it would clear the wrong module on the wrong
- * vehicle. The row keeps its fault count; only the button goes.
- * @param {HTMLElement} el - the element the report was drawn into
+ * Removes the Clear buttons from a stored report; it may be of another car.
+ * @param {HTMLElement} el
  * @returns {void}
  */
 function garageDisarmStoredReport(el) {
@@ -42,8 +29,8 @@ function garageDisarmStoredReport(el) {
 }
 
 /**
- * A scan's headline counts, as the history row shows them.
- * @param {GarageScan} scan - the stored scan
+ * A scan's headline counts.
+ * @param {GarageScan} scan
  * @returns {string}
  */
 function garageScanCountsText(scan) {
@@ -57,8 +44,8 @@ function garageScanCountsText(scan) {
 }
 
 /**
- * One car: what it is, and every scan kept against it, newest first.
- * @param {string} carId - the car
+ * One car and its scans, newest first.
+ * @param {string} carId
  * @returns {Promise<void>}
  */
 async function showGarageCar(carId) {
@@ -70,7 +57,7 @@ async function showGarageCar(carId) {
     { label: 'Garage', fn: showGarage },
     { label: garageCarLabel(car) },
   ]);
-  // the reader may leave while this screen loads (screenOwner)
+  // The user may leave while this loads.
   const _mine = screenOwner();
   document.body.classList.add('apps-section');
   garageRouteSet(`garage/${carId}`);
@@ -87,8 +74,7 @@ async function showGarageCar(carId) {
   const notes = garageNotesBox(car);
   view.appendChild(notes);
 
-  // Run a scan from here: the whole-car script opens for this car and the
-  // read that comes back is filed against it without asking.
+  // A scan run from here is saved to this car.
   const run = await garageRunBox(car);
   if (run) view.appendChild(run);
 
@@ -117,8 +103,7 @@ async function showGarageCar(carId) {
   if (!_mine()) return;
   view.appendChild(wrap);
 
-  // a fault scan compares with the fault scan before it, an identification
-  // read with the one before it; the button names which pair it offers
+  // Compare the latest two scans of the same kind.
   const pair = garageScanPair(scans);
   if (pair) {
     const btn = document.createElement('button');
@@ -147,7 +132,6 @@ async function showGarageCar(carId) {
         <span class="garage-scan-share"></span>
         <button type="button" class="garage-scan-del" title="Delete this scan" aria-label="Delete">✕</button>
       </span>`;
-    // Share beside Open: the link carries the report, nothing is stored
     if (typeof garageShareButton === 'function')
       row
         .querySelector('.garage-scan-share')
@@ -188,12 +172,10 @@ async function showGarageCar(carId) {
 }
 
 /**
- * Open the whole-car script for a car with the next save filed against it.
- * @param {GarageCar} car - the car
- * @param {string|null} menu - the script menu to open (m_fs for faults; the
- *   main menu carries the Identification key)
- * @param {RegExp} pressKey - the read key to press once the menu is up, by
- *   its caption, so the scan starts without a second press
+ * Opens the whole-car script for a car and presses a read key; the next save goes to the car.
+ * @param {GarageCar} car
+ * @param {string|null} menu - The script menu to open.
+ * @param {RegExp} pressKey - The key caption to press.
  * @returns {void}
  */
 function garageRunScan(car, menu, pressKey) {
@@ -201,24 +183,16 @@ function garageRunScan(car, menu, pressKey) {
   showVehicleScript(car.chassis, menu, null, pressKey);
 }
 
-/**
- * The fault-memory read key of INPA's whole-vehicle scripts, by caption
- * (E46.IPO says "FS lesen"; others spell it out or ship it in English).
- */
+/** The fault-memory read key caption in INPA's whole-vehicle scripts. */
 const GARAGE_FAULT_KEY = /^(FS lesen|Fehlerspeicher lesen|Read fault memory)$/i;
 
-/** The identification key on those scripts' main menu, by caption. */
+/** The identification key caption on those scripts' main menu. */
 const GARAGE_IDENT_KEY = /^(Ident|Identifikation|Identification)$/i;
 
 /**
- * The "run a scan" row on a car's page: Fault scan and Identification.
- *
- * BOTH ARE THE BMWEB SCANNER'S, in its own window, on the series it can
- * talk to (scannerScansChassis: the K-line cars): its scan, filed against
- * this car when it ends, and its Car ident. Any other chassis falls back to
- * INPA's whole-car script where one ships. Neither: no row (the module view
- * is then the only way to read, and Save to garage asks).
- * @param {GarageCar} car - the car
+ * The "Run a scan" row: BMWeb Scanner where supported, else INPA's
+ * whole-car script, else null.
+ * @param {GarageCar} car
  * @returns {Promise<HTMLDivElement|null>}
  */
 async function garageRunBox(car) {
@@ -252,8 +226,7 @@ async function garageRunBox(car) {
   box.querySelector('.garage-run-ident').onclick = hasScanner
     ? () => showScanner({ car, ident: true })
     : () => garageRunScan(car, null, GARAGE_IDENT_KEY);
-  // ISTA's control unit tree, the boxes coloured by this car's last scan;
-  // shown once the tree data says the chassis has one
+  // Shown when the chassis has a control unit tree.
   const treeBtn = box.querySelector('.garage-run-tree');
   if (
     typeof ecuTreeNameFor === 'function' &&
@@ -271,15 +244,12 @@ async function garageRunBox(car) {
 }
 
 /**
- * The F-keys for the run row, numbered after the keys already on the bar.
- * @param {GarageCar} car - the car
- * @param {number} from - how many number keys the bar already holds
+ * Action keys that press the run row's buttons.
+ * @param {GarageCar} car
+ * @param {number} from - Number keys already on the bar.
  * @returns {Array<{key: string, label: string, fn: Function}>}
  */
 function garageRunActions(car, from, box) {
-  // the keys PRESS THE ROW'S OWN BUTTONS rather than repeating what they do:
-  // which scan and which identification run is decided once in garageRunBox
-  // and must not be decided a second way here.
   const click = (sel) => () => {
     const b = box && box.querySelector(sel);
     if (b && !b.hidden && !b.disabled) b.click();
@@ -299,8 +269,8 @@ function garageRunActions(car, from, box) {
 }
 
 /**
- * The car's own note, saved as it is typed away from.
- * @param {GarageCar} car - the car
+ * The car's notes box, saved on change.
+ * @param {GarageCar} car
  * @returns {HTMLDivElement}
  */
 function garageNotesBox(car) {
@@ -317,9 +287,9 @@ function garageNotesBox(car) {
 }
 
 /**
- * One stored scan, drawn by the live view's own renderer.
- * @param {string} carId - the car
- * @param {string} scanId - the scan
+ * Shows one stored scan.
+ * @param {string} carId
+ * @param {string} scanId
  * @returns {Promise<void>}
  */
 async function showGarageScan(carId, scanId) {
@@ -333,7 +303,7 @@ async function showGarageScan(carId, scanId) {
     { label: garageCarLabel(car), fn: () => showGarageCar(carId) },
     { label: garageDateText(scan.at) },
   ]);
-  // the reader may leave while this screen loads (screenOwner)
+  // The user may leave while this loads.
   const _mine = screenOwner();
   document.body.classList.add('apps-section');
   garageRouteSet(`garage/${carId}/${scanId}`);
@@ -347,24 +317,21 @@ async function showGarageScan(carId, scanId) {
 
   const body = document.createElement('div');
   view.appendChild(body);
-  // the running view's renderer, handed a stand-in carrying the stored report
   if (typeof ipoProtocolRender === 'function')
     await ipoProtocolRender(body, garageViewFor(scan));
   garageDisarmStoredReport(body);
-  // the values each fault captured, with the range flags, under its row
   if (typeof garageAttachEnv === 'function')
     await garageAttachEnv(body, scan.report, {
       screensFor:
         typeof garageScreensFor === 'function' ? garageScreensFor : null,
     });
 
-  // Share: a link that carries this report, nothing stored anywhere
   const bar = body.querySelector('.quick-bar-btns');
   if (bar && typeof garageShareButton === 'function')
     bar.appendChild(garageShareButton(scan, car));
 
   const scans = garageScans(carId);
-  const prev = garagePrevSameKind(scans, scanId); // like with like only
+  const prev = garagePrevSameKind(scans, scanId);
   const acts = [];
   if (prev)
     acts.push({
@@ -393,10 +360,9 @@ async function showGarageScan(carId, scanId) {
 }
 
 /**
- * Print one stored scan on the app's sheet, through the same sections the
- * live view prints.
- * @param {GarageCar} car - the car
- * @param {GarageScan} scan - the scan
+ * Prints one stored scan.
+ * @param {GarageCar} car
+ * @param {GarageScan} scan
  * @returns {Promise<void>}
  */
 function garagePrintScan(car, scan) {

@@ -1,33 +1,21 @@
 /**
- * @file Data logging: Comfort mode -- a short list of readings under plain
- * names, for a control unit whose values are known well enough to name.
+ * @file Data logging's Comfort mode: a short hand-made list of readings per
+ * control unit, under plain names.
  *
- * The picker tree (picker.js) offers everything a module declares, under the
- * SGBD's own job and register names. That is the whole truth and no way to
- * find the front oxygen sensor. A comfort list is a hand-made index over the
- * same thing, one per control unit: an E46 was built with a dozen engine
- * control units, their jobs differ, and a list written for one names nothing
- * on another.
- *
- * A row is read one of two ways. On the MS42 and MS43 it is one register of
- * one job, exactly what the tree would have selected. On the MS45 it is one
- * of the DME's own measurement values (packet.js): whatever is ticked there
- * is fetched together in a single exchange, so the rate does not fall as
- * readings are added.
+ * MS42/MS43 rows are job registers; MS45 rows are measurement values read
+ * together in one exchange (packet.js).
  */
 
 /* exported logComfortLists, logComfortLabel, logComfortValueFor, logComfortModeGet, logComfortModeSet, logComfortEcuGet, logComfortEcuSet */
 
 /**
  * @typedef {Object} ComfortRow
- * @property {string} label - What the reading is, in plain words.
- * @property {string} unit - Its unit, shown beside the name ('' when the
- *   control unit names it itself, with the value).
- * @property {string} job - The job that reads it (LOG_PACKET_JOB for a
- *   measurement value).
- * @property {string} key - The result register holding it.
+ * @property {string} label - plain name
+ * @property {string} unit - '' when the value carries its own
+ * @property {string} job - LOG_PACKET_JOB for a measurement value
+ * @property {string} key - the result register
  * @property {{id: number, mul: number, add: number, signed: boolean}} [value] -
- *   A measurement value: its identifier and how its 16 bits become the figure.
+ *   a measurement value's id and scaling
  */
 
 /**
@@ -41,14 +29,13 @@
 const logComfortRow = (label, unit, job, key) => ({ label, unit, job, key });
 
 /**
- * A row read as one of the DME's measurement values. The scaling is the
- * SGBD's own (its table of these values): figure = word * mul + add.
+ * A DME measurement value row; figure = word * mul + add.
  * @param {string} label
  * @param {string} unit
- * @param {number} id - The value's identifier (0x4100..0x41FF).
+ * @param {number} id - 0x4100..0x41FF
  * @param {number} mul
  * @param {number} add
- * @param {boolean} signed - The word is two's complement.
+ * @param {boolean} signed
  * @returns {ComfortRow}
  */
 const logComfortValue = (label, unit, id, mul, add, signed) => ({
@@ -62,21 +49,21 @@ const logComfortValue = (label, unit, id, mul, add, signed) => ({
 const LOG_CYLINDERS = [1, 2, 3, 4, 5, 6];
 const LOG_BANKS = [1, 2];
 
-// ---- MS43 (M54): most of it is one job, the measurement block ----------------
+// ---- MS43 ----
 const LOG_MS43_BLOCK = 'STATUS_MESSWERTEBLOCK';
 /**
  * A register of the MS43's measurement block.
  * @param {string} label
- * @param {string} name - The register's middle: STAT_<name>_MWB_WERT.
+ * @param {string} name - STAT_<name>_MWB_WERT
  * @returns {ComfortRow}
  */
 const logMs43 = (label, name) =>
   logComfortRow(label, '', LOG_MS43_BLOCK, `STAT_${name}_MWB_WERT`);
 
 /**
- * A job that answers with the one register named after it.
+ * A job whose one register shares its name.
  * @param {string} label
- * @param {string} name - STATUS_<name> and STAT_<name>_WERT.
+ * @param {string} name - STATUS_<name> and STAT_<name>_WERT
  * @returns {ComfortRow}
  */
 const logOwnJob = (label, name) =>
@@ -792,7 +779,7 @@ const LOG_COMFORT = {
       },
     ],
   },
-  // ---- MS42 (M52TU): one job to a reading, so each one ticked costs a turn ----
+  // ---- MS42: one job per reading ----
   ms420ds0: {
     title: 'MS42',
     groups: [
@@ -907,9 +894,9 @@ const LOG_COMFORT = {
 };
 
 /**
- * Every comfort list a chassis's modules have, in the chassis's own order.
+ * Every comfort list a chassis's modules have, in order.
  * @template {{sgbd: string}} M
- * @param {M[]} modules - The chassis's modules (logModulesFor).
+ * @param {M[]} modules - from logModulesFor
  * @returns {Array<{mod: M, sgbd: string, title: string, groups: Array<{name: string, rows: ComfortRow[]}>}>}
  */
 function logComfortLists(modules) {
@@ -939,11 +926,11 @@ function logComfortFind(sgbd, job, key) {
 }
 
 /**
- * The plain name of a reading, when a comfort list names it.
+ * A reading's plain name from the comfort lists.
  * @param {string} sgbd
  * @param {string} job
  * @param {string} key
- * @returns {string} '' when no list does.
+ * @returns {string} '' when none
  */
 function logComfortLabel(sgbd, job, key) {
   const r = logComfortFind(sgbd, job, key);
@@ -951,10 +938,9 @@ function logComfortLabel(sgbd, job, key) {
 }
 
 /**
- * The measurement value behind a packet key: what to ask the DME for and
- * how to scale it.
+ * The measurement value id and scaling behind a packet key.
  * @param {string} sgbd
- * @param {string} key - logPacketKey(id).
+ * @param {string} key - logPacketKey(id)
  * @returns {{id: number, mul: number, add: number, signed: boolean, unit: string}|null}
  */
 function logComfortValueFor(sgbd, key) {
@@ -966,7 +952,7 @@ const LOG_COMFORT_MODE_KEY = 'bmweb.logging.comfort';
 const LOG_COMFORT_ECU_KEY = 'bmweb.logging.comfortEcu';
 
 /**
- * Whether the picker opens on the comfort list (it does until told not to).
+ * Whether the picker opens on the comfort list (default yes).
  * @returns {boolean}
  */
 function logComfortModeGet() {
@@ -978,22 +964,22 @@ function logComfortModeGet() {
 }
 
 /**
- * Remember which picker the reader chose.
- * @param {boolean} on - Comfort (true) or everything (false).
+ * Remember which picker was chosen.
+ * @param {boolean} on - comfort (true) or everything (false)
  * @returns {void}
  */
 function logComfortModeSet(on) {
   try {
     localStorage.setItem(LOG_COMFORT_MODE_KEY, on ? '1' : '0');
   } catch (e) {
-    // a private window: the choice lasts as long as the page
+    // storage unavailable: not remembered
   }
 }
 
 /**
  * The control unit whose list was last shown for a chassis.
  * @param {string} chassis
- * @returns {string} Its SGBD, or ''.
+ * @returns {string} its SGBD, or ''
  */
 function logComfortEcuGet(chassis) {
   try {
@@ -1013,11 +999,11 @@ function logComfortEcuSet(chassis, sgbd) {
   try {
     localStorage.setItem(`${LOG_COMFORT_ECU_KEY}.${chassis}`, sgbd);
   } catch (e) {
-    // a private window: the choice lasts as long as the page
+    // storage unavailable: not remembered
   }
 }
 
-// node loads these pieces as modules; the browser gives them one shared scope
+// for node tests
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     LOG_COMFORT,

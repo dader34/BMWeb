@@ -1,52 +1,39 @@
 /**
- * @file Tuning screen: the live cursor. While live mode is armed and a table
- * is open, the cell the DME is reading right now is lit, the way a tuner's
- * map trace does.
+ * @file Tuning screen, live cursor: lights the table cell the DME is
+ * reading now, from its axis variables read off the car.
  *
- * The position is worked out here, not on the DME: the variables behind the
- * table's axes are read off the car and searched against the break points
- * (core/ms45/livetune-cursor.js). A request costs the K line far more in
- * turnaround than in bytes, so the variables are fetched in one: the DME's
- * own packet (2C F0 names the pieces once, 21 F0 reads them all). Refreshes
- * are one at a time, a few a second, and always give way to an edit.
+ * - Refreshes run one at a time and always give way to an edit.
  */
 /* exported tnPacketLent, tnLivePlan, tnLiveLineBusy, tnLiveCursorAttach, tnLiveCursorDetach, tnLiveCursorReplan */
 
-/** Rest between two refreshes, once one has finished. */
 const TN_CURSOR_REST_MS = 200;
-/** How soon to look again while an edit is on the wire. */
+/** Recheck interval while an edit is on the wire. */
 const TN_CURSOR_YIELD_MS = 150;
-/** How long to leave the line alone after a read failed, or when nothing can be shown. */
+/** Pause after a failed read or when nothing can be shown. */
 const TN_CURSOR_BACKOFF_MS = 1500;
-/** After an edit the cursor keeps out of the way this long: the user is
- *  working, edits are what the line is for, and the cursor is company. */
+/** How long after an edit the cursor slows down. */
 const TN_CURSOR_EDIT_QUIET_MS = 4000;
-/** Its rest between refreshes during that time. */
 const TN_CURSOR_EDIT_REST_MS = 800;
-/** A position older than this is greyed in the toolbar: the car has stopped answering. */
+/** Age after which a position is greyed. */
 const TN_CURSOR_STALE_MS = 1500;
 
-/** The one table dialog the cursor is following, and its timer. */
+/** The table dialog the cursor follows, and its timer. */
 const tnCursor = { m: null, timer: null };
 
 /**
- * What stays the same about an axis between refreshes, by the axis object:
- * where each break point is stored and how to show a value. A dialog that
- * decodes its table again gets new axis objects, so these go with the old.
+ * Per-axis cache of break point locations and value formatter.
  * @type {WeakMap<XdfAxis, {specs:object[], top:number, show:(raw:number)=>string}|null>}
  */
 const tnCursorAxes = new WeakMap();
 
 /**
- * An axis as the cursor needs it: where its break points are, what they are
- * (as stored, unsigned -- the DME compares them that way), and how to show a
- * value on it. The points are read again each time: one may just have been
- * edited.
+ * An axis's break points as stored unsigned values (as the DME compares
+ * them), read fresh each time.
  * @param {TableModal} m
  * @param {XdfAxis|undefined} axis
- * @param {number} count - Break points the grid shows for it.
+ * @param {number} count
  * @returns {{first:number, points:number[], units:string, show:(raw:number)=>string}|null}
- *   null for an axis with no address (labels only) or outside the calibration.
+ *   null when the axis has no address in the calibration
  */
 function tnLiveCursorAxis(m, axis, count) {
   if (!axis || !axis.embed || !axis.embed.address) return null;
@@ -92,13 +79,10 @@ function tnLiveCursorAxis(m, axis, count) {
 }
 
 /**
- * What this table's cursor needs from the car: per axis (x, then y) the
- * variable, and the reads that fetch them. Worked out once per dialog.
+ * The variable per axis (x, then y) and how to fetch them; once per dialog.
  * @param {TableModal} m
  * @returns {{inputs:Array<CursorInput|null>, reads:Array<{address:number,length:number}>,
  *   pieces:Array<{address:number,size:number}>, packet:LiveTune|false|undefined}}
- *   `packet` is the connection the DME's packet is defined on, false when the
- *   DME refused one, undefined when it has yet to be defined.
  */
 function tnLiveCursorPlan(m) {
   if (m.cursorPlan) return m.cursorPlan;
@@ -112,7 +96,7 @@ function tnLiveCursorPlan(m) {
       y && m.t.rows > 1 ? y.first : null,
     ]);
   }
-  // the gauges' variables ride beside the table's own
+  // The gauges' variables are fetched alongside.
   const wanted = inputs
     .filter(Boolean)
     .map((v) => ({ address: v.address, size: v.size }));
@@ -122,14 +106,12 @@ function tnLiveCursorPlan(m) {
 }
 
 /**
- * How to fetch a set of variables: as the DME's packet (each variable once,
- * led by the canary that says the packet is still ours), or as reads by
- * address when the packet cannot be had.
+ * How to fetch variables: as one DME packet led by a canary, or as reads
+ * by address.
  * @param {Array<{address:number, size:number}>} wanted
  * @returns {{reads:Array<{address:number,length:number}>,
  *   pieces:Array<{address:number,size:number}>, packet:LiveTune|false|undefined}}
- *   `packet` is the connection the DME's packet is defined on, false when the
- *   DME refused one, undefined when it has yet to be defined.
+ *   `packet`: the connection it is defined on, false if refused, undefined if not yet defined
  */
 function tnLivePlan(wanted) {
   const pieces = wanted.length
@@ -142,8 +124,7 @@ function tnLivePlan(wanted) {
 }
 
 /**
- * Whether an edit is on the wire, or about to be: it goes first, and the
- * cursor, the gauges and a fault scan all wait their turn.
+ * Whether an edit is being sent or queued; other reads wait.
  * @returns {boolean}
  */
 function tnLiveLineBusy() {
@@ -151,8 +132,7 @@ function tnLiveLineBusy() {
 }
 
 /**
- * Whether the DME runs the program the variable addresses were traced in.
- * Asked of the car once per connection.
+ * Whether the DME runs the program the variable map is for; once per connection.
  * @param {LiveTune} lt
  * @returns {Promise<boolean>}
  */
@@ -168,14 +148,12 @@ async function tnLiveCursorKnows(lt) {
 }
 
 /**
- * Shade the cells the DME is reading between, each by its share of the
- * value; or none.
+ * Shade the cells the DME is reading between, by interpolation share.
  * @param {TableModal} m
  * @param {{col:{index:number,edge:number}|null, row:{index:number,edge:number}|null,
  *   readouts:Array<{label:string, value:string}>, guessed:boolean,
- *   title:string}|null} at - null lights nothing; `col`/`row` null means that
- *   axis is not known, and every cell along it is lit.
- * @param {string} [note] - What to say when nothing is lit.
+ *   title:string}|null} at - null lights nothing; a null axis lights its whole line
+ * @param {string} [note] - shown when nothing is lit
  * @returns {void}
  */
 function tnLiveCursorDraw(m, at, note) {
@@ -188,7 +166,7 @@ function tnLiveCursorDraw(m, at, note) {
   cur.info.classList.remove('stale');
   cur.shown = !!(at && (at.col || at.row));
   cur.pos = cur.shown ? { col: at.col, row: at.row } : null;
-  // the 3D window shows it too -- redrawn only when the point has moved
+  // Redraw the 3D window only when the point moved.
   const where = cur.pos
     ? [cur.pos.col, cur.pos.row]
         .map((p) => (p ? p.index.toFixed(3) : '-'))
@@ -205,7 +183,6 @@ function tnLiveCursorDraw(m, at, note) {
     cur.info.title = '';
     return;
   }
-  // the nearest cell: the one whose value weighs most in the interpolation
   const light = (el, cls) => {
     if (!el) return;
     el.classList.add(cls);
@@ -222,8 +199,7 @@ function tnLiveCursorDraw(m, at, note) {
     : m.t.rows > 1
       ? all(m.t.rows)
       : [0];
-  // Shading only, no outline: each cell is darkened by its share of the
-  // value, so the nearest is the darkest and an edit's reach is plain.
+  // Darker for a larger share.
   const shade = (el, w) => {
     if (!el) return;
     const a = 0.15 + 0.7 * w;
@@ -249,14 +225,13 @@ function tnLiveCursorDraw(m, at, note) {
         el.classList.add('tn-cell-live');
     }
   } else {
-    // one axis unknown: the whole line at the known one's nearest point
+    // One axis unknown: light the whole line.
     for (const r of rows)
       for (const c of cols) {
         shade(cur.cells[r][c].firstChild, 0.5);
         cur.cells[r][c].firstChild.classList.add('tn-cell-live');
       }
   }
-  // one labelled figure per axis, then the table's own value there
   cur.info.hidden = false;
   cur.info.innerHTML =
     `<span class="tn-cursor-tag">${at.guessed ? 'LIVE ≈' : 'LIVE'}</span>` +
@@ -270,11 +245,7 @@ function tnLiveCursorDraw(m, at, note) {
 }
 
 /**
- * Whether data logging has the DME's packet just now. There is one packet,
- * and logging on the Logging page reads its values through it; a cursor or
- * a gauge that kept defining its own would take it back every round, each
- * side then defining again -- seen as logging that stalled for a second
- * every few. Logging is what the reader is looking at, so this side waits.
+ * Whether data logging holds the DME's one packet; if so, wait.
  * @returns {boolean}
  */
 function tnPacketLent() {
@@ -282,11 +253,7 @@ function tnPacketLent() {
 }
 
 /**
- * Fetch the table's variables. One exchange when the DME's packet can be
- * used: it is defined once per dialog (and again when the DME has forgotten
- * it, at a restart, or something else has defined its own in its place),
- * and each refresh is then a single read of it. Reads by
- * address, one per group of variables, when it cannot.
+ * Fetch the variables via the DME packet (redefined when lost), else by address.
  * @param {ReturnType<typeof tnLiveCursorPlan>} plan
  * @param {LiveTune} lt
  * @returns {Promise<Array<{address:number, bytes:Uint8Array}>>}
@@ -312,7 +279,7 @@ async function tnLiveCursorFetch(plan, lt) {
         return piece;
       });
     }
-    plan.packet = undefined; // forgotten, or someone else's packet: define it again next time
+    plan.packet = undefined; // lost: define again next time
   }
   const blocks = [];
   for (const r of plan.reads)
@@ -327,7 +294,7 @@ async function tnLiveCursorFetch(plan, lt) {
  * Read the table's variables off the car and light the cell.
  * @param {TableModal} m
  * @param {LiveTune} lt
- * @returns {Promise<boolean>} False when this table has nothing to follow.
+ * @returns {Promise<boolean>} false when there is nothing to follow
  */
 async function tnLiveCursorRefresh(m, lt) {
   if (!(await tnLiveCursorKnows(lt))) {
@@ -344,15 +311,14 @@ async function tnLiveCursorRefresh(m, lt) {
     return false;
   }
   const blocks = await tnLiveCursorFetch(plan, lt);
-  if (tnCursor.m !== m) return false; // closed while the read was out
+  if (tnCursor.m !== m) return false; // closed meanwhile
   if (typeof tnGaugesUpdate === 'function') tnGaugesUpdate(blocks);
   if (!plan.inputs.some(Boolean)) {
-    // nothing to follow on this table, but the gauges still want their turn
+    // The gauges still need the reads.
     tnLiveCursorDraw(m, null, 'no live position for this table');
     return true;
   }
 
-  // the axes are read again each time: a break point may just have been edited
   const axes = [
     tnLiveCursorAxis(m, m.t.x, m.t.cols),
     tnLiveCursorAxis(m, m.t.y, m.t.rows),
@@ -363,7 +329,7 @@ async function tnLiveCursorRefresh(m, lt) {
     if (!input || !axes[i]) return null;
     const raw = ltCursorValue(input, blocks);
     if (raw == null) return null;
-    // the DME compares unsigned: a negative value is past the top of the axis
+    // The DME compares unsigned.
     const p = ltAxisPosition(raw < 0 ? raw + 2 ** 32 : raw, axes[i].points);
     if (!p) return null;
     readouts.push({
@@ -401,7 +367,7 @@ async function tnLiveCursorRefresh(m, lt) {
 }
 
 /**
- * One turn of the cursor: refresh if the line is free, then come back.
+ * One cursor turn: refresh if the line is free, then reschedule.
  * @returns {Promise<void>}
  */
 async function tnLiveCursorTick() {
@@ -417,16 +383,16 @@ async function tnLiveCursorTick() {
       (typeof document !== 'undefined' && document.hidden) ||
       tnPacketLent()
     ) {
-      wait = TN_CURSOR_BACKOFF_MS; // nobody is looking: leave the line alone
+      wait = TN_CURSOR_BACKOFF_MS;
     } else if (tnLiveLineBusy()) {
-      wait = TN_CURSOR_YIELD_MS; // an edit is on its way: it goes first
+      wait = TN_CURSOR_YIELD_MS; // edits go first
     } else if (!(await tnLiveCursorRefresh(m, lt))) {
       wait = TN_CURSOR_BACKOFF_MS;
     } else if (Date.now() - (tnLive.editedAt || 0) < TN_CURSOR_EDIT_QUIET_MS) {
       wait = TN_CURSOR_EDIT_REST_MS;
     }
   } catch (e) {
-    // the car did not answer; the edit path is what decides the link is gone
+    // Only the edit path declares the link lost.
     wait = TN_CURSOR_BACKOFF_MS;
   }
   if (tnCursor.m !== m) return;
@@ -436,8 +402,7 @@ async function tnLiveCursorTick() {
 }
 
 /**
- * The variables wanted have changed under an open table (a gauge window was
- * opened or closed): work the packet out again on the next refresh.
+ * Rebuild the fetch plan on the next refresh (the wanted variables changed).
  * @returns {void}
  */
 function tnLiveCursorReplan() {
@@ -445,14 +410,13 @@ function tnLiveCursorReplan() {
 }
 
 /**
- * Start following a table dialog that has just been built.
+ * Start following a table dialog.
  * @param {TableModal} m
  * @returns {void}
  */
 function tnLiveCursorAttach(m) {
   tnLiveCursorDetach(tnCursor.m);
-  // the figures are kept but not shown: the shading on the grid is the
-  // whole display, and the gauges window carries the numbers
+  // Figures kept but hidden; the shading is the display.
   const info = document.createElement('div');
   info.hidden = true;
   const cells = [];
@@ -474,13 +438,13 @@ function tnLiveCursorAttach(m) {
 }
 
 /**
- * Stop following a dialog (it is closing).
+ * Stop following a closing dialog.
  * @param {TableModal|null} m
  * @returns {void}
  */
 function tnLiveCursorDetach(m) {
   if (!m || tnCursor.m !== m) return;
-  // hand the DME's packet back: BMW's own jobs read whatever was last defined
+  // Clear the packet: other jobs read whatever was defined last.
   const lt = m.cursorPlan && m.cursorPlan.packet;
   if (lt && lt === tnLive.lt) lt.clearPacket().catch(() => {});
   clearTimeout(tnCursor.timer);

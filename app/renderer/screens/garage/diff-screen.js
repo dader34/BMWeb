@@ -1,17 +1,14 @@
 /**
- * @file What changed between two scans, drawn and printed. The comparison
- * itself is screens/garage/diff.js; this only draws it, in the sweep's row
- * classes so a change list reads like every other module list in the app.
+ * @file Shows and prints what changed between two scans.
  */
 
 /* exported showGarageDiff */
 
 /**
- * Compare two of a car's scans. Defaults to the newest against the one
- * before it.
- * @param {string} carId - the car
- * @param {string} fromId - the older scan
- * @param {string} toId - the newer scan
+ * Compares two of a car's scans, by default the newest two.
+ * @param {string} carId
+ * @param {string} fromId - The older scan.
+ * @param {string} toId - The newer scan.
  * @returns {Promise<void>}
  */
 async function showGarageDiff(carId, fromId, toId) {
@@ -21,8 +18,7 @@ async function showGarageDiff(carId, fromId, toId) {
   if (scans.length < 2) return showGarageCar(carId);
   const to = garageScan(carId, toId) || scans[0];
   let from = garageScan(carId, fromId) || scans[1];
-  // a fault scan is only ever compared with a fault scan, an identification
-  // read with an identification read
+  // Compare only scans of the same kind.
   if (from.kind !== to.kind) {
     from = garagePrevSameKind(scans, to.id);
     if (!from) return showGarageCar(carId);
@@ -51,8 +47,6 @@ async function showGarageDiff(carId, fromId, toId) {
 
   const wrap = document.createElement('div');
   wrap.className = 'quick-sweep garage-diff';
-  // which modules answered is the scan's own business (each report lists
-  // its silent addresses); the comparison is about the faults
   const headText =
     diff.kind === 'ident'
       ? `${counts.fields} field${counts.fields === 1 ? '' : 's'} changed`
@@ -90,18 +84,16 @@ async function showGarageDiff(carId, fromId, toId) {
 }
 
 /**
- * The two pickers that choose which scans are compared.
- * @param {string} carId - the car
- * @param {GarageScan[]} scans - its scans, newest first
- * @param {GarageScan} from - the older side
- * @param {GarageScan} to - the newer side
+ * The two scan pickers.
+ * @param {string} carId
+ * @param {GarageScan[]} scans - Newest first.
+ * @param {GarageScan} from
+ * @param {GarageScan} to
  * @returns {HTMLDivElement}
  */
 function garageDiffPickers(carId, scans, from, to) {
   const box = document.createElement('div');
   box.className = 'garage-diff-pick';
-  // only scans of the kind being compared are offered: a fault list is never
-  // compared with an ident table
   const opts = (sel) =>
     scans
       .filter((s) => s.kind === to.kind)
@@ -129,8 +121,8 @@ function garageDiffPickers(carId, scans, from, to) {
 }
 
 /**
- * One module's row, with its changed faults or fields under it.
- * @param {GarageDiffModule} m - the module's changes
+ * One module's row with its changes under it.
+ * @param {GarageDiffModule} m
  * @param {string} kind - 'faults' or 'ident'
  * @returns {DocumentFragment}
  */
@@ -139,13 +131,10 @@ function garageDiffModuleRow(m, kind) {
   const row = document.createElement('div');
   row.className = 'quick-row ' + (m.added.length ? 'has-faults' : 'clean');
   const bits = [];
-  const again = (m.recurred || []).length;
   if (m.added.length) bits.push(`${m.added.length} new`);
   if (m.cleared.length) bits.push(`${m.cleared.length} cleared`);
   if (m.fields.length) bits.push(`${m.fields.length} changed`);
-  if (again) bits.push(`${again} logged again`);
-  if (m.same.length - again > 0)
-    bits.push(`${m.same.length - again} unchanged`);
+  if (m.same.length) bits.push(`${m.same.length} unchanged`);
   row.innerHTML = `
     <span class="quick-ecu" title="${esc(m.sgbd)}">${esc(
       typeof ipoText === 'function' ? ipoText(m.label) : m.label
@@ -162,16 +151,10 @@ function garageDiffModuleRow(m, kind) {
         garageDiffLine('changed', f.label, `${f.from || '—'} → ${f.to || '—'}`)
       );
   } else {
-    const again = new Set(m.recurred || []);
     for (const c of m.added) parts.push(garageDiffFault('new', c, m.sgbd));
     for (const c of m.cleared)
       parts.push(garageDiffFault('cleared', c, m.sgbd));
-    // a fault still stored but logged again since reads as recurred, not
-    // unchanged: the freeze frame moved even though the code did not
-    for (const c of m.same)
-      parts.push(
-        garageDiffFault(again.has(c) ? 'recurred' : 'unchanged', c, m.sgbd)
-      );
+    for (const c of m.same) parts.push(garageDiffFault('unchanged', c, m.sgbd));
   }
   if (parts.length) {
     detail.innerHTML = parts.join('');
@@ -181,10 +164,10 @@ function garageDiffModuleRow(m, kind) {
 }
 
 /**
- * One changed fault as a detail row, badged with what happened to it.
- * @param {'new'|'cleared'|'unchanged'} state - what happened
- * @param {object} code - the fault
- * @param {string} sgbd - the module that reported it
+ * One fault as a badged detail row with its freeze frame.
+ * @param {'new'|'cleared'|'unchanged'} state
+ * @param {object} code - The fault.
+ * @param {string} sgbd
  * @returns {string} markup
  */
 function garageDiffFault(state, code, sgbd) {
@@ -192,8 +175,6 @@ function garageDiffFault(state, code, sgbd) {
     typeof faultFields === 'function'
       ? faultFields(code, sgbd)
       : { code: '', name: '' };
-  // the values the module captured when it logged this, flagged where a
-  // range rule fired
   const env =
     typeof garageEnvRowHtml === 'function' ? garageEnvRowHtml(code) : '';
   return garageDiffLine(state, ff.code || '—', ff.name || '') + env;
@@ -201,9 +182,9 @@ function garageDiffFault(state, code, sgbd) {
 
 /**
  * One badged detail row.
- * @param {string} state - the badge ('new', 'cleared', 'unchanged', 'changed')
- * @param {string} left - the code or field name
- * @param {string} right - the description or the value change
+ * @param {string} state - The badge.
+ * @param {string} left - Code or field name.
+ * @param {string} right - Description or value change.
  * @returns {string} markup
  */
 function garageDiffLine(state, left, right) {
@@ -217,10 +198,10 @@ function garageDiffLine(state, left, right) {
 }
 
 /**
- * Print the comparison on the app's sheet.
- * @param {GarageCar} car - the car
- * @param {GarageDiff} diff - the comparison
- * @param {object} counts - its headline counts
+ * Prints the comparison.
+ * @param {GarageCar} car
+ * @param {GarageDiff} diff
+ * @param {object} counts
  * @returns {Promise<void>}
  */
 function garagePrintDiff(car, diff, counts) {
@@ -251,13 +232,10 @@ function garagePrintDiff(car, diff, counts) {
       });
       continue;
     }
-    const again = new Set(m.recurred || []);
     const rows = [
       ...m.added.map((c) => garageDiffPrintRow('new', c, m.sgbd)),
       ...m.cleared.map((c) => garageDiffPrintRow('cleared', c, m.sgbd)),
-      ...m.same.map((c) =>
-        garageDiffPrintRow(again.has(c) ? 'recurred' : 'unchanged', c, m.sgbd)
-      ),
+      ...m.same.map((c) => garageDiffPrintRow('unchanged', c, m.sgbd)),
     ];
     sections.push({
       html: printTable(['State', 'Code', 'Description', 'Freeze frame'], rows),
@@ -279,9 +257,9 @@ function garagePrintDiff(car, diff, counts) {
 
 /**
  * One fault as a printed table row.
- * @param {string} state - what happened to it
- * @param {object} code - the fault
- * @param {string} sgbd - the module
+ * @param {string} state
+ * @param {object} code - The fault.
+ * @param {string} sgbd
  * @returns {string[]}
  */
 function garageDiffPrintRow(state, code, sgbd) {
@@ -289,8 +267,7 @@ function garageDiffPrintRow(state, code, sgbd) {
     typeof faultFields === 'function'
       ? faultFields(code, sgbd)
       : { code: '', name: '' };
-  // the freeze frame as plain text, each flagged value marked so the printed
-  // sheet carries the same warnings the screen shows
+  // Freeze frame as text, flagged values marked (!).
   const env =
     typeof garageEnvChecks === 'function'
       ? garageEnvChecks(code)

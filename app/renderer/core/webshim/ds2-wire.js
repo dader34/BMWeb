@@ -1,51 +1,27 @@
 /**
- * @file DS2 straight down the cable, without an SGBD.
- *
- * Every other telegram this app sends is built by an SGBD's bytecode running
- * in the VM. A few operations have no job at all -- the transmission's SGBD
- * exposes twenty-one jobs and none of them programs memory -- so those
- * telegrams have to be built by hand. This is the one place that does it.
- *
- * It is NOT a second transport. The bytes still go through the bus's own
- * exchange (runExchange): the concept-6 framing, the XOR checksum, the echo
- * drop, the length-driven read, DTR as transmit enable and the inter-telegram
- * pacing are all the same code the SGBD path uses, fed a hand-built
- * CommParams instead of an xsetpar's. The one thing added here is the baud
- * change a module can be asked for, which the SGBD path drives through
- * SET_PARAMETER and which a raw session has to do itself.
- *
- * A whole raw session runs under ONE bus lock (ds2WireSession), so the topbar
- * state poll and every job stay off the wire until the module is back in its
- * normal mode: a transmission left half way through an unlock answers nobody.
+ * @file Hand-built DS2 telegrams for operations no SGBD job covers, sent
+ * through the bus's own exchange. A raw session holds the bus lock throughout.
  */
 /* exported Ds2Wire, ds2WireSession, DS2_ADDRESS, DS2_STATUS, ds2Frame, ds2Status, ds2SubStatus, ds2DescribeSubStatus */
 
-/** The DS2 addresses the raw path talks to. */
+/** DS2 module addresses. */
 const DS2_ADDRESS = { tcu: 0x32, dme: 0x12 };
 
 /** The status byte at offset 2 of a DS2 answer. */
 const DS2_STATUS = { ok: 0xa0, busy: 0xa1, refused: 0xa2, error: 0xb0 };
 
-/** DS2 on the K line starts here, 8E1. */
+/** Starting rate, 8E1. */
 const DS2_WIRE_DEFAULT_BAUD = 9600;
 
-/**
- * A pause between telegrams. Reads survive a shorter one; writes do not: at
- * two milliseconds the baud change is not acted on and the module answers
- * the next request with its identification string instead of a real reply,
- * which reads as a module that will not unlock. One value everywhere.
- */
+/** Pause between telegrams; do not shorten it, or the baud change is ignored. */
 const DS2_WIRE_GAP_MS = 30;
 
 /**
- * Wrap a payload in the address / length frame. The checksum is NOT
- * appended: the bus adds the concept's own (withChecksum), the same way it
- * signs an SGBD's telegram. The length counts the whole telegram including
- * that checksum, which is what caps a payload at 252 bytes.
- * @param {number} address - The module's DS2 address.
- * @param {ArrayLike<number>} payload - The command bytes.
- * @returns {number[]} `[address, total, ...payload]`, unsigned.
- * @throws {Error} When the telegram cannot carry its length in one byte.
+ * Wrap a payload in the address/length frame; the bus appends the checksum.
+ * @param {number} address
+ * @param {ArrayLike<number>} payload - at most 252 bytes
+ * @returns {number[]} `[address, total, ...payload]`
+ * @throws {Error} When the length does not fit one byte.
  */
 function ds2Frame(address, payload) {
   const total = payload.length + 3;
@@ -58,8 +34,8 @@ function ds2Frame(address, payload) {
 }
 
 /**
- * The status byte an answer carries, or null when it is too short.
- * @param {ArrayLike<number>} frame - A complete answer frame.
+ * The status byte of an answer, or null when too short.
+ * @param {ArrayLike<number>} frame
  * @returns {number|null}
  */
 function ds2Status(frame) {
@@ -67,9 +43,8 @@ function ds2Status(frame) {
 }
 
 /**
- * The sub-status a flash write or commit reports at offset 8. One means the
- * operation finished; the rest are distinct flash faults.
- * @param {ArrayLike<number>} frame - A complete answer frame.
+ * The sub-status of a flash write or commit; 1 means finished.
+ * @param {ArrayLike<number>} frame
  * @returns {number|null}
  */
 function ds2SubStatus(frame) {
@@ -77,8 +52,8 @@ function ds2SubStatus(frame) {
 }
 
 /**
- * What a flash sub-status means, for the log or a dialog.
- * @param {number|null} sub - The sub-status byte.
+ * What a flash sub-status means.
+ * @param {number|null} sub
  * @returns {string}
  */
 function ds2DescribeSubStatus(sub) {
@@ -105,34 +80,23 @@ function ds2DescribeSubStatus(sub) {
 
 /**
  * A raw DS2 link over the bus's exchange.
- *
- * `transfer` sends one telegram and returns the module's whole answer frame
- * (address, length, status, data..., checksum), exactly the bytes that came
- * off the wire -- a refusal comes back in the status byte, a transport
- * failure throws with its IFH code.
  */
 class Ds2Wire {
   /**
    * @param {(out: ArrayLike<number>, comm: CommParams) => Promise<number[]>} exchange -
-   *   The bus exchange to send through. Inside a held bus lock this must be
-   *   the RAW one (webBusRawExchange); the locked one would queue behind the
-   *   session that holds it.
+   *   inside a held bus lock, the raw exchange
    * @param {{trace?: (text: string) => void}} [opts]
    */
   constructor(exchange, opts = {}) {
     this._exchange = exchange;
     this._trace = opts.trace || (() => {});
-    /** The rate the link is running at. @type {number} */
+    /** The link's current rate. @type {number} */
     this.baud = DS2_WIRE_DEFAULT_BAUD;
   }
 
   /**
-   * The wire parameters a raw DS2 telegram rides on: concept 6 (DS2, XOR
-   * checksum, 8E1), the link's current rate, and the answer-length rule the
-   * reference interface seeds for the concept (byte 1 is the total). The
-   * inter-telegram gap goes in as ParRegenTime, which the bus measures from
-   * the module's last answer -- the same quiet the SGBD path owes it.
-   * @param {number} timeoutMs - How long the module may take to START answering.
+   * Wire parameters for a raw DS2 telegram at the link's current rate.
+   * @param {number} timeoutMs - How long the module may take to start answering.
    * @returns {CommParams}
    */
   comm(timeoutMs) {
@@ -141,31 +105,24 @@ class Ds2Wire {
       baud: this.baud,
       timeout: timeoutMs,
       regen: DS2_WIRE_GAP_MS,
-      // the module answers a flash command once it has done the work; it
-      // never says "busy, ask again" the KWP way
       timeoutNr78: null,
-      // one transmission, like the reference link: the caller's own retry
-      // loop decides what to resend, because resending a write is a
-      // decision, not a reflex
+      // Never resend a write automatically.
       repeats: 0,
       answerLen: [-1, 0],
     };
   }
 
   /**
-   * Send one telegram and wait for the module's reply.
-   * @param {number} address - The module's DS2 address.
-   * @param {ArrayLike<number>} payload - The command bytes.
-   * @param {number} timeoutMs - How long the module may take to start answering.
-   * @returns {Promise<number[]>} The complete answer frame, checksum included.
-   * @throws {Error} The bus's IFH error on silence, a bad echo or a garbled
-   *   answer; or an impossible announced length.
+   * Send one telegram and return the module's whole answer frame.
+   * @param {number} address
+   * @param {ArrayLike<number>} payload
+   * @param {number} timeoutMs
+   * @returns {Promise<number[]>} checksum included
+   * @throws {Error} The bus's IFH error, or an answer too short for a status.
    */
   async transfer(address, payload, timeoutMs) {
     const out = ds2Frame(address, payload);
     const reply = await this._exchange(out, this.comm(timeoutMs));
-    // the bus already matched the frame to its length byte and checked the
-    // checksum; what is left to refuse is an answer too short to carry a status
     if (!reply || reply.length < 3) {
       throw new Error(
         `the reply announced an impossible length of ${reply ? reply.length : 0} bytes`
@@ -178,21 +135,10 @@ class Ds2Wire {
   }
 
   /**
-   * Ask the module to move to another rate, then follow it.
-   *
-   * The request is acknowledged at the current rate and only then does
-   * either side change, so the order matters: send, read the reply, and
-   * switch afterwards. The command is 0x91 followed by the rate as a 24-bit
-   * big-endian number (9600 reads as 00 25 80, 125000 as 01 E8 48) and a
-   * per-module flag; the transmission wants 1.
-   *
-   * The request may be acted on even when its acknowledgement never reaches
-   * us, which would leave the module at the new rate while we stayed at the
-   * old one and every later telegram came back as nonsense. So a lost
-   * acknowledgement is not "nothing happened": both rates are tried and the
-   * one the module actually answers on is kept.
-   * @param {number} address - The module's DS2 address.
-   * @param {number} baud - The rate to move to.
+   * Ask the module to change rate, then follow it; if the reply is lost,
+   * keep whichever rate it answers on.
+   * @param {number} address
+   * @param {number} baud
    * @param {number} [moduleFlag=1] - The trailing per-module byte.
    * @returns {Promise<void>}
    * @throws {Error} When the module refused the change, or answers on neither rate.
@@ -235,11 +181,10 @@ class Ds2Wire {
   }
 
   /**
-   * Move the link to a rate and check the module answers there. A plain
-   * ident (0x00) is harmless and answers on any healthy link.
-   * @param {number} address - The module's DS2 address.
-   * @param {number} baud - The rate to try.
-   * @returns {Promise<boolean>} True when the module answered OK at `baud`.
+   * Move the link to a rate and check the module answers a plain ident there.
+   * @param {number} address
+   * @param {number} baud
+   * @returns {Promise<boolean>}
    */
   async _settle(address, baud) {
     this.baud = baud;
@@ -254,14 +199,12 @@ class Ds2Wire {
 }
 
 /**
- * Run a raw DS2 session on the cable, holding the bus lock for its whole
- * duration. The session gets a Ds2Wire over the RAW exchange (the lock is
- * already held, so the locked one would wait on itself).
+ * Run a raw DS2 session, holding the bus lock throughout.
  * @template T
- * @param {(wire: Ds2Wire) => Promise<T>} fn - The session.
+ * @param {(wire: Ds2Wire) => Promise<T>} fn
  * @param {{trace?: (text: string) => void}} [opts]
- * @returns {Promise<T>} Whatever the session resolves to.
- * @throws {Error} 'no cable connected' before anything is sent.
+ * @returns {Promise<T>}
+ * @throws {Error} When no cable is connected.
  */
 function ds2WireSession(fn, opts = {}) {
   if (!webBus.connected) throw new Error('no cable connected');

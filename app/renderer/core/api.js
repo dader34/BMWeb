@@ -1,23 +1,20 @@
 /**
- * @file The engine API client and the result-set projection every screen
- * reads through: chassis -> section -> ECU -> job against the local sidecar
- * (native) or the in-page fetch shim (web).
+ * @file Engine API client and result-set helpers.
  */
 
 /* exported tryApi, flatResults, flashing */
 
 /**
- * One EDIABAS result set: named registers plus the internal `_`-prefixed and
- * JOB_STATUS fields.
+ * One EDIABAS result set.
  * @typedef {Object<string, any>} ResultSet
  */
 
 /**
- * GET/POST an engine route and return its JSON.
- * @param {string} path - Route, e.g. `/api/ecu/ms450ds0/run/FS_LESEN`.
- * @param {RequestInit} [opts] - fetch options (method, body, ...).
- * @returns {Promise<any>} The parsed JSON body.
- * @throws {Error} The server's `error` field, or the HTTP status text.
+ * Call an engine route and return its JSON.
+ * @param {string} path - e.g. `/api/ecu/ms450ds0/run/FS_LESEN`
+ * @param {RequestInit} [opts]
+ * @returns {Promise<any>}
+ * @throws {Error} The server's error or the HTTP status text.
  */
 async function api(path, opts) {
   const url = `${API}${path}`;
@@ -31,11 +28,10 @@ async function api(path, opts) {
 }
 
 /**
- * {@link api} with shared failure rendering: an error block into `container`,
- * `msg` on the status line, and null instead of a throw.
- * @param {string} path - Route.
- * @param {RequestInit|null} opts - fetch options.
- * @param {HTMLElement} [container] - Where the error block renders.
+ * {@link api} that shows failures and returns null instead of throwing.
+ * @param {string} path
+ * @param {RequestInit|null} opts
+ * @param {HTMLElement} [container] - Where the error renders.
  * @param {string} [msg='failed'] - Status-line text on failure.
  * @returns {Promise<any|null>}
  */
@@ -49,17 +45,12 @@ async function tryApi(path, opts, container, msg = 'failed') {
   }
 }
 
-// EDIABAS answers every job with a SYNTHETIC set 0 the runtime fills
-// (OBJECT, VARIANTE, JOBNAME, SAETZE) ahead of the data sets. The native
-// server passes that through; the browser VM (webshim) returns DATA SETS
-// ONLY and carries the record beside them as `system`. Dropping "set 0" by
-// position therefore threw away the first REAL set in the browser -- one
-// stored fault rendered as "clean fault memory", nine rendered as eight.
-// A system set is recognised by what it contains, never by where it sits.
+// The system set may or may not lead the data sets: recognise it by its
+// contents, never by its position.
 
 /**
- * True for EDIABAS's synthetic system summary set.
- * @param {ResultSet|any} s - A result set.
+ * True for EDIABAS's system summary set.
+ * @param {ResultSet|any} s
  * @returns {boolean}
  */
 function isSystemSet(s) {
@@ -71,9 +62,8 @@ function isSystemSet(s) {
 }
 
 /**
- * The data sets of a job answer: the system summary dropped when it leads
- * (and kept when it is the only set there is).
- * @param {ResultSet[]|null|undefined} sets - A job's result sets.
+ * A job's data sets, without a leading system set.
+ * @param {ResultSet[]|null|undefined} sets
  * @returns {ResultSet[]}
  */
 function dataSets(sets) {
@@ -81,10 +71,9 @@ function dataSets(sets) {
   return list.length && isSystemSet(list[0]) ? list.slice(1) : list;
 }
 
-// flatten result sets into ordered [key, value] pairs, skipping internal keys
 /**
- * Every register of every data set, in order, minus internal keys.
- * @param {ResultSet[]|null|undefined} sets - A job's result sets.
+ * Every result of every data set, minus internal keys.
+ * @param {ResultSet[]|null|undefined} sets
  * @returns {Array<[string, any]>}
  */
 function flatResults(sets) {
@@ -98,19 +87,17 @@ function flatResults(sets) {
 }
 
 /**
- * True while a flash/backup holds the bus, so the status poll skips its DME
- * read instead of queueing behind the multi-minute flash. Set by the flasher.
+ * True while a flash or backup holds the bus.
  * @type {boolean}
  */
 let flashing = false;
 
 /**
- * An input-taking INPA function: the job, its entry instruction, and how to
- * prompt for the value.
+ * An INPA function that asks for a value.
  * @typedef {Object} InputFunction
- * @property {string} job - The SGBD job to run.
- * @property {string} [field] - The entry instruction shown as the prompt.
- * @property {string} [args_template] - A sample argument string.
- * @property {'text'|'number'|'hex'} [kind] - Field kind for the dialog.
- * @property {string} [example] - Placeholder example.
+ * @property {string} job
+ * @property {string} [field] - Prompt text.
+ * @property {string} [args_template] - Sample arguments.
+ * @property {'text'|'number'|'hex'} [kind]
+ * @property {string} [example] - Placeholder.
  */

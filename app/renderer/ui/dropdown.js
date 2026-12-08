@@ -1,58 +1,45 @@
-// Shared searchable dropdown. Two screens each carried their own copy (the
-// fault-lookup `.lkd` control and the ETK variant filter `.etk-vdd`); this is
-// the single implementation they both wrap. It is deliberately option-driven
-// rather than one-size-fits-all, because the two skins genuinely differ (drop-up
-// flip, height clamp, Esc-to-close, rich rows, a synthetic "all" row, a row cap)
-// and share no CSS -- so `classPrefix` picks the class family and the rest are
-// behaviour flags. Each caller keeps its exact look and behaviour.
-//
-// It intentionally does NOT cover etk/select.js's makeSelect: that is a native-<select>
-// emulation (index-string .value, .selectedIndex, .onchange dual-fire, a _vals
-// sidecar) that the parts cascade depends on -- a different contract, left alone.
-//
+// Shared searchable dropdown; `classPrefix` picks the skin's CSS class family.
 /**
- * Options for {@link makeDropdown}. `classPrefix` picks the class family; the
- * rest are behaviour flags so each caller keeps its exact look and behaviour.
+ * Options for {@link makeDropdown}.
  * @typedef {Object} DropdownOpts
- * @property {any[]} [items] - The item objects.
- * @property {any} [value] - Initial selected value (=== compared to itemValue(item)).
- * @property {(v: any, item: any|null) => void} [onChange] - Selection callback.
- * @property {string} [placeholder] - Shown when nothing (or a blank-value item) is selected.
- * @property {string} [classPrefix='lkd'] - 'lkd' | 'etk-vdd' | ... -- drives every class name.
- * @property {{cur?: string, menu?: string, opt?: string}} [parts] - Class-suffix remap
- *   for skins whose CSS predates this factory (default cur/menu/opt).
- * @property {boolean} [searchable=true] - Show the search box.
- * @property {string} [searchPlaceholder] - The search input's placeholder.
- * @property {string} [searchType] - The search input's type attribute.
- * @property {(item: any, i: number) => any} [itemValue] - Item -> value (default item.val).
- * @property {(item: any) => string} [itemLabel] - Item -> display string (default item.label).
- * @property {(item: any, active: boolean) => string} [renderRow] - Item -> row innerHTML (default: escaped label).
- * @property {(item: any, q: string) => boolean} [filterItem] - Query filter (default: label / value contains q).
- * @property {string} [emptyText] - "no matches" row text; falsy -> no empty row.
- * @property {number} [rowCap=Infinity] - Max rendered rows.
- * @property {{value: any, label: string}} [synthetic] - Permanent first row, hidden while querying.
- * @property {boolean} [flip=true] - Drop-up when no room below.
- * @property {string|null} [clampToBar] - Selector: cap list height to this element's top.
- * @property {boolean} [escClose=true] - Esc closes.
- * @property {'mousedown'|'click'} [closeOn='mousedown'] - Outside event that closes.
- * @property {number|null} [focusDelay=10] - ms before focusing search (null = immediate).
- * @property {string} [activeClass] - Extra class on the button while a non-default value is set.
+ * @property {any[]} [items]
+ * @property {any} [value] - initial selection
+ * @property {(v: any, item: any|null) => void} [onChange]
+ * @property {string} [placeholder]
+ * @property {string} [classPrefix='lkd'] - class name prefix
+ * @property {{cur?: string, menu?: string, opt?: string}} [parts] - class suffix overrides
+ * @property {boolean} [searchable=true]
+ * @property {string} [searchPlaceholder]
+ * @property {string} [searchType]
+ * @property {(item: any, i: number) => any} [itemValue] - default item.val
+ * @property {(item: any) => string} [itemLabel] - default item.label
+ * @property {(item: any, active: boolean) => string} [renderRow] - row innerHTML
+ * @property {(item: any, q: string) => boolean} [filterItem]
+ * @property {string} [emptyText] - "no matches" row text
+ * @property {number} [rowCap=Infinity] - max rows shown
+ * @property {{value: any, label: string}} [synthetic] - fixed first row, hidden while searching
+ * @property {boolean} [flip=true] - open upward when no room below
+ * @property {string|null} [clampToBar] - cap list height to this element's top
+ * @property {boolean} [escClose=true]
+ * @property {'mousedown'|'click'} [closeOn='mousedown'] - outside event that closes
+ * @property {number|null} [focusDelay=10] - ms before focusing search (null = at once)
+ * @property {string} [activeClass] - class while a non-default value is set
  */
 
 /**
  * The handle {@link makeDropdown} returns.
  * @typedef {Object} DropdownHandle
- * @property {HTMLElement} el - The root element to mount.
- * @property {() => any} value - The selected value.
- * @property {(v: any) => void} set - Select a value without firing onChange.
- * @property {(items: any[], cur?: any) => void} setOptions - Replace the items (and optionally the selection).
- * @property {() => void} open - Open the menu.
- * @property {() => void} close - Close the menu.
+ * @property {HTMLElement} el
+ * @property {() => any} value
+ * @property {(v: any) => void} set - select without firing onChange
+ * @property {(items: any[], cur?: any) => void} setOptions
+ * @property {() => void} open
+ * @property {() => void} close
  */
 
 /**
  * Build a searchable dropdown.
- * @param {DropdownOpts} [opts] - Behaviour and skin options.
+ * @param {DropdownOpts} [opts]
  * @returns {DropdownHandle}
  */
 function makeDropdown(opts) {
@@ -75,9 +62,6 @@ function makeDropdown(opts) {
   let items = (o.items || []).slice();
   let sel = o.value;
 
-  // element class suffixes. Default scheme is cur/menu/opt; a caller whose CSS
-  // predates this factory can remap them (the fault-lookup `.lkd` skin uses
-  // val/pop/item, shared with a hand-built button, so it keeps those names).
   const sfx = o.parts || {};
   const cCur = `${P}-${sfx.cur || 'cur'}`;
   const cMenu = `${P}-${sfx.menu || 'menu'}`;
@@ -114,8 +98,7 @@ function makeDropdown(opts) {
     const it = itemFor(sel);
     const label = it ? itemLabel(it) : o.synthetic ? o.synthetic.label : '';
     curEl.textContent = label || o.placeholder || '';
-    // greyed when nothing real is chosen: no matched item (and no synthetic
-    // fallback), OR the matched item is the blank-value "all" entry
+    // Grey when nothing real is chosen.
     const blank = !it ? !o.synthetic : itemValue(it) === '';
     curEl.classList.toggle(`${P}-placeholder`, blank);
     if (o.activeClass) curEl.classList.toggle(o.activeClass, !isDefault(sel));
@@ -124,7 +107,6 @@ function makeDropdown(opts) {
   function renderList(q) {
     const f = (q || '').trim().toLowerCase();
     list.innerHTML = '';
-    // synthetic "all" row, only when not filtering
     if (o.synthetic && !f) {
       const a = document.createElement('button');
       a.type = 'button';
@@ -183,19 +165,7 @@ function makeDropdown(opts) {
           up = below < need && r.top > below;
           root.classList.toggle('drop-up', up);
         }
-        // WHICH EDGE THE POPUP HANGS FROM is measured, not assumed. The
-        // popup is wider than its button, so one anchored under the button's
-        // left edge can overflow the right of the viewport, and one anchored
-        // to its right edge can overflow the left. Which of those applies
-        // depends on where the button ended up -- and that is a layout
-        // outcome, not a fact about the markup: .lookup-controls is a flex
-        // row whose search box grows, so the same filter sits at the RIGHT
-        // on Job search (which has a search box) and at the LEFT on Service
-        // functions (which does not). A CSS rule keyed on child position got
-        // this wrong in both directions, so it is decided here, from the
-        // measured box: prefer the left anchor, and switch to the right one
-        // only when the popup would actually run past the viewport and there
-        // is room on the other side.
+        // Anchor right only when the popup would overflow the viewport on the left anchor.
         const popW = menu.offsetWidth;
         const MARGIN = 8;
         const overflowsRight = r.left + popW > window.innerWidth - MARGIN;
@@ -213,8 +183,7 @@ function makeDropdown(opts) {
         }
       });
     }
-    // arm the outside-closer (on the next tick for the click variant, so the
-    // opening click doesn't immediately close it)
+    // For 'click', arm on the next tick so the opening click does not close it.
     const arm = () => {
       outside = (e) => {
         if (!root.contains(e.target)) close();

@@ -1,9 +1,5 @@
 #!/usr/bin/env node
-// The vehicle a view is filtered to rides in the URL: #apps/parts/<CHASSIS>
-// [/<HG>[/<BTNR>]][/~<VIN>] and #apps/wiring/<CHASSIS>[/<DOC>][/~<VIN>], the
-// VIN as base64url. A reload or a shared link comes back filtered.
-//
-//   node tools/verify/test_router_vin.js
+// Checks the parts and wiring vehicle filter survives in the URL as /~<VIN code>.
 const assert = require('assert');
 const path = require('path');
 const ROOT = path.join(__dirname, '..', '..', 'app', 'renderer');
@@ -12,8 +8,7 @@ const ok = (m) => {
   passed++;
   if (process.env.V) console.log('  ok', m);
 };
-// the router is a classic script with a module export; the screens it
-// resolves to are stubs that record what they were asked to open
+// screen stubs record what they were asked to open
 const calls = [];
 global.showEtkChassis = (chassis, pre) => calls.push(['chassis', chassis, pre]);
 global.showEtkDeep = (chassis, hg, btnr, pre) =>
@@ -21,7 +16,7 @@ global.showEtkDeep = (chassis, hg, btnr, pre) =>
 global.wiring = {
   showWiring: (chassis, doc, hit) => calls.push(['wiring', chassis, doc, hit]),
 };
-// the catalogue is one global now (core/generated/etk.js)
+// the parts catalogue global
 global.etk = {
   showEtkChassis: global.showEtkChassis,
   showEtkDeep: global.showEtkDeep,
@@ -123,9 +118,7 @@ const R = require(path.join(ROOT, 'core', 'router.js'));
   calls.length = 0;
   ok('the VIN decoder route still stands');
 
-  // Diagnostics (the vehicle picker) is an app with an address of its own.
-  // It used to be the addressless screen the app opened on, which is what
-  // made Back out of another app land on it.
+  // the Diagnostics vehicle picker has its own route
   {
     let opened = 0;
     globalThis.showChassis = () => {

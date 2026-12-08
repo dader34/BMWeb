@@ -1,26 +1,7 @@
 /**
- * @file The ISTA shell's pure half: the tab model, the route grammar, the
- * favourites store and the banner's description line.
+ * @file ISTA shell data, no DOM: tabs, routes, favourites, banner line.
  *
- * Nothing here touches the DOM or the wire. The shell is CHROME AROUND THE
- * APP'S EXISTING SCREENS -- every sub-tab names a screen function the app
- * already has, and opening a tab is calling it. So this file is a table of
- * what exists, what does not, and why; screen.js turns a row into a click.
- *
- * A sub-tab is one of four things:
- *   `open`    a function name the app ships -- the tab calls it
- *   `page`    a page this shell draws itself (see details.js / pages.js)
- *   `subs3`   a level-3 strip: the real leaves are one level further down
- *   `why`     nothing yet: the tab greys and says this instead
- * `why` is the whole reason a row exists rather than being left out. A
- * workshop tool with a missing tab reads as broken; one that says "CBS
- * readout not built yet" reads as honest.
- *
- * THE LABELS ARE BMW'S. The tab and sub-tab names below are the exact
- * strings the real workshop tool shows, including its capitalisation
- * inconsistencies ("Control Unit Replacement" beside "Software update").
- * They are not ours to tidy: a technician reads them as landmarks, and a
- * renamed landmark is a tool that no longer matches the one they trained on.
+ * Tab labels are BMW's exact strings, inconsistencies included; do not tidy them.
  */
 
 /* exported ISTA_TABS istaRouteParse istaRouteBuild istaFavourites
@@ -28,75 +9,61 @@
    istaSubsOf istaFirstSub istaSub3 istaSubs3Of istaFirstSub3 istaLeaf
    ISTA_BOTTOM istaBottomFor */
 
-/** Settings key holding the pinned sub-tabs, newest first. */
+/** Settings key for the pinned sub-tabs, newest first. */
 const ISTA_FAVS_KEY = 'bmweb.ista.favourites';
 
-/** How many favourites are kept; the oldest drops past this. */
 const ISTA_FAVS_CAP = 24;
 
-/** The tab the shell opens on when a route names none. */
+/** Default tab, sub-tab and level-3: Operations / New / VIN. */
 const ISTA_HOME_TAB = 'operations';
 
-/** The sub-tab the shell opens on: Operations / New. */
 const ISTA_HOME_SUB = 'new';
 
-/** The level-3 the shell opens on: Operations / New / VIN. */
 const ISTA_HOME_SUB3 = 'vin';
 
 /**
- * One level-3 tab: a row in the strip under a sub-tab.
+ * A level-3 tab under a sub-tab.
  * @typedef {object} IstaSub3
- * @property {string} id - stable id; the fourth part of the route
- * @property {string} label - what the strip shows
- * @property {string} [desc] - one line, shown on the home cards
- * @property {string} [open] - name of the app screen function this opens
- * @property {string} [page] - a page this shell draws itself
- * @property {string} [why] - greyed instead, with this as the reason
- * @property {boolean} [needsCar] - the opener takes the picked car's id
+ * @property {string} id - fourth route part
+ * @property {string} label
+ * @property {string} [desc] - home card line
+ * @property {string} [open] - app screen function to call
+ * @property {string} [page] - a page this shell draws
+ * @property {string} [why] - greyed, with this reason
+ * @property {boolean} [needsCar] - the opener takes the car's id
  * @property {boolean} [dev] - dev hosts only
  */
 
 /**
- * One sub-tab: a row in a tab's strip.
+ * A sub-tab in a tab's strip.
  * @typedef {object} IstaSub
- * @property {string} id - stable id; the third part of the route
- * @property {string} label - what the strip shows
- * @property {string} [desc] - one line, shown on the home cards
- * @property {string} [open] - name of the app screen function this opens
- * @property {string} [page] - a page this shell draws itself
- * @property {IstaSub3[]} [subs3] - a level-3 strip under this sub-tab
- * @property {string} [why] - greyed instead, with this as the reason
- * @property {boolean} [needsCar] - the opener takes the picked car's id
+ * @property {string} id - third route part
+ * @property {string} label
+ * @property {string} [desc] - home card line
+ * @property {string} [open] - app screen function to call
+ * @property {string} [page] - a page this shell draws
+ * @property {IstaSub3[]} [subs3] - level-3 strip
+ * @property {string} [why] - greyed, with this reason
+ * @property {boolean} [needsCar] - the opener takes the car's id
  * @property {boolean} [dev] - dev hosts only
  */
 
 /**
- * One tab: a group of sub-tabs.
+ * A tab: a group of sub-tabs.
  * @typedef {object} IstaTab
- * @property {string} id - stable id; the second part of the route
- * @property {string} label - what the tab bar shows
- * @property {string} [desc] - one line, shown on the shell's home cards
- * @property {IstaSub[]} subs - its sub-tabs, in strip order
+ * @property {string} id - second route part
+ * @property {string} label
+ * @property {string} [desc] - home card line
+ * @property {IstaSub[]} subs - in strip order
  */
 
 /**
- * The shell's tabs, in bar order.
- *
- * WHAT IS GREY AND WHY. Every `why` below is a fact about this build, not a
- * placeholder: Programming writes to the car and is deliberately not offered.
- * A tab that could work but has no data says so; a tab that WILL NOT work
- * says that instead, so the difference stays visible.
- *
- * WHAT IS DEV-ONLY. A sub-tab with `dev: true` exists only where Coding does
- * (codingReady in core/nav.js): where that is off, the build never lists
- * it, never routes to it and never resolves a pin to it.
+ * The shell's tabs, in bar order. Programming is deliberately not offered.
  * @type {IstaTab[]}
  */
 const ISTA_TABS = [
   {
-    // THE WAY IN. Every other tab needs a vehicle, and this is where one is
-    // identified -- by VIN, by reading the car, or from the Garage -- so it
-    // is the one tab that stays open with no operation started.
+    // The only tab open with no operation started.
     entry: true,
     id: 'operations',
     label: 'Operations',
@@ -160,10 +127,7 @@ const ISTA_TABS = [
         page: 'equipment',
         needsCar: true,
       },
-      // (No Repair history tab: in the tool it is the dealer's service
-      // history from BMW's servers, which this build cannot reach. The scans
-      // it used to list are on Operations / Finished, where the tool keeps
-      // finished work.)
+      // No Repair history tab: it is BMW's online service.
       {
         id: 'tree',
         label: 'Control unit tree',
@@ -327,9 +291,7 @@ const ISTA_TABS = [
       },
     ],
   },
-  // (No Favourites tab: the tool this follows, ISTA-D 4.15, has none, and
-  // with it goes the pin star beside each sub-tab. The store's functions
-  // below stay for the modern face's home, which never showed the tab.)
+  // No Favourites tab; the store below serves the home page.
   {
     id: 'workshop',
     label: 'Workshop/\nOperating fluids',
@@ -340,9 +302,7 @@ const ISTA_TABS = [
         label: 'Workshop/Operating fluids',
         desc: 'Browse the reference documents by category, filtered to this car',
         subs3: [
-          // THE TOOL'S FOUR TABS, in its order. The first three are the one
-          // structure browser over different trees (info-tree.js); a build
-          // without those trees falls back to the app's own reference page
+          // The first three browse different trees (info-tree.js).
           {
             id: 'equipment',
             label: 'Workshop Equipment',
@@ -384,45 +344,28 @@ const ISTA_TABS = [
 ];
 
 /**
- * The bottom button bar, per page.
- *
- * WHY THIS IS A TABLE. Most pages have no nav arrows: they belong to the
- * two-pane BROWSERS (Product Structure, Service Functions, the Function and
- * Component structures, the fault-pattern hit list) and to the Service plan
- * lists, the pages you step through. Vehicle details carries four plain
- * buttons, the VIN page Keyboard and Open operation, Fault memory its own six.
- *
- * Each entry is a list of button descriptors, left to right:
- *   {id, label}      a button; the screen binds `id` to what it does
- *   {off: true}      drawn greyed, because this build cannot do it
- *   {nav: true}      the pair of black nav blocks, and everything after it
- *                    goes to the right-hand group
- * The ids are bound in screen.js, so this table stays a table: it says WHAT
- * a page offers and in which order, never how any of it works.
+ * The bottom button bar per page, left to right. `off` greys a button; `nav`
+ * places the arrow pair, and what follows goes right. screen.js binds `id`.
  * @type {Object<string, Array<object>>}
  */
 const ISTA_BOTTOM = {
-  // Operations / New / VIN: no arrows, one greyed left, one live right
   vin: [
     { id: 'keyboard', label: 'Keyboard', off: true },
     { spacer: true },
     { id: 'open-operation', label: 'Open operation' },
   ],
-  // Basic Features: the same Open operation as the VIN page, armed once the
-  // choices narrow to exactly one vehicle
+  // Open operation enables once the choices narrow to one vehicle.
   basic: [
     { id: 'keyboard', label: 'Keyboard', off: true },
     { spacer: true },
     { id: 'open-operation', label: 'Open operation' },
   ],
-  // Read Out Vehicle Data: the connection manager's own row
   readout: [
     { id: 'cancel', label: 'Cancel' },
     { spacer: true },
     { id: 'ident-only', label: 'Identification without vehicle test' },
     { id: 'ident-full', label: 'Complete identification' },
   ],
-  // Vehicle details (key2/t0159.0.jpg): four buttons, no arrows
   details: [
     { spacer: true },
     { id: 'measures-plan', label: 'Display measures plan', off: true },
@@ -437,7 +380,6 @@ const ISTA_BOTTOM = {
     { id: 'show-test', label: 'Show vehicle test' },
     { id: 'info-search', label: 'Information search' },
   ],
-  // Fault memory: its own six, and Calculate test plan alone on the right
   'fault-memory': [
     { id: 'show-code', label: 'Show fault code', off: true },
     { id: 'delete-faults', label: 'Delete fault\nmemory' },
@@ -447,7 +389,7 @@ const ISTA_BOTTOM = {
     { spacer: true },
     { id: 'calc-plan', label: 'Calculate test plan', off: true },
   ],
-  // the two-pane browsers: these DO step through hits, so they keep the arrows
+  // two-pane browsers step through hits
   'service-functions': [
     { id: 'filters', label: 'Filters' },
     { nav: true },
@@ -471,7 +413,6 @@ const ISTA_BOTTOM = {
     { id: 'show-pattern', label: 'Show fault pattern', off: true },
     { id: 'calc-plan', label: 'Calculate test plan', off: true },
   ],
-  // the Service plan lists
   'hit-list': [
     { id: 'back', label: 'Back' },
     { id: 'filters', label: 'Filters' },
@@ -480,10 +421,7 @@ const ISTA_BOTTOM = {
     { id: 'std-filter', label: 'Set standard filter', off: true },
     { id: 'display', label: 'Display' },
   ],
-  // A RUNNING TEST MODULE'S OWN ROW (sheets s05..s10). The two greyed
-  // buttons are real controls of a tool that has a multimeter plugged in:
-  // this build has none, so they draw the way the frames draw them before
-  // one is connected rather than being left out.
+  // a running test module
   abl: [
     { id: 'back', label: 'Back' },
     { id: 'devices', label: 'Measuring devices', off: true },
@@ -492,9 +430,7 @@ const ISTA_BOTTOM = {
     { id: 'full', label: 'Full Screen' },
     { id: 'continue', label: 'Continue' },
   ],
-  // A component's document, opened from a schematic: the document view
-  // takes the whole window and brings its own row (the frames show
-  // Documents / Zoom in / Zoom out / Full Screen / Close)
+  // a component document opened from a schematic
   'abl-doc': [
     { id: 'documents', label: 'Documents', off: true },
     { spacer: true },
@@ -503,59 +439,43 @@ const ISTA_BOTTOM = {
     { id: 'full', label: 'Full Screen' },
     { id: 'close', label: 'Close' },
   ],
-  // Workshop: the section tabs and the Show all checkbox the app's own page
-  // draws become one Filters button, in the tool's own language
   techdata: [
     { id: 'filters', label: 'Filters' },
     { nav: true },
     { id: 'display', label: 'Display' },
   ],
-  // Operations / Finished and Repair history: pick a stored operation and
-  // open its report
   finished: [
     { spacer: true },
     { id: 'open-operation', label: 'Open operation' },
   ],
   history: [{ spacer: true }, { id: 'display', label: 'Display' }],
-  // a stored scan opened in the tool's own language
+  // a stored scan report
   report: [{ spacer: true }, { id: 'close', label: 'Close' }],
-  // Vehicle information / Control unit list (sheets2 s013's own row)
   'unit-list': [
     { id: 'vehicle-test', label: 'Start vehicle test' },
     { id: 'ecu-functions', label: 'Call up ECU\nfunctions' },
     { spacer: true },
     { id: 'display-faults', label: 'Display fault\nmemory' },
   ],
-  // The vehicle test while it RUNS: the read owns the page, so the only
-  // thing to offer is stopping it. Cancel ends the read between two jobs,
-  // the way the tool's own test does, rather than pulling the cable out
-  // from under a job that is on the bus.
-  // The Control unit list WHILE THE TEST RUNS: the read happens on this
-  // screen, so only the first button changes -- Start becomes Cancel, which
-  // ends the read between two jobs rather than pulling the cable out from
-  // under one already on the bus. The rest grey: nothing else is safe to
-  // press while the script owns the cable.
+  // During a vehicle test: keep the rest greyed while the script owns the cable.
   'unit-list-busy': [
     { id: 'cancel', label: 'Cancel vehicle test' },
     { id: 'ecu-functions', label: 'Call up ECU\nfunctions', off: true },
     { spacer: true },
     { id: 'display-faults', label: 'Display fault\nmemory', off: true },
   ],
-  // Troubleshooting / SAE fault code input
   sae: [
     { id: 'show-code', label: 'Show fault code' },
     { id: 'keyboard', label: 'Keyboard', off: true },
     { id: 'delete-pcode', label: 'Delete P-code', off: true },
   ],
-  // a page with nothing of its own: no bar at all rather than a bare pair of
-  // arrows that step through nothing
   none: [],
 };
 
 /**
  * The bottom bar a page offers.
- * @param {string} id - the leaf's id, or a page name
- * @returns {Array<object>} the button descriptors, possibly empty
+ * @param {string} id - leaf id or page name
+ * @returns {Array<object>} possibly empty
  */
 function istaBottomFor(id) {
   return ISTA_BOTTOM[id] || ISTA_BOTTOM.none;
@@ -563,7 +483,7 @@ function istaBottomFor(id) {
 
 /**
  * A tab by id.
- * @param {string} id - the tab id
+ * @param {string} id
  * @returns {IstaTab|null}
  */
 function istaTab(id) {
@@ -571,9 +491,7 @@ function istaTab(id) {
 }
 
 /**
- * Whether the dev-only sub-tabs show on this host. The gate is the one the
- * module list already uses for its Coding entry, so ISTA and INPA mode agree;
- * a host without that helper (tests, the packaged app) is a dev host.
+ * Whether dev-only sub-tabs show here: the same gate as Coding.
  * @returns {boolean}
  */
 function istaDevHost() {
@@ -581,12 +499,8 @@ function istaDevHost() {
 }
 
 /**
- * Whether a sub-tab exists on this host.
- *
- * A `hidden` sub-tab is a real page with no tab of its own: the vehicle
- * test is reached by pressing the button, and the tool has no tab for it
- * either. It still routes and still draws; it just never joins the strip.
- * @param {IstaSub|IstaSub3} s - the sub-tab
+ * Whether a sub-tab exists on this host (hidden ones still route).
+ * @param {IstaSub|IstaSub3} s
  * @returns {boolean}
  */
 function istaSubShown(s) {
@@ -594,13 +508,9 @@ function istaSubShown(s) {
 }
 
 /**
- * Whether a sub-tab joins the strip.
- *
- * A `hidden` sub-tab is a real, routable page with no tab of its own: the
- * vehicle test is reached by pressing the button, and the tool has no tab
- * for it either. Keep this apart from istaSubShown -- folding the two
- * together would make a hidden page fail to resolve and never route.
- * @param {IstaSub|IstaSub3} s - the sub-tab
+ * Whether a sub-tab joins the strip. Keep apart from istaSubShown so hidden
+ * pages still route.
+ * @param {IstaSub|IstaSub3} s
  * @returns {boolean}
  */
 function istaSubInStrip(s) {
@@ -609,8 +519,8 @@ function istaSubInStrip(s) {
 
 /**
  * A sub-tab by tab and sub id.
- * @param {string} tabId - the tab
- * @param {string} subId - the sub-tab
+ * @param {string} tabId
+ * @param {string} subId
  * @returns {IstaSub|null}
  */
 function istaSub(tabId, subId) {
@@ -621,9 +531,8 @@ function istaSub(tabId, subId) {
 }
 
 /**
- * A tab's sub-tabs. Favourites has none of its own: it resolves the pinned
- * routes back to the sub-tabs they name, so a pin follows a renamed label.
- * @param {string} tabId - the tab
+ * A tab's sub-tabs.
+ * @param {string} tabId
  * @returns {IstaSub[]}
  */
 function istaSubsOf(tabId) {
@@ -635,16 +544,16 @@ function istaSubsOf(tabId) {
     .map((f) => {
       const s = istaSub(f.tab, f.sub);
       if (!s) return null;
-      // carry the owning tab and level-3 so the strip can route a pin back
+      // keep the owning tab so the pin can route back
       return Object.assign({}, s, { _tab: f.tab, _sub3: f.sub3 || null });
     })
     .filter(Boolean);
 }
 
 /**
- * A sub-tab's level-3 strip, empty when it has none.
- * @param {string} tabId - the tab
- * @param {string} subId - the sub-tab
+ * A sub-tab's level-3 strip, possibly empty.
+ * @param {string} tabId
+ * @param {string} subId
  * @returns {IstaSub3[]}
  */
 function istaSubs3Of(tabId, subId) {
@@ -654,9 +563,9 @@ function istaSubs3Of(tabId, subId) {
 
 /**
  * A level-3 tab by tab, sub and sub3 id.
- * @param {string} tabId - the tab
- * @param {string} subId - the sub-tab
- * @param {string} sub3Id - the level-3 tab
+ * @param {string} tabId
+ * @param {string} subId
+ * @param {string} sub3Id
  * @returns {IstaSub3|null}
  */
 function istaSub3(tabId, subId, sub3Id) {
@@ -664,10 +573,8 @@ function istaSub3(tabId, subId, sub3Id) {
 }
 
 /**
- * The sub-tab a tab opens on: its first, whatever that is. A greyed first
- * row still wins -- the tab must land somewhere, and its reason is the
- * honest thing to show.
- * @param {string} tabId - the tab
+ * The sub-tab a tab opens on: its first, even when greyed.
+ * @param {string} tabId
  * @returns {IstaSub|null}
  */
 function istaFirstSub(tabId) {
@@ -675,10 +582,9 @@ function istaFirstSub(tabId) {
 }
 
 /**
- * The level-3 tab a sub-tab opens on: its first, or null when it has no
- * level-3 strip at all.
- * @param {string} tabId - the tab
- * @param {string} subId - the sub-tab
+ * The level-3 tab a sub-tab opens on: its first, or null.
+ * @param {string} tabId
+ * @param {string} subId
  * @returns {IstaSub3|null}
  */
 function istaFirstSub3(tabId, subId) {
@@ -686,16 +592,10 @@ function istaFirstSub3(tabId, subId) {
 }
 
 /**
- * The row a route actually lands on: the level-3 tab when the sub-tab has a
- * strip, else the sub-tab itself.
- *
- * This is the one place that knows a two-level route and a three-level route
- * mean the same kind of thing. Everything downstream -- readiness, opening,
- * the favourites star -- works on the leaf this returns and never has to ask
- * how deep it was.
- * @param {string} tabId - the tab
- * @param {string} subId - the sub-tab
- * @param {string|null} [sub3Id] - the level-3 tab, when the route named one
+ * The row a route lands on: the level-3 tab if any, else the sub-tab.
+ * @param {string} tabId
+ * @param {string} subId
+ * @param {string|null} [sub3Id]
  * @returns {IstaSub|IstaSub3|null}
  */
 function istaLeaf(tabId, subId, sub3Id) {
@@ -708,31 +608,11 @@ function istaLeaf(tabId, subId, sub3Id) {
 }
 
 /**
- * Parse an ISTA route.
- *
- * The grammar is `#ista[/<tab>[/<sub>[/<sub3>[/<car>[/<view>[/<item>]]]]]]`.
- *
- * The car sits FOURTH rather than first (the tree puts it second) because a
- * tab and a sub-tab are what a link is usually about, and a car id is local
- * to one browser -- a link someone sends still opens the right tab when the
- * car id means nothing on the other end.
- *
- * The last two slots belong to the SUB-TAB, not the shell: a page that is
- * really a browser with documents under it (Repair/maintenance, the
- * diagnosis structures, Workshop) needs to say which view and which
- * document, and nothing above it can express that. They sit after the car so
- * every shorter route keeps its exact shape, and a page that wants no view
- * simply never fills them.
- *
- * THREE-PART ROUTES STILL PARSE. A route written before the level-3 strips
- * existed put the car where the sub3 now sits. Telling them apart by shape
- * alone is not possible, so the third part is read as a sub3 when the tab
- * and sub name a real strip that has it, and as a car otherwise -- which is
- * what every old link was.
+ * Parse an ISTA route: `#ista[/<tab>[/<sub>[/<sub3>[/<car>[/<view>[/<item>]]]]]]`.
  * @param {string} route - the hash without its '#'
  * @returns {{tab: string, sub: string|null, sub3: string|null,
  *   car: string|null, view: string|null, item: string|null}|null} null when
- *   the route is not an ISTA one.
+ *   not an ISTA route.
  */
 function istaRouteParse(route) {
   const part = '(?:\\/([A-Za-z0-9_-]+))?';
@@ -740,8 +620,7 @@ function istaRouteParse(route) {
     String(route || '')
   );
   if (!m) return null;
-  // '-' is the placeholder the builder writes for a slot a route skips, so
-  // the ones after it keep their positions
+  // '-' marks a skipped slot.
   const at = (i) => {
     const v = m[i] ? decodeURIComponent(m[i]) : null;
     return v === '-' ? null : v;
@@ -750,12 +629,8 @@ function istaRouteParse(route) {
   const sub = at(2);
   const third = at(3);
   const rest = { view: at(5), item: at(6) };
-  // FOUR OR MORE PARTS: the slots are exactly what they look like.
   if (m[4]) return Object.assign({ tab, sub, sub3: third, car: at(4) }, rest);
-  // THREE PARTS: a route written before the level-3 strips existed put the
-  // car where the sub3 now sits, and the two cannot be told apart by shape.
-  // The third part is a sub3 only when the tab and sub ahead of it really
-  // have one of that name -- which no old link ever did.
+  // Three parts: the third is a sub3 if one has that name, else a car.
   const isSub3 = !!(third && sub && istaSub3(tab, sub, third));
   return Object.assign(
     { tab, sub, sub3: isSub3 ? third : null, car: isSub3 ? null : third },
@@ -764,19 +639,12 @@ function istaRouteParse(route) {
 }
 
 /**
- * Build an ISTA route. Trailing empties are dropped, so the home tab with no
- * car is the bare `ista` and round-trips through istaRouteParse.
- *
- * The slots are positional, so a later one can only be filled when every
- * earlier one is: a view with no car would land in the car's slot and read
- * back as a car. A sub-tab that wants a view on a car the Garage has not
- * saved therefore gets no view in the URL, which costs it the deep link but
- * never sends the reader to the wrong place.
- * @param {string|null} [tab] - the tab id
- * @param {string|null} [sub] - the sub-tab id
- * @param {string|null} [sub3] - the level-3 tab id
- * @param {string|null} [car] - the picked car's id
- * @param {string|null} [view] - the sub-tab's own page, when it has pages
+ * Build an ISTA route, dropping trailing empty slots.
+ * @param {string|null} [tab]
+ * @param {string|null} [sub]
+ * @param {string|null} [sub3]
+ * @param {string|null} [car]
+ * @param {string|null} [view] - the sub-tab's own page
  * @param {string|null} [item] - what that page has open
  * @returns {string} the route, without its '#'
  */
@@ -786,9 +654,7 @@ function istaRouteBuild(tab, sub, sub3, car, view, item) {
   const parts = ['ista', encodeURIComponent(t)];
   if (!sub) return parts.join('/');
   parts.push(encodeURIComponent(String(sub)));
-  // every slot after this is positional, so a route that skips one still has
-  // to fill it; '-' is not a legal id, so it reads back as "none" rather
-  // than as a level-3 tab or a car nobody has
+  // Skipped slots become '-'.
   const tail = [sub3 || '', car || '', view || '', item || ''];
   while (tail.length && !tail[tail.length - 1]) tail.pop();
   for (const v of tail) parts.push(v ? encodeURIComponent(String(v)) : '-');
@@ -796,11 +662,10 @@ function istaRouteBuild(tab, sub, sub3, car, view, item) {
 }
 
 /**
- * Read a JSON value from Settings, guarding its shape. A hand-edited value
- * must not take the shell down.
- * @param {string} key - the Settings key
- * @param {*} fallback - value when unset or the wrong shape
- * @param {(v: *) => boolean} shapeOk - shape guard
+ * Read a Settings value, falling back when its shape is wrong.
+ * @param {string} key
+ * @param {*} fallback
+ * @param {(v: *) => boolean} shapeOk
  * @returns {*}
  */
 function istaRead(key, fallback, shapeOk) {
@@ -811,8 +676,7 @@ function istaRead(key, fallback, shapeOk) {
 }
 
 /**
- * The pinned sub-tabs, newest first. A pin that names a tab or sub-tab this
- * build no longer has is dropped on read rather than drawn as a dead row.
+ * The pinned sub-tabs that still exist, newest first.
  * @returns {Array<{tab: string, sub: string, sub3?: string}>}
  */
 function istaFavourites() {
@@ -823,7 +687,6 @@ function istaFavourites() {
         (f) => f && typeof f.tab === 'string' && typeof f.sub === 'string'
       )
       .filter((f) => !!istaSub(f.tab, f.sub))
-      // a pin naming a level-3 must still find it; one naming none is fine
       .filter((f) => !f.sub3 || !!istaSub3(f.tab, f.sub, f.sub3))
       .slice(0, ISTA_FAVS_CAP)
   );
@@ -831,9 +694,9 @@ function istaFavourites() {
 
 /**
  * Is this sub-tab pinned?
- * @param {string} tab - the tab id
- * @param {string} sub - the sub-tab id
- * @param {string|null} [sub3] - the level-3 tab id
+ * @param {string} tab
+ * @param {string} sub
+ * @param {string|null} [sub3]
  * @returns {boolean}
  */
 function istaIsFavourite(tab, sub, sub3) {
@@ -843,11 +706,11 @@ function istaIsFavourite(tab, sub, sub3) {
 }
 
 /**
- * Pin or unpin a sub-tab; returns its state after the toggle.
- * @param {string} tab - the tab id
- * @param {string} sub - the sub-tab id
- * @param {string|null} [sub3] - the level-3 tab id
- * @returns {boolean} true when it is now pinned
+ * Pin or unpin a sub-tab.
+ * @param {string} tab
+ * @param {string} sub
+ * @param {string|null} [sub3]
+ * @returns {boolean} true when now pinned
  */
 function istaFavouriteToggle(tab, sub, sub3) {
   const s3 = sub3 || null;
@@ -871,14 +734,9 @@ function istaFavouriteToggle(tab, sub, sub3) {
 }
 
 /**
- * The banner's description line for a car: what it is, in one line.
- *
- * Deliberately NOT garageCarBits: the banner has the chassis on its own
- * line already, so repeating it here would waste the width the model and
- * engine need. Everything else comes from the same Garage fields, through
- * the same formatters, so a date reads the same in both places.
- * @param {object|null} car - a GarageCar, or null
- * @returns {string} the line, empty when nothing is known
+ * The banner's one-line car description, without the chassis.
+ * @param {object|null} car - a GarageCar
+ * @returns {string} empty when nothing is known
  */
 function istaCarBits(car) {
   if (!car) return '';

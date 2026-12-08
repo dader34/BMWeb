@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""The tool's control-unit function lists, checked against the source when
-the ISTA database is on this machine (CI has no BMW data: those checks skip).
-The KOMBI E46 is the pin: eight read groups, two actuator groups, and the
-fuel-gauge sweep is STEUERN_ANZEIGE with TANKINHALT;25."""
+"""Checks the control-unit function lists against the ISTA database when it
+is on this machine (skips without it). KOMBI E46: eight read groups, two
+actuator groups, and the fuel-gauge sweep is STEUERN_ANZEIGE with
+TANKINHALT;25."""
 import gzip
 import json
 import os

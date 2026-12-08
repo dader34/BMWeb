@@ -1,33 +1,17 @@
 #!/usr/bin/env python3
-"""Emit the SHIPPABLE artifacts of the jobs-to-JSON work, and measure them.
+"""Write the shippable SGBD artifacts the web app downloads, and measure them.
 
-Everything before this tool verified the extraction; this is the step that
-actually produces what the web app downloads. Three commands:
+    python3 tools/export/sgbd_export.py --specs      # data/job-specs/<sgbd>.json
+    python3 tools/export/sgbd_export.py --tables     # data/sgbd-tables/<sgbd>.json
+    python3 tools/export/sgbd_export.py --coverage   # what the IR screens can show
 
-    python3 tools/sgbd_export.py --specs      # data/job-specs/<sgbd>.json
-    python3 tools/sgbd_export.py --tables     # data/sgbd-tables/<sgbd>.json
-    python3 tools/sgbd_export.py --coverage   # what the IR SCREENS can show
+--specs writes each SGBD's lifted job specs (gaps kept, nothing guessed).
+--tables exports every table the .prg carries, read from the file.
+--coverage counts how many result keys the IR screens display some job spec
+decodes.
 
---specs writes one JSON per E46 SGBD: every job the compiled INPA UI
-references, each with its lifted spec. A job the spec format cannot express
-keeps its gaps; nothing is guessed. (The "connection" block these specs once
-carried came from probing the retired .NET reference engine; the runtime
-takes framing and init from the SGBD bytecode itself, so it is gone.)
-
---tables exports every table the .prg carries (status tables, FUmweltTexte
-lookups), read offline from the container, so the browser walker can
-resolve runtime-keyed scales.
-
---coverage answers the question that matters for shipping: of the result
-KEYS the IR screens actually display, how many does some job spec on that
-screen decode? This is the user-facing number -- a result no screen shows
-does not gate the web app, however interesting its bytecode is.
-
-Every mode runs its work to completion even when pieces fail, then exits
-NONZERO with an "EXPORT INCOMPLETE" summary if anything did. That is the
-lesson of dist-web and the wiring shipping broken: a WARNING that scrolls
-past an exit 0 is invisible to CI. --allow-partial downgrades the summary
-back to exit 0 for a caller that has decided partial output is acceptable.
+Every mode runs to completion, then exits nonzero with an "EXPORT INCOMPLETE"
+summary if anything failed; --allow-partial makes that exit 0.
 """
 import os
 import sys
@@ -57,10 +41,7 @@ def _decodable(r):
 
 
 def _export_one(sgbd):
-    """Extract one SGBD's job specs and write its spec file; returns a summary.
-
-    Top-level so ProcessPoolExecutor can pickle it.
-    """
+    """Extract and write one SGBD's job specs; returns a summary."""
     try:
         data, jobs = SP.load(sgbd)
     except SystemExit:
@@ -109,20 +90,16 @@ def export_specs(targets):
 
 
 def export_tables(targets):
-    """Export every target's tables to data/sgbd-tables.
+    """Export every target's tables.
 
     Returns:
-        ``(no_listing, dropped)``: SGBDs whose table listing failed, and how
-        many declared tables could not be fetched.
+        ``(no_listing, dropped)``: SGBDs with no table listing, tables not fetched.
     """
     os.makedirs(TABLE_DIR, exist_ok=True)
-    # the .prg parse is CPU-bound and quick; the pool just keeps the loop shape
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=8) as ex:
         results = list(ex.map(_export_tables_one, targets))
-    # failures MUST outlive the scroll: a listing that fell back to the
-    # spec-referenced subset is the exact regression the comment in
-    # _export_tables_one warns about (a third of MS450's lookup text gone)
+    # list the failed SGBDs at the end
     no_listing = [s for s, lf, _ in results if lf]
     dropped = sum(nf for _, _, nf in results)
     if no_listing:
@@ -133,25 +110,14 @@ def export_tables(targets):
     if dropped:
         print(f"WARNING: {dropped} declared tables failed to fetch "
               f"and were dropped")
-    # returned so main() can FAIL the run: these two warnings describe the
-    # exact regression that shipped a third of MS450's lookup text missing,
-    # and an exit 0 is what let it ship
+    # returned so main() can fail the run
     return no_listing, dropped
 
 
 def _export_tables_one(sgbd):
-    """Every table the .prg carries, read OFFLINE from the container.
+    """Write one .prg's tables to data/ecu-src/<sgbd>.tables.json.gz.
 
-    This used to ask the running engine for a table listing and then fetch
-    each table through the API, whose header rule ("first row with no
-    digits") refused real headers such as ORT, UW1_NR and shipped 1,664
-    tables as COLUMN0..n with the header as data row 0; it also missed
-    tables the listing did not name. The container has the tables in full
-    (_prg_tables is the same walk EdiabasNet.IndexTable does: row 0 is the
-    header), so it is the only source now -- no engine, no BMWEB_PORT.
-    Written to data/ecu-src/<sgbd>.tables.json.gz, the committed source
-    build_ecu_tree fans out. Returns (sgbd, listing_failed, table_failures)
-    like before; both are 0 unless the .prg is missing or unreadable.
+    Returns (sgbd, listing_failed, table_failures).
     """
     import gzip as _gz
     path = S.sgbd_path(sgbd)
@@ -174,12 +140,7 @@ def _export_tables_one(sgbd):
     return (sgbd, False, 0)
 
 def _txt(raw):
-    """Table cell bytes -> text, the way the engine renders them.
-
-    The SGBD text encoding is CP1252 (0x96 is an en dash there, and the
-    engine-harvested ground truth shows the dash); latin-1 covers the five
-    code points CP1252 leaves undefined rather than mangling them to U+FFFD.
-    """
+    """Table cell bytes to text: CP1252, latin-1 where CP1252 is undefined."""
     try:
         return raw.decode("cp1252")
     except UnicodeDecodeError:
@@ -187,24 +148,9 @@ def _txt(raw):
 
 
 def _prg_tables(path):
-    """Every table a .prg/.grp carries, read OFFLINE from the container.
+    """Every table a .prg/.grp file holds.
 
-    An engine-backed harvest (/api/ecu/<s>/table/) needs the app running;
-    the tables it serves are sitting in the file all along.
-    Layout, validated cell-for-cell against the engine's output for all 826
-    E46 tables (823 exact, 2 en-dash encoding, 1 stale-harvest drift):
-
-        header +0x84        plaintext int32 -> table region
-        region              XOR-0xF7 int32 count, then count x 0x50 headers:
-                            name[0x40], dataOff int32, 0, colCount, rowCount
-        dataOff             (rowCount+1) x colCount NUL-terminated XOR'd
-                            strings, row-major; row 0 is the column names
-
-    Returns {name: [{col: cell, ...}, ...]} -- data rows only, keyed by the
-    column-name row, which is exactly the shape bestvm/ opts.tables eats
-    (tabseek scans data rows; tabrows reports len+1 for the header itself).
-    Raises ValueError on a malformed region rather than shipping a table
-    that silently stops short.
+    Returns {name: [{col: cell}]}, data rows only. Raises ValueError when malformed.
     """
     data = open(path, "rb").read()
     if len(data) < 0x88:
@@ -251,32 +197,10 @@ def _prg_tables(path):
 
 
 def export_groups(chassis=None):
-    """Export EVERY group SGBD and the variant assignment table.
-
-    This is how EDIABAS answers "which SGBD is this ECU?", and without it a
-    client can only talk to an ECU whose variant it was already told. A .grp
-    is the same container as a .prg (see sgbd_spec.load), so its
-    IDENTIFIKATION job runs on the same VM; what it needs alongside is
-    ZuordnungsTabelle from t_grtb, which maps the identification answer
-    (ADR_VAR_DIAG) to a concrete SGBD name.
-
-    All output is self-contained under data/groups/: <g>.json.gz job code
-    per group, variants.json for the mapping. Nothing goes through
-    ecu_tree.write_ecu, which silently drops any SGBD chassis-config does
-    not name -- exactly what kept every group unshipped until now.
-    """
+    """Export every group SGBD and the variant mapping to data/groups/."""
     out_dir = os.path.join(ROOT, "data", "groups")
     os.makedirs(out_dir, exist_ok=True)
-    # The assignment table lives in t_grtb, a separate SGBD that every group
-    # reaches with `tabsetex "ZuordnungsTabelle", "t_grtb"`. Its key
-    # ADR_VAR_DIAG is "<ecu addr> <id pattern> <code>", e.g. "12 .0W. 0010"
-    # -> ME9N45, with '.' and '-' as wildcards; the group's IDENTIFIKATION
-    # job assembles that key from the ECU's identification response and
-    # looks up the concrete SGBD name.
-    # t_grtb's whole table set now also comes straight OFF THE DISK
-    # (_prg_tables): the offline parse of ZuordnungsTabelle is cell-for-cell
-    # identical to what the engine served, and it works with no app running
-    # -- the case that used to print SKIPPED and ship no mapping at all.
+    # ADR_VAR_DIAG is "<ecu addr> <id pattern> <code>"; '.' and '-' are wildcards
     grtb_path = S.sgbd_path("t_grtb")
     grtb_tables = None
     if grtb_path:
@@ -286,8 +210,7 @@ def export_groups(chassis=None):
             print(f"  t_grtb tables offline parse FAILED: {e}")
     rows = None
     if grtb_tables:
-        # keep the historical two-column row shape; the full five-column
-        # rows (GRUPPE, BAUREIHE, STEUERGERAET) ship under "tables" below
+        # the two-column row shape; full rows ship under "tables" below
         rows = [{"ADR_VAR_DIAG": r.get("ADR_VAR_DIAG", ""),
                  "SGBD": r.get("SGBD", "")}
                 for r in grtb_tables.get("ZUORDNUNGSTABELLE", [])]
@@ -296,10 +219,7 @@ def export_groups(chassis=None):
                "keyColumn": "ADR_VAR_DIAG", "sgbdColumn": "SGBD",
                "rows": rows}
         if grtb_tables:
-            # EVERY t_grtb table, full columns: the group jobs tabsetex into
-            # t_grtb by name (ZuordnungsTabelleUDS, ...Motorrad, ...Hybrid
-            # exist beside the classic one), and a VM that can only see the
-            # classic table dead-ends on those paths.
+            # every t_grtb table, all columns
             out["tables"] = grtb_tables
         with open(os.path.join(out_dir, "variants.json"), "w") as f:
             json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
@@ -308,8 +228,7 @@ def export_groups(chassis=None):
     else:
         print("  variants.json  SKIPPED (no engine API, no t_grtb.prg, "
               "no CLI binary)")
-    # the group programs themselves: every .grp in the vendor tree, either
-    # extension case, deduped by lowered stem
+    # every .grp in the vendor tree, either extension case, deduped
     import gzip as _gz
     import sgbd_code as C
     grp_path, groups = {}, []
@@ -327,8 +246,7 @@ def export_groups(chassis=None):
         try:
             r = C.export(g, all_jobs=True, dest=dest)
         except SystemExit as e:
-            # C.export bails with SystemExit for "no such SGBD" and friends;
-            # swallowing it dropped the group without a trace
+            # C.export exits on an unknown SGBD: report it
             print(f"  {g:12} FAILED SystemExit: {e}")
             failed.append(g)
             continue
@@ -338,18 +256,11 @@ def export_groups(chassis=None):
             continue
         if not r:
             continue
-        # GROUP-LOCAL TABLES ride in the same file. The newer-dialect groups
-        # (d_0032, d_motor, ...) tabsetex their OWN tables -- D_0032 keeps a
-        # local SGBD lookup and its own ZuordnungsTabelle copy -- and a code
-        # export without them strands every one of those paths at the first
-        # tabseek. Read offline from the .grp (same container layout as .prg,
-        # see _prg_tables) and splice in as "tables", the exact rows-by-name
-        # shape bestvm/ opts.tables consumes for ECU tables.
+        # the group's own tables
         try:
             tables = _prg_tables(grp_path[g])
         except (ValueError, struct.error) as e:
-            # a group whose bytecode shipped but whose tables did not is a
-            # half-exported group: count it as failed, not as done
+            # bytecode without tables is a failed group
             print(f"  {g:12} FAILED table parse: {e}")
             failed.append(g)
             continue
@@ -374,26 +285,18 @@ def export_groups(chassis=None):
     if failed:
         print(f"  {len(failed)} FAILED: {', '.join(failed[:10])}"
               + (" ..." if len(failed) > 10 else ""))
-    # manifest, same reason job-code/index.json exists: the renderer checks
-    # it before fetching, so a group we never exported is a quiet skip
-    # instead of a 404 painting the console red
+    # manifest the renderer checks before fetching a group
     with open(os.path.join(out_dir, "index.json"), "w") as f:
         json.dump({"format": 1, "groups": sorted(r[0] for r in made),
                    "variants": bool(rows)}, f, separators=(",", ":"))
 
-    # WHICH VARIANTS EACH ADDRESS CAN ANSWER WITH. The renderer refuses to
-    # open a module whose group is ambiguous until the car identifies itself
-    # (ecu.js irBlockUnverified) -- D_ZKE_GM can be any of nine modules, and
-    # showing one variant's screens for another answers confidently and
-    # wrongly. Only the ambiguous groups are written: a group that can name
-    # one variant has nothing to resolve and must not gate anything.
+    # the variants each ambiguous address can answer with
     amb = {g: sorted(n) for g, n in ET.group_variants().items() if len(n) > 1}
     with open(os.path.join(out_dir, "variants-by-group.json"), "w") as f:
         json.dump(amb, f, separators=(",", ":"), sort_keys=True)
     print(f"variants-by-group: {len(amb)} ambiguous groups")
     if not rows:
-        # no variant mapping means no group can NAME the SGBD it resolved:
-        # that is the feature, so its absence is a failure, not a log line
+        # without the variant mapping no group can name its SGBD: a failure
         failed.append("variants.json")
     return made, failed
 
@@ -411,14 +314,7 @@ def _api_table(port, sgbd, table):
 
 
 def audit_tables(targets):
-    """Fail loudly when a shipped table set is missing declared tables.
-
-    The VM reaches tables the lifter never modelled, so "the specs did not
-    mention it" is not evidence a table is unused. This audit compares what
-    each .prg DECLARES against what was exported -- the check that would
-    have caught 523 missing tables corpus-wide instead of one ECU's unit
-    column decoding as "".
-    """
+    """Fail when an exported table set is missing tables its .prg declares."""
     import urllib.request
     port = os.environ.get("BMWEB_PORT") or os.environ.get("BMACW_PORT")
     if not port:
@@ -434,9 +330,7 @@ def audit_tables(targets):
             listing = json.load(urllib.request.urlopen(
                 f"http://127.0.0.1:{port}/api/ecu/{sgbd}/tables", timeout=60))
         except Exception as e:                              # noqa: BLE001
-            # an ECU the engine cannot list is UNAUDITED, not clean --
-            # counting it as clean is the same silence this audit exists
-            # to break
+            # an ECU the engine cannot list is unaudited, not clean
             unreachable.append(sgbd)
             print(f"  {sgbd:12} UNREACHABLE ({type(e).__name__}: {e})")
             continue
@@ -448,10 +342,7 @@ def audit_tables(targets):
         for d in sorted(decl):
             if d.upper() in up:
                 continue
-            # A table can be DECLARED and genuinely EMPTY in the .prg
-            # (alc_60's FUMWELTMATRIX has zero rows). There is nothing to
-            # ship, so that is complete, not missing -- but prove it by
-            # reading rather than assuming.
+            # a declared table can be genuinely empty; confirm by reading it
             try:
                 if not _api_table(port, sgbd, d):
                     continue
@@ -482,8 +373,7 @@ def coverage(targets):
         if not os.path.exists(path):
             continue
         specs = json.load(open(path)).get("jobs", {})
-        # result name -> decodable, across every job in the SGBD (INPA
-        # screens pull results by NAME from whichever job produced them)
+        # result name -> decodable, across every job
         dec_names = {}
         for spec in specs.values():
             for r in spec.get("results", []):
@@ -551,21 +441,7 @@ def chassis_sgbds(chassis):
 
 
 def ship(chassis="E46"):
-    """Assemble data/ecus/<CHASSIS>/<ECU>/ -- one self-contained folder per
-    ECU holding EVERYTHING the web app needs for it:
-
-        ecu.json       identity (code, label, section, sgbd, group)
-        screens.json   the decompiled INPA UI (IR)
-        jobs.json      the lifted job specs + connection block
-        tables.json    the SGBD tables those specs reference
-        i18n.json      per-ECU caption translations (hand-written source)
-        faults.json    fault-code map (linked by the sgbd it declares)
-
-    plus <CHASSIS>/index.json, the single entry point listing sections and
-    their ECUs. Sources stay where their generators put them; this is the
-    packaging step, so regenerating any input and re-running --ship keeps
-    the tree honest.
-    """
+    """Write data/ecus/<CHASSIS>/: one folder per ECU plus index.json."""
     import urllib.request
     port = os.environ.get("BMWEB_PORT") or os.environ.get("BMACW_PORT")
     if not port:
@@ -579,14 +455,13 @@ def ship(chassis="E46"):
         try:
             faults_by_sgbd[json.load(open(p)).get("sgbd", "").lower()] = p
         except Exception as e:                              # noqa: BLE001
-            # a corrupt fault map silently vanishing from ecus/ is data
-            # loss with no witness -- name the file so someone can fix it
+            # name the unreadable fault map so it can be fixed
             print(f"  WARNING: fault map {p} unreadable "
                   f"({type(e).__name__}: {e}) -- skipped")
     root = os.path.join(ROOT, "ecus", chassis)
     os.makedirs(root, exist_ok=True)
     index = {"chassis": chassis, "sections": []}
-    no_jobs = []                # ECUs shipped with NO job data at all
+    no_jobs = []                # ECUs shipped with no job data at all
     for sec in cfg.get("sections", []):
         entry = {"name": sec["name"], "ecus": []}
         for e in sec.get("ecus", []):
@@ -619,16 +494,7 @@ def ship(chassis="E46"):
             spec = None
             if sgbd and os.path.exists(sp):
                 spec = json.load(open(sp))
-            # KEEP THE DATA EVEN WHEN THERE IS NO SCREEN TO SHOW IT ON.
-            # Spec lifting is driven by what a screen invokes, so an ECU BMW
-            # never drew a UI for lifts zero specs -- 15 of them, marked
-            # ScreenCount=0 in BMW's own .ini. They still DECLARE plenty of
-            # real work (hud_70 98 jobs, ulf_60 80 including BT_ANTENNA_TEST,
-            # elv 13 with FS_LESEN/IDENT), all of it described in the .prg and
-            # already exported to data/job-meta. Shipping an empty jobs.json
-            # threw that away at the last step. Fall back to the metadata so
-            # the job list survives into ecus/ -- INPA shows no screen for
-            # these and neither do we, but the data is there to drive one.
+            # no specs: fall back to the job metadata
             if not (spec or {}).get("jobs"):
                 meta = ET.read_ecu(sgbd, "meta.json") if sgbd else None
                 if meta:
@@ -654,11 +520,7 @@ def ship(chassis="E46"):
             missing = [k for k in ("screens", "jobs") if k not in parts]
             note = f"  MISSING {','.join(missing)}" if missing else ""
             print(f"  {code:12} {' '.join(sorted(parts))}{note}")
-            # missing SCREENS can be BMW's own doing (the ScreenCount=0
-            # ECUs above never had a UI); missing JOBS after the job-meta
-            # fallback means neither specs nor metadata exist -- that ECU
-            # shipped as an empty shell, which is a failure to aggregate,
-            # not a line to scroll past
+            # still no jobs: a failure
             if "jobs" in missing:
                 no_jobs.append(f"{chassis}/{code}")
         index["sections"].append(entry)
@@ -671,12 +533,7 @@ def ship(chassis="E46"):
 
 
 def main():
-    """CLI entry: run the selected export modes over the target SGBDs.
-
-    Returns:
-        The process exit code: 1 when any mode reported a failure and
-        ``--allow-partial`` was not given.
-    """
+    """CLI entry; exits 1 on any failure unless ``--allow-partial``."""
     ns = parse_args(__doc__,
                     positional=("names", "*", "SGBDs (default: E46's), or chassis ids for --ship"),
                     flags={"--specs": "extract job specs", "--tables": "export tables",
@@ -687,25 +544,14 @@ def main():
                            "--allow-partial": "exit 0 even when a mode reported failures"})
     argv = list(ns.names)
     allow_partial = ns.allow_partial
-    # --ship's chassis names are ARGUMENTS TO --SHIP, not SGBDs. They used
-    # to fall through into the target list too, so `--ship E46 --specs`
-    # also tried to extract an SGBD called "e46" -- carve them out before
-    # any mode reads targets. (The heuristic matches ship()'s old one: all
-    # caps, four chars or fewer, which no SGBD name on disk is.)
+    # drop --ship's chassis names from the targets
     ship_chassis = []
     if ns.ship:
         ship_chassis = [a for a in argv if a.upper() == a and len(a) <= 4]
     targets = [a.lower() for a in argv if a not in ship_chassis]
     if not targets:
         if ns.all_chassis:
-            # ecu_tree.all_sgbds(), not the menu. A chassis config lists the
-            # variants INPA offers; owners() adds every variant a group can
-            # IDENTIFY (see ecu_tree.group_variants), and those are exactly
-            # the ones a car reports for itself -- gs20, mrs4, ews3 and the
-            # rest were all present on a real E46 and none was in the menu,
-            # so none was exported and the sweep could only say
-            # "not in build". Falls back to the menu union if the tree
-            # module is unavailable for any reason.
+            # every SGBD ecu_tree assigns to a car, else the menu union
             targets = sorted(ET.all_sgbds() or {g for ch in all_chassis()
                                                 for g in chassis_sgbds(ch)})
             if not ns.force:
@@ -714,10 +560,7 @@ def main():
                     os.path.join(SPEC_DIR, f"{t}.json"))]
         else:
             targets = S.e46_sgbds()
-    # every mode runs to completion and REPORTS here rather than aborting:
-    # a partial artifact you know about beats one you find in production.
-    # (dist-web and the wiring both shipped broken from exporters that
-    # printed WARNING and exited 0 -- this list is what ends that.)
+    # every mode runs to the end and reports here
     failures = []
     if ns.specs:
         export_specs(targets)
@@ -747,8 +590,7 @@ def main():
             try:
                 no_jobs = ship(ch)
             except Exception as e:                          # noqa: BLE001
-                # keep shipping the OTHER chassis -- but a chassis that
-                # died half-written is a failed export, not a log line
+                # count it failed and go on
                 print(f"  {ch}: FAILED {type(e).__name__}: {e}")
                 failures.append(f"ship: {ch} FAILED ({type(e).__name__}: {e})")
                 continue

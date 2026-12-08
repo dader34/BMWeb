@@ -1,71 +1,42 @@
 /**
- * @file The Transport contract every bus implements, and the base class a
- * serial transport is built on.
- *
- * runExchange, readFrame, withChecksum, frameTotal and verifyChecksum
- * (exchange.js, framing.js) are the protocol; a transport only moves bytes
- * -- "the protocol does not change with the plumbing". What a transport
- * keeps to itself is physical:
- *
- *   connect-entry  Web Serial needs a USER GESTURE for the first
- *                  requestPort().
- *   line control   setSignals (DTR/break) is the port's, so fast-init and
- *                  the ISO 9141 slow-init live with the transport that has
- *                  it (web-serial-bus.js).
+ * @file The Transport contract and the base class for serial transports.
+ * Protocol lives in exchange.js and framing.js; a transport only moves bytes
+ * and controls its own lines.
  */
 /* exported SerialTransportBase */
 
 /**
- * KL30/KL15 as the cable reports them.
+ * Battery and ignition as the cable reports them.
  * @typedef {object} BusState
- * @property {number|null} battery - Volts, or null when off/unknown.
+ * @property {number|null} battery - Volts, or null when unknown.
  * @property {boolean|null} ignition - KL15, or null when unknown.
- * @property {boolean} [derived] - True when the port cannot report its
- *   signals and the nominal "on" was assumed.
- * @property {boolean} [sensed] - True when the value came off a modem line.
+ * @property {boolean} [derived] - Assumed on; the port cannot report.
+ * @property {boolean} [sensed] - Read off a modem line.
  */
 
 /**
- * Every transport MUST expose this surface (the rest of the renderer --
- * app.js, coding-write.js, the fetch shim -- calls only these). runExchange
- * also reads/writes sessionConcept, lastResponseAt, inited and initedAddr as
- * shared session state.
+ * The surface every transport exposes.
  * @typedef {object} Transport
- * @property {boolean} connected - Is the wire up right now.
- * @property {() => Promise<string>} connect - Open the wire (SEAM 1); returns
- *   the port label.
- * @property {() => Promise<string|null>} [reconnect] - Silent reopen on load,
- *   no gesture (Web Serial only); null when nothing was previously granted.
- * @property {(cfg: PortConfig) => Promise<void>} ensureConfig - Make
- *   baud+parity match a concept.
+ * @property {boolean} connected
+ * @property {() => Promise<string>} connect - Returns the port label.
+ * @property {() => Promise<string|null>} [reconnect] - Silent reopen on load.
+ * @property {(cfg: PortConfig) => Promise<void>} ensureConfig
  * @property {(out: ArrayLike<number>, comm: CommParams) => Promise<number[]>} exchange -
- *   One request/answer -- SHARED, it just calls runExchange(this, ...).
+ *   One request/answer.
  * @property {(framed: number[]|null, timeoutMs: number, comm: CommParams) => Promise<number[]>} exchangeRaw -
- *   Write+read one frame (SEAM 2); framed null re-reads a continuation.
- * @property {() => Promise<void>} disconnect - Tear the wire down.
- * @property {() => Promise<BusState>} [readState] - KL30/KL15 (absent on
- *   the native bridge -- callers guard).
- * @property {() => string} portLabel - A human name for the chip.
- * @property {number|null} sessionConcept - The concept of the last telegram.
- * @property {number|null|undefined} lastResponseAt - Date.now() of the last
- *   answer, for ParRegenTime pacing.
- * @property {boolean|null} inited - Whether the K-line wake has run on this
- *   port session.
- * @property {number|null} initedAddr - The address the ISO 9141 wake was
- *   done for.
+ *   Write and read one frame; null re-reads a continuation.
+ * @property {() => Promise<void>} disconnect
+ * @property {() => Promise<BusState>} [readState]
+ * @property {() => string} portLabel
+ * @property {number|null} sessionConcept - Concept of the last telegram.
+ * @property {number|null|undefined} lastResponseAt - Time of the last answer.
+ * @property {boolean|null} inited - K-line wake done this session.
+ * @property {number|null} initedAddr - Address of the ISO 9141 wake.
  */
 
-/**
- * The base of a SERIAL transport: it owns a real port whose baud/parity must
- * track the job's concept and keeps the per-session wire state, so the
- * reconfigure-guard and the state reset live here.
- */
+/** Base for serial transports: a port that follows the job's concept. */
 class SerialTransportBase {
-  /**
-   * Clear the full wire state, when the session on the wire ENDS (connect,
-   * reconnect, disconnect): a fresh cable has woken nothing and remembers no
-   * concept.
-   */
+  /** Clear per-session wire state. */
   _resetWireState() {
     this.inited = null;
     this.initedAddr = null;
@@ -74,10 +45,8 @@ class SerialTransportBase {
   }
 
   /**
-   * True when a requested config already matches the open port, so
-   * ensureConfig can skip the (session-dropping) reopen. Baud and parity are
-   * the only settings a concept changes; data/stop bits are constant here.
-   * @param {PortConfig} cfg - The settings the next telegram needs.
+   * The open port already has this baud and parity, so no reopen is needed.
+   * @param {PortConfig} cfg
    * @returns {boolean}
    */
   _configUnchanged(cfg) {
@@ -89,13 +58,10 @@ class SerialTransportBase {
   }
 
   /**
-   * One request/answer exchange. IDENTICAL for every transport -- the retry,
-   * pacing, response-pending and framing all live in runExchange, which
-   * drives the transport through its exchangeRaw/ensureConfig overrides. Kept
-   * in the base so there is exactly one copy.
-   * @param {ArrayLike<number>} out - The request without its checksum.
-   * @param {CommParams} comm - Its wire parameters.
-   * @returns {Promise<number[]>} The answer frame.
+   * One request/answer through runExchange.
+   * @param {ArrayLike<number>} out - Request without checksum.
+   * @param {CommParams} comm
+   * @returns {Promise<number[]>}
    */
   async exchange(out, comm) {
     return runExchange(this, out, comm);

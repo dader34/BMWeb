@@ -1,25 +1,5 @@
 #!/usr/bin/env node
-// The resident fast flasher's app side (app/renderer/core/flash/fast-flasher*.js),
-// exercised offline. The DME side and the wire bytes are proven in ms45-emu
-// (tools/flasher_session_test.py, mpc_session_test.py); what this pins is
-// everything the app decides on its own:
-//   1. Framing: the frame layout, the u16 length escape a 4 KB CHUNK needs,
-//      the checksum, a stream that is still incomplete, a corrupt reply.
-//   2. CRC-32/MPEG-2 against a known vector -- the same CRC the DME's own
-//      program checksums use, and what SECTOR_QUERY/VERIFY compare.
-//   3. The chip models the pushes compare against: the cal sector and the
-//      program area as the loader leaves them (marks included), and what is
-//      WRITTEN (marks blank -- only MARKS burns them, last).
-//   4. The push sequencing against an in-memory chip: everything differs,
-//      nothing differs, one sector differs; the marks' sector erased first
-//      and written last; verify after each unit; MARKS then RESET at the end.
-//   5. Detection: the stamp + hook, a hook that no longer leads to the gate,
-//      a newer version than the app speaks, a malformed stamp.
-//   6. The bootstrap splice: guards (blank body range, stock reset word),
-//      idempotence, that it touches nothing outside the body range, and that
-//      the result is detected as ready.
-//
-// Run: node tools/verify/test_fast_flasher.js
+// Checks the fast flasher's host side (framing, push order, resume, detection, reads) against an in-memory chip.
 const assert = require('assert');
 
 global.nrv2b = require('../../app/renderer/core/flash/nrv2b.js').nrv2b;
@@ -41,7 +21,7 @@ const be32 = (b, at) =>
   ((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]) >>> 0;
 
 (async () => {
-  // ---- 1. framing -----------------------------------------------------------
+  // ---- 1. framing ----
   console.log('\nframing');
   {
     const f = W.frame(W.SVC.ERASE, [0x00, 0x04, 0x00, 0x00]);
@@ -78,12 +58,12 @@ const be32 = (b, at) =>
     );
   }
 
-  // ---- 2. the CRC ------------------------------------------------------------
+  // ---- 2. CRC ----
   console.log('\ncrc');
   assert.strictEqual(W.crc32(Buffer.from('123456789')), 0x0376e6e7);
   ok('CRC-32/MPEG-2 of "123456789" is 0376E6E7');
 
-  // ---- 3. the chip models ----------------------------------------------------
+  // ---- 3. chip models ----
   console.log('\nchip models');
   {
     const cal = new Uint8Array(W.CAL_LENGTH).fill(0xab);
@@ -143,7 +123,7 @@ const be32 = (b, at) =>
     );
   }
 
-  // ---- 4. push sequencing ----------------------------------------------------
+  // ---- 4. push sequencing ----
   console.log('\npush sequencing');
   const chip = (initial) => {
     const mem = Uint8Array.from(initial);
@@ -329,7 +309,7 @@ const be32 = (b, at) =>
     ok('wrong image sizes are refused before anything is sent');
   }
 
-  // ---- 4b. the v8 MPC push: pagesets over the blocks that differ -------------
+  // ---- 4b. MPC pagesets ----
   console.log('\nMPC pagesets');
   {
     const BLOCK = 0x8000;
@@ -339,8 +319,8 @@ const be32 = (b, at) =>
       const mpc = Uint8Array.from(mpc0);
       const events = [];
       const isMpc = (off) => off >= WIN;
-      let pending = null; // v24: the pipelined set's result, not yet told
-      const failAt = new Set(); // v24: pageset offsets the chip refuses once
+      let pending = null; // pipelined set's result, not yet reported
+      const failAt = new Set(); // offsets refused once
       const client = {
         async sectorQuery(off, len) {
           events.push(['query', off]);
@@ -423,9 +403,7 @@ const be32 = (b, at) =>
             }
           return plain.length;
         },
-        // v24: the pipelined set -- answered with the PREVIOUS set's result;
-        // a set whose offset is in failAt is not taken (result 4), the way
-        // a page that did not pulse is dropped by the body
+        // answers with the previous set's result; failAt sets are not taken
         async chunkSetQ(mask, offset, pagesets, plain) {
           events.push(['chunkSetQ', mask, offset, pagesets]);
           const prev = pending === null ? 0xff : pending;
@@ -434,7 +412,7 @@ const be32 = (b, at) =>
             pending = 4;
           } else {
             await client.chunkSet(mask, offset, pagesets, plain);
-            events.pop(); // the inner chunkSet's event: it is one SETQ
+            events.pop(); // count as one SETQ
             pending = 0;
           }
           return { sent: plain.length, prev };
@@ -484,8 +462,8 @@ const be32 = (b, at) =>
     for (let i = 0; i < mpcTarget.length; i++)
       mpcTarget[i] = i % 4096 < 3000 ? rnd() : 0xff;
     const mpcOnChip = Uint8Array.from(mpcTarget);
-    for (const b of [0, 3, 5, 12]) mpcOnChip[b * BLOCK + 17] ^= 0x80; // four blocks differ
-    // v8: blocks 3, 5, 12 as pagesets in one erase; block 0 alone, last
+    for (const b of [0, 3, 5, 12]) mpcOnChip[b * BLOCK + 17] ^= 0x80;
+    // blocks 3, 5, 12 as pagesets; block 0 alone, last
     let c = mpcChip(ext, mpcOnChip);
     let r = await W.pushProgram(
       c.client,
@@ -525,13 +503,12 @@ const be32 = (b, at) =>
       'block 0 after the pagesets'
     );
     assert.deepStrictEqual(kinds.slice(-2), ['marks', 'reset']);
-    // block0InSets: block 0 erased and written with the others, only its
-    // first page (the reset word) held back and written alone, last
+    // block0InSets: only block 0's reset-word page is held back, written last
     c = mpcChip(ext, mpcOnChip);
     const seen0 = [];
     const inner = c.client.chunkSet;
     c.client.chunkSet = async (mask, offset, ps, plain) => {
-      seen0.push(Array.from(c.mpc.subarray(0, 64))); // page 0 before this write
+      seen0.push(Array.from(c.mpc.subarray(0, 64)));
       return inner(mask, offset, ps, plain);
     };
     r = await W.pushProgram(
@@ -578,7 +555,7 @@ const be32 = (b, at) =>
       'block0InSets: block 0 in the one erase job and the pagesets, its reset-word page blank until written alone after every other page; chip == target'
     );
 
-    // the sequential wire (pagesets off): the same four blocks one by one
+    // pagesets off: blocks one by one
     c = mpcChip(ext, mpcOnChip);
     await W.pushProgram(
       c.client,
@@ -598,11 +575,7 @@ const be32 = (b, at) =>
       'v8 push: the differing MPC blocks bar 0 erased in one job and written as pagesets, block 0 alone and last; the v7 wire still sequential; chip == target both ways'
     );
 
-    // v23: with a background erase the external sectors are queued on the
-    // chip after the MPC erase and written after the pagesets; the marks
-    // sector is still erased alone and first, block 0 still last of the MPC.
-    // From a chip holding an older program and calibration, so every sector
-    // differs and must be erased (a blank one is written without an erase)
+    // background erase: external sectors queued after the MPC erase, marks sector first
     const oldExt = new Uint8Array(0x100000).fill(0xff);
     oldExt.set(W.programAreaImage(image(9)), 0x60000);
     for (let i = 0x40000; i < 0x5d000; i++) oldExt[i] = (i * 3) & 0xff;
@@ -652,9 +625,7 @@ const be32 = (b, at) =>
       'v23 push: external sectors queued on the chip after the MPC erase, written after the pagesets, marks sector still first and alone'
     );
 
-    // the calibration inside the program push: with the background erase its
-    // sector joins the queue and is written after the pagesets, verified and
-    // marked before the program's marks; without it, first, as Flash Tune
+    // calibration inside the program push, with and without background erase
     const calT = new Uint8Array(0x1d000);
     for (let i = 0; i < calT.length; i++) calT[i] = (i * 5 + 3) & 0xff;
     for (const behind of [true, false]) {
@@ -710,8 +681,7 @@ const be32 = (b, at) =>
       'cal inside the program push: background-erased and written after the pagesets, or first without it; verified and marked before the program'
     );
 
-    // ---- a dropped connection, the push run again: it carries on where the
-    // DME says it stopped -- no erase of what is already written
+    // ---- resume after a dropped connection, without erasing again ----
     const failWith = () =>
       new Error(
         'fast flasher: the DME did not answer (nothing after the echo)'
@@ -730,8 +700,7 @@ const be32 = (b, at) =>
       );
     const sameChip = (cc) => mpcChip(cc.mem, cc.mpc);
     for (const landed of [false, true]) {
-      // a drop in the MPC pagesets at set 10: its answer lost (landed) or the
-      // set never reaching the chip
+      // drop at set 10: answer lost (landed) or set never arrived
       c = mpcChip(oldExt, mpcOnChip);
       {
         let calls = 0;
@@ -777,7 +746,7 @@ const be32 = (b, at) =>
       'a drop in the MPC pagesets: run again, no erase, the sets carry on at the first the chip lacks (answer lost or never sent); chip == target'
     );
 
-    // a torn pageset: half its pages took before the drop
+    // a torn pageset
     c = mpcChip(oldExt, mpcOnChip);
     {
       let calls = 0;
@@ -810,7 +779,7 @@ const be32 = (b, at) =>
       'a torn pageset (half its pages in): run again, written again from that set, no erase'
     );
 
-    // a drop in an external sector at its 10th chunk
+    // drop at an external sector's 10th chunk
     let dropAt = -1;
     c = mpcChip(oldExt, mpcOnChip);
     {
@@ -859,7 +828,7 @@ const be32 = (b, at) =>
       'a drop in an external sector: run again, no erase, it carries on at the chunk the chip lacks; the finished MPC untouched'
     );
 
-    // everything written, the drop at the program's marks: run again, only marks
+    // drop at the program's marks
     c = mpcChip(oldExt, mpcOnChip);
     {
       const inner = c.client.marks.bind(c.client);
@@ -883,9 +852,8 @@ const be32 = (b, at) =>
       'a drop before the program marks: run again, nothing written or erased, the marks burned and the DME restarted'
     );
 
-    // ---- v24: pipelined pagesets (same chip and targets) ----
+    // ---- pipelined pagesets (same chip and targets) ----
     console.log('\npipelined pagesets');
-    // every pageset through SETQ, one SYNC at the end, nothing stop-and-wait
     c = mpcChip(ext, mpcOnChip);
     r = await W.pushProgram(
       c.client,
@@ -915,11 +883,10 @@ const be32 = (b, at) =>
     );
     ok('v24 push: every pageset pipelined, one SYNC, block 0 after it');
 
-    // a set the chip refuses mid-run and the LAST set refused: each is told
-    // one frame late (or by the SYNC) and sent again as a plain CHUNK_SET
+    // refused sets are reported a frame late (or by SYNC) and resent plainly
     c = mpcChip(ext, mpcOnChip);
-    c.failAt.add(0x540); // a middle offset (21 pagesets = 0x540 a set)
-    // the last set SENT: 0x7E00 (the short one) is all 0xFF in this target
+    c.failAt.add(0x540); // a middle set
+    // the last set sent (0x7E00 is blank here)
     c.failAt.add(0x78c0);
     await W.pushProgram(
       c.client,
@@ -965,7 +932,7 @@ const be32 = (b, at) =>
       'v24 push: a refused set is sent again on its own, a frame late or after the SYNC'
     );
 
-    // without the body's say-so the loop stays stop-and-wait
+    // no pipelining unless asked
     c = mpcChip(ext, mpcOnChip);
     await W.pushProgram(
       c.client,
@@ -980,7 +947,7 @@ const be32 = (b, at) =>
     ok('v24 push: pipeline only when asked');
   }
 
-  // ---- 4d. a garbled reply is asked for again ------------------------------------
+  // ---- 4d. garbled replies ----
   console.log('\ngarbled replies');
   {
     const ack = (svc) => {
@@ -993,7 +960,7 @@ const be32 = (b, at) =>
       async exchange() {
         n++;
         const f = ack(0x00);
-        if (n === 1 || n === 3) f[4] ^= 1; // a byte the line mangled
+        if (n === 1 || n === 3) f[4] ^= 1;
         return f;
       },
     };
@@ -1026,7 +993,7 @@ const be32 = (b, at) =>
     );
   }
 
-  // ---- 4e. a chunk the line damaged on the way in is sent once more ----------
+  // ---- 4e. damaged chunks are resent ----
   {
     const nak = (svc, reason) => {
       const f = [0x06, 0x12, 0xf1, 0x7f, svc, reason];
@@ -1061,8 +1028,7 @@ const be32 = (b, at) =>
       /not permitted/
     );
     assert.strictEqual(n, 1, 'a real refusal is not retried');
-    // v25: the body's receive queue refuses a frame the line damaged, so
-    // any telegram can come back "malformed" -- a SETQ and a QUERY go again
+    // any telegram refused as malformed is resent
     for (const [svc, run] of [
       [0x0d, (c) => c.chunkSetQ(1 << 3, 0, 1, new Uint8Array(64))],
       [0x01, (c) => c.sectorQuery(0x40000, 16)],
@@ -1080,7 +1046,7 @@ const be32 = (b, at) =>
       await run(new W.Client(damaged));
       assert.strictEqual(n, 2, `service ${svc}: sent again after a NAK 6`);
     }
-    // a CRC refusal (2) of anything but a chunk or a set is a real answer
+    // a CRC refusal of anything but a chunk or set is final
     n = 0;
     const crc = {
       async exchange() {
@@ -1095,11 +1061,10 @@ const be32 = (b, at) =>
     );
   }
 
-  // ---- 4f. v26: pipelined external chunks, READX, SET_TIMING, the padding --
+  // ---- 4f. external pipeline, READX, SET_TIMING, padding ----
   console.log('\nv26: external pipeline, blank-skipping reads, reply timing');
   {
-    // a client double for the external chunks: CHUNKQ answers with the
-    // previous chunk's result; failAt names chunks that do not take
+    // CHUNKQ answers with the previous chunk's result; failAt chunks fail
     const extQ = (failAt = new Set()) => {
       const mem = new Uint8Array(0x100000).fill(0xff);
       const events = [];
@@ -1166,8 +1131,7 @@ const be32 = (b, at) =>
     );
     ok('v26 cal push: 29 chunks pipelined, one SYNC before the VERIFY');
 
-    // a chunk that did not take ends the push as a refused CHUNK does,
-    // whether the next ACK tells it or the SYNC
+    // a failed pipelined chunk ends the push
     for (const bad of [0x41000, 0x40000 + 28 * 0x1000]) {
       c = extQ(new Set([bad]));
       await assert.rejects(W.pushCal(c.client, cal, {}), (e) => {
@@ -1181,7 +1145,6 @@ const be32 = (b, at) =>
       'v26: a pipelined chunk that did not take is a refused CHUNK (told by the next ACK or the SYNC)'
     );
 
-    // pipelineExt off: plain CHUNKs, no SYNC
     c = extQ();
     c.client.pipelineExt = false;
     await W.pushCal(c.client, cal, {});
@@ -1189,8 +1152,7 @@ const be32 = (b, at) =>
     assert(!kinds.includes('chunkQ') && !kinds.includes('sync'));
     ok('v26: without pipelineExt the chunks go plain');
 
-    // READX: the reply decoded, blank pieces filled; readArea uses it for
-    // whole pieces of flash and MPC only
+    // READX fills blank pieces; used only for whole pieces
     const ext = new Uint8Array(0x100000).fill(0xff);
     for (let i = 0x41000; i < 0x42000; i++) ext[i] = i & 0xff;
     for (let i = 0x43000; i < 0x44000; i++) ext[i] = (i >> 3) & 0xff;
@@ -1268,7 +1230,7 @@ const be32 = (b, at) =>
       'v26 READX: blank pieces filled in, CRC over what was sent, whole pieces only; a damaged one read plainly'
     );
 
-    // SET_TIMING: the payload, and the link told the padding after the ACK
+    // SET_TIMING tells the link the padding after the ACK
     let padTold = -1;
     let sentFrame = null;
     const tl = {
@@ -1291,8 +1253,7 @@ const be32 = (b, at) =>
     assert.strictEqual(padTold, 62);
     ok('v26 SET_TIMING: gap u32 + packet u8, the link told after the ACK');
 
-    // the browser link: filler after each padded reply is waited out before
-    // the next request and dropped as noise before its echo
+    // the browser link waits out reply filler and drops late filler
     const written = [];
     const pending = [];
     const fake = {
@@ -1304,7 +1265,7 @@ const be32 = (b, at) =>
           const q = W.parse(f);
           const reply = Array.from(W.frame(q.svc | 0x40, [1, 2, 3]));
           const filler = (62 - (reply.length % 62)) % 62;
-          // echo, the reply, then its filler -- the filler handed over late
+          // echo, reply, then filler arriving late
           pending.push(...f, ...reply);
           setTimeout(() => pending.push(...new Array(filler).fill(0xa5)), 3);
         },
@@ -1339,8 +1300,7 @@ const be32 = (b, at) =>
       'v26 link: the next request waits out the filler, and filler that comes late is dropped before the echo'
     );
 
-    // a v26 body heard (its HELLO) may still be padding for an earlier
-    // session: the link waits out a padded reply's filler before it is told
+    // a HELLO may carry padding from an earlier session
     written.length = 0;
     const wl2 = W.webLink(fake);
     const stamp = [
@@ -1379,7 +1339,7 @@ const be32 = (b, at) =>
     );
   }
 
-  // ---- 4g. a line switch the host cannot follow ----------------------------
+  // ---- 4g. failed line switch ----
   console.log('\nline switch');
   {
     const steps = [];
@@ -1401,7 +1361,7 @@ const be32 = (b, at) =>
       };
       return { client, link };
     };
-    // v27: the body comes back by itself -- nothing blind, a wait, 115200
+    // v27+: waits for the body to fall back to 115200
     steps.length = 0;
     let { client, link } = mk(27);
     let t0 = Date.now();
@@ -1418,7 +1378,7 @@ const be32 = (b, at) =>
     assert(
       steps.filter((x) => x[0] === 'rebaud' && x[1] === 115200).length === 3
     );
-    // older: the pull-back copies
+    // older builds are pulled back blind
     steps.length = 0;
     ({ client, link } = mk(26));
     r = await W.fasterLine(client, link, () => {});
@@ -1432,18 +1392,15 @@ const be32 = (b, at) =>
     );
   }
 
-  // ---- 4h. v28: external chunks under the pagesets' pulses ------------------
+  // ---- 4h. external chunks during pageset pulses ----
   console.log("\nv28: external chunks under the pagesets' pulses");
   {
     const WIN = 0x80000000;
     const BLOCK = 0x8000;
     const SIZE = { 0x40000: 0x20000, 0x60000: 0x20000, 0x80000: 0x40000 };
     SIZE[0xc0000] = 0x40000;
-    // the car, timed: a pageset pulses 45 ms, the line carries a byte in
-    // 44 us. A plain CHUNK that is in before the set's pulses end is written
-    // under them -- or refused as busy (NAK 8) while the chip still erases;
-    // everything else, and a CHUNK that comes later, waits for the set and
-    // for the chip. `now` is the push's clock.
+    // Mock timing: a pageset pulses 45 ms, a byte takes 44 us. A chunk during
+    // the pulses is written then, or refused busy (NAK 8) while erasing.
     const car = (ext0, mpc0, eraseMs, late = {}) => {
       const ext = Uint8Array.from(ext0);
       const mpc = Uint8Array.from(mpc0);
@@ -1511,10 +1468,7 @@ const be32 = (b, at) =>
             throw new W.Nak(W.SVC.CHUNK, 8);
           }
           if (!under) t = Math.max(idle(), idleAt);
-          // `late.fault`: the n-th chunk under the pulses meets a serial
-          // line fault -- the client resends it after the line is quiet and
-          // sets interleaveOff (FastFlashClient.call); `late.fatal`: it
-          // fails for good, as a lost cable does
+          // late.fault: n-th chunk under pulses hits a line fault; late.fatal: fails for good
           if (under && ++unders === late.fault) {
             client.lineErrors = (client.lineErrors || 0) + 1;
             client.interleaveOff = 'the cable reported BufferOverrunError';
@@ -1542,9 +1496,7 @@ const be32 = (b, at) =>
         async chunkSetQ(mask, offset, pagesets, plain) {
           const packed = global.nrv2b.encode(plain);
           t = Math.max(t + wire(packed.length + 28), pulsesEnd);
-          // `late`: the n-th SETQ answered 2.8 s late -- lost on the line
-          // and sent again (the client counts a line error), or the host
-          // itself stalled (it does not)
+          // late.at: n-th SETQ answered 2.8 s late (garbled: counted as a line error)
           if (++setQs === late.at) {
             t += 2800;
             if (late.garbled) client.lineErrors = (client.lineErrors || 0) + 1;
@@ -1581,9 +1533,7 @@ const be32 = (b, at) =>
       };
       return { client, ext, mpc, events, now: () => t };
     };
-    // the target, and a DME that holds another program and tune in every
-    // unit; the MPC differs in six blocks (a set is then ten pagesets,
-    // 450 ms of pulses)
+    // every unit differs; the MPC in six blocks
     const target = image(11);
     let x = 4;
     const rnd = () => ((x = (x * 1103515245 + 12345) >>> 0) >>> 16) & 0xff;
@@ -1628,16 +1578,14 @@ const be32 = (b, at) =>
     };
     const kinds = (c, k) => c.events.filter((e) => e[0] === k);
 
-    // as before, when nobody asks
+    // not interleaved unless asked
     const plainCar = car(onChip, mpcOnChip, 4500);
     const plain = await push(plainCar, {});
     holds(plainCar, 'not interleaved');
     assert(!kinds(plainCar, 'under').length && !kinds(plainCar, 'busy').length);
     ok('v28 push: nothing goes under the pulses unless asked');
 
-    // interleaved: the chip erases its two sectors in the background within
-    // the estimate (4.7 s), then the chunks go under the pulses, each once,
-    // in order (the calibration's sector is blank on this DME: not queued)
+    // interleaved: erase finishes within the estimate, then chunks go under the pulses in order
     const c = car(onChip, mpcOnChip, 4500);
     const r = await push(c, { interleave: true });
     holds(c, 'interleaved');
@@ -1676,8 +1624,7 @@ const be32 = (b, at) =>
       `v28 push: ${under.length} of ${r.chunks - kinds(c, 'setQ').length - 1} external chunks under the pulses, each once and in order`
     );
 
-    // the chip takes twice the estimate: refused as busy, asked again, the
-    // refused chunk written afterwards like any other
+    // slow erase: busy refusals, the chunk is written later
     const slow = car(onChip, mpcOnChip, 9500);
     const rs = await push(slow, { interleave: true });
     holds(slow, 'slow erase');
@@ -1703,11 +1650,7 @@ const be32 = (b, at) =>
       `v28 push: ${busy.length} busy refusals while the chip erased, each chunk still written once`
     );
 
-    // the first car run (2026-11-18): a SETQ that went out twice was timed
-    // as one set's pulses, 2.8 s for 0.45, and every set after it got a
-    // dozen chunks the MPC then waited out. A SETQ sent twice is not a
-    // measurement; and one answered late for a reason the client cannot
-    // see is believed only as far as a pageset can pulse.
+    // a resent or late SETQ does not stretch the pulse window
     const perSet = (c) => {
       const counts = [];
       for (const e of c.events)
@@ -1737,11 +1680,7 @@ const be32 = (b, at) =>
       `v28 push: a SETQ sent twice or answered late does not stretch the pulses (at most ${usual + 1} chunks a set)`
     );
 
-    // A SERIAL LINE FAULT UNDER THE PULSES (a Windows laptop, 2026-11-23:
-    // "Buffer overrun" on the ninth chunk under them stopped the flash).
-    // The chunk is resent by the client; from then on nothing goes under
-    // the pulses, and the rest of the external program is written after
-    // the sets -- each chunk once, the image whole.
+    // after a line fault under the pulses, no more interleaving
     {
       const hit = car(onChip, mpcOnChip, 4500, { fault: 9 });
       await push(hit, { interleave: true });
@@ -1765,8 +1704,7 @@ const be32 = (b, at) =>
       );
     }
     {
-      // a chunk under the pulses that fails for good stops the push; the
-      // resumed push (the caller's HELLO and push again) goes without
+      // a fatal failure under the pulses: the resumed push does not interleave
       const hit = car(onChip, mpcOnChip, 4500, { fatal: 5 });
       await assert.rejects(push(hit, { interleave: true }), /port closed/);
       assert.ok(
@@ -1785,9 +1723,7 @@ const be32 = (b, at) =>
       );
     }
 
-    // a push carried on with the MPC already blank: no MPC erase has staged
-    // the body's driver, so the first set goes stop-and-wait, the erases are
-    // queued after it, and the pipeline starts from the second
+    // MPC already blank: the first set is stop-and-wait, then the erase queue
     const blankMpc = Uint8Array.from(mpcOnChip);
     for (const b of [0, 1, 6, 9, 10, 13])
       blankMpc.fill(0xff, b * BLOCK, (b + 1) * BLOCK);
@@ -1807,7 +1743,7 @@ const be32 = (b, at) =>
       'v28 push: with no MPC erase before it the first set goes stop-and-wait, the background erases after it'
     );
 
-    // the sets stop-and-wait: nothing to go under
+    // no pipelining: nothing goes under
     const still = car(onChip, mpcOnChip, 4500);
     await push(still, { interleave: true, pipeline: false });
     holds(still, 'not pipelined');
@@ -1815,12 +1751,12 @@ const be32 = (b, at) =>
     ok('v28 push: only under pipelined sets');
   }
 
-  // ---- 5. detection ----------------------------------------------------------
+  // ---- 5. detection ----
   console.log('\ndetection');
   {
     const hook = (w) =>
       Uint8Array.from([w >>> 24, (w >>> 16) & 255, (w >>> 8) & 255, w & 255]);
-    // this build's body: ready; any other version: left alone, not ready
+    // only this build's version is ready
     const stamp = Buffer.from('4d53343551460d03ffffd300ffffd400', 'hex');
     stamp[6] = fastFlasher.VERSION;
     const det = fastFlasher.parseDetection(
@@ -1845,7 +1781,7 @@ const be32 = (b, at) =>
     );
     assert(orphan && !orphan.hooked && !orphan.ready);
     assert.throws(() => fastFlasher.assertReady(orphan), /no longer leads/);
-    // the AIF window (stamp flag bit 1) only counts on this build's body
+    // AIF flag (bit 1) counts only on this build
     const aifBody = Buffer.from(stamp);
     aifBody[7] = 0x03;
     const aifDet = fastFlasher.parseDetection(
@@ -1875,14 +1811,14 @@ const be32 = (b, at) =>
     );
   }
 
-  // ---- 6. the bootstrap splice -----------------------------------------------
+  // ---- 6. bootstrap splice ----
   console.log('\nbootstrap');
   {
     const flash = new Uint8Array(0x100000).map((_, i) =>
       i < fastFlasher.BODY_START ? i & 0xff : 0xff
     );
     const mpc = new Uint8Array(0x70000).fill(0x22);
-    mpc.set([0x4b, 0xf7, 0x17, 0xb6], 8); // the stock reset word
+    mpc.set([0x4b, 0xf7, 0x17, 0xb6], 8); // stock reset word
     assert(fastFlasher.canBootstrap(flash, mpc).ok);
     assert(!fastFlasher.carriesFlasher(flash, mpc));
     const { flash: f2, mpc: m2 } = fastFlasher.bootstrap(flash, mpc);
@@ -1934,14 +1870,14 @@ const be32 = (b, at) =>
     );
   }
 
-  // ---- 7. READ: the client checks each block's CRC, readImage tiles ----
+  // ---- 7. READ ----
   {
     const ext = new Uint8Array(0x100000);
     const mpc = new Uint8Array(0x70000);
     for (let i = 0; i < ext.length; i++) ext[i] = (i * 31 + (i >>> 12)) & 0xff;
     for (let i = 0; i < mpc.length; i++) mpc[i] = (i * 17 + 5) & 0xff;
     const asked = [];
-    let damage = 0; // flip one data byte in the next `damage` replies
+    let damage = 0; // replies left to damage
     const link = {
       async exchange(frame) {
         const q = W.parse(frame);
@@ -1957,7 +1893,7 @@ const be32 = (b, at) =>
         const crc = W.crc32(data);
         if (damage > 0) {
           damage--;
-          data[n >> 1] ^= 0x01; // after the CRC: a byte the line mangled
+          data[n >> 1] ^= 0x01;
         }
         return W.frame(0x4a, [
           crc >>> 24,
@@ -1969,7 +1905,7 @@ const be32 = (b, at) =>
       },
     };
     const client = new W.Client(link);
-    client.readMax = W.READ_MAX_WIDE; // a v22+ body
+    client.readMax = W.READ_MAX_WIDE;
     const got = await client.read(0x7f00, 512);
     assert.deepStrictEqual(
       Array.from(got),
@@ -1996,7 +1932,7 @@ const be32 = (b, at) =>
       'the second damaged block steps the line down'
     );
     await assert.rejects(client.read(0x40000, W.READ_MAX_WIDE + 1), W.Nak);
-    // a damaged wide read is re-read in 4 KB pieces, not whole
+    // a damaged wide read is re-read in 4 KB pieces
     damage = 1;
     asked.length = 0;
     const wide = await client.read(0x44000, W.READ_MAX_WIDE);
@@ -2009,9 +1945,7 @@ const be32 = (b, at) =>
       [W.READ_MAX_WIDE, 0x1000, 0x1000, 0x1000, 0x1000],
       'one wide ask, then the four pieces'
     );
-    // the step-down weighs garbles against what the rate gains: on a fast
-    // line carrying wide reads one garble in six frames is kept, three in
-    // a row are not
+    // one garble in six frames is tolerated, three in a row step down
     client.baud = 312500;
     stepped = 0;
     client._recent = [];

@@ -1,16 +1,5 @@
 #!/usr/bin/env node
-// The renderer's validity-rule evaluator against its Python twin.
-//
-// techDataRuleEval (screens/techdata/data.js) and rule_eval
-// (tools/ista/validity_rules.py) decide the same documents for the same
-// cars: the extractor shards with one, the app filters with the other.
-// tools/verify/make_techdata_rules_fixture.py samples real rule trees from
-// the wiring index (every leaf kind the corpus has, plus composed document
-// rules) and records the Python verdicts for E46 type keys at a few build
-// months, as a VIN-identified vehicle and with no vehicle at all. This
-// replays every case through the JS evaluator.
-//
-//   node tools/verify/test_techdata_rules.js
+// Checks techDataRuleEval agrees with the Python rule_eval on every fixture case.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');

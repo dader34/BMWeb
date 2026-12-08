@@ -1,17 +1,10 @@
 /**
- * @file The UI adapter: maps the program's state onto the app's grammar --
- * the F-key bar, a title, the painted grid (INPA mode) or per-LINE rows
- * (modern), the app's own dialogs for INPA's prompts, and the status line.
+ * @file The UI adapter: draws a running program in the app (F-key bar,
+ * screen, dialogs, status line).
  */
 
 /**
- * The Back action for a menu without its own F10 (kind 'back' answers Esc).
- * @param {() => void} fn - what Back does
- * @returns {object} an action-bar entry
- */
-/**
- * The caption over the key bar: the running script's menu title
- * (setmenutitle), the way INPA shows it; empty restores "Select menu".
+ * Set the key bar's caption to the menu title; empty restores the default.
  * @param {string} title
  * @returns {void}
  */
@@ -23,6 +16,11 @@ function ipoSetKeysCaption(title) {
   else st.removeProperty('--fkeys-caption');
 }
 
+/**
+ * The Esc Back action for a menu without its own F10.
+ * @param {() => void} fn - what Back does
+ * @returns {object} an action-bar entry
+ */
 function ipoBackAction(fn) {
   return { key: 'Escape', keyLabel: 'Esc', label: 'Back', kind: 'back', fn };
 }
@@ -39,9 +37,9 @@ function ipoMakeUi(ecu, container, back) {
   let gridEl = null,
     statusEl = null,
     machineEl = null;
-  /** INPA's progress window while a body has one open (progressDialog) */
+  /** INPA's progress window, while open. */
   let progress = null;
-  /** the viewopen file currently in the DOM (paint keeps it across cycles) */
+  /** The viewopen file currently in the DOM. */
   let paintedView = null;
 
   const build = () => {
@@ -57,11 +55,7 @@ function ipoMakeUi(ecu, container, back) {
   build();
 
   /**
-   * The F-key bar: the script's plain keys, its shifted bank, and the
-   * script's own F10 as Back (kind 'back' answers Esc too). Only a menu
-   * WITHOUT one gets the app's Esc Back -- adding it beside an F10 spilled
-   * it into the first empty slot, and SM46's captionless F3 (read coding
-   * data) read "Back".
+   * Draw the F-key bar; the script's F10 is Back, else the app adds an Esc Back.
    * @param {IpoProgram} p - the program
    * @returns {void}
    */
@@ -96,8 +90,7 @@ function ipoMakeUi(ecu, container, back) {
 
   /** @type {IpoUi} */
   const ui = {
-    // the bus's worker-backed timer: a hidden tab's setTimeout is throttled
-    // to once a second, which stretched every scripted wait and screen tick
+    // Worker timer, so hidden tabs do not stretch scripted waits.
     sleep: (ms) =>
       typeof bmwSleep === 'function'
         ? bmwSleep(ms)
@@ -155,28 +148,21 @@ function ipoMakeUi(ecu, container, back) {
         danger: true,
       }),
     pickComponent: (p, step) => ipoPickComponent(p, step),
-    // BMWeb's own picker (the home script): the host's lists in a dialog
     pickHome: (p, step) => ipoPickHome(p, step),
-    // INPA's save-as dialog: the browser's own picker where it has one
-    // (Chrome, Edge), else a name for a download
+    // Save-as: the browser's file picker, else a download.
     saveFile: (p, step) => ipoSaveFilePick(p, step),
     writeFile: (p, picked, lines) => ipoSaveFileWrite(picked, lines),
     pickLines: (p, names, multiple, current, hints) =>
       ipoPickLines(names, multiple, current, hints),
-    // INPA's printscreen: the module view as a clean sheet (print.js)
     printScreen: (p) => ipoPrintScreen(p, p.ecu || ecu, inpa),
-    // INPA's printfile: the protocol file the script wrote, as a sheet
     printFile: (p, name, lines) => ipoPrintFile(p, p.ecu || ecu, name, lines),
     resolveScriptEcu: (from, script, exec) =>
-      // the home script names a module by its SGBD after a chassis pick:
-      // that module is the car's own record, not a wire-resolved variant
+      // The home script names modules from the chassis config.
       from && from.sgbd === IPO_HOME_SGBD
         ? ipoHomeEcuFor(from, script)
         : ipoResolveScriptEcu(from, script, exec),
     machineTick: (p, step, guards) => ipoMachineTick(machineEl, step, guards),
-    // INPA's progress window: a popup with the title, the line the script
-    // wrote last (the module it is asking right now) and Cancel, which ends
-    // the body between two jobs
+    // INPA's progress window; Cancel ends the body between jobs.
     userbox: (p, box) => {
       if (!box) {
         if (progress) progress.close();
@@ -202,9 +188,7 @@ function ipoMakeUi(ecu, container, back) {
     paint: (p) => {
       if (!gridEl) return;
       ipoSetKeysCaption(ipoText(p.title || ''));
-      // viewopen: INPA's viewer window with the file the script wrote. The
-      // menu's screen cycle keeps painting behind it; the same file stays
-      // in the DOM so the reader's scroll position survives each cycle.
+      // viewopen: the file stays in the DOM so its scroll survives cycles.
       if (p.view) {
         if (p.view !== paintedView) {
           paintedView = p.view;
@@ -214,9 +198,7 @@ function ipoMakeUi(ecu, container, back) {
             typeof ipoProtocolRender === 'function'
           ) {
             const drawn = p.view;
-            // the whole-car read is finished: show what each fault captured,
-            // then offer to keep the report. Deferred until the renderer has
-            // built the rows and the bar these attach to.
+            // Then attach freeze frames and offer to save the report.
             Promise.resolve(ipoProtocolRender(gridEl, p)).then(async () => {
               if (p.view !== drawn) return;
               if (typeof garageAttachEnv === 'function')
@@ -230,13 +212,7 @@ function ipoMakeUi(ecu, container, back) {
                 garageOfferSave(gridEl, drawn, p.ecu);
             });
           } else {
-            // THE TEXT PATH TRANSLATES TOO. The table path runs every code
-            // through the fault dictionaries; the file the script wrote was
-            // printed raw, so a module that reports "Kein Fehler im
-            // Fehlerspeicher" showed it in German beside English chrome.
-            // Exact lookup only (phraseText), per the i18n rule: a line the
-            // dictionaries do not carry whole passes through untouched, and
-            // the leading indent is kept so the columns stay put.
+            // Translate whole lines only, keeping their indent.
             const tr =
               typeof phraseText === 'function'
                 ? (l) => {

@@ -1,12 +1,4 @@
-// Vehicle identity: SGFAM masters, the ZCS -> SA numbering bridge, FA parsing.
-//
-// The load-bearing fact here is the NAMESPACE SPLIT. A ZCS key yields bit
-// indices 0..63; SGET predicates test SA catalog numbers (S205, S210). Those
-// are different things, and comparing them directly is what hid 37 of 44
-// modules on a real E46. The bridge below is the translation, and the tests
-// pin it against BMW's own shipped tables rather than fixtures.
-//
-//   node tools/verify/test_vehicle_identity.js
+// Checks vehicle identity (masters, key bits to SA numbers, FA parsing, discovery) against the shipped tables.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -19,11 +11,7 @@ const ok = (what) => {
   if (process.env.V) console.log('  ok', what);
 };
 
-// One piece of the identity screen (screens/vehicle-identity/<piece>.js), to
-// exercise its helpers directly. The screen is a browser script split into
-// pieces by concern, so a piece is the unit to lift: it declares nothing
-// that runs at load beyond its constants, and its functions resolve their
-// cross-piece calls lazily.
+// source of one identity screen piece
 function pieceSrc(piece) {
   const p = path.join(
     ROOT,
@@ -37,7 +25,6 @@ function pieceSrc(piece) {
   return fs.readFileSync(p, 'utf8');
 }
 
-// The module reads its tables off a window global, the way the renderer does.
 global.window = global;
 const TABLES = path.join(ROOT, 'app', 'renderer', 'data', 'tables.js');
 assert.ok(
@@ -50,21 +37,12 @@ assert.ok(window.BMW_TABLES, 'tables.js did not set BMW_TABLES');
 
 const VI = require('../../app/renderer/core/vehicle-identity/index.js');
 
-// ---- 1. SGFAM: who holds the identity --------------------------------------
+// ---- 1. identity masters (SGFAM) ----
 
 {
   const m = VI.identityMasters('E46');
   const byName = Object.fromEntries(m.map((x) => [x.sg, x]));
-  // Ground truth: vendor/EC-APPS/NCSEXPER/DATEN/E46/E46SGFAM.DAT, the file
-  // the chassis's own directory ships. Four masters, and the ZCS/FA split
-  // across them is the whole point. Its header names the columns --
-  // "; SG CABD C_SGBD ZCS FA" -- and its rows read
-  //     S AKMB  A_AKMB46 C_KMB46  0   1
-  //     S EWS   A_EWS3   C_EWS3   1   0
-  // so KMB and EWS hold the central coding key, and AKMB and ALSZ (added
-  // 12.02.01, with the vehicle order) hold the order. The flags used to be
-  // read the other way round. A second witness: AKMB's coding script is the
-  // one with FA_READ / FA_WRITE handlers.
+  // KMB and EWS hold the coding key, AKMB and ALSZ the vehicle order
   assert.deepStrictEqual(m.map((x) => x.sg).sort(), [
     'AKMB',
     'ALSZ',
@@ -82,8 +60,6 @@ const VI = require('../../app/renderer/core/vehicle-identity/index.js');
 }
 
 {
-  // The CABD is what names the coding file, and two logical ECUs legitimately
-  // share one: AKMB and KMB are both C_KMB46.
   const m = Object.fromEntries(VI.identityMasters('E46').map((x) => [x.sg, x]));
   assert.strictEqual(m.KMB.cabd, 'C_KMB46');
   assert.strictEqual(m.AKMB.cabd, 'C_KMB46');
@@ -93,8 +69,6 @@ const VI = require('../../app/renderer/core/vehicle-identity/index.js');
 }
 
 {
-  // Every shipped chassis must name at least one master, or the identity
-  // screen silently offers nothing on that car.
   const chassis = Object.keys(window.BMW_TABLES);
   assert.ok(chassis.length >= 10, `only ${chassis.length} chassis`);
   for (const ch of chassis) {
@@ -112,10 +86,9 @@ const VI = require('../../app/renderer/core/vehicle-identity/index.js');
   ok('SGFAM: unknown chassis yields no masters rather than throwing');
 }
 
-// ---- 2. mask matching -------------------------------------------------------
+// ---- 2. mask matching ----
 
 {
-  // A mask holds when every bit it names is set in the key.
   assert.strictEqual(VI.maskHolds('00000080', '00000080'), true);
   assert.strictEqual(VI.maskHolds('000000FF', '00000080'), true);
   assert.strictEqual(VI.maskHolds('0000007F', '00000080'), false);
@@ -123,17 +96,12 @@ const VI = require('../../app/renderer/core/vehicle-identity/index.js');
 }
 
 {
-  // An all-zero mask constrains nothing. BMW uses those rows to RETIRE an
-  // entry, so they must match nothing rather than everything -- treating them
-  // as a wildcard would attach retired keywords to every car.
   assert.strictEqual(VI.maskHolds('FFFFFFFF', '00000000'), false);
   ok('mask: an all-zero mask matches nothing, not everything');
 }
 
 {
-  // Keys run to 64 bits, past exact integer range, so comparison must not go
-  // through a float. Bit 63 with every lower bit clear is the case that
-  // catches a parseInt-based implementation.
+  // 64-bit keys
   assert.strictEqual(
     VI.maskHolds('8000000000000000', '8000000000000000'),
     true
@@ -155,15 +123,9 @@ const VI = require('../../app/renderer/core/vehicle-identity/index.js');
   ok('mask: mismatched width or missing key declines');
 }
 
-// ---- 3. the bridge: ZCS keys -> SA catalog numbers --------------------------
+// ---- 3. coding keys -> SA numbers ----
 
-// ---- 3a. the K00 encoding table, pinned to a real E39 -----------------------
-//
-// Ground truth: a PA Soft "Information about car and ZCS/FA coding" photo of
-// an E39 M5 (2026-09-05), keys GM 54930000-E, SA 55A0001A914D9167-4,
-// VN 4B10100009-I, listing options 0602 0550 0214 0645 0670 0677 0194 0223
-// 0260 0261 0316 0364 0403. E39ZST.000 alone yields six of those; the other
-// seven exist only in E39ZST.K00's MONTAGEAUFTRAG section.
+// ---- 3a. K00 table, E39 M5 keys ----
 const E39_M5 = { gm: '54930000', sa: '55A0001A914D9167', vn: '4B10100009' };
 const E39_M5_OPTIONS = [
   '194',
@@ -197,7 +159,6 @@ const E39_M5_OPTIONS = [
     assert.ok(r.codes.includes(n), `${n} missing from ${r.codes}`);
   }
   assert.ok(r.resolved);
-  // the type-key row carries what the car IS
   for (const k of ['LIM', 'S62B50', 'MAN', 'US']) {
     assert.ok(r.keywords.includes(k), `${k} missing`);
   }
@@ -205,9 +166,6 @@ const E39_M5_OPTIONS = [
 }
 
 {
-  // A retired number stays retired: 0194's ZST.000 row is all-zero and the
-  // K00 row needs SA bit 0x0080000000000000. A key without that bit must not
-  // list remote start.
   const r = VI.saCodesFromZcs('E39', {
     gm: '54930000',
     sa: '0000000000000001',
@@ -218,10 +176,9 @@ const E39_M5_OPTIONS = [
   ok('K00: a row matches only where its bits are actually set');
 }
 
-// ---- 3b. the car names itself: chassis from the GM key ----------------------
+// ---- 3b. chassis from the GM key ----
 
 {
-  // The M5's GM alone must land on E39 -- that is the whole auto-detect.
   const r = VI.chassisFromKeys({ gm: E39_M5.gm, sa: '', vn: '' });
   assert.ok(r.length >= 1, 'no chassis claims the GM');
   assert.strictEqual(r[0].chassis, 'E39');
@@ -231,9 +188,6 @@ const E39_M5_OPTIONS = [
 }
 
 {
-  // Every chassis table must be able to name at least one of its own types,
-  // and an option-only key (SA bits, no GM) must name nothing: option rows
-  // are shared across chassis and would otherwise vote for the wrong car.
   const t = window.BMW_TABLES;
   for (const ch of Object.keys(t)) {
     if (ch.startsWith('_')) continue;
@@ -265,11 +219,6 @@ const E39_M5_OPTIONS = [
 }
 
 {
-  // Ground truth from E46ZST.000:
-  //   H 261 N0699 00000000 0000000000000080 0000000000 1 FOND_AIRBAG
-  // and from E46AT.000:
-  //   W 261 FOND_AIRBAG
-  // so a car whose SA key has bit 7 set carries SA 261, rear side airbags.
   const r = VI.saCodesFromZcs('E46', {
     gm: '00000000',
     sa: '0000000000000080',
@@ -282,7 +231,6 @@ const E39_M5_OPTIONS = [
 }
 
 {
-  // 520 fog lights: H 520 ... 0000200000000000 ... NEBELSCHEINW
   const r = VI.saCodesFromZcs('E46', {
     gm: '00000000',
     sa: '0000200000000000',
@@ -294,9 +242,6 @@ const E39_M5_OPTIONS = [
 }
 
 {
-  // A keyword can carry SEVERAL numbers -- KLIMAAUTOMATIK is SA 534 and 857
-  // (two order codes for the same equipment). Both must come through, or a
-  // predicate testing the other one fails for no visible reason.
   const r = VI.saCodesFromZcs('E46', {
     gm: '00000000',
     sa: '0000080000000000',
@@ -311,12 +256,6 @@ const E39_M5_OPTIONS = [
 }
 
 {
-  // THE HONESTY REQUIREMENT. Most ZST keywords are body/engine/market names
-  // with no catalog number at all. Those must be reported as unresolved, not
-  // silently dropped -- a caller that reads "no code" as "option absent"
-  // would hide hardware the car really has. Use a REAL (non-blank) key: an
-  // all-FF body is a blank "no equipment" key and is rejected outright (see
-  // the blank-key test below).
   const r = VI.saCodesFromZcs('E46', {
     gm: '00000000',
     sa: '0000000000200000',
@@ -336,12 +275,6 @@ const E39_M5_OPTIONS = [
 }
 
 {
-  // A BLANK SA KEY IS NOT AN EQUIPMENT LIST. An all-FF SA body is BMW's own
-  // "no special equipment" sentinel (and the erased-EEPROM pattern) -- it even
-  // carries a valid Mod-36 check char, so it looks structurally fine while
-  // meaning nothing is fitted. Matching it against the assignment table
-  // invents SA numbers a car does not have. It must resolve to NOTHING and be
-  // flagged blank, so the caller falls back to the FA or reports "no VO".
   const r = VI.saCodesFromZcs('E46', {
     gm: 'FFFFFFFF',
     sa: 'FFFFFFFFFFFFFFFF',
@@ -355,9 +288,6 @@ const E39_M5_OPTIONS = [
 }
 
 {
-  // REGRESSION: the SA value as the identity screen actually holds it -- with
-  // the C2 channel tag and the Mod-36 check char ("C2FFFFFFFFFFFFFFFF-S").
-  // The tag must not defeat the blank test.
   const r = VI.saCodesFromZcs('E46', {
     gm: 'C1FFFFFF-2',
     sa: 'C2FFFFFFFFFFFFFFFF-S',
@@ -373,9 +303,6 @@ const E39_M5_OPTIONS = [
 }
 
 {
-  // Coding-index stamps say WHICH .Cxx a module should be read against, which
-  // is a different question from what equipment the car has -- so they are
-  // separated out rather than mixed into the keyword list.
   const r = VI.saCodesFromZcs('E46', {
     gm: '00000000',
     sa: '0000000000200000',
@@ -394,7 +321,6 @@ const E39_M5_OPTIONS = [
 }
 
 {
-  // An empty key resolves to nothing, and says so, rather than throwing.
   const r = VI.saCodesFromZcs('E46', {
     gm: '00000000',
     sa: '0000000000000000',
@@ -406,9 +332,6 @@ const E39_M5_OPTIONS = [
 }
 
 {
-  // The codes are the namespace SGET actually tests, so they must be bare
-  // decimal with no padding -- "261", never "0261" (both spellings appear in
-  // AT.000 and only one matches a predicate).
   const r = VI.saCodesFromZcs('E46', {
     gm: '00000000',
     sa: '0000000000000080',
@@ -420,14 +343,14 @@ const E39_M5_OPTIONS = [
   ok('bridge: SA numbers are unpadded decimal, as predicates spell them');
 }
 
-// ---- 4. FA: the vehicle order ----------------------------------------------
+// ---- 4. vehicle order (FA) ----
 
 const FA = 'E46_#0303*BW32%0A08&N6TT|7531125$205$210$880';
 
 {
   const f = VI.parseFa(FA);
   assert.strictEqual(f.br, 'E46');
-  assert.strictEqual(f.date, '#0303'); // the '#' stays IN the token
+  assert.strictEqual(f.date, '#0303');
   assert.strictEqual(f.typ, 'BW32');
   assert.strictEqual(f.lack, '0A08');
   assert.strictEqual(f.polster, 'N6TT');
@@ -437,32 +360,24 @@ const FA = 'E46_#0303*BW32%0A08&N6TT|7531125$205$210$880';
 }
 
 {
-  // The order dictionary keys date codes by their '#'-prefixed form, so
-  // stripping the marker loses the lookup entirely.
   const f = VI.parseFa(FA);
   assert.ok(f.date.startsWith('#'), 'the # must stay part of the date token');
   ok('FA: the date keeps its # (the dictionary keys it that way)');
 }
 
 {
-  // ROUND-TRIP. Rebuilding must replay each token's OWN marker. Re-deriving
-  // markers from dictionary category flattens them all to '$', which is the
-  // documented way to get an order rejected.
   const f = VI.parseFa(FA);
   assert.strictEqual(VI.formatFa(f), FA);
   ok('FA: parse -> format round-trips byte for byte');
 }
 
 {
-  // An order with several build numbers and many options still round-trips.
   const long = 'E90_#0907*VA31%A52%&LCSW|7531125|7529012$205$210$249$494$880';
   assert.strictEqual(VI.formatFa(VI.parseFa(long)), long);
   ok('FA: round-trips repeated markers and empty values');
 }
 
 {
-  // FA's $ tokens ARE catalog numbers -- this is why an FA car needs no
-  // bridge at all.
   assert.deepStrictEqual(VI.saCodesFromFa(FA), ['205', '210', '880']);
   assert.deepStrictEqual(
     VI.saCodesFromFa('E46_$0205$210'),
@@ -481,7 +396,6 @@ const FA = 'E46_#0303*BW32%0A08&N6TT|7531125$205$210$880';
 }
 
 {
-  // The labels come from the same dictionary the bridge uses.
   assert.ok(
     /AUTOMATIK/.test(VI.saLabel('E46', '205') || ''),
     'SA 205 should be named AUTOMATIK'
@@ -491,8 +405,7 @@ const FA = 'E46_#0303*BW32%0A08&N6TT|7531125$205$210$880';
 }
 
 {
-  // The English names come off the ETK catalogue, and BY DATE: BMW reused
-  // numbers, so a 1998 car and a 2001 car read the same <0199> differently.
+  // English names by build date, since numbers were reused
   const SA = path.join(ROOT, 'app', 'renderer', 'data', 'sanames.js');
   assert.ok(
     fs.existsSync(SA),
@@ -506,21 +419,15 @@ const FA = 'E46_#0303*BW32%0A08&N6TT|7531125$205$210$880';
   assert.strictEqual(VI.saName('199', 19980601), 'without catalytic converter');
   assert.strictEqual(VI.saName('199', 20010100), 'Equipment for leaded fuel');
   assert.strictEqual(VI.saName('199', 0), 'without catalytic converter');
-  // a country code shares the number space but is still named
   assert.strictEqual(VI.saName('807', 20010100), 'National version Japan');
   assert.strictEqual(VI.saName('999999', 20010100), null);
-  // a number that did not yet exist at the date says nothing rather than
-  // borrowing a later meaning
   assert.strictEqual(VI.saName('249', 19980601), null);
   ok('FA: SA numbers get their ETK English name, picked by build date');
 }
 
-// ---- 5. the two paths agree -------------------------------------------------
+// ---- 5. both paths agree ----
 
 {
-  // Whichever way the car reports itself, the filter downstream consumes ONE
-  // namespace. A ZCS car and an FA car listing the same equipment must
-  // produce the same shape of answer.
   const viaFa = VI.saCodesFromFa('E46_$261');
   const viaZcs = VI.saCodesFromZcs('E46', {
     gm: '00000000',
@@ -534,14 +441,8 @@ const FA = 'E46_#0303*BW32%0A08&N6TT|7531125$205$210$880';
   ok('both identity paths land in the SA-number namespace');
 }
 
-// ---- 6. finding the key region without guessing -----------------------------
-//
-// The ZCS region sits at a WORTADR that MOVES between coding variants -- on
-// E46 KMB it is word 104 on C02-C06 and word 368 on C07-C08. The old editor
-// guessed that offset with a regex over field names and fell back to 0 when
-// it found nothing, which reads three keys out of unrelated bytes and shows
-// them as the car's. The keys carry Mod-36 check characters, so the region
-// can be FOUND instead of guessed.
+// ---- 6. finding the key region ----
+// The region moves between coding variants; it is found by its check characters.
 
 {
   const Zcs = require('../../app/renderer/core/coding/zcs.js');
@@ -554,7 +455,7 @@ const FA = 'E46_#0303*BW32%0A08&N6TT|7531125$205$210$880';
     const push = (full, n) => {
       for (let i = 0; i < n * 2; i += 2)
         out.push(parseInt(full.substr(i, 2), 16));
-      out.push(full.charCodeAt(n * 2)); // the Mod-36 check character
+      out.push(full.charCodeAt(n * 2)); // check character
     };
     push(Zcs.formatGm(gm), 4);
     push(Zcs.formatSa(sa), 8);
@@ -564,7 +465,6 @@ const FA = 'E46_#0303*BW32%0A08&N6TT|7531125$205$210$880';
   const REG = region('1A2B3C4D', '0000000000000080', '0018640620');
   assert.strictEqual(REG.length, 20);
 
-  // The real E46 KMB addresses are among these.
   for (const off of [0, 7, 104, 368]) {
     const blob = new Array(off)
       .fill(0xaa)
@@ -576,30 +476,17 @@ const FA = 'E46_#0303*BW32%0A08&N6TT|7531125$205$210$880';
   }
   ok('region: found by check character at any offset (incl. word 104 and 368)');
 
-  // AND IT MUST DECLINE. Returning offset 0 for a blob with no valid region
-  // is the old bug; a wrong region shown as the car's identity is worse than
-  // saying the read failed.
   assert.strictEqual(viFindRegion(new Array(60).fill(0xaa)), null);
   assert.strictEqual(viFindRegion(new Array(60).fill(0x00)), null);
   assert.strictEqual(viFindRegion([1, 2, 3]), null, 'too short');
   ok('region: declines rather than falling back to offset 0');
 }
 
-// ---- 7. discovery: the ECU's own declaration, not a list of names ----------
-//
-// The old scan looked for hand-written spellings (GM_SCHLUESSEL, ZCS_SA) on
-// hand-written module names (kmb, ike, kombi, ih). Both were wrong on the
-// shipped corpus: E46's cluster is `kombi46`, and its keys are named GM/SA/VM.
-// Discovery asks the SGBD what it declares instead.
-//
-// The runtime serves those declarations from /api/ecu/<sgbd>/results/<JOB> as
-// "NAME : comment" strings. This suite feeds the pickers the SAME declarations
-// out of the shipped metadata, through a stub shaped like that endpoint, so a
-// change to either side has to keep agreeing with BMW's own data.
+// ---- 7. discovery ----
+// Identity jobs are picked from each SGBD's declared results, not by name.
 
 (async () => {
   const zlib = require('zlib');
-  // only isWriteJob is needed here: the classifier is its own piece
   const bestvm = fs.readFileSync(
     path.join(ROOT, 'app', 'renderer', 'core', 'bestvm', 'write-guard.js'),
     'utf8'
@@ -620,8 +507,7 @@ const FA = 'E46_#0303*BW32%0A08&N6TT|7531125$205$210$880';
       )
     );
 
-  // Stand in for the two endpoints discovery uses, answering in the SHAPES
-  // the runtime answers in: job names only, and "NAME : comment" per job.
+  // stub for the jobs and results routes
   global.api = async (route) => {
     const m = /^\/api\/ecu\/([^/]+)\/(jobs|results)(?:\/(.+))?$/.exec(route);
     if (!m) throw new Error(`unexpected route ${route}`);
@@ -637,16 +523,13 @@ const FA = 'E46_#0303*BW32%0A08&N6TT|7531125$205$210$880';
 
   const jobsOf = async (sgbd) => viJobs(sgbd);
 
-  // THE SPELLING TRAP. ZCS_LESEN calls the third key VM; C_ZCS_LESEN calls it
-  // VN. A typed list containing only VN loses a key on every E46 module.
+  // the third key may be named VM or VN
   const ews = await viPickZcsJob('ews', await jobsOf('ews'));
   assert.ok(ews, 'ews declares ZCS_LESEN and must be found');
   assert.strictEqual(ews.job, 'ZCS_LESEN');
   assert.deepStrictEqual(ews.keys, { gm: 'GM', sa: 'SA', vn: 'VM' });
   ok('discovery: ews key names come from the declaration (VM, not VN)');
 
-  // The E46 cluster is `kombi46` -- not `kmb`, which is what SGFAM calls it
-  // and what a name transform would have produced.
   const kJobs = await jobsOf('kombi46');
   const kombi = await viPickZcsJob('kombi46', kJobs);
   assert.ok(kombi, 'kombi46 holds the coding key');
@@ -656,7 +539,6 @@ const FA = 'E46_#0303*BW32%0A08&N6TT|7531125$205$210$880';
   assert.strictEqual(kombiFa.result, 'FAHRZEUGAUFTRAG');
   ok('discovery: the E46 cluster is found as kombi46, holding both records');
 
-  // E60+ answer with an order rather than keys.
   const cJobs = await jobsOf('cas');
   const cas = await viPickFaJob('cas', cJobs);
   assert.ok(cas, 'cas holds the vehicle order');
@@ -668,8 +550,7 @@ const FA = 'E46_#0303*BW32%0A08&N6TT|7531125$205$210$880';
   );
   ok('discovery: E60+ resolves to the order, and declines the key');
 
-  // NEVER A WRITE. The corpus ships C_ZCS_AUFTRAG and STEUERN_FAHRZEUGAUFTRAG
-  // beside the reads; an identity screen that picked one would change the car.
+  // never a write job
   for (const sgbd of ['ews', 'kombi46', 'cas']) {
     const js = await jobsOf(sgbd);
     const picked = [await viPickZcsJob(sgbd, js), await viPickFaJob(sgbd, js)]
@@ -685,7 +566,6 @@ const FA = 'E46_#0303*BW32%0A08&N6TT|7531125$205$210$880';
   }
   ok('discovery: only read jobs are ever selected');
 
-  // A module with no identity job must say so rather than offering one.
   assert.strictEqual(await viPickZcsJob('lsz', []), null);
   assert.strictEqual(await viPickFaJob('lsz', []), null);
   assert.strictEqual(

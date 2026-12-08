@@ -1,46 +1,23 @@
 /**
- * @file A Deep OBD style WiFi adapter (the THOR and its kin), with the Web
- * Serial API's shape.
+ * @file A WiFi diagnostic adapter (custom-adapter protocol) behind the Web
+ * Serial port shape the bus uses.
  *
- * WHY. The bus is written against a port: open/close with a PortConfig, a
- * reader, a writer, setSignals/getSignals (see gateway-port.js, the same
- * idea over a byte pipe to another machine). A WiFi adapter running the
- * EdiabasLib custom-adapter protocol is not a serial port but it is close
- * to one, and the differences fit in a port of its own, below that line:
+ * - Every telegram is sent wrapped with its baud and parity; the adapter
+ *   keeps the K-line echo, so this port supplies the written bytes as echo.
+ * - getSignals reports ignition on DSR/DCD; setSignals sends nothing.
  *
- *   - below 115200 baud every telegram goes to the adapter WRAPPED, with
- *     the baud rate and parity in its header; the adapter puts it on the K
- *     line, KEEPS THE LINE'S ECHO TO ITSELF and streams the ECU's answer
- *     back raw. The bus drops an echo by count after every write, so this
- *     port hands it the bytes it wrote as the echo, from here;
- *   - at 115200 (the DME's programming mode, BMW-FAST, D-CAN) the adapter
- *     is a transparent line: telegrams go raw and the line echoes them, as
- *     a cable's does;
- *   - the adapter answers config telegrams of its own (8x F1 F1 <cmd> ...):
- *     ignition on FE, type and version on FD, serial on FB, voltage on FC,
- *     the escape mode on 06. Ignition is what getSignals reports, on the
- *     lines a cable reports it on (DSR/DCD);
- *   - DTR as the transmit enable is the adapter's own business: setSignals
- *     is taken and nothing is sent.
- *
- * Framing, checksums, the session, the flash sequence: all above this line,
- * unchanged. The byte pipe underneath is anything with send/onData/close: a
- * WebSocket to the emulator's adapter port for the app in a browser, the
- * native TCP socket in the iOS shell for the adapter itself.
- *
- * The protocol is EdiabasLib's EdCustomAdapterCommon / EdCustomWiFiInterface
- * (github.com/uholeschak/ediabaslib), which is what the THOR's api32.dll is.
+ * Protocol: EdiabasLib's EdCustomAdapterCommon (github.com/uholeschak/ediabaslib).
  */
 /* exported AdapterPort, WsPipe, NativePipe, adapterSetting */
 
-/** The adapter's own address on its network and the port it listens on: the Deep OBD firmware's, or ESP-Link's (192.168.4.1:23, the THOR). */
+/** Default adapter addresses: the standard firmware's, and an ESP-Link bridge's. */
 const ADAPTER_DEFAULT_HOST = '192.168.0.10';
 const ADAPTER_DEFAULT_PORT = 35000;
 const ADAPTER_ESPLINK_HOST = '192.168.4.1';
 const ADAPTER_ESPLINK_PORT = 23;
 /** How long a config telegram may take to be answered. */
 const ADAPTER_CONFIG_MS = 2000;
-/** The adapter type and version from which long telegrams and the KWP timeout field exist. */
+/** Minimum adapter type/version, and the version with long telegrams. */
 const ADAPTER_MIN_TYPE = 0x0002;
 const ADAPTER_MIN_VERSION = 0x0003;
 const ADAPTER_LONG_TELEGRAM_VERSION = 0x0008;
@@ -49,7 +26,7 @@ const KLINEF1_PARITY_EVEN = 0x1;
 const KLINEF1_PARITY_ODD = 0x2;
 const KLINEF1_NO_ECHO = 0x20;
 const KWP1281_TIMEOUT = 60;
-/** Escape mode: what the adapter config telegram 06 says and the codes it uses. */
+/** Escape mode flags and codes (config telegram 06). */
 const ESCAPE_CONF_READ = 0x01;
 const ESCAPE_CONF_WRITE = 0x02;
 const ESCAPE_CODE = 0xff;
@@ -57,11 +34,8 @@ const ESCAPE_MASK = 0x80;
 const ESCAPE_XOR = 0x55;
 
 /**
- * The adapter's address from the settings: 'adapter://host:port' for the
- * adapter itself (the iOS shell's TCP bridge), 'adapter+ws://host:port' for
- * the same protocol on a WebSocket (the emulator). '' when the setting
- * names no adapter.
- * @param {string} value - The setting's text.
+ * Parse an 'adapter://host:port' (TCP) or 'adapter+ws://host:port' setting.
+ * @param {string} value
  * @returns {{scheme: 'tcp'|'ws', host: string, port: number}|null}
  */
 function adapterSetting(value) {
@@ -128,9 +102,8 @@ class WsPipe {
 }
 
 /**
- * A byte pipe over the native shell's TCP socket (the iOS app): the shell
- * exposes window.bmwebTcp = {connect(host, port, id), send(id, base64),
- * close(id)} and calls window.bmwebTcpEvent(id, 'data'|'close'|'error', payload).
+ * A byte pipe over the native shell's TCP socket (window.bmwebTcp, events
+ * back via window.bmwebTcpEvent).
  */
 class NativePipe {
   constructor(host, port) {
@@ -195,8 +168,8 @@ if (typeof window !== 'undefined')
  */
 class AdapterPort {
   /**
-   * @param {WsPipe|NativePipe} pipe - The byte pipe to the adapter.
-   * @param {string} where - For the label: host:port.
+   * @param {WsPipe|NativePipe} pipe
+   * @param {string} where - host:port, for the label
    */
   constructor(pipe, where) {
     this.pipe = pipe;
@@ -212,7 +185,7 @@ class AdapterPort {
     this.escapeRead = false;
     this.escapeWrite = false;
     this._readEscape = false;
-    this.configWait = null; // {need, got, resolve, reject, timer}: a config answer being collected
+    this.configWait = null; // the config answer being collected
     this.gone = null;
   }
 
@@ -226,10 +199,7 @@ class AdapterPort {
       this._fire('disconnect');
     };
     await this.pipe.connect();
-    // Does the pipe carry a 00 byte? An ESP-Link bridge (the adapter at
-    // 192.168.4.1:23) may not, so EdiabasLib probes before anything else: a
-    // CAN-mode telegram with a non-zero byte must be answered, and if the
-    // same with a zero is not, writes get escaped from here on
+    // Probe whether the pipe carries a 00 byte; if not, escape writes.
     await this._config([0x82, 0xf1, 0xf1, 0x82, 0x01], 6);
     let writeEscape = false;
     try {
@@ -237,9 +207,7 @@ class AdapterPort {
     } catch {
       writeEscape = true;
     }
-    // then the escape mode: asked for what the probe found, taken as the
-    // adapter confirms it (its answer holds no 00 or FF, so it can be sent
-    // either way)
+    // Set the escape mode and take what the adapter confirms.
     const want = writeEscape ? ESCAPE_CONF_WRITE : 0x00;
     const esc = await this._config(
       [
@@ -274,13 +242,13 @@ class AdapterPort {
       this.serial = Array.from(ser.subarray(4, 12), (b) =>
         b.toString(16).padStart(2, '0')
       ).join('');
-    // the emulator's adapter says so in its serial: its DME answers slower than the car's
+    // The emulator (known by its serial) answers slower than a car.
     this.timeoutAllowanceMs =
       this.serial && this.serial.startsWith('4d533435454d55') ? 1500 : 0;
     return this.label();
   }
 
-  /** The Web Serial surface -------------------------------------------- */
+  /** ---- Web Serial surface ---- */
   async open(cfg) {
     if (this.gone) throw new Error(this.gone);
     this.cfg = { baudRate: cfg.baudRate, parity: cfg.parity || 'none' };
@@ -315,13 +283,13 @@ class AdapterPort {
     };
   }
   async setSignals() {
-    // DTR as the transmit enable, the break line: the adapter's own
+    // The adapter handles DTR and break itself.
     if (!this.opened)
       throw new Error(`the adapter at ${this.where} is not open`);
   }
   async getSignals() {
     const r = await this._config([0x82, 0xf1, 0xf1, 0xfe, 0xfe], 6);
-    const ignition = (r[4] & 0x01) !== 0; // bit 7 is the firmware's "valid" mark
+    const ignition = (r[4] & 0x01) !== 0;
     return {
       dataSetReady: ignition,
       dataCarrierDetect: ignition,
@@ -348,12 +316,12 @@ class AdapterPort {
       try {
         fn();
       } catch {
-        /* a listener's own trouble */
+        /* ignore listener errors */
       }
     }
   }
 
-  /** Bytes in and out ---------------------------------------------------- */
+  /** ---- Bytes in and out ---- */
   _onBytes(raw) {
     const bytes = this.escapeRead ? this._unescape(raw) : raw;
     if (this.configWait) {
@@ -419,14 +387,9 @@ class AdapterPort {
     if (!this.opened)
       throw new Error(`the adapter at ${this.where} is not open`);
     const data = Uint8Array.from(bytes);
-    // Wrapped at every rate, 115200 included (baud field 0 in the wrapper
-    // means 115200): the firmware puts a wrapped telegram on the K line
-    // whatever CAN mode its EEPROM holds, whereas raw bytes go by that
-    // mode, and an adapter left in D-CAN or auto would send the DME's
-    // programming session to the CAN pins.
+    // Always wrap, even at 115200, so the telegram goes to the K-line, never the CAN pins.
     this.pipe.send(this._escape(this._wrap(data)));
-    // the echo the bus drops by count: the adapter kept the line's, so it
-    // is given here, before the ECU's answer can arrive
+    // Supply the echo the bus expects, before the answer can arrive.
     this._push(Uint8Array.from(data));
   }
   /** A K-line telegram wrapped for the adapter, at the port's baud and parity. */
@@ -467,8 +430,7 @@ class AdapterPort {
     return Uint8Array.from(tel);
   }
   /**
-   * One config telegram to the adapter: sent, echoed, answered with
-   * `answerLen` bytes. Resolves to the answer (sum checked).
+   * Send a config telegram; resolves to its `answerLen`-byte answer, sum checked.
    */
   _config(body, answerLen) {
     const tel = [...body, adapterSum(body)];

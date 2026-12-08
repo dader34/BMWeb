@@ -1,22 +1,6 @@
 #!/usr/bin/env node
-// BMWeb Scanner's scan with no screen in it (app/renderer/screens/scanner/
-// scanner-scan.js) and the report the Garage keeps of it (scanner-report.js),
-// against a fake car.
-//
-// WHAT THIS PROVES
-//   1. The walk asks every unit in order, reads the counts of those that
-//      answered, and reads a fault list only where the counts do not already
-//      say every memory is empty -- except the light module, always.
-//   2. A clearing scan clears the units with stored or shadow faults only.
-//   3. Stop ends it between units; a lost cable ends it and is handed back,
-//      with what was read.
-//   4. The report is the Garage's whole-car shape: a unit is filed under the
-//      group the control unit tree gives the address it answered on, a silent
-//      unit is listed as silent, a fault keeps the reference's code and words.
-//   5. A memory that could not be read is never filed as empty.
-//   6. Only the K-line series are scanned this way.
-//
-// Run: node tools/verify/test_scanner_scan.js
+// Checks the Scanner's headless scan and Garage report on a fake car; an
+// unreadable memory is never filed as empty.
 const assert = require('assert');
 const data = require('../../app/renderer/screens/scanner/scanner-data.js');
 const proc = require('../../app/renderer/screens/scanner/scanner-proc.js');
@@ -179,8 +163,7 @@ ok('stop ends it between units; a lost cable is handed back', async () => {
   assert.strictEqual(lost.answered.length, 1);
 });
 
-// a tree in ISTA's shape: the DSC's KWP2000 address is its own entry, and
-// the cluster sits on the bus the tree draws as its root
+// an ECU tree; the DSC's KWP2000 address is its own entry
 const tree = {
   ecus: [
     { name: 'DME', addr: 0x12, groups: ['d_motor', 'd_0012'], bus: 'FACAN' },
@@ -315,8 +298,7 @@ ok('the report the Garage keeps of a scan', async () => {
   // never cleared
   assert.ok(!io.calls.some((c) => c.startsWith('clear')));
 
-  // no tree and no text pack: still a report, each unit under the D_00xx
-  // of its own address
+  // no tree or text pack: units filed under D_00xx
   const bare = await rep.scannerGarageReport('E46', read, silent, {
     tree: async () => {
       throw new Error('offline');
@@ -337,6 +319,61 @@ ok('only the K-line series are scanned this way', async () => {
   assert.strictEqual(await rep.scannerScansChassis('E90', buses), false);
   assert.strictEqual(await rep.scannerScansChassis('F10', buses), false);
   assert.strictEqual(await rep.scannerScansChassis('', buses), false);
+});
+
+ok(
+  'the algorithm, answering address and shadow count reach counts and clear',
+  async () => {
+    const seen = [];
+    const io = {
+      identify: async (m) =>
+        m.name === 'EGS' ? { ...ident(true), addr: 0x32 } : null,
+      algorithm: async (m, how) => {
+        seen.push(['alg', how.addr]);
+        return 0xb;
+      },
+      counts: async (m, how) => {
+        seen.push(['counts', how.alg, how.addr]);
+        return { errors: 2, shadow: 0 };
+      },
+      faultList: async () => ({ errors: [], shadow: [] }),
+      clearFaults: async (m, how) => {
+        seen.push(['clear', how.alg, how.addr, how.shadow]);
+        return { ok: true, left: 0 };
+      },
+    };
+    const out = await scan.scannerScanUnits({
+      units: [unit('EGS')],
+      alive: () => true,
+      io,
+      clear: true,
+    });
+    assert.strictEqual(out.answered[0].alg, 0xb);
+    assert.deepStrictEqual(seen, [
+      ['alg', 0x32],
+      ['counts', 0xb, 0x32],
+      ['clear', 0xb, 0x32, 0],
+    ]);
+  }
+);
+
+ok('a unit that keeps no count gets no fault list', async () => {
+  assert.strictEqual(
+    scan.scannerFaultListWanted(unit('MFL'), {
+      errors: null,
+      shadow: null,
+      none: true,
+    }),
+    false
+  );
+  assert.strictEqual(
+    scan.scannerFaultListWanted(unit('IKE'), { errors: 0, shadow: 2 }),
+    true
+  );
+  assert.strictEqual(
+    scan.scannerFaultListWanted(unit('IKE'), { errors: 0, shadow: null }),
+    false
+  );
 });
 
 chain.then(

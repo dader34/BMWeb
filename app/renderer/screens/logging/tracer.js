@@ -1,25 +1,14 @@
 /**
- * @file Logging > Replay, the Map view: a table out of the definition
- * loaded in Tuning, with where the run spent its time in it (dwell, a cell
- * at a time), or the mean of another reading over each cell, and the path
- * the run took across the table. The cells untouched by a drive stand out,
- * and a reading averaged over the table (lambda against its target, say)
- * says which cells want a change.
- *
- * The table's axes are matched to the run's readings through the cursor
- * map (which DME variable feeds the axis) and the value table (which
- * logged value is that variable); a table the map does not know falls back
- * to the axis's units and name. Both can be overridden from the viewer.
- *
- * Pure helpers first (node-tested), the drawing last.
+ * @file Replay's Map view: a tune table from Tuning, with the run's time (or
+ * another reading's mean) per cell and its path across the table.
  */
 /* exported logTracerReady, logTracerRestore, logTracerRemembered, logTracerRemember, logTracerTables, logTracerDecode, logTracerMatch, logTracerBins, logTracerRender, LOG_TRACER_STEP_MAX_MS */
 
-/** A gap between samples longer than this is not time in a cell: a stall, a reset. */
+/** Longest sample gap counted as time in a cell. */
 const LOG_TRACER_STEP_MAX_MS = 2000;
 
 /**
- * What the Map view needs from the Tuning screen: a definition and an image.
+ * The Tuning screen's loaded definition and image, or null.
  * @returns {{def: Object, bin: Uint8Array, header: Object}|null}
  */
 function logTracerReady() {
@@ -30,10 +19,8 @@ function logTracerReady() {
 }
 
 /**
- * Bring back the tune and definition the Tuning screen keeps between
- * visits, when that screen has not been opened this time: the Map view is
- * reached from the History, and the tables come from there.
- * @returns {Promise<boolean>} Whether the view has what it needs now.
+ * Restore Tuning's saved session when that screen has not been opened.
+ * @returns {Promise<boolean>} whether a tune is now loaded
  */
 async function logTracerRestore() {
   if (logTracerReady()) return true;
@@ -57,8 +44,7 @@ async function logTracerRestore() {
   } catch (e) {
     return false;
   }
-  // the same fields the Tuning screen restores, so entering it later finds
-  // the session whole (it restores nothing once an image is loaded)
+  // the same fields Tuning restores
   tuningState.bin = rec.bin;
   tuningState.orig = rec.orig || rec.bin.slice();
   tuningState.fileName = rec.fileName || 'firmware.bin';
@@ -73,12 +59,12 @@ async function logTracerRestore() {
   return !!logTracerReady();
 }
 
-/** Where the Map view keeps the readings picked for a table's axes. */
+/** Storage key for the readings picked for each table's axes. */
 const LOG_TRACER_PICKS_KEY = 'bmweb.logging.map.axes';
 
 /**
- * The readings (by series key) last picked for a table's axes, if any.
- * @param {number|null} offset - The table's calibration offset.
+ * The series keys last picked for a table's axes.
+ * @param {number|null} offset - the table's calibration offset
  * @returns {{x?: string, y?: string}}
  */
 function logTracerRemembered(offset) {
@@ -95,7 +81,7 @@ function logTracerRemembered(offset) {
  * Remember a pick for a table's axis.
  * @param {number|null} offset
  * @param {'x'|'y'} which
- * @param {string|null} key - The series key, or null to forget.
+ * @param {string|null} key - null to forget
  * @returns {void}
  */
 function logTracerRemember(offset, which, key) {
@@ -113,9 +99,8 @@ function logTracerRemember(offset, which, key) {
 }
 
 /**
- * The tables worth tracing: those with an axis read from the image, named
- * the Comfort way when the Comfort list knows them.
- * @param {Object} def - The loaded definition.
+ * The tables with an axis read from the image, under Comfort names where known.
+ * @param {Object} def - the loaded definition
  * @returns {Array<{item: Object, label: string}>}
  */
 function logTracerTables(def) {
@@ -139,8 +124,7 @@ function logTracerTables(def) {
 }
 
 /**
- * One axis as the tracer needs it: its break points as numbers, where its
- * first one lies in the calibration, its units and name.
+ * One axis: numeric break points, calibration offset of the first, units, name.
  * @param {Object|undefined} axis
  * @param {number} count
  * @param {Object} header
@@ -175,7 +159,7 @@ function logTracerAxis(axis, count, header) {
 
 /**
  * A table decoded for tracing.
- * @param {Object} item - The table.
+ * @param {Object} item - the table
  * @returns {{rows: number, cols: number, cells: Array<Array<number|null>>,
  *   offset: number|null, dp: number, units: string, x: Object|null, y: Object|null}|null}
  */
@@ -201,7 +185,7 @@ function logTracerDecode(item) {
   };
 }
 
-/** The reading an axis usually is, by its units and name, when nothing traced it. */
+/** Fallback axis matches: [axis units, axis name, reading label]. */
 const LOG_TRACER_GUESSES = [
   [/rpm|1\/min|min-1/i, /./, /engine speed|drehzahl/i],
   [/%/, /load|last|\brl\b|fuel/i, /engine load/i],
@@ -218,11 +202,10 @@ const LOG_TRACER_GUESSES = [
 ];
 
 /**
- * Which of the run's readings each axis is: by the cursor map and the
- * value table where the DME traced them, by units and name otherwise.
+ * Match each axis to a run reading, by the DME's cursor map or else by units and name.
  * @param {ReturnType<typeof logTracerDecode>} d
  * @param {{series: Array<{label: string, key: string, unit: string}>}} log
- * @returns {{x: number, y: number}} Series indexes, -1 when unmatched.
+ * @returns {{x: number, y: number}} series indexes, -1 when unmatched
  */
 function logTracerMatch(d, log) {
   const byKey = new Map(log.series.map((s, i) => [s.key, i]));
@@ -265,19 +248,17 @@ function logTracerMatch(d, log) {
 }
 
 /**
- * The run binned over the table: how long it spent in each cell, the mean
- * of a reading there, and the path it took.
+ * The run binned over the table: time per cell, a reading's mean, and the path.
  * @param {{series: Array<{t: number[], v: number[]}>}} log
  * @param {{rows: number, cols: number, x: {points: number[]}|null, y: {points: number[]}|null}} d
- * @param {number} xi - Series index driving the columns, -1 for a one-column table.
- * @param {number} yi - Series index driving the rows, -1 for a one-row table.
- * @param {number} zi - Series index to average, -1 for dwell only.
- * @param {number} from - Time window start.
- * @param {number} to - Time window end.
+ * @param {number} xi - column series, -1 for none
+ * @param {number} yi - row series, -1 for none
+ * @param {number} zi - series to average, -1 for dwell only
+ * @param {number} from
+ * @param {number} to
  * @returns {{dwell: Float64Array, mean: Float64Array|null, total: number,
  *   path: Array<{col: number, row: number, t: number}>}|null}
- *   `dwell` and `mean` are rows*cols, row-major; `mean` holds NaN where the
- *   run never was. null when neither axis has a reading.
+ *   row-major arrays; null when neither axis has a reading
  */
 function logTracerBins(log, d, xi, yi, zi, from, to) {
   const xs = xi >= 0 ? log.series[xi] : null;
@@ -327,14 +308,9 @@ function logTracerBins(log, d, xi, yi, zi, from, to) {
 }
 
 /**
- * Show the table with the run over it, as a grid like the tuning page's:
- * the axis break points as headers, the cells heat-coloured by the table's
- * own values the way the editor paints them, the time spent in a cell (or
- * the mean of the chosen reading) as a badge in its corner with a tint to
- * match, and the run's path and the cursor's cell drawn on a canvas laid
- * over the grid. The grid is built once per table; the badges, tints and
- * path are redrawn on every call.
- * @param {HTMLElement} host - The map pane: a scroll box with the table and the overlay.
+ * Draw the table with per-cell badges and the run's path on an overlay; the
+ * grid is built once per table.
+ * @param {HTMLElement} host - the map pane
  * @param {ReturnType<typeof logTracerDecode>} d
  * @param {ReturnType<typeof logTracerBins>} bins
  * @param {{viewFrom: number, viewTo: number, cursor: number, mean: boolean,
@@ -395,7 +371,6 @@ function logTracerRender(host, d, bins, o) {
       if (td && o.onCell) o.onCell(Number(td.dataset.r), Number(td.dataset.c));
     };
   }
-  // the badges and tints
   let peak = 0;
   let spread = 0;
   if (bins) {
@@ -451,7 +426,6 @@ function logTracerRender(host, d, bins, o) {
         ? 'the run was never here'
         : '';
   }
-  // the legend, under the grid
   let legend = host.querySelector('.log-tracer-legend');
   if (!legend) {
     legend = document.createElement('div');
@@ -464,7 +438,7 @@ function logTracerRender(host, d, bins, o) {
       ? 'cells outlined by the mean of the reading there: red above zero, blue below, stronger with size · click a cell to go to it'
       : 'cells badged with the time spent there, outlined brighter the longer · click a cell to go to it';
   if (legend.textContent !== text) legend.textContent = text;
-  // the path, over the grid
+  // path overlay
   const w = table.offsetWidth;
   const h = table.offsetHeight;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);

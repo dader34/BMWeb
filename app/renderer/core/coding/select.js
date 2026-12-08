@@ -1,62 +1,37 @@
 /**
- * @file Which control unit to code, and which coding file to use. Published
- * as the `CodingSelect` global.
+ * @file Picks which module fills a coding slot, and which coding file to
+ * use, from the car's equipment rather than the bus. Published as `CodingSelect`.
  *
- * This is NCS Expert's own answer to "the car lists a slot -- which of the
- * several modules that could fill it is actually in front of me?", and it is
- * answered FROM THE VEHICLE ORDER, not by asking the bus.
- *
- * Every SGET row describes one candidate:
- *
- *   SGNAME + CBD   the coding file to decode with   (MRS4_16 + C29 -> MRS4_16.C29)
- *   SGBD           the module to run jobs against   (MRS4)
- *   CABD           the dispatcher                   (A_MRS4)
- *   UMRSG          the logical slot / label         (ABG)
- *   AUFTRAGSAUSDRUCK  a predicate over the car's SA equipment codes
- *
- * Selection = evaluate every row's predicate against the car's own SA codes
- * and keep the ones that hold. A row with no predicate applies to every car.
- *
- * THE ROWS ARE NOT MUTUALLY EXCLUSIVE, and pretending otherwise is the bug to
- * avoid. Measured on the shipped E46 data, over the KMB slot's own referenced
- * codes: 1616 of 4096 code combinations satisfy more than one row, and 4 of
- * 44 realistic cars resolve to BOTH C_KMB46 and KOMBI46R. NCS Expert breaks
- * that tie by row order -- first match wins -- so that is what happens here,
- * and the ambiguity is REPORTED rather than hidden, because a caller about to
- * write should be able to see that the order alone decided it.
- *
- * WHAT THIS DOES NOT DO. It resolves a slot among the candidates SGET lists.
- * A module SGET does not mention is returned unchanged -- there is nothing to
- * choose between. That covers the modules sharing a diagnostic address whose
- * names never appear in SGET at all (bc_v/uhr_bc, msd80/msv80/msv70/mss60,
- * amph70/ampt70); telling them apart needs the group's identification job,
- * which is a different mechanism and deliberately not used here.
+ * - Each SGET row is one candidate with an equipment predicate; no predicate
+ *   means every car.
+ * - Rows can overlap: the first match wins and the ambiguity is reported.
+ * - Modules SGET doesn't list are returned unchanged.
  */
 
 /**
- * One SGET row as data/sget.js ships it.
+ * One SGET row from data/sget.js.
  * @typedef {Object} SgetRow
- * @property {string} [SGBD] - the module to run jobs against.
- * @property {string} [SGNAME] - base name of the coding file.
- * @property {string} [CBD] - coding file extension (coding index).
- * @property {string} [CABD] - the dispatcher name.
- * @property {string} [UMRSG] - the logical slot / label.
- * @property {string} [exprHex] - AUFTRAGSAUSDRUCK bytes as hex, when any.
+ * @property {string} [SGBD] - module to run jobs against.
+ * @property {string} [SGNAME] - coding file base name.
+ * @property {string} [CBD] - coding file extension.
+ * @property {string} [CABD] - coding script name.
+ * @property {string} [UMRSG] - slot.
+ * @property {string} [exprHex] - equipment predicate as hex.
  */
 
 /**
- * The outcome of resolving one slot against the car's equipment.
+ * One slot resolved against the car's equipment.
  * @typedef {Object} SlotSelection
- * @property {string} sgbd - the chosen module (lowercase).
- * @property {string|null} cabd - its dispatcher.
- * @property {string|null} sgname - coding file base name.
- * @property {string|null} cbd - coding file extension.
- * @property {string|null} file - the coding file NCS Expert would open.
- * @property {string|null} umrsg - the slot.
+ * @property {string} sgbd - lowercase.
+ * @property {string|null} cabd
+ * @property {string|null} sgname
+ * @property {string|null} cbd
+ * @property {string|null} file - the coding file.
+ * @property {string|null} umrsg
  * @property {SgetRow} row - the winning row.
- * @property {number} matched - how many rows applied.
- * @property {boolean} ambiguous - more than one row applied naming DIFFERENT sgbds.
- * @property {string[]} alternatives - the other sgbds that also applied.
+ * @property {number} matched - rows that applied.
+ * @property {boolean} ambiguous - applying rows name different modules.
+ * @property {string[]} alternatives - the other modules.
  */
 
 (function (root) {
@@ -70,9 +45,9 @@
         : null;
 
   /**
-   * "2B53..." -> [0x2b, 0x53, ...].
-   * @param {string|null|undefined} hex - the predicate as hex.
-   * @returns {number[]|null} the bytes, or null when unusable.
+   * Hex to bytes.
+   * @param {string|null|undefined} hex
+   * @returns {number[]|null} null when unusable.
    */
   function exprBytes(hex) {
     if (!hex) return null;
@@ -82,16 +57,12 @@
     return out.some((b) => Number.isNaN(b)) ? null : out;
   }
 
-  // An absent predicate means "no restriction" -- the row applies to every
-  // car, which is the enumerator's own reading. An UNREADABLE predicate is a
-  // different thing and must not be treated as a match: silently accepting a
-  // row we could not evaluate is how a wrong module gets selected without
-  // anything looking wrong.
+  // Never count an unreadable predicate as a match.
   /**
-   * Does this row apply to a car carrying `codes`?
-   * @param {SgetRow|null|undefined} row - the row.
-   * @param {EquipmentCodes|null|undefined} codes - the car's equipment codes.
-   * @returns {boolean} true when the row applies.
+   * Does this row apply to a car with these codes?
+   * @param {SgetRow|null|undefined} row
+   * @param {EquipmentCodes|null|undefined} codes
+   * @returns {boolean}
    */
   function rowApplies(row, codes) {
     if (!row) return false;
@@ -107,8 +78,8 @@
 
   /**
    * The SGET rows for a chassis.
-   * @param {string} chassisId - chassis id (any case).
-   * @returns {SgetRow[]} the rows, or [] when none are loaded.
+   * @param {string} chassisId
+   * @returns {SgetRow[]} [] when none are loaded.
    */
   function rowsFor(chassisId) {
     const all = (typeof window !== 'undefined' && window.BMW_SGET) || null;
@@ -116,15 +87,11 @@
     return (ch && ch.rows) || [];
   }
 
-  // A slot is named by UMRSG. The same logical slot legitimately carries
-  // several SGBDs across build variants -- E46's KMB slot is C_KMB46 on early
-  // cars and KOMBI46R from the redesign -- which is exactly what selection is
-  // for.
   /**
    * Every candidate for a slot, in file order.
-   * @param {string} chassisId - chassis id.
-   * @param {string} umrsg - the slot name.
-   * @returns {SgetRow[]} the rows naming that slot.
+   * @param {string} chassisId
+   * @param {string} umrsg
+   * @returns {SgetRow[]}
    */
   function candidatesForSlot(chassisId, umrsg) {
     const want = String(umrsg || '').toUpperCase();
@@ -133,24 +100,12 @@
     );
   }
 
-  // TWO NAMESPACES MEET HERE, and they do not line up. Our chassis config
-  // names modules the way EDIABAS addresses them -- `kombi46`, `lsz`, `ews`.
-  // SGET's SGBD column names them the way the CODING side does -- `c_kmb46`,
-  // `c_lsz`, `c_ews3` -- the same namespace SGFAM's CABD column uses. Measured
-  // on E46: of 17 configured codeable modules only 2 appear in SGET's SGBD
-  // column at all.
-  //
-  // So a module is looked up by every name a row carries that could be it:
-  // the coding name (SGBD), the coding file's base name (SGNAME) and the
-  // logical slot (UMRSG). On E46 that lifts the join from 1/11 to 8/11.
-  // The rest have no SGET row under any spelling, and are left alone -- which
-  // is the correct outcome, not a silent miss: there is nothing to choose
-  // between for a module SGET does not describe.
+  // Config and SGET name modules differently, so match on SGBD, SGNAME and UMRSG.
   /**
-   * Which slot(s) is this SGBD a candidate for?
-   * @param {string} chassisId - chassis id.
-   * @param {string} sgbd - a module name in any of the three spellings.
-   * @returns {string[]} the slot names (uppercase), in file order.
+   * The slots this module is a candidate for.
+   * @param {string} chassisId
+   * @param {string} sgbd - any of the three names.
+   * @returns {string[]} uppercase, in file order.
    */
   function slotsForSgbd(chassisId, sgbd) {
     const want = String(sgbd || '').toLowerCase();
@@ -167,15 +122,11 @@
     return out;
   }
 
-  // A row of the block that names only a variant (older chassis: E31, E32,
-  // E34, E36) carries no SGBD. The module to talk to is then the slot's own,
-  // from the chassis's family table (its C_SGBD column, kept under `cabd`).
   /**
-   * The coding SGBD a row stands for.
-   * @param {string} chassisId - chassis id.
-   * @param {SgetRow} row - the row.
-   * @returns {string} lowercase, '' when neither the row nor the family
-   *   table names one.
+   * The coding SGBD a row stands for, falling back to the family table.
+   * @param {string} chassisId
+   * @param {SgetRow} row
+   * @returns {string} lowercase, '' when unknown.
    */
   function sgbdOfRow(chassisId, row) {
     const own = String(row.SGBD || '').toLowerCase();
@@ -190,23 +141,15 @@
     return '';
   }
 
-  // WHAT A PREDICATE'S NUMBERS ARE. `S121` is entry 121 of the chassis's own
-  // keyword table (SWTASW): KMBI_CI_07 on the E46, whose cluster rows read
-  // "PU01 and KMBI_CI_07 and not (KMBI_CI_08 or S54B32)". They are NOT option
-  // catalogue numbers -- catalogue 205 is the automatic gearbox, S205 is
-  // PDC_CI_02, and the automatic is S37. So a car's equipment has to come to
-  // a predicate as keyword ids, and it gets there the way the factory tool
-  // gets it (read out of NCSEXPER.exe, 2026-10-26):
-  //
-  //   vehicle order (FA) -> the AT table, row by row      (AT_PROC.C)
-  //   coding key (ZCS)   -> the ZST table, row by row     (ZST_PROC.C)
-  //   a module's coding file -> its SGVT row's keywords  (SGV_PROC.C)
+  // Predicates test keyword ids (the chassis's keyword table), not option
+  // numbers. They come from the vehicle order (AT table), the coding key
+  // (ZST table) and a module's coding file (SGVT table).
 
   /**
-   * A table's keyword names as ids, unknown names left out.
+   * Keyword names to ids, unknown names left out.
    * @param {object} ch - the chassis's tables.
-   * @param {Iterable<string>} names - keyword names.
-   * @param {Set<number>} into - where the ids go.
+   * @param {Iterable<string>} names
+   * @param {Set<number>} into
    */
   function addNames(ch, names, into) {
     const asw = (ch && ch.asw) || {};
@@ -217,10 +160,8 @@
   }
 
   /**
-   * The factory's date column of an AT row (checkDateWithZeitkriterium):
-   * `V0302` holds for a car built before 03/02, `N0302` from 03/02 on. The
-   * year is compared as its two characters, before the month -- so, as in
-   * the factory tool, a car of 1999 ("99") counts as built after 2002.
+   * An AT row's date: `V0302` = built before 03/02, `N0302` = from then on.
+   * Years compare as two characters, so "99" counts as after "02".
    * @param {string} date - `V` or `N` and MMYY.
    * @param {string} time - the car's MMYY.
    * @returns {boolean}
@@ -236,11 +177,10 @@
   }
 
   /**
-   * An AT row's order-code condition (`185`, `205+(EU31,EV91)`): each code
-   * holds when the order carries it (`?` in the condition matches any
-   * character), `+` is and, `,` or, `!` not, NOT before AND before OR.
-   * @param {string} cond - the condition, without its `=`.
-   * @param {Set<string>} codes - the order's codes.
+   * An AT row's code condition, e.g. `205+(EU31,EV91)`: `+` and, `,` or,
+   * `!` not, `?` any character.
+   * @param {string} cond - without its `=`.
+   * @param {Set<string>} codes
    * @returns {boolean}
    */
   function condHolds(cond, codes) {
@@ -296,17 +236,12 @@
   }
 
   /**
-   * The keywords a vehicle order gives, through the chassis's AT table as
-   * the factory tool walks it (GetAtFile): a `Z`/`A` row holds for the car
-   * whose time criterion it names; a `W`, `E`, `H` or `K` row when its code
-   * is one of the order's codes -- the type key (`*`), options (`$`), HO
-   * words (`+`) and E words (`-`), compared as written -- and then its date
-   * and its condition hold.
-   * @param {string} chassisId - chassis id.
-   * @param {{codes: string[], time?: string|null}} order - the order's codes
-   *   (no markers) and its time criterion (`0904` or `#0904`).
-   * @returns {{keywords: string[], errors: string[]}|null} null when the
-   *   chassis ships no AT rows.
+   * The keywords a vehicle order gives through the AT table: `Z`/`A` rows
+   * match the time criterion, others need their code, date and condition.
+   * @param {string} chassisId
+   * @param {{codes: string[], time?: string|null}} order - codes without
+   *   markers; time as `0904` or `#0904`.
+   * @returns {{keywords: string[], errors: string[]}|null} null without an AT table.
    */
   function atKeywords(chassisId, order) {
     const tables = root.BMW_TABLES || {};
@@ -347,8 +282,8 @@
   }
 
   /**
-   * Hex digits of a key, upper case.
-   * @param {unknown} s - the key.
+   * A key's hex digits, upper case.
+   * @param {unknown} s
    * @returns {string}
    */
   function hexOf(s) {
@@ -358,10 +293,9 @@
   }
 
   /**
-   * Does every bit of the row's field sit in the car's (an all-zero field
-   * holds for every car)?
-   * @param {string} car - the car's key, hex.
-   * @param {string} row - the row's field, hex.
+   * Does the car's key carry every bit of the row's field?
+   * @param {string} car - hex.
+   * @param {string} row - hex.
    * @returns {boolean}
    */
   function bitsHold(car, row) {
@@ -375,11 +309,10 @@
   }
 
   /**
-   * The GM field as the factory tool tests it (ZST_PROC.C): it is no mask.
-   * Characters 1-4 are a value that must equal the car's (0000 = any), 5-6
-   * the same (00 = any), 7 a mask, 8 a value again (0 = any).
-   * @param {string} car - the car's GM, 8 hex digits.
-   * @param {string} row - the row's GM.
+   * Does a ZST row's GM fit the car's? Chars 1-4, 5-6 and 8 must equal
+   * (zeros = any); char 7 is a mask.
+   * @param {string} car - 8 hex digits.
+   * @param {string} row
    * @returns {boolean}
    */
   function gmHolds(car, row) {
@@ -394,13 +327,10 @@
   }
 
   /**
-   * The keywords a coding key gives, through the chassis's ZST table as the
-   * factory tool matches it: every row whose SA and VN bits the car's keys
-   * carry and whose GM fits (gmHolds) -- an all-zero row holds for every
-   * car -- with all its keywords, the modules' `*_CI_nn` stamps included.
-   * @param {string} chassisId - chassis id.
-   * @param {{gm?: string, sa?: string, vn?: string}} keys - the car's keys.
-   * @returns {string[]|null} null when the chassis ships no ZST.
+   * The keywords a coding key gives through the ZST table, `*_CI_nn` included.
+   * @param {string} chassisId
+   * @param {{gm?: string, sa?: string, vn?: string}} keys
+   * @returns {string[]|null} null without a ZST table.
    */
   function zstKeywords(chassisId, keys) {
     const tables = root.BMW_TABLES || {};
@@ -427,15 +357,12 @@
   }
 
   /**
-   * A module's row of the chassis's SGVT (version table), as the factory
-   * tool reads it before coding the module: the row of its family and
-   * coding file must have a predicate that holds for the car -- if not, the
-   * coding file does not fit the order (error 0x11A0) -- and its keywords
-   * join the car's.
-   * @param {string} chassisId - chassis id.
-   * @param {string} family - the module's family (SGFAM slot, `KMB`).
-   * @param {string} cbd - its coding file's extension (`C08`).
-   * @param {number[]} ids - the car's keyword ids so far.
+   * A module's version-table (SGVT) row: does its coding file fit the car,
+   * and which keywords does it add?
+   * @param {string} chassisId
+   * @param {string} family - e.g. `KMB`.
+   * @param {string} cbd - e.g. `C08`.
+   * @param {number[]} ids - keyword ids so far.
    * @returns {{found: boolean, holds: boolean, add: number[]}}
    */
   function sgvtRow(chassisId, family, cbd, ids) {
@@ -452,18 +379,12 @@
   }
 
   /**
-   * The car's equipment in the predicates' own numbering.
-   * @param {string} chassisId - chassis id.
-   * @param {Array<string|number>|null|undefined} orderCodes - the vehicle
-   *   order's codes, without their markers (type key, options, HO and E
-   *   words), compared as written.
-   * @param {string[]|null|undefined} [keywords] - equipment keywords already
-   *   known (a coding key's, see zstKeywords).
-   * @param {string|null|undefined} [time] - the order's time criterion
-   *   (`#0904` or `0904`).
-   * @returns {number[]|null} the keyword ids, or null when the chassis ships
-   *   no keyword table -- then nothing can be evaluated, which is not the
-   *   same as "the car has none of it".
+   * The car's equipment as keyword ids.
+   * @param {string} chassisId
+   * @param {Array<string|number>|null|undefined} orderCodes - without markers.
+   * @param {string[]|null|undefined} [keywords] - already known.
+   * @param {string|null|undefined} [time] - `#0904` or `0904`.
+   * @returns {number[]|null} null without a keyword table.
    */
   function aswIds(chassisId, orderCodes, keywords, time) {
     const tables = root.BMW_TABLES || {};
@@ -479,11 +400,9 @@
   }
 
   /**
-   * The vehicle order's codes the factory tool matches the AT against: the
-   * type key (`*`), options (`$`), HO words (`+`) and E words (`-`), each
-   * without its marker. The paint (`%`), upholstery (`&`) and build numbers
-   * (`|`) are not among them.
-   * @param {object|null} fa - a parsed order (VehicleIdentity.parseFa).
+   * The order codes matched against the AT table: type key, options, HO and
+   * E words; not paint, upholstery or build numbers.
+   * @param {object|null} fa - from VehicleIdentity.parseFa.
    * @returns {string[]}
    */
   function orderCodes(fa) {
@@ -494,14 +413,10 @@
   }
 
   /**
-   * The car's equipment from what is known of it: its vehicle order when
-   * there is one, else its coding key -- as keyword names, ids, and what
-   * went wrong on the way.
-   * @param {string} chassisId - chassis id.
+   * The car's equipment from its vehicle order, else its coding key.
+   * @param {string} chassisId
    * @param {{fa?: string|object|null, zcs?: object|null,
-   *   keywords?: string[]}} car - the order (text or parsed) and/or the
-   *   coding keys; `keywords` are equipment names given by hand, which the
-   *   factory tool takes too (its keyword entry), added to either.
+   *   keywords?: string[]}} car - `keywords` are entered by hand and added.
    * @returns {{ids: number[]|null, keywords: string[], source: string|null,
    *   time: string|null, errors: string[]}}
    */
@@ -545,28 +460,19 @@
     return out;
   }
 
-  // `ambiguous` is the honest part. Rows differing only by coding index are
-  // not a conflict -- the index picks between them later -- so ambiguity is
-  // reported only when the applying rows disagree about WHICH MODULE to talk
-  // to, which is the case a caller must be able to see before writing.
   /**
    * Resolve one slot against the car's equipment.
-   * @param {string} chassisId - chassis id.
-   * @param {string} umrsg - the slot name.
-   * @param {EquipmentCodes|null|undefined} codes - the car's equipment codes.
-   * @returns {SlotSelection|null} the selection, or null when the slot is
-   *   unknown or nothing applies -- "no answer" is a real outcome and must
-   *   not collapse into a default.
+   * @param {string} chassisId
+   * @param {string} umrsg
+   * @param {EquipmentCodes|null|undefined} codes
+   * @returns {SlotSelection|null} null when the slot is unknown or nothing applies.
    */
   function resolveSlot(chassisId, umrsg, codes) {
     const rows = candidatesForSlot(chassisId, umrsg);
     if (!rows.length) return null;
     const hits = rows.filter((r) => rowApplies(r, codes));
     if (!hits.length) return null;
-    // NCS Expert: first match wins. The rows arrive in the order the file's
-    // three blocks are consulted -- the ones naming a variant AND a module,
-    // then a module, then only a variant -- so the first hit is the right one
-    // across blocks too.
+    // First match wins; rows are already in lookup order.
     const first = hits[0];
     const sgbds = [];
     for (const h of hits) {
@@ -574,15 +480,12 @@
       if (s && !sgbds.includes(s)) sgbds.push(s);
     }
     const chosen = sgbdOfRow(chassisId, first);
-    // A resolution must name a module to talk to. A row that names none and
-    // whose slot the family table does not know either is "no answer".
     if (!chosen) return null;
     return {
       sgbd: chosen,
       cabd: first.CABD || null,
       sgname: first.SGNAME || null,
       cbd: first.CBD || null,
-      // the coding file NCS Expert would open for this row
       file: first.SGNAME && first.CBD ? `${first.SGNAME}.${first.CBD}` : null,
       umrsg: first.UMRSG || null,
       row: first,
@@ -593,14 +496,11 @@
   }
 
   /**
-   * Resolve a module the caller knows by its configured SGBD name.
-   * @param {string} chassisId - chassis id.
-   * @param {string} sgbd - the configured module name.
-   * @param {EquipmentCodes|null|undefined} codes - the car's equipment codes.
-   * @returns {SlotSelection|null} the selection, or null when SGET does not
-   *   mention it -- the caller then keeps what the config said, because there
-   *   is no choice to make. That is the common case: most modules are
-   *   unambiguous and never appear as competing rows.
+   * Resolve a module by its configured SGBD name.
+   * @param {string} chassisId
+   * @param {string} sgbd
+   * @param {EquipmentCodes|null|undefined} codes
+   * @returns {SlotSelection|null} null when SGET doesn't mention it.
    */
   function resolveModule(chassisId, sgbd, codes) {
     const slots = slotsForSgbd(chassisId, sgbd);
@@ -612,24 +512,14 @@
     return null;
   }
 
-  // THE SGBD IS NOT TOUCHED. Selection answers "which coding FILE describes
-  // this module on this car" -- it is expressed in the coding namespace
-  // (C_LSZA, LSZ.C31), while jobs are run against the diagnostic name the
-  // config carries (lsz). Overwriting one with the other sends every read to
-  // a module name the engine has never heard of.
-  //
-  // So the module keeps its identity and gains `select`: which coding file to
-  // decode against, and whether row order alone decided it.
+  // Keep the module's sgbd: jobs still run against the diagnostic name.
   /**
-   * Attach each module's selected coding variant.
+   * Attach each module's selected coding variant as `select`.
    * @template {{sgbd: string}} M
-   * @param {string} chassisId - chassis id.
-   * @param {M[]} mods - the configured modules.
-   * @param {EquipmentCodes|null|undefined} codes - the car's equipment as
-   *   KEYWORD IDS (see aswIds), not option catalogue numbers.
-   * @returns {Array<M & {select?: SlotSelection}>} the modules, each with a
-   *   `select` where SGET could decide; the input unchanged when there are no
-   *   codes or no SGET rows.
+   * @param {string} chassisId
+   * @param {M[]} mods
+   * @param {EquipmentCodes|null|undefined} codes - keyword ids (see aswIds).
+   * @returns {Array<M & {select?: SlotSelection}>}
    */
   function applySelection(chassisId, mods, codes) {
     if (!Array.isArray(mods) || !mods.length) return mods || [];

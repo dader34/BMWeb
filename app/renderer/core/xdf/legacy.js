@@ -1,18 +1,6 @@
 /**
- * @file XDF engine, piece 4 of 6: legacy format upconverters.
- *
- * TunerPro has shipped three .xdf spellings. Rather than teach the parser
- * three dialects, the two older ones are rewritten into the v1.50 XML the
- * parser already handles, so every downstream consumer (decode, encode, the
- * Tuning screen) sees one shape.
- *
- *   flat text v1.1 -- pre-XML, line oriented. Dominant for pre-1996
- *                     Motronic (M20/M30/S14/M50).
- *   XDF XML v0.50  -- XML, but predates <EMBEDDEDDATA>: an axis carries
- *                     <address>/<indexsizebits> as child elements.
- *   XDF XML v1.50  -- current; parsed directly.
- *
- * Adds to the shared `window.XDF` namespace; see xml.js for the load order.
+ * @file Converts the older XDF formats (flat text v1.1, XML v0.50) to v1.50
+ * XML so the parser sees one shape. Adds to `window.XDF`.
  */
 
 (function (root) {
@@ -22,18 +10,18 @@
 
   /**
    * @typedef {Object} FlatRecord
-   * One "%%SECTION%% .. %%END%%" block of the flat v1.1 format.
-   * @property {string} type - The section name (HEADER, CONSTANT, FLAG, TABLE, CHECKSUM).
-   * @property {Map<string, string>} fields - Field name -> value, quotes stripped.
+   * One "%%SECTION%% .. %%END%%" block.
+   * @property {string} type - Section name.
+   * @property {Map<string, string>} fields - Quotes stripped.
    */
 
-  /** Number of Category<N> header slots the flat format can carry. */
+  /** Header category slots in the flat format. */
   const FLAT_CATEGORY_SLOTS = 32;
-  /** Number of Cat<N>ID memberships one flat item can carry. */
+  /** Category memberships per flat item. */
   const FLAT_ITEM_CATEGORY_SLOTS = 8;
 
   /**
-   * Escape a value for an XML attribute or text node.
+   * Escape for XML.
    * @param {*} v
    * @returns {string}
    */
@@ -45,16 +33,16 @@
       .replace(/"/g, '&quot;');
 
   /**
-   * "(null)" is the flat format's empty marker, not a literal value.
+   * '' for the flat format's "(null)" marker or a missing value.
    * @param {*} v
-   * @returns {*} '' for the marker or a missing value, else `v` unchanged.
+   * @returns {*}
    */
   const nullish = (v) => (v === '(null)' || v == null ? '' : v);
 
   /**
-   * Parse a flat-format number (decimal or 0x hex, optionally negative).
-   * @param {*} v - Raw field value.
-   * @param {number} dflt - Returned for a missing, empty or unparseable value.
+   * Parse a decimal or 0x hex number.
+   * @param {*} v
+   * @param {number} dflt - For a missing or bad value.
    * @returns {number}
    */
   function legacyNum(v, dflt) {
@@ -67,8 +55,7 @@
   }
 
   /**
-   * Split flat text into its records. Records are "%%SECTION%% .. %%END%%"
-   * blocks of "<code> <Name> =<value>" lines.
+   * Split flat text into records.
    * @param {string} text
    * @returns {FlatRecord[]}
    */
@@ -88,7 +75,7 @@
         continue;
       }
       if (!cur) continue;
-      // The value runs to end-of-line: descriptions contain '=' and quotes.
+      // Values run to end of line; they may contain '=' and quotes.
       const m = /^\s*(\d{6})\s+(\w+)\s*=(.*)$/.exec(line);
       if (!m) continue;
       let val = m[3].trim();
@@ -99,11 +86,9 @@
   }
 
   /**
-   * A flat equation with its ",TH|a|b|c|d|" tail removed -- TunerPro's
-   * table-hooks blob, not part of the maths. The head is ordinary infix the
-   * MATH parser already compiles.
-   * @param {*} raw - The Equation / XEq / YEq / ZEq field.
-   * @returns {string} The equation, or "X" when empty.
+   * A flat equation without its ",TH|..." tail.
+   * @param {*} raw
+   * @returns {string} "X" when empty.
    */
   function flatEquation(raw) {
     const v = nullish(raw);
@@ -113,11 +98,11 @@
   }
 
   /**
-   * An <EMBEDDEDDATA .../> tag for the v1.50 output.
+   * An <EMBEDDEDDATA .../> tag.
    * @param {number} addr
    * @param {number} sizeBits
-   * @param {number|null} rows - Included when not null.
-   * @param {number|null} cols - Included when not null.
+   * @param {number|null} rows
+   * @param {number|null} cols
    * @returns {string}
    */
   function embeddedTag(addr, sizeBits, rows, cols) {
@@ -132,8 +117,8 @@
 
   /**
    * The <XDFHEADER> block for a flat file.
-   * @param {Map<string, string>} hf - The HEADER record's fields.
-   * @returns {string[]} Output lines.
+   * @param {Map<string, string>} hf
+   * @returns {string[]}
    */
   function flatHeaderXml(hf) {
     const out = ['  <XDFHEADER>'];
@@ -171,9 +156,8 @@
   }
 
   /**
-   * The <CATEGORYMEM> lines of one flat item. Cat*ID is 1-based here with 0
-   * meaning "unset".
-   * @param {Map<string, string>} f - The item's fields.
+   * <CATEGORYMEM> lines of a flat item; a category id of 0 means unset.
+   * @param {Map<string, string>} f
    * @returns {string[]}
    */
   function flatCategoryLines(f) {
@@ -188,11 +172,11 @@
 
   /**
    * One flat TABLE record as v1.50 XML.
-   * @param {Map<string, string>} f - The record's fields.
-   * @param {string} uid - The uniqueid attribute value.
-   * @param {string} title - Escaped title.
-   * @param {string} desc - Escaped description ('' when none).
-   * @param {string[]} cats - CATEGORYMEM lines.
+   * @param {Map<string, string>} f
+   * @param {string} uid
+   * @param {string} title - Escaped.
+   * @param {string} desc - Escaped; may be ''.
+   * @param {string[]} cats
    * @returns {string[]}
    */
   function flatTableXml(f, uid, title, desc, cats) {
@@ -243,8 +227,8 @@
 
   /**
    * Rewrite a flat v1.1 file as v1.50 XML.
-   * @param {string} text - The flat file.
-   * @returns {string} v1.50 XML.
+   * @param {string} text
+   * @returns {string}
    */
   function flatToXml(text) {
     const records = parseFlatRecords(text);
@@ -280,7 +264,7 @@
         out.push(`    <title>${title}</title>`);
         if (desc) out.push(`    <description>${desc}</description>`);
         out.push(...cats);
-        // v1.50 addresses the containing byte and masks the bit within it.
+        // Address the containing byte and mask the bit.
         out.push(
           `    ${embeddedTag(addr + Math.floor(bit / 8), 8, null, null)}`
         );
@@ -291,8 +275,6 @@
       } else if (rec.type === 'TABLE') {
         out.push(...flatTableXml(f, uid, title, desc, cats));
       } else if (rec.type === 'CHECKSUM') {
-        // v1.50 spells this <XDFCHECKSUM> with a <CHECKSUMREGION>. The flat
-        // fields map across one-for-one.
         out.push(`  <XDFCHECKSUM uniqueid="${uid}">`);
         out.push(`    <title>${title}</title>`);
         out.push(
@@ -318,15 +300,14 @@
   }
 
   /**
-   * v0.50 -> v1.50: rewrite <address>/<indexsizebits> children as
-   * EMBEDDEDDATA attributes.
-   * @param {string} xml - v0.50 XML.
-   * @returns {string} v1.50 XML.
+   * Rewrite v0.50 XML as v1.50, moving address children into EMBEDDEDDATA.
+   * @param {string} xml
+   * @returns {string}
    */
   function v050ToV150(xml) {
     return xml
       .replace(/<XDFTABLE\b[\s\S]*?<\/XDFTABLE>/g, (table) => {
-        // Row/col counts live on the x/y axes' <indexcount> in this dialect.
+        // Row/col counts come from the x/y axes.
         const counts = {};
         for (const m of table.matchAll(
           /<XDFAXIS\s+id="([xy])"[^>]*>([\s\S]*?)<\/XDFAXIS>/g
@@ -378,10 +359,9 @@
   }
 
   /**
-   * Which of the three spellings is this?
-   * @param {string} text - The file as loaded.
-   * @returns {'flat'|'v050'|'xml'} 'xml' also for unrecognised input, so the
-   *   XML parser produces the real error.
+   * Detect the XDF format.
+   * @param {string} text
+   * @returns {'flat'|'v050'|'xml'} 'xml' for unrecognised input too.
    */
   function detectXdfFormat(text) {
     const head = String(text).slice(0, 4096);
@@ -393,7 +373,7 @@
   }
 
   /**
-   * Normalise any supported spelling to v1.50 XML.
+   * Normalise any supported format to v1.50 XML.
    * @param {string} text
    * @returns {string}
    */

@@ -1,8 +1,6 @@
 /**
- * @file The chassis and module filters: the dropdown skin both use (and
- * Tool32 borrows), their option lists built from the index, the prettified
- * ECU labels harvested from each chassis config, and the INPA-mode two-pane
- * module picker.
+ * @file Fault lookup's chassis and module filters, their dropdown, and the
+ * INPA-style two-pane module picker.
  */
 
 /* exported lookupDropdown, lookupChassisOptions, lookupModuleOptions, lookupEnsureLabels, lookupOpenInpaModulePicker */
@@ -10,33 +8,28 @@
 /**
  * One row of a lookup dropdown.
  * @typedef {object} LookupOption
- * @property {string} val - the filter value ('' = all)
- * @property {string} label - display text
- * @property {string} [meta] - secondary text (a chassis tag, or the chassis a module appears on)
- * @property {number} [count] - fault count shown at the right
+ * @property {string} val - '' = all
+ * @property {string} label
+ * @property {string} [meta] - secondary text
+ * @property {number} [count] - fault count
  */
 
 /**
- * One module in the INPA picker's section panes.
+ * One module in the picker.
  * @typedef {{ label: string, module: string }} LookupPickerModule
  */
 
 /**
- * One INPA section of the picker: its display name and the indexed modules
- * under it.
+ * One section of the picker.
  * @typedef {{ name: string, modules: LookupPickerModule[] }} LookupPickerSection
  */
 
 /**
- * The Lookup screen's dropdown, a thin wrapper over the shared ui/dropdown.js.
- * Keeps the `.lkd` class family (val/pop/item, shared with the hand-built INPA
- * module button) via the `parts` remap, and the rich label+meta+count rows,
- * drop-up flip, list-height clamp to the F-key bar, Esc close and mousedown-
- * capture close it always had.
- * @param {string} placeholder - shown when nothing is selected
- * @param {LookupOption[]} options - the rows
- * @param {string} current - the initially selected value
- * @param {(v: string) => void} onChange - selection callback
+ * The Lookup screen's dropdown, using the `.lkd` classes.
+ * @param {string} placeholder
+ * @param {LookupOption[]} options
+ * @param {string} current
+ * @param {(v: string) => void} onChange
  * @returns {{ el: HTMLElement, value: () => string, set: (v: string) => void, setOptions: (items: LookupOption[], cur?: string) => void, open: () => void, close: () => void }}
  */
 function lookupDropdown(placeholder, options, current, onChange) {
@@ -67,9 +60,8 @@ function lookupDropdown(placeholder, options, current, onChange) {
 }
 
 /**
- * The chassis dropdown's rows: "All chassis" with the grand total, then every
- * chassis in the index with its tag and fault count.
- * @param {LookupIndexEntry[]} index - the whole fault index
+ * The chassis dropdown's rows, with fault counts.
+ * @param {LookupIndexEntry[]} index
  * @returns {LookupOption[]}
  */
 function lookupChassisOptions(index) {
@@ -91,9 +83,8 @@ function lookupChassisOptions(index) {
 }
 
 /**
- * The module dropdown's rows for the current chassis scope; label uses the
- * config name, value the raw module slug.
- * @param {LookupIndexEntry[]} index - the whole fault index
+ * The module dropdown's rows for the chosen chassis.
+ * @param {LookupIndexEntry[]} index
  * @returns {LookupOption[]}
  */
 function lookupModuleOptions(index) {
@@ -103,8 +94,7 @@ function lookupModuleOptions(index) {
   const byName = new Map(); // module value -> fault count
   const chassisOf = new Map(); // module value -> Set of chassis
   for (const e of pool) {
-    // a module spans several variant entries sharing most faults, so show the
-    // largest variant's count, not the sum
+    // Variants share most faults: show the largest count, not the sum.
     byName.set(e.module, Math.max(byName.get(e.module) || 0, e.faults.length));
     if (!chassisOf.has(e.module)) chassisOf.set(e.module, new Set());
     chassisOf.get(e.module).add(e.chassis);
@@ -119,8 +109,7 @@ function lookupModuleOptions(index) {
         val: n,
         label: label(n),
         count: byName.get(n),
-        // "All chassis": the same module name can appear on several chassis;
-        // tag it so duplicates are distinguishable
+        // With all chassis, list the chassis a module appears on.
         meta: lookupState.chassis
           ? ''
           : [...chassisOf.get(n)].sort().join(' · '),
@@ -129,9 +118,8 @@ function lookupModuleOptions(index) {
 }
 
 /**
- * Lower-cased sgbd -> module slug, for the entries of one chassis, so a
- * config ECU (which names its sgbd) can be tied to the index's module value.
- * @param {LookupIndexEntry[]} entries - one chassis's index entries
+ * Map lower-cased SGBD name to module, for one chassis's entries.
+ * @param {LookupIndexEntry[]} entries
  * @returns {Record<string, string>}
  */
 function lookupSgbdToModule(entries) {
@@ -143,18 +131,16 @@ function lookupSgbdToModule(entries) {
 }
 
 /**
- * Prefetch each chassis config once to harvest prettified ECU labels, so
- * results/dropdowns show "BMS46 for M43" not the raw "bms46" slug.
- * Best-effort: on failure (engine offline) the raw value is used.
- * @param {LookupIndexEntry[]} index - the whole fault index
- * @param {string[]} chassisIds - the chassis to harvest
+ * Fetch each chassis config once for its readable ECU labels.
+ * @param {LookupIndexEntry[]} index
+ * @param {string[]} chassisIds
  * @returns {Promise<void>}
  */
 async function lookupEnsureLabels(index, chassisIds) {
   await Promise.all(
     chassisIds.map(async (id) => {
       if (lookupLabels[id]) return;
-      lookupLabels[id] = {}; // mark attempted so we don't refetch every render
+      lookupLabels[id] = {}; // Mark as tried.
       try {
         const ch = await api(`/api/chassis/${id}`);
         const sgbdToModule = lookupSgbdToModule(
@@ -168,23 +154,20 @@ async function lookupEnsureLabels(index, chassisIds) {
           })
         );
       } catch {
-        /* engine offline: keep raw module values */
+        /* offline: keep raw module names */
       }
     })
   );
 }
 
 /**
- * The INPA picker's sections for a chassis: the live config's grouping and
- * labels when it answered, else one flat "Modules" section; indexed modules
- * not matched into a config section go under "Other".
- * @param {LookupIndexEntry[]} chEntries - the chassis's index entries
- * @param {{ sections?: { name: string, ecus: { sgbd?: string, label?: string }[] }[] }|null} ch - the chassis config, or null when the engine is offline
+ * The picker's sections for a chassis, from its config or one flat list;
+ * unmatched modules go under "Other".
+ * @param {LookupIndexEntry[]} chEntries
+ * @param {{ sections?: { name: string, ecus: { sgbd?: string, label?: string }[] }[] }|null} ch - null when offline
  * @returns {{ sections: LookupPickerSection[], labelForModule: Record<string, string> }}
  */
 function lookupInpaSections(chEntries, ch) {
-  // index entries for this chassis keyed by sgbd, to attach the config's
-  // prettified label to each module while still filtering by module value
   const sgbdToModule = lookupSgbdToModule(chEntries);
   const labelForModule = {};
   let sections;
@@ -226,12 +209,11 @@ function lookupInpaSections(chEntries, ch) {
 }
 
 /**
- * INPA two-pane module picker: left = the chassis's INPA sections, right =
- * that section's modules present in the index. Needs a chassis first: with
- * none picked it opens the chassis dropdown instead.
- * @param {LookupIndexEntry[]} index - the whole fault index
- * @param {() => void} openChassisPicker - opens the chassis dropdown
- * @param {(moduleName: string) => void} onPick - a module (or '' = all) was chosen
+ * Two-pane module picker (sections, then modules); opens the chassis
+ * dropdown when no chassis is chosen.
+ * @param {LookupIndexEntry[]} index
+ * @param {() => void} openChassisPicker
+ * @param {(moduleName: string) => void} onPick - '' = all
  * @returns {Promise<void>}
  */
 async function lookupOpenInpaModulePicker(index, openChassisPicker, onPick) {
@@ -248,7 +230,7 @@ async function lookupOpenInpaModulePicker(index, openChassisPicker, onPick) {
   }
   const chEntries = index.filter((e) => e.chassis === chId);
   const { sections, labelForModule } = lookupInpaSections(chEntries, ch);
-  // expose the config labels so the results show pretty names too
+  // Results use the config labels too.
   lookupLabels[chId] = labelForModule;
 
   const modalOpts = {

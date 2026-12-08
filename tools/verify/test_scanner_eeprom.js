@@ -1,12 +1,5 @@
 #!/usr/bin/env node
-// BMWeb Scanner's Read / Write EEPROM (app/renderer/screens/scanner/
-// scanner-eeprom.js) held to BMW Scanner 1.4.0.7's own read of a body
-// module: the 64 telegrams of its USB capture, answered in
-// fixtures/scanner-eeprom.json with a made-up image; the same telegrams, the
-// same image; and its write: DS2 07 hi lo b per byte, an A1 answer asked
-// once more, then a read back.
-//
-// Run: node tools/verify/test_scanner_eeprom.js
+// Checks the Scanner's EEPROM read and write match the reference tool's capture.
 const assert = require('assert');
 const fx = require('./fixtures/scanner-eeprom.json');
 const e = require('../../app/renderer/screens/scanner/scanner-eeprom.js');
@@ -16,8 +9,7 @@ const parse = (s) => s.split(' ').map((x) => parseInt(x, 16));
 const zke = { name: 'ZKE', address: 0x00 };
 
 (async () => {
-  // the variant: the reference's switch on the diagnostic index (byte 9),
-  // checked against what its own routine gave (oracle: ZKE DI 0x46 -> 9)
+  // the variant, chosen by the diagnostic index (byte 9)
   const ident = (di) => [
     0x00,
     0x10,
@@ -136,8 +128,7 @@ const zke = { name: 'ZKE', address: 0x00 };
   assert.deepStrictEqual(out.refused, []);
   assert.deepStrictEqual(out.differ, []);
   assert.strictEqual(mem[0x10], data[0x10]);
-  // a stop asked for mid-write ends at the next byte and says where; nothing
-  // more goes out, and a cancelled read does the same
+  // a stop mid-write or mid-read ends at the next byte
   {
     let n = 0;
     const stopLink = {

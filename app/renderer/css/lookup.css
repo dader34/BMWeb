@@ -1,6 +1,6 @@
-/* the Lookup rules that lived in styles.css, moved here before this file's own (the load order they had). */
+/* Lookup screen styles. */
 
-/* the tiles are a desktop shape; the mobile breakpoint keeps its grouped list */
+/* tiles on desktop only */
 @media (min-width: 761px) {
   .apps-list .lookup-entry {
     margin-top: 0;
@@ -38,19 +38,7 @@
     align-self: flex-end;
   }
 }
-/* ============================================================ mobile
-   A PHONE IS A REAL TARGET NOW. The single-file export runs on iOS and
-   Android next to the car, over the adapter's own WebSocket, with no
-   laptop -- so the layout has to survive 390px, not just tolerate it.
-
-   Three things break at that width, and only three: the topbar's four
-   columns, the fixed chrome insets that leave no room for content, and
-   the F-key bar's ten columns. The content grids already use
-   auto-fill/minmax and reflow on their own.
-
-   Touch, not mouse: hover states mean nothing, and anything tappable
-   wants ~44px of height (Apple's HIG figure, and about right for a
-   thumb in a cold garage). */
+/* ---- Mobile: fits 390px; tap targets ~44px tall ---- */
 @media (max-width: 760px) {
   body:has(.lookup-controls) .fkeybar {
     display: none !important;
@@ -59,23 +47,11 @@
     bottom: calc(58px + var(--safe-bottom)) !important;
   }
 }
-/* ============================================================================
-   iOS-NATIVE MOBILE PASS
-   Below 760px BMWeb always runs the modern renderer (inpaMode() is forced off
-   in app.js). This block reshapes that renderer into the grammar of an Apple
-   system app -- large-title navigation, a lit instrument-cluster status
-   element, grouped inset lists, and the SF type ramp -- so the phone screen
-   reads as a native BMW app rather than a dark card website. Appended last so
-   it wins on specificity ties without !important gymnastics.
-   ========================================================================= */
+/* ---- Mobile (iOS-style); keep last so it wins ties ---- */
 @media (max-width: 760px) {
-  /* ---- GROUPED INSET LIST (Fault Lookup / Wiring = iOS Settings rows) ----
-     Consecutive .lookup-entry buttons read as one grouped card with hairline
-     separators, a leading glyph in a rounded tile, and a chevron. */
-  /* Grouping keys off the CLASS, not :first/:last-of-type -- those resolve
-     against the element TYPE (button), and the filter chips are buttons too,
-     so a type selector grouped the wrong elements. A lookup-entry NOT preceded
-     by one is the group's top; one NOT followed by one is its bottom. */
+  /* ---- Grouped inset list ----
+     Consecutive .lookup-entry buttons form one grouped card. */
+  /* Group by class, not :first/:last-of-type: the filter chips are buttons too. */
   .lookup-entry {
     position: relative;
     display: flex;
@@ -98,11 +74,10 @@
     border-bottom-width: 0.5px;
     border-bottom-left-radius: 14px;
     border-bottom-right-radius: 14px;
-    /* a group's last row (or a lone card like Apps / VIN Decoder) must not
-       sit flush against whatever follows -- filter chips, chassis list */
+    /* gap after a group */
     margin-bottom: 18px;
   }
-  /* hairline separator that stops short of the glyph, the iOS inset rule */
+  /* inset hairline separator */
   .lookup-entry:has(+ .lookup-entry)::after {
     content: '';
     position: absolute;
@@ -211,8 +186,7 @@
   border: 1px solid #828790;
 }
 :root .lk-win .lookup-group {
-  /* a flex child of the scrolling list: never squashed below its rows (the
-     list scrolls instead) */
+  /* never squashed; the list scrolls instead */
   flex: none;
   margin: 0 0 8px;
   background: none !important;
@@ -295,9 +269,8 @@
   content: 'Ready';
 }
 
-/* Fault Lookup screen (lookup.js): entry button, search + filter controls,
-   the custom module dropdown (lkd), grouped results, and the ISTA fault-detail
-   modal (fm/fi). Split out of styles.css to keep both files readable. */
+/* Fault Lookup: entry button, filters, module dropdown (lkd), results, and
+   the fault-detail modal (fm/fi). */
 
 /* entry button on the chassis screen, below the grid */
 .lookup-entry {
@@ -437,7 +410,7 @@
   display: block;
 }
 
-/* custom Lookup dropdown (lkd) — rich rows: label + meta tag + count */
+/* custom dropdown (lkd): label, meta tag, count */
 .lkd {
   position: relative;
 }
@@ -489,9 +462,7 @@
   left: 0;
   right: 0;
   z-index: 40;
-  /* the min-width gives the rich rows (label + meta + count) room to line up,
-     but it must never win against a narrow viewport: on a phone the row is
-     narrower than 300px and a hard minimum would clip the search box */
+  /* min width, but never wider than the viewport */
   min-width: min(300px, calc(100vw - 24px));
   max-width: 420px;
   border: 1px solid var(--line-bright);
@@ -502,29 +473,17 @@
   display: flex;
   flex-direction: column;
 }
-/* the [hidden] attribute must win over the flex display above, else the popup
-   (with its search box) shows even when closed */
+/* [hidden] must beat the flex display */
 .lkd-pop[hidden] {
   display: none;
 }
-/* The popup is wider than its button (min-width above), so one near the right
-   edge of the page would hang past it and scroll the page sideways; that one
-   grows leftward from its right edge instead.
-
-   WHICH EDGE IS DECIDED BY MEASUREMENT, in ui/dropdown.js, which sets
-   .drop-right when the popup would actually overflow. It used to be a CSS
-   rule keyed on :last-child, and that was wrong in both directions: a row
-   with ONE filter matches :last-child, but a lone filter sits at the LEFT of
-   the page when nothing pushes it (Service functions has no search box), so
-   right-anchoring hung 300px of popup off the left of the viewport. The same
-   filter sits at the RIGHT on Job search, where the search box does push it.
-   Position in the markup cannot tell those apart; the measured box can. */
+/* grow leftward when it would overflow the right edge (.drop-right is set
+   by ui/dropdown.js from measurement) */
 .lkd.drop-right .lkd-pop {
   left: auto;
   right: 0;
 }
-/* Whatever the anchor, the popup must not exceed the viewport: a narrow
-   window would otherwise clip the search box and the chassis column. */
+/* never wider than the viewport */
 .lkd-pop {
   max-width: min(420px, calc(100vw - 24px));
 }
@@ -569,7 +528,7 @@
   color: var(--ink);
   text-align: left;
 }
-/* subtle divider between rows so long lists read as distinct entries */
+/* row divider */
 .lkd-item + .lkd-item {
   box-shadow: 0 -1px 0 var(--line);
 }
@@ -644,7 +603,7 @@ html[data-theme='inpa'] .lkd-item.active {
   color: var(--ink-faint);
 }
 
-/* INPA-mode module selector opens the two-pane popup; the button matches lkd-btn */
+/* INPA-mode module selector button */
 .lkd-inpa-btn {
   width: 100%;
 }
@@ -730,7 +689,7 @@ html[data-theme='inpa'] .lookup-chip {
 .lookup-row:hover {
   background: var(--raised);
 }
-/* expandable rows (ISTA detail available) open a modal */
+/* rows with detail open a modal */
 .lookup-row.lookup-expandable {
   cursor: pointer;
 }
@@ -749,7 +708,7 @@ html[data-theme='inpa'] .lookup-chip {
   transform: translateX(2px);
 }
 
-/* --- fault detail modal (large) --- */
+/* ---- fault detail modal ---- */
 .fault-modal {
   width: min(920px, 92vw);
   max-height: 86vh;
@@ -910,7 +869,7 @@ html[data-theme='inpa'] .fm-showall {
   color: var(--ink-dim);
   line-height: 1.5;
 }
-/* ISTA diagnostic procedure: a collapsible section under the service fields */
+/* collapsible diagnostic procedure */
 .fm-tp {
   margin-top: 18px;
   padding-top: 16px;
@@ -943,8 +902,7 @@ html[data-theme='inpa'] .fm-showall {
 .fm-tp-body {
   margin-top: 14px;
 }
-/* each chapter is a titled block with a subtle left rule, so headings and their
-   text read as grouped units instead of an undifferentiated wall */
+/* chapter: titled block with a left rule */
 .fm-tp-chap {
   margin: 0 0 16px;
 }
@@ -967,8 +925,7 @@ html[data-theme='inpa'] .fm-showall {
 .fm-tp-p:last-child {
   margin-bottom: 0;
 }
-/* a coalesced legend line ("1 — Throttle valve sensor") hangs its label under
-   a fixed key column so a run of them lines up like the ISTA legend table */
+/* legend line ("1 — Throttle valve sensor") in a fixed key column */
 .fm-tp-leg {
   display: grid;
   grid-template-columns: 42px 1fr;
@@ -985,7 +942,7 @@ html[data-theme='inpa'] .fm-showall {
   font-size: 11.5px;
   text-align: right;
 }
-/* a genuine data table (label | value rows), sized to its column count */
+/* data table, sized to its column count */
 .fm-tp-table {
   display: grid;
   grid-template-columns: repeat(var(--cols, 2), auto);
@@ -1027,7 +984,7 @@ html[data-theme='inpa'] .fm-pcode {
   background: #00a000;
   color: #fff;
 }
-/* code column: hex/P-code, monospace, amber, fixed-width for alignment */
+/* code column */
 .lookup-code {
   font-family: var(--mono);
   font-size: 12px;
@@ -1056,7 +1013,7 @@ html[data-theme='inpa'] .fm-pcode {
   font-weight: 600;
   color: var(--ink-dim);
 }
-/* original German phrase (text-scheme only), dimmed for cross-reference */
+/* original German phrase, dimmed */
 .lookup-key {
   font-family: var(--mono);
   font-size: 12px;

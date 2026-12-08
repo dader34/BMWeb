@@ -1,27 +1,5 @@
 #!/usr/bin/env node
-// The live cursor's arithmetic (app/renderer/core/ms45/livetune-cursor.js) and the
-// map it works from (core/generated/ms45-cursor-map.js, generated in ms45-emu from the
-// emulator, where each variable was checked against every lookup made).
-//
-// WHAT THIS PROVES
-//   1. The map is well formed: every table and axis names a variable that
-//      exists, in the MPC555's RAM, one or two bytes wide.
-//   2. A traced table gets its own variables, axis by axis; an axis it was
-//      not traced with gets none; a table never traced borrows from its axes
-//      and says it is a guess; an unknown table gets nothing.
-//   3. Variables close together are fetched in one read, distant ones are
-//      not, and each value is cut out of the right block, signed or not.
-//   4. The axis search matches the DME's lookup: held at both ends (and says
-//      so), exact on a break point, a fraction between two.
-//   5. The value under the cursor is the bilinear blend of its four cells.
-//   6. The page's controller (screens/tuning/live-cursor.js), run against a
-//      stand-in grid: it reads the two variables in the fewest requests, lights
-//      the nearest cell (and tints the others it blends with by their share)
-//      , says the values, lights the
-//      whole row when only one axis is known, stays off the wire while an edit
-//      is pending, and refuses a DME running another program.
-//
-// Run: node tools/verify/test_livetune_cursor.js
+// The live cursor and its map: reads, axis blend, and the page controller.
 const assert = require('assert');
 const {
   MS45_CURSOR_MAP: MAP,
@@ -40,7 +18,7 @@ const IGA = 0xad4c;
 const IGA_MAF = 0x8812;
 const IGA_N = 0x8992;
 const N = 0x3fcc04; // engine speed, 16 bit
-// Its sibling the run never reached, on the same two axes.
+// a table on the same axes, never seen in the run
 const IGA_ADD_MIN = 0xafcc;
 
 let n = 0;
@@ -176,7 +154,7 @@ test('the value under the cursor blends its four cells', () => {
   assert.strictEqual(ltCursorCell([[1, null]], 0, 0.5), null);
 });
 
-// ---- the controller, against a stand-in page -------------------------------
+// ---- the controller, against a stand-in page ----
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -389,7 +367,6 @@ function page({ program = MAP.program, vars, packets = true }) {
 const LOAD = MAP.vars[MAP.tables[IGA].find((p) => p[0] === IGA_MAF)[1]][0];
 
 async function later() {
-  // case 6
   const lit = (p) =>
     p.inputs
       .filter((i) => i.classList.contains('tn-cell-live'))
@@ -402,7 +379,7 @@ async function later() {
   });
   p.ctx.tnLiveCursorAttach(p.m);
   await p.ctx.tnLiveCursorTick();
-  // both variables in ONE exchange: the DME's packet, defined once
+  // both variables in one exchange: the DME's packet, defined once
   assert.deepStrictEqual(p.sent, [['packet']]);
   assert.strictEqual(p.lt.definitions, 1);
   await p.ctx.tnLiveCursorTick();
@@ -419,9 +396,7 @@ async function later() {
   assert.deepStrictEqual(lit(p), ['2,1']);
   await p.ctx.tnLiveCursorTick();
   assert.strictEqual(p.lt.definitions, 2);
-  // another job defined a packet of its own, the same size as ours (BMW's
-  // VANOS block is two 2-byte pieces): the canary is not there, so it is not
-  // taken for load and speed -- that refresh reads by address, the next redefines
+  // another job's same-size packet is not ours: read by address, then redefine
   p.lt.defined = [
     { address: 0x3fd000, size: 4 },
     { address: N, size: 2 },
@@ -455,8 +430,7 @@ async function later() {
   }
   // load 290 is nearest column 1 (200 | 400), 3100 rpm nearest row 2 (2000 | 4000): one cell
   assert.deepStrictEqual(lit(p), ['2,1']);
-  // all four it is blended from are shaded by their share, the nearest most:
-  // column 1.45, row 1.55 -> (1,1) 0.2475, (1,2) 0.2025, (2,1) 0.3025, (2,2) 0.2475
+  // the four blended cells are shaded by their share
   const near = (q) =>
     q.inputs
       .filter((i) => i.classList.contains('tn-cell-near'))
@@ -579,8 +553,7 @@ async function later() {
     `ok ${n} - the controller lights one cell, yields to edits, refuses a strange program`
   );
 
-  // the gauge windows: with a table open they ride in its packet; with none
-  // open they read the same packet themselves; closed, they cost nothing
+  // gauges share an open table's packet, else read their own; closed, nothing
   {
     const g2d = new Proxy(
       {},
@@ -652,11 +625,11 @@ async function later() {
       1,
       'and not again while the speed has not moved'
     );
-    // the gauges' own loop stands back while the table's cursor is feeding them
+    // the gauges' loop idles while the cursor feeds them
     q.sent.length = 0;
     await q.ctx.tick();
     assert.deepStrictEqual(q.sent, []);
-    // closing the list window while the table is open: the packet shrinks to what is still wanted
+    // closing the list window shrinks the packet
     const before = q.lt.defined.length;
     q.ctx.document.getElementById = () => null;
     q.ctx.document.querySelectorAll = () => [];

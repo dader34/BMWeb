@@ -1,29 +1,5 @@
 #!/usr/bin/env node
-// The flashing screens' write flows (app/renderer/screens/flashing/
-// dme-flash.js, dme-fast.js, dme-oneclick.js, faults-page.js), each loaded
-// as the page loads it -- one classic script in a scope of globals -- with
-// the car, the dialogs and the engines stood in for.
-//
-// WHAT THIS PROVES
-//   1. Flash Tune: only a write that went through is followed by the
-//      re-identify and the fault clear. A write declined at the map switch
-//      warning, or one that threw before it started, is followed by neither,
-//      ends on the words History reads as "not written", and still closes
-//      its session.
-//   2. A file that is not a calibration stops where every tune flash
-//      prepares it, before a session is opened.
-//   3. The one-click: the tune is prepared (its KWP read, its header check)
-//      BEFORE the DME is fired into the flasher, with a read that cannot go
-//      on to unlock the loader; Flash Program hands the entry to the flash
-//      to run once everything is built.
-//   4. A fast-flasher session asks before every WRITE, whichever way the
-//      flasher was reached; only a read from a one-click-started body goes
-//      without a second question.
-//   5. The fault page's live scan: with the cable out it rests instead of
-//      asking for a port from a timer; while Clear Faults asks its question
-//      no scan read can start under it.
-//
-// Run: node tools/verify/test_flash_screens.js
+// Checks the flashing screens' write flows ask first, stop on bad files, and follow up only after a good write.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -40,7 +16,7 @@ const screen = (name) =>
     'utf8'
   );
 
-/** A scope with the screen's globals stood in for; `calls` records what ran. */
+/** A scope with stubbed screen globals; `calls` records what ran. */
 function scope(extra = {}) {
   const calls = [];
   const rec =
@@ -92,7 +68,6 @@ function scope(extra = {}) {
       note: () => {},
       attach: () => {},
       trace: () => {},
-      // how the flow says the session went (History's result)
       outcome: (r) => ctx.calls.push(['outcome', r]),
     },
     fbSessionStart: rec('session-start'),
@@ -130,7 +105,7 @@ function scope(extra = {}) {
 }
 
 (async () => {
-  // ---- 1. Flash Tune's after-steps ------------------------------------------
+  // ---- 1. Flash Tune's after-steps ----
   console.log('\nFlash Tune');
   {
     const c = scope();
@@ -145,7 +120,7 @@ function scope(extra = {}) {
     ok('a finished write is followed by the re-identify and the fault clear');
   }
   {
-    // the map switch warning, declined
+    // map switch warning declined
     const c = scope();
     c.fbState.dme.carMapLayout = 'blocks';
     c.fbState.dme.carMapCount = 3;
@@ -173,7 +148,7 @@ function scope(extra = {}) {
     );
   }
   {
-    // the flash itself throws
+    // the flash throws
     const c = scope();
     c.fbFlashRun = async () => {
       c.calls.push(['flash-run']);
@@ -198,7 +173,7 @@ function scope(extra = {}) {
     ok('a write that threw: no identify, no fault clear, the session closed');
   }
   {
-    // the identify after a good write throws: the session still closes
+    // the identify after a good write throws
     const c = scope();
     c.fbDmeIdentify = async () => {
       c.calls.push(['identify']);
@@ -213,7 +188,7 @@ function scope(extra = {}) {
     ok('a slip in the steps after the write still closes the session');
   }
 
-  // ---- 2. a file that is not a calibration ----------------------------------
+  // ---- 2. not a calibration ----
   console.log('\nthe calibration check');
   {
     const c = scope();
@@ -237,7 +212,7 @@ function scope(extra = {}) {
     );
   }
   {
-    // the one-click's plain read never asks for security access
+    // the one-click's plain read skips security access
     const c = scope();
     c.fbState.dme.ident.progRef = '0044570LO02S';
     vm.runInContext(screen('dme-flash.js'), c);
@@ -251,7 +226,7 @@ function scope(extra = {}) {
     );
   }
 
-  // ---- 3. the one-click's order ------------------------------------------------
+  // ---- 3. one-click order ----
   console.log('\none-click');
   {
     const fired = [];
@@ -288,7 +263,7 @@ function scope(extra = {}) {
     await vm.runInContext('fbDmeOneClickFlashTune()', c);
     assert.ok(spec && spec.confirmed === true && spec.what === 'calibration');
     await assert.rejects(spec.prepare(), /not a calibration/);
-    // (an object from the script's own realm: compared by its field)
+    // other realm: compare the field
     assert.strictEqual(prepOpts && prepOpts.plainRead, true);
     assert.deepStrictEqual(
       fired,
@@ -312,7 +287,7 @@ function scope(extra = {}) {
     );
   }
 
-  // ---- 4. a session asks before every write -------------------------------------
+  // ---- 4. every write asks first ----
   console.log('\nfast-flasher session');
   {
     const c = scope({
@@ -321,10 +296,10 @@ function scope(extra = {}) {
     });
     c.fbConfirm = async (...a) => {
       c.calls.push(['confirm', ...a]);
-      return false; // declined: the session ends before anything else runs
+      return false;
     };
     vm.runInContext(screen('dme-fast.js'), c);
-    // a one-click started the body (the tabs' autoEnter)
+    // a one-click started the body
     c.fbState.dme.bootLoader = { version: 28, flags: 0x12, triggered: true };
     const run = (what, confirmed) =>
       vm.runInContext(
@@ -367,7 +342,7 @@ function scope(extra = {}) {
     );
     ok('a read is only unasked when a one-click just started the body');
 
-    // the note for a DME with no bootloader record at all
+    // no bootloader record
     c.fbState.dme.bootLoader = null;
     assert.strictEqual(
       vm.runInContext('fbDmeFlasherNote()', c),
@@ -378,7 +353,7 @@ function scope(extra = {}) {
     ok('the session note does not need a bootloader record');
   }
 
-  // ---- 5. the fault page's live scan ----------------------------------------------
+  // ---- 5. fault page live scan ----
   console.log('\nfault page');
   {
     let ensured = 0;

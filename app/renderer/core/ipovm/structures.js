@@ -1,10 +1,6 @@
 /**
- * @file INPA's binary-structure helpers (CreateStructure / SetStructureMode /
- * Structure{Byte,Int,Long,String}) and the import32 sprintf the scripts'
- * own hex formatters (chr, bytetohexstring, longtohexstring) build on.
- * Offline these stay noops (the Python twin's behaviour, parity-diffed); a
- * LIVE run needs them or every helper pops its own "Error: Handle" box and
- * prints nothing.
+ * @file INPA's binary-structure builtins and the DLL calls scripts make
+ * (sprintf, save-as dialog). Live runs only.
  */
 
 /** The builtin names a live run answers here. */
@@ -17,7 +13,7 @@ const IPO_STRUCT_FNS = new Set([
   'StructureString',
 ]);
 
-/** Byte width of each fixed-width structure accessor. */
+/** Byte width per structure accessor. */
 const IPO_STRUCT_WIDTH = {
   StructureByte: 1,
   StructureInt: 2,
@@ -27,20 +23,19 @@ const IPO_STRUCT_WIDTH = {
 /** SetStructureMode: 0 writes into the buffer, 1 reads out of it. */
 const IPO_STRUCT_WRITE = 0;
 
-/** CreateStructure's buffer size when the script names none. */
+/** Default CreateStructure buffer size. */
 const IPO_STRUCT_DEFAULT_SIZE = 1024;
 
 /**
  * A structure the VM owns, behind a numeric handle.
  * @typedef {object} IpoStructure
- * @property {Uint8Array} buf - the bytes
- * @property {number} mode - the mode it was created in (the effective mode is VM-wide)
+ * @property {Uint8Array} buf
+ * @property {number} mode - creation mode; the active mode is VM-wide
  */
 
 /**
- * The low bytes of a string, one per character (the structure buffers hold
- * single-byte text).
- * @param {string} s - the text
+ * The low byte of each character.
+ * @param {string} s
  * @returns {number[]}
  */
 function ipoStringBytes(s) {
@@ -50,9 +45,8 @@ function ipoStringBytes(s) {
 }
 
 /**
- * The number a structure argument holds: a bound value's text, a boxed
- * float's value, else Number(); 0 when not finite.
- * @param {IpoValue} v - the argument
+ * A structure argument as a number (0 if not finite).
+ * @param {IpoValue} v
  * @returns {number}
  */
 function structNum(v) {
@@ -63,21 +57,9 @@ function structNum(v) {
 }
 
 /**
- * Answer one structure builtin on a live run. A structure is a byte buffer
- * behind a handle (never 0: 0 is the failure code). Mode 0 writes, 1 reads.
- * Structure{Byte,Int,Long,String}(handle, offset[, len], value | out ref):
- * the handle is the first non-out argument (a slot read or a ref); a write
- * takes the last non-ref argument as its value, a read stores through the
- * last ref.
- * @param {IpoVm} vm - the running VM (owns `structs` and `_structMode`)
- * @param {string} name - the builtin's name (one of IPO_STRUCT_FNS)
- * @param {IpoValue[]} stack - the call's arguments
- * @returns {void}
- */
-/**
- * The current value behind a reference (through chained refs).
- * @param {IpoVm} vm - the running VM
- * @param {IpoRef} r - the reference
+ * The current value behind a reference.
+ * @param {IpoVm} vm
+ * @param {IpoRef} r
  * @returns {*}
  */
 function ipoRefValue(vm, r) {
@@ -85,6 +67,13 @@ function ipoRefValue(vm, r) {
   return map.get(n);
 }
 
+/**
+ * Run a structure builtin: a byte buffer behind a nonzero handle.
+ * @param {IpoVm} vm
+ * @param {string} name - one of IPO_STRUCT_FNS
+ * @param {IpoValue[]} stack
+ * @returns {void}
+ */
 function ipoStructureCall(vm, name, stack) {
   if (!vm.structs) vm.structs = new Map();
   const refs = stack.filter(isRef);
@@ -112,9 +101,8 @@ function ipoStructureCall(vm, name, stack) {
   const mode = vm._structMode || IPO_STRUCT_WRITE;
   if (width) {
     if (mode === IPO_STRUCT_WRITE) {
-      // the value comes by value or, as longtohexstring packs its number,
-      // by reference (StructureLong(handle, 0, &value))
-      const vals = stack.filter((x) => !isRef(x));
+      // the value comes by value or by reference
+      const vals = valueArgs(stack);
       const v = structNum(
         refs.length
           ? ipoRefValue(vm, refs[refs.length - 1])
@@ -130,9 +118,7 @@ function ipoStructureCall(vm, name, stack) {
     }
     return;
   }
-  // StructureString(handle, offset, len, out string | string)
-  // StructureString(handle, offset, length, &text): length 0 means "to the
-  // NUL", which is how chr() reads the one byte it packed back as a string
+  // StructureString(handle, offset, length, value | &text): length 0 = to NUL
   const len = nums.length > 2 && nums[2] > 0 ? nums[2] : st.buf.length - off;
   if (mode === IPO_STRUCT_WRITE) {
     let sv = stack.find((x) => isPlainStr(x) || (isBound(x) && !isRef(x)));
@@ -153,20 +139,13 @@ function ipoStructureCall(vm, name, stack) {
 }
 
 /**
- * sprintf through import32: (out string ref, format, handle ref, out count
- * ref). The import table is per-file and carries no names, but the scripts
- * use it for ONE thing the formatters must honour: a sprintf of a
- * structure's bytes ("%08lX") into an out string. The format is the only
- * string carrying '%'; the value is the structure's long at offset 0 (what
- * the formatters just wrote), or the argument itself when it is not a
- * handle.
- * @param {IpoVm} vm - the running VM
- * @param {IpoValue[]} stack - the call's arguments
- * @returns {void}
+ * A DLL call: a sprintf when given a '%' format, else maybe the save-as dialog.
+ * @param {IpoVm} vm
+ * @param {IpoValue[]} stack
+ * @returns {IpoStep|null|undefined} a 'file' pause for the dialog
  */
 function ipoDllCall(vm, stack) {
   const refs = stack.filter(isRef);
-  // the format is usually computed ('%0' + width + 'lX'), so a bound string
   const fmtArg = stack.find(
     (x) => (isPlainStr(x) || isBound(x)) && asStr(x).includes('%')
   );
@@ -200,19 +179,14 @@ function ipoDllCall(vm, stack) {
 }
 
 /**
- * The other import the scripts call: the "save as" dialog. The whole-vehicle
- * scripts allocate a 256-byte buffer, call the dialog with (filter, &buffer,
- * length, &rc), and take the buffer as the file name when rc > 0. Live, the
- * runtime shows the platform's own picker: the call suspends, and the
- * resume value (the chosen name, '' for cancel) fills the buffer and rc.
- * The alloc/free calls around it carry no format and no such shape: no-ops.
- * @param {IpoVm} vm - the running VM
- * @param {IpoValue[]} stack - the call's arguments
- * @param {IpoRef[]} refs - its references
- * @returns {object|null} a 'file' suspension, or null
+ * The save-as dialog (filter, &buffer, length, &rc): pause for a file picker.
+ * @param {IpoVm} vm
+ * @param {IpoValue[]} stack
+ * @param {IpoRef[]} refs
+ * @returns {object|null} a 'file' suspension
  */
 function ipoDllFileDialog(vm, stack, refs) {
-  const plain = stack.filter((x) => !isRef(x));
+  const plain = valueArgs(stack);
   const isDialog =
     refs.length === 2 &&
     plain.length === 2 &&
@@ -223,11 +197,10 @@ function ipoDllFileDialog(vm, stack, refs) {
 }
 
 /**
- * The picker's answer into the dialog's refs: the buffer takes the name,
- * rc its length (0 = cancelled, the script then does nothing).
- * @param {IpoVm} vm - the running VM
- * @param {IpoValue[]} stack - the parked call's arguments
- * @param {string} name - the chosen file name ('' when cancelled)
+ * Store the picked file name and its length (0 = cancelled).
+ * @param {IpoVm} vm
+ * @param {IpoValue[]} stack - the paused call's arguments
+ * @param {string} name - '' when cancelled
  * @returns {void}
  */
 function ipoDllFileAnswer(vm, stack, name) {

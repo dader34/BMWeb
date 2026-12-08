@@ -1,25 +1,10 @@
-// Guard: app/renderer/core/xdf/ is the parser + raw<->engineering codec the
-// Tuning screen (screens/tuning/) uses to read and WRITE firmware bytes. A
-// wrong scale, endianness or inverse silently corrupts an ECU image the user
-// then flashes -- so every load-bearing property is pinned here:
-//
-//   - the .xdf parser recovers the header defaults, base offset, and each
-//     item's kind / address / size / mask / MATH exactly;
-//   - decode(raw) applies the MATH scaling (X*0.25, 0.75*X-48, X-100, ...);
-//   - a full value round-trip decode(bytes) -> edit -> encode -> bytes holds,
-//     and decode(encode(v)) == v, across signed / unsigned / LE / BE widths;
-//   - table geometry + per-cell address strides land on the right bytes;
-//   - flags read and toggle the correct bit without disturbing neighbours.
-//
-//   node tools/verify/test_xdf.js
+// Checks the .xdf parser and value codec decode, encode and checksum firmware bytes exactly.
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const R = path.join(__dirname, '..', '..');
 
-// Load the module under test the way the app would -- as a browser global.
-// eval into a window shim so we test the SHIPPED files, not a copy. The
-// pieces each add to window.XDF, in the order index.html loads them.
+// load the xdf pieces in index.html order
 const window = {};
 const XDF_PIECES = ['xml', 'math', 'codec', 'legacy', 'checksum', 'parser'];
 for (const piece of XDF_PIECES) {
@@ -35,10 +20,7 @@ const ok = (cond, msg) => {
 };
 const near = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps;
 
-// ============================================================================
-// A hand-built .xdf covering every item kind, plus signed / LE / BE / scaled
-// forms. Addresses are hex (as TunerPro emits); BASEOFFSET is 0.
-// ============================================================================
+// ---- fixture definition: every item kind ----
 const XDF_XML = `<?xml version="1.0" encoding="utf-8"?>
 <!-- a synthetic MS4x-style definition for the codec tests -->
 <XDFFORMAT version="1.60">
@@ -120,7 +102,6 @@ const XDF_XML = `<?xml version="1.0" encoding="utf-8"?>
   </XDFTABLE>
 </XDFFORMAT>`;
 
-// The firmware image the definition points into.
 const BIN = new Uint8Array(128);
 BIN[0x00] = 0x80; // Coolant Trim raw = -128 (signed)
 BIN[0x10] = 0x00;
@@ -132,15 +113,13 @@ BIN[0x30] = 1;
 BIN[0x31] = 2;
 BIN[0x32] = 3;
 BIN[0x33] = 4; // Boost Row
-// Fuel Map: u16 LE raw 100..105 (row-major, contiguous)
+// Fuel Map: u16 LE raw 100..105, row-major
 [100, 101, 102, 103, 104, 105].forEach((v, i) => {
   BIN[0x40 + i * 2] = v & 0xff;
   BIN[0x41 + i * 2] = (v >> 8) & 0xff;
 });
 
-// ============================================================================
-// (a) parse structure
-// ============================================================================
+// ---- (a) parse structure ----
 const def = XDF.parseXdf(XDF_XML);
 ok(
   def.header.deftitle === 'Test Definition',
@@ -175,7 +154,6 @@ ok(byTitle['Coolant Trim'].kind === 'constant', 'Coolant Trim kind');
 ok(byTitle['Enable Feature'].kind === 'flag', 'Enable Feature kind');
 ok(byTitle['Boost Row'].kind === 'table', 'Boost Row kind');
 
-// constant fields parsed correctly
 const trim = byTitle['Coolant Trim'];
 ok(
   trim.embed.address === 0x00 && trim.embed.elementsizebits === 8,
@@ -198,9 +176,7 @@ const flag = byTitle['Enable Feature'];
 ok(flag.mask === 0x04, `flag mask = ${flag.mask}`);
 ok(flag.embed.address === 0x20, 'flag address');
 
-// ============================================================================
-// (b) resolveEmbedded flag decoding (signed / LE / float / defaults fallback)
-// ============================================================================
+// ---- (b) resolveEmbedded flags ----
 const B = def.header.baseOffset,
   D = def.header.defaults;
 const trimSpec = XDF.resolveEmbedded(trim.embed, B, D);
@@ -215,9 +191,7 @@ ok(
   revSpec.signed === false && revSpec.lsbfirst === true,
   'rev spec unsigned LE'
 );
-// typeflags==0 -> unsigned, MSB-first, integer. DEFAULTS (lsbfirst="1" in
-// this fixture) are the editor's template for new items, never a runtime
-// fallback; honouring them byte-swapped every axis of a real MS45 definition.
+// typeflags 0 is unsigned big-endian integer; DEFAULTS never apply
 const flagSpec = XDF.resolveEmbedded(flag.embed, B, D);
 ok(
   flagSpec.lsbfirst === false &&
@@ -226,9 +200,7 @@ ok(
   'typeflags 0 is literal (unsigned BE), not DEFAULTS'
 );
 
-// ============================================================================
-// (c) decode applies MATH scaling (exact hand-computed values)
-// ============================================================================
+// ---- (c) MATH scaling ----
 // Coolant Trim: raw 0x80 signed = -128 -> 0.75*-128 - 48 = -144
 ok(
   near(XDF.decodeConstant(trim, BIN, def.header), -144),
@@ -245,7 +217,7 @@ ok(
   'Timing Offset BE signed'
 );
 
-// endianness cross-check: the SAME bytes read as LE would be 0x0080 = 128, not -32768
+// the same bytes read little-endian
 const beSpec = XDF.resolveEmbedded(byTitle['Timing Offset'].embed, B, D);
 ok(XDF.readScalar(BIN, beSpec) === -32768, 'readScalar BE = -32768');
 const leSpec = Object.assign({}, beSpec, { lsbfirst: true });
@@ -254,9 +226,7 @@ ok(
   `same bytes LE = ${XDF.readScalar(BIN, leSpec)}, want 128`
 );
 
-// ============================================================================
-// (d) value round-trip: decode -> edit -> encode -> bytes -> decode
-// ============================================================================
+// ---- (d) value round-trip ----
 function roundTripConstant(item, newEng) {
   const enc = XDF.encodeConstant(item, newEng, def.header);
   ok(
@@ -264,7 +234,7 @@ function roundTripConstant(item, newEng) {
     `encodeConstant returned null for ${item.title} = ${newEng}`
   );
   if (!enc) return;
-  const buf = new Uint8Array(BIN); // copy; splice the new bytes in
+  const buf = new Uint8Array(BIN);
   buf.set(enc.bytes, enc.address);
   const back = XDF.decodeConstant(item, buf, def.header);
   ok(
@@ -272,7 +242,7 @@ function roundTripConstant(item, newEng) {
     `round-trip ${item.title}: set ${newEng}, read ${back}`
   );
 }
-// Rev Limit: set 2000 rpm -> raw 8000 = 0x1F40 -> LE [0x40,0x1F]
+// Rev Limit 2000 rpm -> raw 0x1F40 LE
 {
   const enc = XDF.encodeConstant(rev, 2000, def.header);
   ok(
@@ -281,12 +251,12 @@ function roundTripConstant(item, newEng) {
   );
   roundTripConstant(rev, 2000);
 }
-roundTripConstant(trim, -90); // 0.75*X-48 = -90 -> X = -56 (exact, in range)
-roundTripConstant(trim, -144); // the stock value re-writes identically
+roundTripConstant(trim, -90);
+roundTripConstant(trim, -144);
 roundTripConstant(rev, 0);
-roundTripConstant(rev, 16383.75); // near u16 top: raw 65535
+roundTripConstant(rev, 16383.75); // raw 65535
 
-// idempotent re-write: encode(decode(image)) must not move the owned bytes
+// re-encoding the decoded value leaves the bytes unchanged
 for (const item of [trim, rev, byTitle['Timing Offset']]) {
   const cur = XDF.decodeConstant(item, BIN, def.header);
   const enc = XDF.encodeConstant(item, cur, def.header);
@@ -301,7 +271,7 @@ for (const item of [trim, rev, byTitle['Timing Offset']]) {
   }
 }
 
-// out-of-range and non-invertible are refused (not silently truncated)
+// out-of-range and non-invertible values are refused
 ok(
   XDF.encodeConstant(rev, 1e9, def.header) === null,
   'over-range value should refuse to encode'
@@ -309,9 +279,7 @@ ok(
 ok(XDF.invertLinear('X*X') === null, 'non-linear MATH is not invertible');
 ok(XDF.invertLinear('48') === null, 'constant MATH (no X) is not invertible');
 
-// ============================================================================
-// (e) low-level encodeScalar/readScalar round-trip over widths & signedness
-// ============================================================================
+// ---- (e) scalar round-trip ----
 function scalarRT(sizeBits, signed, lsbfirst, value) {
   const spec = { sizeBits, signed, lsbfirst, float: false, address: 0 };
   const bytes = XDF.encodeScalar(value, spec);
@@ -342,7 +310,6 @@ for (const le of [true, false]) {
   scalarRT(32, true, le, -2147483648);
   scalarRT(32, true, le, 2147483647);
 }
-// float32 round-trip (exact for a representable value)
 {
   const spec = {
     sizeBits: 32,
@@ -357,18 +324,14 @@ for (const le of [true, false]) {
   ok(XDF.readScalar(buf, spec) === 1.5, 'float32 round-trip 1.5');
 }
 
-// ============================================================================
-// (f) flag read / toggle (bit-precise, non-destructive)
-// ============================================================================
+// ---- (f) flags ----
 ok(XDF.readFlag(BIN, 0x20, 0x04) === true, 'flag 0x04 set');
 ok(XDF.readFlag(BIN, 0x20, 0x08) === false, 'flag 0x08 clear');
 ok(XDF.applyFlag(0x04, 0x08, true) === 0x0c, 'set bit 0x08 alongside 0x04');
 ok(XDF.applyFlag(0x0c, 0x04, false) === 0x08, 'clear bit 0x04 leaves 0x08');
 ok(XDF.applyFlag(0xff, 0x04, false) === 0xfb, 'clear one bit leaves the rest');
 
-// ============================================================================
-// (g) table geometry, cell addresses, decode + per-cell round-trip
-// ============================================================================
+// ---- (g) tables ----
 const boost = XDF.decodeTable(byTitle['Boost Row'], BIN, def.header);
 ok(
   boost.rows === 1 && boost.cols === 4,
@@ -385,7 +348,6 @@ ok(
   fmap.rows === 2 && fmap.cols === 3,
   `Fuel Map geometry ${fmap.rows}x${fmap.cols}, want 2x3`
 );
-// raw 100..105, eng = X-100 -> 0..5 row-major
 ok(
   JSON.stringify(fmap.cells) ===
     JSON.stringify([
@@ -394,13 +356,11 @@ ok(
     ]),
   `Fuel Map cells = ${JSON.stringify(fmap.cells)}`
 );
-// cell (1,2) address: 16-bit, 3 cols, contiguous -> 0x40 + 10 = 0x4A
 ok(
   XDF.tableCellAddress(fmap.embed, 1, 2) === 0x4a,
   `cell(1,2) addr = 0x${XDF.tableCellAddress(fmap.embed, 1, 2).toString(16)}, want 0x4a`
 );
 ok(XDF.tableCellAddress(fmap.embed, 0, 0) === 0x40, 'cell(0,0) addr');
-// per-cell round-trip: set (1,2) to eng 50 -> raw 150
 {
   const enc = XDF.encodeTableCell(fuel, def.header, 1, 2, 50);
   ok(
@@ -414,16 +374,13 @@ ok(XDF.tableCellAddress(fmap.embed, 0, 0) === 0x40, 'cell(0,0) addr');
     re.cells[1][2] === 50,
     `Fuel cell (1,2) read back ${re.cells[1][2]}, want 50`
   );
-  // neighbours unchanged
   ok(
     re.cells[1][1] === 4 && re.cells[0][2] === 2,
     'editing one cell disturbed a neighbour'
   );
 }
 
-// ============================================================================
-// (h) parser robustness: bad root, encrypted file, entity decode
-// ============================================================================
+// ---- (h) parser robustness ----
 let threw = false;
 try {
   XDF.parseXdf('<NOTXDF></NOTXDF>');
@@ -440,7 +397,6 @@ try {
   threw = /encrypted/i.test(e.message);
 }
 ok(threw, 'encrypted .xdf should be refused');
-// entity + attribute decode
 {
   const d = XDF.parseXdf(
     '<XDFFORMAT><XDFHEADER><deftitle>A &amp; B &lt;x&gt;</deftitle></XDFHEADER></XDFFORMAT>'
@@ -448,17 +404,9 @@ ok(threw, 'encrypted .xdf should be refused');
   ok(d.header.deftitle === 'A & B <x>', `entity decode = ${d.header.deftitle}`);
 }
 
-// Axes are a list, matching how the Tuning screen reads them.
 const ax = (t, id) => t.axes.find((a) => a.id === id);
 
-// ============================================================================
-// (i) legacy formats: flat text v1.1 and XDF XML v0.50 upconvert to v1.50
-// ----------------------------------------------------------------------------
-// TunerPro has shipped three .xdf spellings; 19 of the 24 BMW definitions we
-// carry are the pre-XML flat format and 2 more are v0.50. Both are rewritten
-// into v1.50 before parsing, so a regression here silently drops whole eras
-// of definition (M20/M30/S14/M50) rather than failing loudly.
-// ============================================================================
+// ---- (i) legacy formats (flat v1.1, XML v0.50) ----
 {
   const flat = [
     'XDF',
@@ -512,12 +460,11 @@ const ax = (t, id) => t.axes.find((a) => a.id === id);
     ax(t, 'z').embed.colcount === 2 && ax(t, 'z').embed.rowcount === 1,
     'flat table geometry survives'
   );
-  // ",TH|0|0|0|0|" is TunerPro's table-hooks tail, not part of the maths.
+  // the ",TH|..." tail is not part of the equation
   ok(
     ax(t, 'z').mathEquation === 'X*40',
     `flat ZEq stripped to "${ax(t, 'z').mathEquation}"`
   );
-  // A label-only axis has no address and must not kill the parse.
   ok(
     ax(t, 'x').embed.addressed === false,
     'flat label-only x axis is unaddressed'
@@ -540,7 +487,7 @@ const ax = (t, id) => t.axes.find((a) => a.id === id);
 }
 
 {
-  // v0.50 predates <EMBEDDEDDATA>: <address>/<indexsizebits> are children.
+  // v0.50 has <address>/<indexsizebits> as children, no EMBEDDEDDATA
   const v050 = [
     '<XDFFORMAT version="0.50">',
     '  <XDFHEADER><deftitle>V050 Test</deftitle><baseoffset>0</baseoffset>',
@@ -567,7 +514,6 @@ const ax = (t, id) => t.axes.find((a) => a.id === id);
     ax(t, 'z').embed.address === 0x30,
     `v050 <address> became mmedaddress 0x${ax(t, 'z').embed.address.toString(16)}`
   );
-  // Row/col counts live on the x/y <indexcount> in this dialect.
   ok(
     ax(t, 'z').embed.colcount === 2 && ax(t, 'z').embed.rowcount === 1,
     'v050 geometry from x/y indexcount'
@@ -590,8 +536,7 @@ const ax = (t, id) => t.axes.find((a) => a.id === id);
 }
 
 {
-  // A v1.50 axis with no EMBEDDEDDATA must degrade, not throw: in the real
-  // definitions only about half of all axes carry one.
+  // an axis without EMBEDDEDDATA must not throw
   const d = XDF.parseXdf(
     [
       '<XDFFORMAT version="1.50">',
@@ -618,14 +563,8 @@ const ax = (t, id) => t.axes.find((a) => a.id === id);
   );
 }
 
-// ============================================================================
-// (j) checksums: 16-bit big-endian sum over a region, stored in the image
-// ----------------------------------------------------------------------------
-// Older DMEs refuse to start when the main checksum disagrees, so an edited
-// image must be repaired before flashing. calctype 0 was confirmed against
-// paired stock BINs for DME 402/403/506 and the E36 M3 413 -- a wrong
-// implementation here bricks an ECU, so it is pinned hard.
-// ============================================================================
+// ---- (j) checksums ----
+// Repair the checksum of an edited image before flashing.
 {
   const flat = [
     'XDF',
@@ -651,7 +590,7 @@ const ax = (t, id) => t.axes.find((a) => a.id === id);
   ok(!!c, 'flat %%CHECKSUM%% becomes a checksum item');
   ok(c.regions.length === 1, `checksum region count = ${c.regions.length}`);
   const r = c.regions[0];
-  // DataEnd is INCLUSIVE in the flat format; datasize must cover it.
+  // DataEnd is inclusive in the flat format
   ok(
     r.datastart === 0x10 && r.datasize === 4,
     `region = 0x${r.datastart.toString(16)} + ${r.datasize}`
@@ -666,7 +605,7 @@ const ax = (t, id) => t.axes.find((a) => a.id === id);
   bin[0x11] = 0x02;
   bin[0x12] = 0x03;
   bin[0x13] = 0x04;
-  // 0xFF+2+3+4 = 0x108, and the sum is 16-bit so it does NOT truncate to a byte.
+  // 16-bit sum, not truncated to a byte
   const comp = XDF.computeChecksumRegion(r, bin);
   ok(comp.value === 0x108, `16-bit sum = 0x${comp.value.toString(16)}`);
 
@@ -679,7 +618,6 @@ const ax = (t, id) => t.axes.find((a) => a.id === id);
   v = XDF.verifyChecksumRegion(r, bin);
   ok(v.ok === true && v.stored === 0x108, 'checksum verifies after apply');
 
-  // Editing a byte in the region must invalidate it, and apply must repair it.
   bin[0x11] = 0x09;
   ok(
     XDF.verifyChecksumRegion(r, bin).ok === false,
@@ -691,7 +629,6 @@ const ax = (t, id) => t.axes.find((a) => a.id === id);
     'apply repairs the checksum'
   );
 
-  // An unknown method must NEVER be reported as passing.
   const unknown = Object.assign({}, r, { calctype: 3 });
   const uv = XDF.verifyChecksumRegion(unknown, bin);
   ok(
@@ -702,7 +639,6 @@ const ax = (t, id) => t.axes.find((a) => a.id === id);
   XDF.applyChecksumRegion(unknown, bin);
   ok(bin[0x20] === before, 'an unsupported calctype writes nothing');
 
-  // A region running past the end of the image must not throw or wrap.
   const oob = Object.assign({}, r, { datastart: 0xf0, datasize: 0x80 });
   ok(
     XDF.computeChecksumRegion(oob, bin) === null,
@@ -714,12 +650,7 @@ const ax = (t, id) => t.axes.find((a) => a.id === id);
   );
 }
 
-// ============================================================================
-// report -- FAIL LOUDLY
-// ============================================================================
-// A definition with a BASEOFFSET (the MS45 1024K one: 0x40000): table cells
-// are placed from the resolved start, like axes and single values. The cells
-// used to ignore the base, so every table read and wrote that far too low.
+// ---- (k) BASEOFFSET applies to table cells ----
 {
   const based = Object.assign({}, def.header, {
     baseOffset: { offset: 0x100, subtract: false },
@@ -745,7 +676,7 @@ const ax = (t, id) => t.axes.find((a) => a.id === id);
   );
 }
 
-// ============================================================================
+// ---- report ----
 if (fails.length) {
   console.error(`xdf: ${fails.length} FAILED`);
   for (const f of fails) console.error('  x ' + f);

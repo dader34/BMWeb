@@ -1,16 +1,4 @@
-// The vehicle order as a ZCS-era module stores it, decoded by BMW's own
-// decoder running in our VM.
-//
-// An E46 coding module answers C_FA_LESEN with the raw FA memory: a bit-packed
-// stream, six bits a character, no marker characters. EDIABAS ships FA.PRG to
-// turn that into the marker-delimited order. The stream below was read off a
-// real 2004 325i (both the cluster and the light module returned it, byte for
-// byte) and its decode was cross-checked against a second, independent BEST/2
-// interpreter, so this pins two things at once: that the fa SGBD's decoder
-// runs in bestvm, and that the string opcodes it leans on (serase at the end
-// of a one-byte string, a shifted identifier read) behave.
-//
-//   node tools/verify/test_fa_stream.js
+// Checks FA.PRG in bestvm decodes and re-encodes a packed vehicle-order stream.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -32,7 +20,7 @@ let tables = {};
 try {
   tables = rd('fa.tables.json.gz');
 } catch (e) {
-  /* the decoder needs no tables beyond its own */
+  /* optional */
 }
 
 const STREAM_HEX =
@@ -69,8 +57,7 @@ const ok = (what) => {
 };
 
 {
-  // The argument travels the way the app sends it: the stream as the
-  // CP1252 text the engine publishes binary results as.
+  // the stream as CP1252 text, as the app sends it
   const r = run('FA_STREAM2STRUCT', '1;' + Best2Vm.bytesStr(bytes));
   assert.strictEqual(r.get('JOB_STATUS'), 'OKAY');
   assert.strictEqual(r.get('BR'), 'E46_');
@@ -87,21 +74,19 @@ const ok = (what) => {
 }
 
 {
-  // And back: the encoder reproduces the module's bytes from the text, so
-  // the two directions agree with each other and with the car.
+  // and back to bytes
   const r = run('FA_STREAM_FOR_ECU', `1;02;${STANDARD_FA}`);
   assert.strictEqual(r.get('JOB_STATUS'), 'OKAY');
   const bin = r.get('FA_STREAM_FOR_ECU_BIN');
   const got = Array.isArray(bin)
     ? bin.map((b) => Number(b) & 0xff)
     : Array.from(Best2Vm.strBytes(String(bin)));
-  // the module pads its region; the encoder stops at the order's end
+  // the module pads past the order's end
   assert.deepStrictEqual(got.slice(0, 116), bytes.slice(0, 116));
   ok('FA_STREAM_FOR_ECU: the text re-encodes to the bytes the car holds');
 }
 
 {
-  // A blank region must decode to "no order", not to a phantom one.
   const r = run(
     'FA_STREAM2STRUCT',
     '1;' + Best2Vm.bytesStr(new Array(117).fill(0xff))

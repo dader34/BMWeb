@@ -1,34 +1,23 @@
 /**
- * @file The Workshop tab: technical data, tightening torques, operating
- * fluids and special tools, browsed the way ISTA browses them.
- *
- * Three sub-sections, as the original has: a two-pane browser (category tree
- * on the left, a Type / Title table on the right), a free-text search, and
- * the hit list the last search or tree pick produced.
- *
- * The car filter is on by default. A workshop looking up a torque figure
- * wants THIS car's figure, and the whole catalogue is nineteen thousand
- * documents across every model BMW has made -- unfiltered it is not a list,
- * it is a haystack. "Show all" is there for the times the filter is wrong
- * (a document whose validity rule did not decode, a part shared with a model
- * the car is not), and the counts in the tree follow whichever is on so the
- * two never disagree.
+ * @file Workshop tab: technical data, torques, fluids and special tools in
+ * a category tree, search and hit list. Filtered to the car unless "Show
+ * all" is on.
  */
 
 /* exported showTechData */
 
-/** The sub-sections, in bar order. */
+/** Sub-sections in bar order. */
 const TECHDATA_SECTIONS = [
   { id: 'browse', label: 'Workshop Equipment' },
   { id: 'search', label: 'Text Search' },
   { id: 'hits', label: 'Hit list' },
 ];
 
-/** Rows drawn in one go before the table stops. */
+/** Max rows drawn. */
 const TECHDATA_ROW_CAP = 500;
 
 /**
- * What the tab is showing.
+ * Tab state.
  * @type {{section: string, group: string|null, cls: string|null,
  *   query: string, hits: object[], all: boolean, open: object|null}}
  */
@@ -42,15 +31,15 @@ const techDataState = {
   open: null,
 };
 
-/** The documents in scope for the current car filter. @type {object[]} */
+/** Documents in scope. @type {object[]} */
 let techDataScope = [];
-/** Collapsed tree nodes, by group id. @type {Set<string>} */
+/** Collapsed group ids. @type {Set<string>} */
 const techDataCollapsed = new Set();
 
 /**
- * Re-resolve which documents are in scope for the picked car.
- * @param {object|null} car - the picked GarageCar
- * @param {string} chassis - the chassis
+ * Recompute the documents in scope for the car.
+ * @param {object|null} car - GarageCar
+ * @param {string} chassis
  * @returns {Promise<{exact: boolean, typeKey: string|null, total: number}>}
  */
 async function techDataRescope(car, chassis) {
@@ -67,7 +56,7 @@ async function techDataRescope(car, chassis) {
 }
 
 /**
- * The rows for the right-hand pane, given what is selected.
+ * Rows for the right-hand pane.
  * @returns {object[]}
  */
 function techDataRows() {
@@ -84,7 +73,7 @@ function techDataRows() {
 
 /**
  * The Type / Title table.
- * @param {object[]} rows - the documents
+ * @param {object[]} rows
  * @returns {string} HTML
  */
 function techDataTableHtml(rows) {
@@ -120,13 +109,12 @@ function techDataTableHtml(rows) {
 
 /**
  * The category tree.
- * @param {object} idx - the index (for the equipment node names)
+ * @param {object} idx - for group names
  * @returns {string} HTML
  */
 function techDataTreeHtml(idx) {
   const groups = techDataGroups(techDataScope);
-  // ISTA's equipment nodes name the top level where the data has no name of
-  // its own; a group the data does not fill is shown empty rather than hidden
+  // Fallback group names.
   const named = new Map(
     ((idx && idx.equipmentTree) || []).map((n) => [n.id, n.name])
   );
@@ -183,10 +171,10 @@ function techDataTreeHtml(idx) {
 }
 
 /**
- * The Workshop tab.
- * @param {HTMLElement} host - where to draw
- * @param {object|null} car - the picked GarageCar
- * @param {string} chassis - the chassis
+ * Draw the Workshop tab.
+ * @param {HTMLElement} host
+ * @param {object|null} car - GarageCar
+ * @param {string} chassis
  * @returns {Promise<void>}
  */
 async function showTechData(host, car, chassis) {
@@ -230,7 +218,7 @@ async function showTechData(host, car, chassis) {
         (scope.exact ? ` (${scope.typeKey})` : ' (by chassis)');
   };
 
-  /** Redraw the pane for the current section and selection. */
+  /** Redraw the pane. */
   const paint = () => {
     sayScope();
     if (techDataState.open) {
@@ -282,7 +270,6 @@ async function showTechData(host, car, chassis) {
       wireRows();
       return;
     }
-    // the browser: tree beside the table
     body.innerHTML =
       `<div class="td-split">` +
       `<aside class="td-tree">${techDataTreeHtml(idx)}</aside>` +
@@ -291,7 +278,7 @@ async function showTechData(host, car, chassis) {
     body.querySelectorAll('.td-node-top').forEach((b) => {
       b.onclick = () => {
         const g = b.dataset.group;
-        // clicking the node it is already on collapses it; otherwise select
+        // Clicking the selected node toggles it.
         if (techDataState.group === g && !techDataState.cls) {
           if (techDataCollapsed.has(g)) techDataCollapsed.delete(g);
           else techDataCollapsed.add(g);
@@ -323,7 +310,7 @@ async function showTechData(host, car, chassis) {
     wireRows();
   };
 
-  /** Make each drawn row open its document. */
+  /** Wire rows to open their document. */
   function wireRows() {
     const rows = techDataRows();
     body.querySelectorAll('.td-row').forEach((tr) => {

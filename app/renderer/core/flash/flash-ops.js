@@ -1,21 +1,8 @@
-// The flashing operations -- the DME's Flash Tune, Flash Program and
-// reads, the transmission's calibration and program writes and
-// reads -- as one module with no screen in it: an operation takes prepared
-// images and a few facts, runs everything that touches the cable (session,
-// unlock, erase, write, record, verify; or the read) and reports stages,
-// progress and log lines through callbacks, returning what was read as
-// bytes.
-//
-// Two callers. The flashing screen runs an operation on its own cable. The
-// owner of a shared car runs one for a helper: core/remote.js forwards a
-// whole operation (the images once, over the data channel) rather than its
-// thousands of jobs, because one round trip per 253-byte segment made a
-// remote flash minutes slower. The helper prepares everything (EWS,
-// protections, the map switch, the questions, the programming record's
-// arguments) exactly as it would locally; only the write moves.
+// DME and transmission flash/read operations without screen code; progress
+// goes through callbacks. Also run on the owner's side of a shared car (core/remote.js).
 /* exported flashOps, flashOperations */
 
-/** The operations, by the route name the helper asks for. */
+/** Operation route names. */
 const FLASH_OPS = [
   'dme-tune',
   'dme-program',
@@ -36,12 +23,10 @@ const FLASH_LABELS = {
   'tcu-cal-read': 'Read Calibration (transmission)',
   'tcu-full-read': 'Read Full (transmission)',
 };
-/** The operations that write to the car; the others only read it. */
+/** Operations that write to the car. */
 const FLASH_WRITES = ['dme-tune', 'dme-program', 'tcu-cal', 'tcu-program'];
 /**
- * The module each operation is done to, said here once. (It used to be
- * worked out where it was wanted, three ways: from the route name's first
- * letters twice and from the word "transmission" in the label once.)
+ * Target module per operation.
  * @type {Object<string, 'DME'|'GS20'>}
  */
 const FLASH_MODULES = {
@@ -54,28 +39,28 @@ const FLASH_MODULES = {
   'tcu-cal-read': 'GS20',
   'tcu-full-read': 'GS20',
 };
-/** The transmission's regions, as core/flash/gs20.js and core/flash/gs20-program.js read and write them. */
+/** Transmission region sizes. */
 const FLASH_TCU_CAL_LENGTH = 0x10000;
 const FLASH_TCU_PROGRAM_LENGTH = 0x40000;
-/** The biggest payload an owner accepts from a helper (1 MB + 448 KB, base64, with room). */
+/** Largest payload accepted from a remote helper. */
 const FLASH_PAYLOAD_MAX = 4 * 1024 * 1024;
 
 /**
  * @typedef {Object} FlashCallbacks
- * @property {(text: string) => void} [stage] - A new step (the status line).
- * @property {(pct: number, what: string) => void} [progress] - Percent of the block being written.
- * @property {(text: string) => void} [note] - A line for the session log.
- * @property {(name: string, bytes: Uint8Array) => void} [attach] - A file for the session log.
- * @property {(text: string) => void} [trace] - A wire trace line (the transmission's writer).
+ * @property {(text: string) => void} [stage] - Status line.
+ * @property {(pct: number, what: string) => void} [progress]
+ * @property {(text: string) => void} [note] - Session log line.
+ * @property {(name: string, bytes: Uint8Array) => void} [attach] - Session log file.
+ * @property {(text: string) => void} [trace] - Wire trace line.
  */
 
 /**
  * @typedef {Object} FlashResult
  * @property {boolean} ok
- * @property {string} status - What to tell the user.
- * @property {boolean} [eraseStarted] - Transmission calibration: whether the erase had begun when it failed.
- * @property {number} [erasedSectors] - Transmission program: sectors erased when it failed.
- * @property {boolean} [programWritten] - Transmission program: the program was on, the calibration failed.
+ * @property {string} status - Message for the user.
+ * @property {boolean} [eraseStarted] - TCU cal: erase had begun when it failed.
+ * @property {number} [erasedSectors] - TCU program: sectors erased when it failed.
+ * @property {boolean} [programWritten] - TCU program: program written, calibration failed.
  * @property {boolean} [calibrationEraseStarted]
  */
 
@@ -90,10 +75,9 @@ function flashCallbacks(cb) {
   };
 }
 
-// ---- the DME ----------------------------------------------------------------------------------------
+// ---- DME ----
 /**
- * The result's status for an image refused before anything was sent
- * (ms45Checksums.parameterProblem / programProblem say why).
+ * Status for an image refused before anything was sent.
  * @param {'calibration'|'program'} what
  * @param {string} why
  * @returns {string}
@@ -102,7 +86,7 @@ function flashRefused(what, why) {
   return `Flash failed, nothing was sent: this is not a ${what} the DME would accept (${why})`;
 }
 
-/** The BMW-FAST protocol's session switch before a flash; nothing on the others. */
+/** Switch the session for a flash on BMW-FAST; no-op otherwise. */
 async function flashDmeEnterFast(diagProtocol) {
   if (diagProtocol !== 'BMW-FAST') return true;
   if (!(await ms45Job('normaler_datenverkehr', 'nein;nein;ja')).ok)
@@ -111,18 +95,15 @@ async function flashDmeEnterFast(diagProtocol) {
 }
 
 /**
- * Flash Tune: erase and write the calibration partition, record, verify.
- * @param {{cal: Uint8Array, diagProtocol: string}} p -
- *   `cal` is the prepared 0x1D000-byte calibration; checksummed and signed here.
+ * Flash Tune: erase, write and verify the calibration.
+ * @param {{cal: Uint8Array, diagProtocol: string}} p - `cal` is checksummed and signed here.
  * @param {FlashCallbacks} c
  * @returns {Promise<FlashResult>}
  */
 async function flashDmeTune(p, c) {
   if (!p.cal || p.cal.length !== MS45_CAL_LENGTH)
     return { ok: false, status: 'The tune is not a 0x1D000-byte calibration' };
-  // checked, checksummed and signed before the DME is asked for anything:
-  // a file that is not a calibration is refused while the one on the car
-  // is still whole (this used to run after the erase)
+  // Validate and sign before touching the DME.
   const bad = ms45Checksums.parameterProblem(p.cal);
   if (bad) return { ok: false, status: flashRefused('calibration', bad) };
   const toFlash = ms45Checksums.signParameters(
@@ -148,10 +129,9 @@ async function flashDmeTune(p, c) {
 }
 
 /**
- * Flash Program: erase and write the external program, the MPC, then the
- * calibration when there is one; record; verify both.
+ * Flash Program: write the external program, the MPC, then any calibration.
  * @param {{flash: Uint8Array, mpc: Uint8Array, hasCal: boolean, diagProtocol: string}} p -
- *   `flash` is the prepared 1 MB external image; checksummed and signed here.
+ *   `flash` (1 MB) is checksummed and signed here.
  * @param {FlashCallbacks} c
  * @returns {Promise<FlashResult>}
  */
@@ -160,9 +140,7 @@ async function flashDmeProgram(p, c) {
     return { ok: false, status: 'The external image is not 1 MB' };
   if (!p.mpc || p.mpc.length !== MS45_MPC_LENGTH)
     return { ok: false, status: 'The MPC image is not 448 KB' };
-  // both images checked, and the calibration checksummed and signed, before
-  // the DME is asked for anything (see flashDmeTune): the calibration's turn
-  // comes after the program and the MPC are already written
+  // Validate and prepare before touching the DME.
   const bad = ms45Checksums.programProblem(p.flash, p.mpc);
   if (bad) return { ok: false, status: flashRefused('program', bad) };
   let calFlash = null;
@@ -204,8 +182,7 @@ async function flashDmeProgram(p, c) {
     }))
   )
     return { ok: false, status: 'Flash failed' };
-  // the program signature spans external + MPC together: an external-only
-  // write leaves the program invalid
+  // Always write the MPC too: the signature spans external and MPC.
   c.note('PHASE: write internal MPC 0x0..0x6FFFF (brick-capable step)');
   c.stage('Flashing Internal Program');
   let ok = await ms45FlashBlock(p.mpc, 0, 0x6ffff, {
@@ -228,28 +205,17 @@ async function flashDmeProgram(p, c) {
     }
   }
   if (!ok) return { ok: false, status: 'Flash failed' };
-  // the erase above always takes the marks sector, so the program pair is
-  // blank now and only this check re-programs it. The DME reads fine
-  // without the check (the loader starts on the calibration pair) but
-  // answers "program missing or incomplete" and parks silent on its next
-  // reset (emulator-measured). WinKFP runs the check too; it must run
-  // whatever calibration came with the file. With a calibration the DME
-  // reads status 6 between the two checks (only the Daten check brings it
-  // back to 1), so the first one neither gates on status 1 nor resets --
-  // the shape of Finish Programming.
+  // Always run this check: it rewrites the program's valid marks.
   ok = await ms45FinishFlash('Programm', !p.hasCal, p.diagProtocol, c.stage);
   if (ok && p.hasCal)
     ok = await ms45FinishFlash('Daten', true, p.diagProtocol, c.stage);
   if (ok) return { ok, status: 'Flash successful' };
-  // every write landed and only the close failed: the chip holds the
-  // image, so Finish Programming can complete it
+  // Only the close failed; Finish Programming can complete it.
   return { ok, status: 'Flash failed' };
 }
 
-// ---- the transmission ---------------------------------------------------------------------------------
-// core/flash/gs20.js and core/flash/gs20-program.js already run a whole write inside one
-// bus lock and throw with the module's state on the error; here that
-// becomes a result the other end of a data channel can carry.
+// ---- transmission ----
+// Turns gs20 write errors into results a data channel can carry.
 
 /**
  * @param {{calibration: Uint8Array, fast: boolean}} p
@@ -317,9 +283,9 @@ async function flashTcuProgram(p, c) {
   }
 }
 
-// ---- the reads ---------------------------------------------------------------------------------------
+// ---- reads ----
 /**
- * Read DME: the tune, or the whole external flash and the MPC.
+ * Read DME: the tune, or the full external flash and MPC.
  * @param {{diagProtocol: string, full: boolean}} p
  * @param {FlashCallbacks} c
  * @returns {Promise<FlashResult & {flash?: Uint8Array, mpc?: Uint8Array|null}>}
@@ -364,9 +330,7 @@ async function flashDmeRead(p, c) {
 }
 
 /**
- * Read Installed Maps: map 1 and every map the map switch stores beside it,
- * as calibrations -- through the block tables (only the stored blocks are
- * read), or an earlier build's full copy.
+ * Read map 1 and every map-switch map, as calibrations.
  * @param {{diagProtocol: string, layout: 'blocks'|'copy'}} p
  * @param {FlashCallbacks} c
  * @returns {Promise<FlashResult & {map1?: Uint8Array, maps?: Uint8Array[]}>}
@@ -396,9 +360,7 @@ async function flashDmeMapsRead(p, c) {
   const maps = [];
   let failed = false;
   if (p.layout === 'blocks') {
-    // the header says which layout; the chunk layout's tables are 1 KB a
-    // map, four times the block layout's, and read short they gave maps 3
-    // to 7 tables of zeros: wrong maps, saved without a word
+    // The header tells the layout; chunk-layout tables are larger.
     let area = await read(
       mapSwitch.TABLES_OFFSET,
       mapSwitch.TABLES_OFFSET + mapSwitch.TABLES_LENGTH - 1
@@ -408,8 +370,7 @@ async function flashDmeMapsRead(p, c) {
         mapSwitch.TABLES_OFFSET,
         mapSwitch.TABLES_OFFSET + mapSwitch.tablesLength('chunks') - 1
       );
-    // tables that did not come back are a failed read, not a car with no
-    // other map: without this the read ended "no other map is stored"
+    // Missing tables are a failed read, not a car with no other map.
     if (!area) failed = true;
     const count = area ? mapSwitch.mapCountFrom(area) : null;
     for (let index = 1; count && index < count && !failed; index++) {
@@ -496,7 +457,7 @@ async function flashTcuFullRead(p, c) {
   }
 }
 
-// ---- the module -------------------------------------------------------------------------------------
+// ---- module ----
 function flashToBase64(bytes) {
   let s = '';
   for (let i = 0; i < bytes.length; i += 0x8000)
@@ -520,7 +481,7 @@ const flashOps = {
   writes(op) {
     return FLASH_WRITES.includes(op);
   },
-  /** The module an operation is done to. @param {string} op @returns {'DME'|'GS20'|''} */
+  /** Target module. @param {string} op @returns {'DME'|'GS20'|''} */
   module(op) {
     return Object.prototype.hasOwnProperty.call(FLASH_MODULES, op)
       ? FLASH_MODULES[op]
@@ -530,18 +491,12 @@ const flashOps = {
   /**
    * Run an operation on this machine's cable.
    * @param {string} op - One of OPS.
-   * @param {object} p - The payload the operation takes (see the functions above).
+   * @param {object} p - The operation's payload.
    * @param {FlashCallbacks} [cb]
    * @returns {Promise<FlashResult>}
    */
   async run(op, p, cb) {
-    // Hold the Web Lock and the screen Wake Lock for the whole operation
-    // (core/flash/flasher.js's _runWithHold, which the DME read already used):
-    // a tab that is not in front has its wake-ups throttled, and a flash is
-    // a long run of telegrams each with a ~500 ms answer budget, so the
-    // first throttled wake-up past that budget read as a silent ECU and
-    // ended the flash at a random block. Browsers without the API run
-    // directly, as before.
+    // Hold Web and Wake Locks so a throttled tab can't stall a flash mid-block.
     const hold =
       typeof _runWithHold === 'function' ? _runWithHold : async (fn) => fn();
     return hold(() => flashOps._run(op, p, cb));
@@ -571,7 +526,7 @@ const flashOps = {
   },
 
   /**
-   * A payload as JSON text for the data channel: bytes as base64, the rest as is.
+   * Payload to JSON for the data channel, bytes as base64.
    * @param {object} p
    * @returns {string}
    */
@@ -583,8 +538,7 @@ const flashOps = {
   },
 
   /**
-   * A result for the data channel: every Uint8Array (or array of them)
-   * becomes base64, named in `_bytes` so decodeResult gives bytes back.
+   * Result for the data channel; byte fields become base64, listed in `_bytes`.
    * @param {object} r
    * @returns {object}
    */
@@ -602,8 +556,7 @@ const flashOps = {
     return out;
   },
   /**
-   * The result back from the channel, its bytes as bytes again. Sizes are
-   * bounded: the biggest read is the DME's 1 MB + 448 KB.
+   * Decode a result from the channel, with size limits.
    * @param {object} b
    * @returns {object}
    */
@@ -627,8 +580,7 @@ const flashOps = {
   },
 
   /**
-   * The payload back from its JSON text, checked to the shape the operation
-   * takes (a helper's text is DATA); anything else is refused.
+   * Decode and validate a helper's payload for the operation; refuse anything else.
    * @param {string} op
    * @param {string} text
    * @returns {object}
@@ -702,16 +654,13 @@ const flashOps = {
   },
 };
 
-// ---- the owner's side of a shared car ----------------------------------------------------------
-// core/remote.js hands a `/api/flash/<op>` request here after the owner has
-// approved it. The operation runs on this machine's cable with its own
-// session log, so the owner keeps a record of what was written to their car,
-// and reports stages, progress and log lines back as they happen.
+// ---- owner's side of a shared car ----
+// Runs approved remote requests from core/remote.js, logged for the owner.
 let flashRemoteBusy = false;
 
 /**
  * @type {Object<string, {label: string, write: boolean, module: string, describe: (text: string) => string, run: (text: string, cb: FlashCallbacks) => Promise<object>}>}
- *   `run` resolves with the result as encodeResult gives it, ready for the channel.
+ *   `run` resolves with an encoded result.
  */
 const flashOperations = {};
 for (const op of FLASH_OPS) {
@@ -719,7 +668,7 @@ for (const op of FLASH_OPS) {
     label: FLASH_LABELS[op],
     write: FLASH_WRITES.includes(op),
     module: FLASH_MODULES[op],
-    /** What the helper asks to write, for the owner's prompt; throws on a payload that is not one. */
+    /** Describe the request for the owner's prompt; throws on a bad payload. */
     describe(text) {
       const p = flashOps.decode(op, text);
       return p.describe || FLASH_LABELS[op];
@@ -727,8 +676,7 @@ for (const op of FLASH_OPS) {
     async run(text, cb) {
       if (flashRemoteBusy)
         return { ok: false, status: 'another flashing operation is running' };
-      // decoded before the flag goes up: a payload that threw here would
-      // leave every later operation refused as "another is running"
+      // Decode before setting the busy flag so a bad payload can't leave it stuck.
       const p = flashOps.decode(op, text);
       flashRemoteBusy = true;
       const c = flashCallbacks(cb);
@@ -737,8 +685,6 @@ for (const op of FLASH_OPS) {
         if (log) {
           await log.start(`remote-${op}`, {
             vin: p.vin,
-            // the hardware number where the helper read one (the DME's);
-            // the transmission has none to give
             module: p.hwRef || (FLASH_MODULES[op] === 'GS20' ? 'GS20' : ''),
           });
           log.note(
@@ -764,7 +710,6 @@ for (const op of FLASH_OPS) {
         });
         if (log) {
           log.note(`Result: ${r.status}`);
-          // History's result is the operation's own (flashLog.outcome)
           log.outcome(r.ok ? 'ok' : 'failed');
         }
         return flashOps.encodeResult(r);

@@ -1,14 +1,6 @@
 /**
- * @file The site as the app's data source: what `window.fetch` is inside
- * the runtime.
- *
- * The app's shim (core/webshim/api-router.js) answers /api/* from chassis
- * archives it fetches with the browser's own fetch, and the job runner and
- * the group resolver fetch data/groups/* the same way. The data behind
- * those paths is BMW-derived and does not ship in this package, so the
- * fetch handed to the runtime maps every site-relative path onto the hosted
- * site (or --api) and keeps what it got on disk, under the CLI's cache
- * directory, for a day. Absolute URLs pass straight through.
+ * @file The runtime's `window.fetch`: site-relative paths come from the
+ * hosted site (or --api), cached on disk for a day; absolute URLs pass through.
  */
 import {
   existsSync,
@@ -20,22 +12,22 @@ import {
 import { dirname, join } from 'node:path';
 import { CACHE_MAX_AGE_MS, cacheDir } from './cache.ts';
 
-/** The hosted app; the default data source. */
+/** The default data source. */
 export const DEFAULT_API = 'https://bmweb.danner.ink/';
 
-/** How the site fetch is configured; set from flags before the runtime loads. */
+/** Site fetch settings, set from flags before the runtime loads. */
 export interface SiteConfig {
-  /** the site's base URL, with a trailing slash */
+  /** base URL, with a trailing slash */
   base: string;
   /** ignore the cache's age */
   refresh: boolean;
-  /** the environment, for the cache location */
+  /** for the cache location */
   env: NodeJS.ProcessEnv;
-  /** the fetch to reach the network with (tests inject one) */
+  /** network fetch (tests pass a fake) */
   fetchImpl: typeof fetch;
 }
 
-/** The live configuration; a mutable singleton the runtime's fetch reads. */
+/** The current settings. */
 const config: SiteConfig = {
   base: DEFAULT_API,
   refresh: false,
@@ -44,8 +36,8 @@ const config: SiteConfig = {
 };
 
 /**
- * Point the site fetch somewhere: the base URL and whether to refresh.
- * @param opts - what to change
+ * Change the site fetch settings.
+ * @param opts
  */
 export function configureSite(opts: Partial<SiteConfig>): void {
   if (opts.base !== undefined) config.base = normalizeBase(opts.base);
@@ -55,17 +47,17 @@ export function configureSite(opts: Partial<SiteConfig>): void {
 }
 
 /**
- * The current site configuration (read-only view).
- * @returns the configuration
+ * The current settings, read-only.
+ * @returns
  */
 export function siteConfig(): Readonly<SiteConfig> {
   return config;
 }
 
 /**
- * A base URL with exactly one trailing slash.
- * @param base - as given
- * @returns normalised
+ * A base URL with a trailing slash.
+ * @param base
+ * @returns
  */
 export function normalizeBase(base: string): string {
   const s = String(base || '').trim();
@@ -73,11 +65,9 @@ export function normalizeBase(base: string): string {
 }
 
 /**
- * The site-relative path of what the runtime asked for: the shim asks for
- * "/api/chassis/E46.chassis", open.js for "api/ecu-index.json", the group
- * resolver for "data/groups/d_motor.json.gz". All become one form.
- * @param input - what fetch was given
- * @returns the path without a leading slash, or null for an absolute URL
+ * A fetch input as a site-relative path.
+ * @param input
+ * @returns no leading slash; null for an absolute URL
  */
 export function sitePath(input: string | URL | Request): string | null {
   const url =
@@ -92,23 +82,20 @@ export function sitePath(input: string | URL | Request): string | null {
 
 /**
  * Where a site path is cached.
- * @param rel - the site-relative path
- * @param env - the environment
- * @returns the file path
+ * @param rel - site-relative
+ * @param env
+ * @returns
  */
 export function siteCachePath(rel: string, env = config.env): string {
-  // the query is not part of the file; the site serves no query-dependent data
+  // the site serves no query-dependent data
   const clean = rel.split('?')[0] as string;
   return join(cacheDir(env), 'site', ...clean.split('/'));
 }
 
 /**
- * Fetch a site path through the cache: a fresh copy is served from disk, a
- * stale or missing one fetched and stored. A failed fetch with a stale copy
- * on disk serves the copy, so a car can be read on yesterday's data when
- * the site is out of reach.
- * @param rel - the site-relative path
- * @returns the bytes and status
+ * Fetch a site path through the cache; a failed fetch falls back to a stale copy.
+ * @param rel - site-relative
+ * @returns
  */
 export async function siteGet(
   rel: string
@@ -138,11 +125,10 @@ export async function siteGet(
 }
 
 /**
- * The fetch the runtime is given as `window.fetch` (before the shim wraps
- * it): site paths through the cache, absolute URLs to the network.
- * @param input - what fetch was given
- * @param init - fetch options (passed through for absolute URLs only)
- * @returns a Response
+ * The runtime's `window.fetch`.
+ * @param input
+ * @param init - used for absolute URLs only
+ * @returns
  */
 export async function siteFetch(
   input: string | URL | Request,

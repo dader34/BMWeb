@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// WebKFP's own part, headless: the flash-file reader and ZB table
-// (core/kfp/daten.js), the CDH host's data pump and buffers (core/kfp/host.js),
-// and the programming logic that is WinKFP's rather than the script's
-// (core/kfp/run.js) -- plus, when the exported scripts are on disk, the gate
-// that refuses a script calling something the host cannot serve.
-//
-//   node tools/verify/test_kfp.js
+// WebKFP's logic: flash-file reader, ZB table, data pump, programming, script gate, packs.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -20,9 +14,8 @@ const ok = (m) => {
   if (process.env.V) console.log('  ok', m);
 };
 
-// ---- the flash file ---------------------------------------------------------
-// Intel HEX as BMW writes it: a $ header, a linear base (04), data (00), a
-// segment base (02) that adds to it, a type-10 data record, the end (01)
+// ---- the flash file ----
+// Intel HEX as BMW writes it, every record type it uses
 const rec = (type, addr, bytes) => {
   const b = [bytes.length, (addr >> 8) & 0xff, addr & 0xff, type, ...bytes];
   const sum = (0x100 - (b.reduce((a, x) => a + x, 0) & 0xff)) & 0xff;
@@ -90,7 +83,7 @@ const hex = [
   ok('parseFile refuses a bad checksum, a cut file, an empty one');
 }
 
-// ---- the ZB table and history ----------------------------------------------
+// ---- the ZB table and history ----
 {
   const dat = [
     ';ZB-NR TYP-NR HW-NR IX SW-NR ...',
@@ -135,8 +128,7 @@ const hex = [
   assert.strictEqual(daten.latestZb(his, '0000001', rows), null);
   ok('latestZb follows the history while the table still lists the successor');
 
-  // a family sold for several chassis has a table and a history per chassis
-  // (all named alike); a module's ZB is in its own chassis's only
+  // one table per chassis; a module's ZB is only in its own chassis's
   const e60 = '7544306,0,7544306,A,7544307DA,x\n7550125,0,7550125,A,,x';
   const e85 = '7561466,0,7561380,A,7561467DA,x\n7550125,9,7550125,B,,x';
   const merged = daten.mergeZbTables([e60, e85]);
@@ -172,7 +164,7 @@ const hex = [
   ok('mergeHistories: a chain that runs through two chassis is followed');
 }
 
-// ---- WinKFP's own logic in run.js ------------------------------------------
+// ---- WinKFP's logic in run.js ----
 {
   assert.deepStrictEqual(kfp.progOrder(1, 0), ['data']);
   assert.deepStrictEqual(kfp.progOrder(2, 0), ['program']);
@@ -184,8 +176,7 @@ const hex = [
   assert.strictEqual(kfp.aifDate(new Date(2026, 10, 7)), '071126');
   ok('aifDate: ddmmyy');
 
-  // the record's fields: what this programming knows, and what it does not
-  // carried forward from the module's newest record rather than zeroed
+  // record fields: what this programming knows; the rest carried from the newest record
   {
     const record = {
       AIF_FG_NR: 'WBAET37495NJ87379',
@@ -207,22 +198,21 @@ const hex = [
     };
     assert.deepStrictEqual(kfp.aifFields(zb, record, '0044570LO02S'), {
       AIF_FG_NR: 'WBAET37495NJ87379',
-      // the ZB programmed, its software number and index: never the record's
+      // the programmed ZB, never the record's
       AIF_ZB_NR: '7561532',
       AIF_SW_NR: '7561533',
       AIF_AENDERUNGS_INDEX: 'DA',
       AIF_BEHOERDEN_NR: '0000000',
-      // who programmed it
       AIF_SERIEN_NR: 'BMWEB',
-      // what the programming does not know stays as the workshop wrote it
+      // unknown to the programming: kept from the record
       AIF_HAENDLER_NR: '000240',
       AIF_KM: '81234',
-      // the program file's own reference, not the record's older one
+      // the program file's reference
       AIF_PROG_NR: '0044570LO02S',
     });
     ok('aifFields: the ZB programmed, with dealer and mileage carried forward');
 
-    // a module with no record (or one that could not be read): the defaults
+    // no readable record: the defaults
     for (const none of [null, {}, { AIF_HAENDLER_NR: '', AIF_KM: '' }])
       assert.deepStrictEqual(kfp.aifFields(zb, none, ''), {
         AIF_FG_NR: 'WBAET37495NJ87379',
@@ -237,8 +227,7 @@ const hex = [
       });
     ok('aifFields: a module with no record gets the defaults');
 
-    // the last seven of the VIN: completed from the record that ends in
-    // them, left alone when the record is another car's
+    // short VIN completed from a matching record, never another car's
     assert.strictEqual(
       kfp.aifFields({ ...zb, vin: 'nj87379' }, record, '').AIF_FG_NR,
       'WBAET37495NJ87379'
@@ -249,8 +238,7 @@ const hex = [
     );
     ok('aifFields: a seven-character VIN is completed from its own record');
 
-    // data alone in expert mode (no program file): the program on the
-    // module is the one it had, and so is its reference
+    // data only: program and reference stay as they were
     assert.strictEqual(
       kfp.aifFields(zb, record, '').AIF_PROG_NR,
       '0044570LO00S'
@@ -268,7 +256,7 @@ const hex = [
       kfp.aifFields({ ...zb, approval: '' }, record, '').AIF_BEHOERDEN_NR,
       '1037367'
     );
-    // what is given wins, and a malformed value in the record is not carried
+    // given values win; malformed record values are dropped
     const given = kfp.aifFields(
       {
         ...zb,
@@ -324,7 +312,7 @@ const hex = [
   );
 }
 
-// ---- the host: data pump and buffers ----------------------------------------
+// ---- the host: data pump and buffers ----
 {
   const runs = [
     { address: 0x20000, bytes: Uint8Array.from([1, 2, 3, 4, 5, 6]) },
@@ -387,7 +375,7 @@ const hex = [
   ok('CDHBinBufAppend (builtin_63) appends at the end, a bad handle is 1');
 }
 
-// ---- every exported script passes the gate (when the export is on disk) ----
+// ---- every exported script passes the gate ----
 {
   const dirs = [
     path.join(R, 'data', 'kfp'),
@@ -418,16 +406,8 @@ const hex = [
   }
 }
 
-// ---- packed SP-Daten ---------------------------------------------------------
-// The packer is Python (tools/export/kfp_spdaten_pack.py) and the reader is
-// the app's (daten.openPack): pack real-shaped files with the one, read them
-// back with the other, and they must be the same bytes. Then the property
-// that matters more than the round trip: a pack that would give back a
-// DIFFERENT file is refused, never returned.
-//
-// The zstd decoder here is Node's own, the reference: this checks the FORMAT.
-// That the decoder the app ships (vendor/fzstd.js) gives the same bytes is
-// test_fzstd.js's job.
+// ---- packed SP-Daten ----
+// packer and reader agree byte for byte; a pack that alters a file is refused
 {
   const os = require('os');
   const zlib = require('zlib');
@@ -450,18 +430,14 @@ const hex = [
       return t;
     };
     const files = {
-      // two versions that share most of their bytes, CRLF, BMW's header; the
-      // second has a record put in near the top, which moves every line
-      // after it against the first
+      // two near-identical versions, the second with an extra record near the top
       'E46/MOD/1111111A.0PA': head + body(3) + ':00000001FF\r\n',
       'E46/MOD/2222222A.0PA':
         head +
         ':1000000000112233445566778899AABBCCDDEEFF00\r\n' +
         body(3, 1) +
         ':00000001FF\r\n',
-      // LF only and no newline at the end; a lower-case record, a record
-      // with a wrong checksum and an odd-length one, none of which may be
-      // rewritten; a base-address record between data records
+      // odd records that must not be rewritten
       'E46/MOD/A3333333.0DA':
         ';x\n:0a0b0c\n:ABC\n:0400000001020304F3\n' +
         rec(4, 0, [0, 1]) +
@@ -551,7 +527,6 @@ const hex = [
       );
       ok('the same file under two chassis is one file in the pack');
 
-      // the two versions' records are data in one payload stream, not lines:
       // the pack is far smaller than either file
       const [p0, place0] = packed.modules.MOD.E46.at['1111111A.0PA'];
       assert.ok(
@@ -560,7 +535,7 @@ const hex = [
       );
       ok('versions of a file share their bytes in the pack');
 
-      // damage one payload byte: the reader must refuse the file
+      // one damaged payload byte: the reader refuses the file
       const good = packBytes(p0);
       const hlen = new DataView(good.buffer).getUint32(6, true);
       const header = JSON.parse(

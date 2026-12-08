@@ -1,59 +1,18 @@
-// The GS20 (A5S390R) transmission's calibration: checksum, read and WRITE
-// over raw DS2, in the browser.
+// GS20 transmission calibration: checksum, read and write over raw DS2.
 //
-// The transmission's SGBD cannot do any of this: gs20.prg exposes twenty-one
-// jobs and none of them programs memory, and the dump SPEICHER_LESEN assembles
-// comes back with its 16 KB blocks in the wrong places. So the telegrams are
-// built by hand and go down the cable through Ds2Wire (core/webshim/
-// ds2-wire.js), the bus's own exchange fed a hand-built CommParams. The
-// sequence -- session, unlock, status, erase, wait, write, commit -- and its
-// region, chunk and timing were taken from the macOS flasher, which verified
-// a full calibration write against a real transmission: the read-back
-// matched the written calibration byte for byte. The answers are judged the
-// way BMW's own programming SGBD for this module (10GD20.prg, which WinKFP
-// runs) judges them: erase and write sub-statuses, the written-byte count
-// each write echoes, and a closing 0A in which the module checks the
-// calibration's checksum itself (decoded in projects/winkfp-re/GS20-FLASH.md).
-//
-// Safety, in order of importance:
-//   * The calibration's checksum is corrected before anything is sent, so a
-//     tune file carrying a stale one cannot reach the car.
-//   * The boot block and program live outside this region and are never
-//     addressed, so a failed or interrupted write leaves the module still
-//     answering and still flashable.
-//   * A status request proves the module is open for flash commands before
-//     the erase; a module that is not open refuses it there, with nothing
-//     erased, instead of part way through a write.
-//   * The whole session holds the bus lock, and the UI confirms before this
-//     is ever called (see screens/flashing/tcu.js).
-//
-// The public surface:
-//   gs20Checksum                       compute / stored / verify / correct / version
-//   gs20ReadCalibration({fast, onStage, onProgress, abort}) -> Uint8Array (64 KB)
-//   gs20WriteCalibration(bytes, {fast, onStage, onProgress, abort})
-//                                      -> { checksumCorrected, volts }
-//   Gs20CalReader / Gs20CalWriter      the engine over a Ds2Wire, for tests
+// - Correct the checksum before sending anything.
+// - Never address the boot block or the program from here.
+// - Check the module is open for flash commands before erasing.
+// - Hold the bus lock for the whole session; the UI confirms first.
 
-/** Where the calibration lives in the module's address space. */
 const GS20_CAL_ADDRESS = 0x090000;
-/** A GS20 calibration is exactly this long. */
 const GS20_CAL_LENGTH = 0x10000;
-/** The quickest rate the transmission offers, thirteen times 9600. */
 const GS20_FAST_BAUD = 125000;
-/** DS2 on the K line, where the rest of the app expects the module. */
+/** The rate the rest of the app expects. */
 const GS20_DEFAULT_BAUD = 9600;
 
-// ---- checksum ----------------------------------------------------------------
-// The transmission verifies this at power-up. A calibration whose stored
-// value does not match its data is rejected: the box falls back to a limp
-// program (fixed gear, no adaptation) and stores a calibration fault. Nothing
-// here ever reaches the car without verify() agreeing first.
-//
-// Algorithm (recovered from the car, 2026-09-19): CRC-16 in its reflected
-// (LSB-first) form over polynomial 0xA001, initial value zero, across
-// [0x2A, 0xFFC8), stored byte-swapped at 0x0D:0x0E. Validated against eight
-// calibrations spanning both shipped software levels (7552700 "90" and
-// 7544721 "89").
+// ---- checksum ----
+// Never send a calibration verify() rejects. CRC-16/ARC, stored byte-swapped.
 const GS20_CRC_RANGE_START = 0x2a;
 const GS20_CRC_RANGE_END = 0xffc8; // exclusive
 const GS20_CRC_STORED_AT = 0x0d; // high byte first
@@ -72,11 +31,10 @@ const GS20_CRC_TABLE = (() => {
  */
 const gs20Checksum = {
   /**
-   * The value that belongs at 0x0D:0x0E for this calibration, in the order
-   * it is stored (high byte first).
-   * @param {Uint8Array} cal - The calibration image.
-   * @returns {number} The 16-bit stored form.
-   * @throws {Error} When the image is shorter than the checksummed range.
+   * The checksum this calibration should store, high byte first.
+   * @param {Uint8Array} cal
+   * @returns {number}
+   * @throws {Error} When the image is too short.
    */
   compute(cal) {
     if (!cal || cal.length < GS20_CRC_RANGE_END) {
@@ -89,12 +47,11 @@ const gs20Checksum = {
     for (let i = GS20_CRC_RANGE_START; i < GS20_CRC_RANGE_END; i++) {
       crc = (crc >>> 8) ^ GS20_CRC_TABLE[(crc ^ cal[i]) & 0xff];
     }
-    // stored byte-swapped relative to the running value
     return ((crc & 0xff) << 8) | (crc >>> 8);
   },
   /**
-   * The checksum currently stored in the image.
-   * @param {Uint8Array} cal - The calibration image.
+   * The checksum stored in the image.
+   * @param {Uint8Array} cal
    * @returns {number}
    */
   stored(cal) {
@@ -105,16 +62,15 @@ const gs20Checksum = {
   },
   /**
    * True when the stored checksum matches the data.
-   * @param {Uint8Array} cal - The calibration image.
+   * @param {Uint8Array} cal
    * @returns {boolean}
    */
   verify(cal) {
     return gs20Checksum.stored(cal) === gs20Checksum.compute(cal);
   },
   /**
-   * A copy with the checksum corrected. The input is left alone so a caller
-   * can still show what changed.
-   * @param {Uint8Array} cal - The calibration image.
+   * A copy with the checksum corrected; the input is left alone.
+   * @param {Uint8Array} cal
    * @returns {Uint8Array}
    */
   correct(cal) {
@@ -125,10 +81,8 @@ const gs20Checksum = {
     return out;
   },
   /**
-   * The calibration's own version string, which it repeats in the block past
-   * the checksummed range, e.g. "G2210_0090C0ER10"; null when the image
-   * carries nothing recognisable.
-   * @param {Uint8Array} cal - The calibration image.
+   * The calibration's version string, e.g. "G2210_0090C0ER10", or null.
+   * @param {Uint8Array} cal
    * @returns {string|null}
    */
   version(cal) {
@@ -143,10 +97,8 @@ const gs20Checksum = {
     return text.length >= 8 ? text.slice(0, 16) : null;
   },
   /**
-   * The release digits a calibration names for itself: the four digits after
-   * the underscore of "G2210_0090C0ER10", the same number the transmission
-   * reports as its software reference. Null when nothing can be read.
-   * @param {Uint8Array} cal - The calibration image.
+   * The release number from the version string ("0090" in "G2210_0090C0ER10"), or null.
+   * @param {Uint8Array} cal
    * @returns {string|null}
    */
   release(cal) {
@@ -158,7 +110,7 @@ const gs20Checksum = {
   },
 };
 
-// ---- the engine over a wire --------------------------------------------------
+// ---- wire engine ----
 const GS20_NORMAL_TIMEOUT_MS = 1000;
 const GS20_READ_TIMEOUT_MS = 3000;
 const GS20_ERASE_TIMEOUT_MS = 60000;
@@ -166,27 +118,21 @@ const GS20_RETRIES = 3;
 const GS20_RETRY_DELAY_MS = 100;
 const GS20_BUSY_POLL_MS = 100;
 const GS20_MAX_BUSY_POLLS = 600; // 60 s at 100 ms
-/** A plain reply (already open / now open) is five bytes; a challenge 46. */
+/** Unlock reply lengths: open, or a challenge. */
 const GS20_SHORT_REPLY = 5;
 const GS20_CHALLENGE_REPLY = 46;
-/** Supply voltage: command 0B 03 answers a 48-byte block; the volts sit here. */
 const GS20_VOLTAGE_OFFSET = 10;
 const GS20_VOLTAGE_SCALE = 0.10196078;
-/**
- * Flash sub-statuses (frame byte 8) that BMW's programming SGBD, 10GD20.prg,
- * takes as a failed region in its 07 0F status check: WinKFP stops on these
- * before the erase and after the last write.
- */
+/** Flash sub-statuses that mean a failed region. */
 const GS20_STATUS_FAULTS = [2, 3, 4, 5, 6, 9];
-/** In a write answer, frame byte 7 echoes how many bytes were programmed. */
+/** Write answer byte holding the count programmed. */
 const GS20_WRITE_COUNT_OFFSET = 7;
-/** In the 0A answer, frame byte 3: 0 when the calibration's checksum holds. */
+/** Checksum-check answer byte: 0 when the checksum holds. */
 const GS20_CHECKSUM_RESULT_OFFSET = 3;
 
 /**
- * Whether an erase or write sub-status reports success, by 10GD20.prg's
- * rule: 1, or any value with the top bit set.
- * @param {number|null} sub - The sub-status byte.
+ * Whether an erase or write sub-status means success (1 or top bit set).
+ * @param {number|null} sub
  * @returns {boolean}
  */
 function _gs20FlashOk(sub) {
@@ -194,9 +140,9 @@ function _gs20FlashOk(sub) {
 }
 
 /**
- * The 07 <sub> <addr24> 00 command the flash commands share.
+ * A flash command with a 24-bit address.
  * @param {number} sub - 0x06 erase, 0x0F status.
- * @param {number} address - The 24-bit address.
+ * @param {number} address
  * @returns {number[]}
  */
 function _gs20AddressCommand(sub, address) {
@@ -211,8 +157,8 @@ function _gs20AddressCommand(sub, address) {
 }
 
 /**
- * `0x090000` style, for messages.
- * @param {number} n - An address.
+ * An address as `0x090000`.
+ * @param {number} n
  * @returns {string}
  */
 function _gs20Hex(n) {
@@ -220,8 +166,8 @@ function _gs20Hex(n) {
 }
 
 /**
- * Throw when the caller has cancelled.
- * @param {AbortSignal|undefined} abort - The cancel signal.
+ * Throw when cancelled.
+ * @param {AbortSignal|undefined} abort
  * @throws {Error} 'cancelled'.
  */
 function _gs20Check(abort) {
@@ -229,18 +175,15 @@ function _gs20Check(abort) {
 }
 
 /**
- * One exchange with the transmission, with the reference tool's retry:
- * three attempts a hundred milliseconds apart, over a transport failure
- * and over a refused status alike. A module-level refusal is reported by
- * its status byte, a transport failure by the bus's own error.
- * @param {Ds2Wire} wire - The link.
- * @param {number} address - The module's DS2 address.
- * @param {number[]} payload - The command bytes.
- * @param {number} timeoutMs - How long the module may take to answer.
+ * One exchange with the transmission, retried on failure or refusal.
+ * @param {Ds2Wire} wire
+ * @param {number} address - DS2 address.
+ * @param {number[]} payload
+ * @param {number} timeoutMs
  * @param {string} what - The step, for the error.
  * @param {{abort?: AbortSignal, allowBusy?: boolean, allowRefused?: boolean}} [opts]
  * @returns {Promise<number[]>} The answer frame.
- * @throws {Error} After the last attempt, naming the step and the last cause.
+ * @throws {Error} After the last attempt.
  */
 async function _gs20Exchange(
   wire,
@@ -276,26 +219,18 @@ async function _gs20Exchange(
 }
 
 /**
- * Reads a GS20 calibration over raw DS2.
- *
- * The module reads within 16 KB pages and wraps to the start of the region
- * when a request crosses one, so the bytes past the boundary come back as
- * the calibration header instead of the data that lives there (measured on
- * the car at 0x094000). Every request is trimmed to end at a page boundary,
- * and every chunk is placed at the offset it was asked for rather than
- * appended, so a short or repeated reply cannot quietly shift the image.
+ * Reads a GS20 calibration over raw DS2. Reads never cross a 16 KB page.
  */
 class Gs20CalReader {
-  /** Bytes per read telegram: keeps the reply inside DS2's one length byte. */
+  /** Bytes per read, so the reply fits DS2's length byte. */
   static get CHUNK() {
     return 123;
   }
-  /** The module's read page. */
   static get PAGE() {
     return 0x4000;
   }
   /**
-   * @param {Ds2Wire} wire - The link.
+   * @param {Ds2Wire} wire
    * @param {{note?: (text: string) => void, address?: number}} [opts]
    */
   constructor(wire, opts = {}) {
@@ -307,8 +242,8 @@ class Gs20CalReader {
   /**
    * Read the whole calibration.
    * @param {{onProgress?: (pct: number) => void, abort?: AbortSignal}} [opts]
-   * @returns {Promise<Uint8Array>} The 64 KB image.
-   * @throws {Error} On cancel, a refused read, or a short reply.
+   * @returns {Promise<Uint8Array>}
+   * @throws {Error} On cancel, refusal or a short reply.
    */
   async read(opts = {}) {
     const image = new Uint8Array(GS20_CAL_LENGTH);
@@ -344,13 +279,12 @@ class Gs20CalReader {
   }
 
   /**
-   * One chunk, as the diagnostic SGBD reads it: 06, a 32-bit address and a
-   * count. The answer is [address][length][status][data ...][checksum].
-   * @param {number} address - Where to read.
-   * @param {number} length - How many bytes (at most 123).
-   * @param {AbortSignal} [abort] - Cancel signal.
+   * Read one chunk, retried.
+   * @param {number} address
+   * @param {number} length - At most 123.
+   * @param {AbortSignal} [abort]
    * @returns {Promise<Uint8Array>} Exactly `length` bytes.
-   * @throws {Error} When the module refused or answered short, after the retries.
+   * @throws {Error} When refused or short after the retries.
    */
   async readBytes(address, length, abort) {
     const payload = [
@@ -399,17 +333,12 @@ class Gs20CalReader {
  * Writes a GS20 calibration over raw DS2: unlock, erase, wait, write, commit.
  */
 class Gs20CalWriter {
-  /**
-   * Data bytes per write telegram. A write telegram is 1 address + 1 length
-   * + 6 header + data + 1 checksum; the length byte caps the total at 255,
-   * so 118 is what the reference tool uses and the most that fits with
-   * headroom.
-   */
+  /** Data bytes per write telegram. */
   static get CHUNK() {
     return 118;
   }
   /**
-   * @param {Ds2Wire} wire - The link.
+   * @param {Ds2Wire} wire
    * @param {{note?: (text: string) => void, address?: number}} [opts]
    */
   constructor(wire, opts = {}) {
@@ -417,17 +346,15 @@ class Gs20CalWriter {
     this._note = opts.note || (() => {});
     this._address = opts.address == null ? DS2_ADDRESS.tcu : opts.address;
     /**
-     * Whether an erase was sent. Until it is, a failure has left the
-     * calibration exactly as it was, and saying otherwise would send someone
-     * hunting a problem they do not have.
+     * Whether an erase was sent.
      * @type {boolean}
      */
     this.eraseStarted = false;
   }
 
   /**
-   * @param {number[]} payload - The command bytes.
-   * @param {number} timeoutMs - How long the module may take to answer.
+   * @param {number[]} payload
+   * @param {number} timeoutMs
    * @param {string} what - The step, for the error.
    * @param {{abort?: AbortSignal, allowBusy?: boolean, allowRefused?: boolean}} [opts]
    * @returns {Promise<number[]>}
@@ -444,13 +371,8 @@ class Gs20CalWriter {
   }
 
   /**
-   * Start a session. Without this the module refuses the unlock that
-   * follows, the same way whether the cable is wrong or the session was
-   * simply never opened. A module whose program is erased answers from its
-   * boot block, which refuses the open (0xA2) because it is already in
-   * programming mode -- and then takes unlock, erase and write as usual, so
-   * that refusal is noted rather than fatal.
-   * @param {AbortSignal} [abort] - Cancel signal.
+   * Open a session; a refusal (already programming) is only noted.
+   * @param {AbortSignal} [abort]
    * @returns {Promise<void>}
    */
   async openSession(abort) {
@@ -471,26 +393,19 @@ class Gs20CalWriter {
   }
 
   /**
-   * Take the module back out of programming mode. A transmission left in it
-   * keeps answering its own requests while holding the line against
-   * everything else, so the engine control unit stops identifying and the
-   * cable looks broken. An identification request is what settles it.
-   * Failing to close is not worth raising over: the calibration is written.
+   * Leave programming mode, best effort; a module left in it blocks the bus.
    * @returns {Promise<void>}
    */
   async closeSession() {
     try {
       await this._exchange([0x00], GS20_NORMAL_TIMEOUT_MS, 'session close');
     } catch (e) {
-      /* nothing useful to do; the write itself has finished */
+      /* best effort */
     }
   }
 
   /**
-   * Supply voltage, worth knowing before an erase: the module browning out
-   * midway is one of the few ways to be left holding half a calibration.
-   * Command 0B 03 answers a 48-byte block; the voltage sits at offset 10,
-   * scaled by 0.10196078 (12.44 V against a parked car).
+   * Supply voltage; check it before erasing.
    * @returns {Promise<number>} Volts, 0 when the block is too short.
    */
   async readBatteryVolts() {
@@ -506,18 +421,13 @@ class Gs20CalWriter {
   }
 
   /**
-   * Open the module for programming. It either reports itself already open,
-   * with a five-byte reply, or returns a 46-byte challenge to answer. The
-   * answer is four bytes, each the sum of three taken from the challenge:
-   * one the seed points at, one from offset 18 and one from offset 41. The
-   * bytes involved happen to be ASCII, so a valid key looks oddly uniform;
-   * that is not a sign of it being wrong.
-   * @param {AbortSignal} [abort] - Cancel signal.
+   * Unlock the module for programming via seed and key.
+   * @param {AbortSignal} [abort]
    * @returns {Promise<void>}
    * @throws {Error} On an unexpected challenge or a rejected key.
    */
   async unlock(abort) {
-    const seed = 1 + Math.floor(Math.random() * 23); // 1..23, like the reference
+    const seed = 1 + Math.floor(Math.random() * 23); // 1..23
     const reply = await this._exchange(
       [0x90, 0x42, 0x4d, 0x57, seed],
       GS20_NORMAL_TIMEOUT_MS,
@@ -545,8 +455,7 @@ class Gs20CalWriter {
         abort,
       }
     );
-    // a short reply means the module is now open; its trailing byte varies
-    // and is not a result code
+    // a short reply means open; its last byte is not a result code
     if ((accepted.length > 1 ? accepted[1] : 0) !== GS20_SHORT_REPLY) {
       throw new Error(
         `the transmission did not accept the unlock key: ${busTrace.hex(accepted.slice(0, 16))}`
@@ -555,11 +464,10 @@ class Gs20CalWriter {
   }
 
   /**
-   * Ask the flash for its status, which only an open module answers. Nothing
-   * is modified, so this is the last chance to stop cheaply.
-   * @param {AbortSignal} [abort] - Cancel signal.
+   * Check the module is open for flash commands, before anything is erased.
+   * @param {AbortSignal} [abort]
    * @returns {Promise<void>}
-   * @throws {Error} Saying nothing was erased, when the module is not open.
+   * @throws {Error} When the module is not open.
    */
   async confirmFlashAccepted(abort) {
     let reply;
@@ -595,9 +503,8 @@ class Gs20CalWriter {
   }
 
   /**
-   * Erase the calibration sector, then poll until the module stops
-   * reporting busy.
-   * @param {AbortSignal} [abort] - Cancel signal.
+   * Erase the calibration sector and wait until not busy.
+   * @param {AbortSignal} [abort]
    * @returns {Promise<void>}
    * @throws {Error} When the erase is refused or the module stays busy.
    */
@@ -633,13 +540,11 @@ class Gs20CalWriter {
   }
 
   /**
-   * Program the image. Pairs of blank bytes are stepped over rather than
-   * written, and a chunk is trimmed back past any blank tail, so only cells
-   * that carry data are programmed.
-   * @param {Uint8Array} image - The checksum-corrected 64 KB image.
+   * Program the image, skipping blank (0xFF) byte pairs.
+   * @param {Uint8Array} image - Checksum-corrected.
    * @param {{onProgress?: (pct: number) => void, abort?: AbortSignal}} [opts]
    * @returns {Promise<void>}
-   * @throws {Error} When a write is rejected, naming the address and fault.
+   * @throws {Error} When a write is rejected.
    */
   async writeRegion(image, opts = {}) {
     let offset = 0;
@@ -699,11 +604,10 @@ class Gs20CalWriter {
   }
 
   /**
-   * The closing status request, which unlike the others insists the
-   * sub-status reports the operation actually completed.
-   * @param {AbortSignal} [abort] - Cancel signal.
+   * Wait for the module to confirm the write completed.
+   * @param {AbortSignal} [abort]
    * @returns {Promise<void>}
-   * @throws {Error} When the module never confirms, or reports a flash fault.
+   * @throws {Error} When it never confirms or reports a fault.
    */
   async commit(abort) {
     for (let poll = 0; poll < GS20_MAX_BUSY_POLLS; poll++) {
@@ -729,13 +633,10 @@ class Gs20CalWriter {
   }
 
   /**
-   * Ask the module to check the calibration's checksum itself (0A), as
-   * WinKFP does after every flash. It answers busy while it sums, then 0 in
-   * frame byte 3 when the checksum holds; 4 is a mismatch, a calibration it
-   * would reject at power-up.
-   * @param {AbortSignal} [abort] - Cancel signal.
+   * Have the module check the calibration checksum itself.
+   * @param {AbortSignal} [abort]
    * @returns {Promise<void>}
-   * @throws {Error} When the module reports the checksum wrong or stays busy.
+   * @throws {Error} When the checksum is wrong or the module stays busy.
    */
   async verifyChecksum(abort) {
     for (let poll = 0; poll < GS20_MAX_BUSY_POLLS; poll++) {
@@ -762,9 +663,8 @@ class Gs20CalWriter {
   }
 
   /**
-   * Write a calibration. The image must be exactly 64 KB; its checksum is
-   * corrected first, so the caller may pass a freshly edited tune.
-   * @param {Uint8Array} calibration - The image to write.
+   * Write a 64 KB calibration, correcting its checksum first.
+   * @param {Uint8Array} calibration
    * @param {{onProgress?: (pct: number) => void, onStage?: (text: string) => void, abort?: AbortSignal}} [opts]
    * @returns {Promise<{checksumCorrected: boolean}>}
    * @throws {Error} On a wrong size, a refused step, or cancel.
@@ -777,8 +677,7 @@ class Gs20CalWriter {
       );
     }
     const stage = opts.onStage || (() => {});
-    // correct the checksum before a single byte goes out: a calibration the
-    // module rejects at power-up is the one failure this can prevent outright
+    // Correct the checksum before sending anything.
     const image = gs20Checksum.correct(calibration);
     const checksumCorrected =
       gs20Checksum.stored(calibration) !== gs20Checksum.stored(image);
@@ -794,7 +693,6 @@ class Gs20CalWriter {
     await this.openSession(opts.abort);
     stage('unlocking');
     await this.unlock(opts.abort);
-    // prove the module really will take flash commands before erasing
     await this.confirmFlashAccepted(opts.abort);
 
     stage(`erasing ${_gs20Hex(GS20_CAL_ADDRESS)}`);
@@ -815,12 +713,11 @@ class Gs20CalWriter {
   }
 }
 
-// ---- orchestration on the car ---------------------------------------------------
+// ---- on the car ----
 /**
- * Try the fast rate for a bulk transfer. A module that will not take it
- * costs only speed, so the refusal is logged and the session carries on.
- * @param {Ds2Wire} wire - The link.
- * @param {(text: string) => void} stage - Progress callback.
+ * Try the fast rate; on refusal, carry on at the current rate.
+ * @param {Ds2Wire} wire
+ * @param {(text: string) => void} stage
  * @returns {Promise<void>}
  */
 async function _gs20TryFast(wire, stage) {
@@ -833,33 +730,32 @@ async function _gs20TryFast(wire, stage) {
 }
 
 /**
- * Leave the module on the rate the rest of the app expects. Best effort.
- * @param {Ds2Wire} wire - The link.
+ * Return the module to the default rate, best effort.
+ * @param {Ds2Wire} wire
  * @returns {Promise<void>}
  */
 async function _gs20BackToDefault(wire) {
   try {
     await wire.switchBaud(DS2_ADDRESS.tcu, GS20_DEFAULT_BAUD);
   } catch (e) {
-    /* the module may already be back, or gone; nothing more to do here */
+    /* best effort */
   }
 }
 
 /**
  * Read the transmission's calibration off the car.
  * @param {Object} [opts]
- * @param {boolean} [opts.fast=true] - Move to 125000 baud for the transfer.
- * @param {(text: string) => void} [opts.onStage] - Progress callback.
- * @param {(pct: number) => void} [opts.onProgress] - Progress 0..100.
- * @param {AbortSignal} [opts.abort] - Cancels the read.
- * @returns {Promise<Uint8Array>} The 64 KB calibration.
+ * @param {boolean} [opts.fast=true] - Use 125000 baud.
+ * @param {(text: string) => void} [opts.onStage]
+ * @param {(pct: number) => void} [opts.onProgress]
+ * @param {AbortSignal} [opts.abort]
+ * @returns {Promise<Uint8Array>}
  */
 function gs20ReadCalibration(opts = {}) {
   const stage = opts.onStage || (() => {});
   return ds2WireSession(
     async (wire) => {
-      // a plain read needs no session: the 06 read answers in the module's
-      // normal mode, which is how the reference tool reads it
+      // reading needs no session
       if (opts.fast !== false) await _gs20TryFast(wire, stage);
       try {
         stage('reading calibration');
@@ -876,19 +772,16 @@ function gs20ReadCalibration(opts = {}) {
 }
 
 /**
- * Write a calibration to the transmission. The UI MUST have confirmed this
- * with the operator first; the engine refuses an unconfirmed call.
- * @param {Uint8Array} calibration - The 64 KB image (checksum corrected here).
+ * Write a calibration to the transmission; refuses without UI confirmation.
+ * @param {Uint8Array} calibration - 64 KB; checksum corrected here.
  * @param {Object} [opts]
  * @param {boolean} opts.confirmed - The operator's explicit confirmation.
- * @param {boolean} [opts.fast=true] - Move to 125000 baud for the transfer.
- * @param {(text: string) => void} [opts.onStage] - Progress callback.
- * @param {(pct: number) => void} [opts.onProgress] - Progress 0..100.
- * @param {AbortSignal} [opts.abort] - Cancels (never mid-erase: see below).
+ * @param {boolean} [opts.fast=true] - Use 125000 baud.
+ * @param {(text: string) => void} [opts.onStage]
+ * @param {(pct: number) => void} [opts.onProgress]
+ * @param {AbortSignal} [opts.abort] - Never cancels mid-erase.
  * @returns {Promise<{checksumCorrected: boolean, volts: number|null, eraseStarted: boolean}>}
- * @throws {Error} Unconfirmed, low battery, or whatever step refused. The
- *   error carries `eraseStarted` so the UI can say whether the calibration
- *   on the car was touched.
+ * @throws {Error} Carries `eraseStarted`.
  */
 function gs20WriteCalibration(calibration, opts = {}) {
   if (!opts.confirmed) {
@@ -902,13 +795,11 @@ function gs20WriteCalibration(calibration, opts = {}) {
       const writer = new Gs20CalWriter(wire, { note: stage });
       let volts = null;
       try {
-        // the session has to be open before anything else is asked of the
-        // module: without it even a supply reading comes back refused
+        // open the session first; the module refuses everything else without it
         stage('opening session');
         await writer.openSession(opts.abort);
 
-        // worth knowing, not worth failing over: a module left mid-session by
-        // an earlier run refuses this while still flashing perfectly well
+        // a failed voltage read is not fatal
         try {
           volts = await writer.readBatteryVolts();
           stage(`battery ${volts.toFixed(1)} V`);
@@ -922,9 +813,7 @@ function gs20WriteCalibration(calibration, opts = {}) {
           );
         }
 
-        // five hundred odd telegrams at 9600 leave the calibration erased for
-        // minutes rather than tens of seconds; the change is made after the
-        // session is open and before anything is erased
+        // switch to the fast rate before erasing
         if (opts.fast !== false) await _gs20TryFast(wire, stage);
 
         const result = await writer.write(calibration, {
@@ -932,8 +821,7 @@ function gs20WriteCalibration(calibration, opts = {}) {
           onProgress: opts.onProgress,
           abort: opts.abort,
         });
-        // the programming-log entry, written while the session is still
-        // unlocked (core/flash/gs20-program.js adds writeAifRecord); never fatal
+        // programming record, while still unlocked (from gs20-program.js); never fatal
         let aif = null;
         let aifError = null;
         if (opts.aifRecord && typeof writer.writeAifRecord === 'function') {

@@ -1,13 +1,10 @@
 /**
- * @file Vehicle identity: what an SA number is called -- the chassis order
- * dictionary's keyword and the parts catalogue's dated English name.
- *
- * Fourth piece of core/vehicle-identity/; leans on tables.js for the
- * chassis tables and on fa.js for the code spelling.
+ * @file What an SA option number is called: the order dictionary keyword and
+ * the parts catalogue's dated English name.
  */
 
 /**
- * One dated name row off data/sanames.js: [art, from, to, name].
+ * One dated name row: [art, from, to, name].
  * @typedef {[string, number, number, string]} SaNameRow
  */
 
@@ -18,24 +15,16 @@
   const Tables = VI.tablesFor ? VI : require('./tables.js');
   const Fa = VI.saCode ? VI : require('./fa.js');
 
-  /**
-   * Rank of the catalogue "art" letter when several rows share a number:
-   * options ('S') outrank the country/package/accessory codes that share
-   * the number space -- <0807> is "National version Japan" only because no
-   * option 807 exists.
-   */
+  /** Which row wins when several share a number, by kind letter; options ('S') first. */
   const SA_ART_RANK = { S: 0, L: 1, Q: 2, N: 3, Y: 4, X: 5, V: 6 };
-  /** Rank for an art letter the table above does not list. */
+  /** Rank for an unlisted kind letter. */
   const SA_ART_UNRANKED = 9;
 
   /**
-   * What an SA number means, from the chassis order dictionary. Falls back
-   * to null so a caller can show the bare number rather than invent a label.
-   * The dictionaries are keyed by number; an alphanumeric code has no entry
-   * and must not borrow one by way of its digits.
-   * @param {string|null|undefined} chassis - Chassis id.
-   * @param {unknown} code - The SA code.
-   * @returns {string|null} The keyword(s), comma-joined, or null.
+   * An SA number's keywords from the chassis order dictionary; numeric codes only.
+   * @param {string|null|undefined} chassis
+   * @param {unknown} code
+   * @returns {string|null} comma-joined keywords
    */
   function saLabel(chassis, code) {
     const t = Tables.tablesFor(chassis);
@@ -47,18 +36,11 @@
   }
 
   /**
-   * What an SA number is CALLED, in English, off the ETK catalogue
-   * (tools/etk_sa_names.py -> data/sanames.js). BMW reused numbers over the
-   * years, so the name is chosen by the car's build date (YYYYMMDD; a
-   * YYYYMM00 from the VIN index is fine). Without a date the earliest
-   * window wins, since a bare number is most often quoted in its original
-   * sense.
-   * @param {unknown} code - The SA code.
-   * @param {number|string|null|undefined} date - Build date as YYYYMMDD, or
-   *   0/undefined for "earliest".
-   * @returns {string|null} The English name, or null when the catalogue does
-   *   not know the number (or is not loaded), so the caller falls back to the
-   *   SGET keywords.
+   * An SA number's English name from the parts catalogue, chosen by build
+   * date since numbers were reused.
+   * @param {unknown} code
+   * @param {number|string|null|undefined} date - YYYYMMDD; empty for the earliest
+   * @returns {string|null} null when unknown or not loaded
    */
   function saName(code, date) {
     const db = (typeof window !== 'undefined' && window.BMW_SA_NAMES) || null;

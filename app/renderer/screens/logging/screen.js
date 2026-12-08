@@ -1,36 +1,23 @@
 /**
- * @file Data logging: the screen -- the chassis and module pickers, the
- * controls, and the run itself.
- *
- * Last piece of screens/logging/ (see store.js for the folder map); it is the
- * only piece that touches the DOM chrome, and the only one the router and the
- * Apps hub name.
+ * @file The Logging page: chassis and module pickers, controls, and the run.
  */
 
 /* exported showLogging, showLoggingChassis, stopDataLogging, logMount, logUnmount */
 
 /**
- * The live run, while one exists. Module-level rather than per-screen so the
- * leave hook can stop it without the screen handing anything over.
+ * The live run, if any.
  * @type {{store: LogStore, grid: LogChartGrid, sched: LogScheduler, chassis: string, onCable: Function, timer: any}|null}
  */
 let _logRun = null;
 
 /**
- * True while the logging screen repaints its own F-key row. The action bar
- * calls stopDataLogging on EVERY set of keys (a new row normally means a new
- * screen), and the logging screen sets its row on every state change -- so
- * without this the run was stopped the instant it started.
+ * True while the page repaints its F-key row, so the leave hook keeps the run.
  * @type {boolean}
  */
 let _logRepainting = false;
 
 /**
- * Stop a logging run and let go of the bus. Called on every screen change
- * (the action bar's leave hook) and on cable loss.
- *
- * Safe to call when nothing is running -- that is the normal case on every
- * other screen, and it must cost nothing there.
+ * Stop a logging run and release the bus.
  * @returns {void}
  */
 function stopDataLogging() {
@@ -41,24 +28,20 @@ function stopDataLogging() {
     if (run.timer) clearInterval(run.timer);
     window.removeEventListener('bmweb-cable', run.onCable);
     run.grid.destroy();
-    // the scheduler's own stop awaits the job in flight so the next screen's
-    // job cannot interleave with ours on the wire
     run.sched.stop();
   } catch (e) {
-    /* leaving: nothing left to tell */
+    /* leaving */
   }
 }
 
 /**
- * Where logging draws, and the app's own Back: it is the Logging page of the
- * Flashing/Tuning & Logging app (screens/flashing/), mounted by logMount.
+ * The mounted Logging page and the app's Back entry.
  * @type {{host: HTMLElement, back: object}|null}
  */
 let logPage = null;
 
 /**
- * Open Data logging: the Logging page of the Flashing/Tuning & Logging app.
- * Kept under this name so every link and route to it still lands there.
+ * Open the Logging page of the Flashing/Tuning & Logging app.
  * @returns {Promise<void>}
  */
 async function showLogging() {
@@ -66,8 +49,8 @@ async function showLogging() {
 }
 
 /**
- * Open the logging workspace for one car, on that page.
- * @param {string} chassis - The chassis id.
+ * Open the logging workspace for one car.
+ * @param {string} chassis
  * @returns {Promise<void>}
  */
 async function showLoggingChassis(chassis) {
@@ -77,9 +60,9 @@ async function showLoggingChassis(chassis) {
 }
 
 /**
- * Fill the Logging page: called by the app each time the page is shown.
- * @param {HTMLElement} host - The page.
- * @param {object} back - The app's Back entry for the action bar.
+ * Fill the Logging page each time it is shown.
+ * @param {HTMLElement} host
+ * @param {object} back - the app's Back entry for the action bar
  * @returns {Promise<void>}
  */
 async function logMount(host, back) {
@@ -87,12 +70,11 @@ async function logMount(host, back) {
   await logShowChassis(logChassisGet());
 }
 
-/** Where the car last logged is kept, so the page opens on it. */
+/** Storage key for the last logged chassis. */
 const LOG_CHASSIS_KEY = 'bmweb.logging.chassis';
 
 /**
- * The car the page opens on: the one logged last, else the E46 the rest of
- * this app is for.
+ * The chassis logged last, else E46.
  * @returns {string}
  */
 function logChassisGet() {
@@ -104,7 +86,7 @@ function logChassisGet() {
 }
 
 /**
- * The page is being left (another page, or the app): stop any run and let go.
+ * Leave the page: stop any run and release the bus.
  * @returns {void}
  */
 function logUnmount() {
@@ -113,18 +95,16 @@ function logUnmount() {
 }
 
 /**
- * The logging workspace for one car: the selection panel on the left, the
- * charts on the right.
- * @param {string} chassis - The chassis id.
+ * The logging workspace for one car: selection panel and charts.
+ * @param {string} chassis
  * @returns {Promise<void>}
  */
 async function logShowChassis(chassis) {
   if (!logPage) return;
   const view = logPage.host;
   const car = String(chassis).toUpperCase();
-  // the reader may leave while this screen loads (screenOwner)
   const _mine = screenOwner();
-  // the car is part of the address, so a reload comes back to it
+  // put the car in the address for reloads
   if (typeof history !== 'undefined' && history.replaceState)
     history.replaceState(null, '', `#apps/logging/${car}`);
   sbLeft.textContent = 'idle';
@@ -133,9 +113,7 @@ async function logShowChassis(chassis) {
   } catch (e) {
     /* not remembered */
   }
-  stopDataLogging(); // a run on the car this replaces
-  // A page of the app, so no screen-sized heading and no grid of every
-  // chassis: one line, with the car as a choice in it.
+  stopDataLogging(); // stop a run on the previous car
   view.innerHTML = `
     <div class="log-pagehead">
       <span class="log-pagehead-t">Data logging</span>
@@ -146,8 +124,6 @@ async function logShowChassis(chassis) {
       </span>
       <span class="log-pagehead-d">Pick modules, then the readings to chart. Only read-only jobs are offered.</span>
     </div>`;
-  // the car is picked in the app's own dropdown, the one the preset loader
-  // beside it and the fault lookup use (screens/lookup/filters.js)
   const carRow = (id) => ({
     val: id,
     label: dispChassis(id),
@@ -170,7 +146,6 @@ async function logShowChassis(chassis) {
 
   const store = new LogStore();
   const selection = new LogSelection();
-  // the page as it was left: a reload keeps the readings and the window
   const last = logLastGet(car);
   if (last) selection.fromJSON(last.rows);
 
@@ -200,7 +175,7 @@ async function logShowChassis(chassis) {
   const searchEl = wrap.querySelector('.log-search');
 
   const grid = new LogChartGrid(gridEl, store);
-  // the window as it was left, set before the first sync keeps state again
+  // restore the window before the first sync saves state
   const keptWin =
     last && LOG_WINDOWS.some((w) => w.ms === last.windowMs)
       ? last.windowMs
@@ -217,22 +192,16 @@ async function logShowChassis(chassis) {
     treeEl.innerHTML = errorBlock(e.message);
     return;
   }
-  // the reader may have left while the modules loaded: another screen, or
-  // another page of the app, or another car picked on this one
   if (!_mine()) return;
   if (!logPage || !wrap.isConnected) return;
 
   /**
-   * The line under a summary row saying how the job's last run went: nothing
-   * while it is fine, the reason in amber when it answered with no value, in
-   * red when it failed and was dropped.
+   * The note under a summary row for an empty or failed job.
    * @param {{state: string, msg: string}|undefined} st - the scheduler's note
    * @returns {string} HTML
    */
   const logJobNoteHtml = (st) => {
     if (!st || st.state === 'ok') return '';
-    // a job that is merely being asked says nothing: a line that came and
-    // went with every poll moved the whole panel up and down as it logged
     if (st.state === 'pending') return '';
     const cls =
       st.state === 'error' ? 'log-sum-note-error' : 'log-sum-note-empty';
@@ -241,7 +210,7 @@ async function logShowChassis(chassis) {
   };
 
   /**
-   * Redraw the "what is selected" summary and the achieved rates.
+   * Redraw the selection summary and achieved rates.
    * @returns {void}
    */
   const paintSummary = () => {
@@ -261,8 +230,6 @@ async function logShowChassis(chassis) {
             t.keys.length === 1 ? '' : 's'
           }</span><span class="log-sum-rate" title="achieved rounds per second">${esc(hz)}</span></div>` +
           logJobNoteHtml(sched && sched.status.get(`${t.sgbd}/${t.job}`)) +
-          // the value list re-sent again and again: something else on the
-          // page keeps taking the DME's one packet, and each time costs a stall
           (t.job === LOG_PACKET_JOB && logPacket.resent > 2
             ? `<div class="log-sum-note log-sum-note-empty">value list re-sent ${logPacket.resent}×: something else is using the DME's packet</div>`
             : '')
@@ -277,14 +244,8 @@ async function logShowChassis(chassis) {
   };
 
   /**
-   * Declare every selected key in the store and rebuild the chart grid.
-   * @returns {void}
-   */
-  /**
-   * Drop one reading from the card's own remove button: the selection loses
-   * it, its checkbox in the tree (if that branch is open) unticks, and the
-   * grid rebuilds without it.
-   * @param {string} id - The series id.
+   * Drop one reading from its card's remove button.
+   * @param {string} id - the series id
    * @returns {void}
    */
   grid.onRemove = (id) => {
@@ -296,6 +257,10 @@ async function logShowChassis(chassis) {
     syncCharts();
   };
 
+  /**
+   * Declare every selected key in the store and rebuild the chart grid.
+   * @returns {void}
+   */
   const syncCharts = () => {
     for (const it of selection.items.values())
       store.declare(
@@ -304,7 +269,6 @@ async function logShowChassis(chassis) {
         it.key,
         logComfortLabel(it.sgbd, it.job, it.key) || humanizeKey(it.key)
       );
-    // a key that was deselected should lose its chart
     for (const id of [...store.meta.keys()]) {
       if (!selection.items.has(id)) {
         store.meta.delete(id);
@@ -317,16 +281,14 @@ async function logShowChassis(chassis) {
     logLastSet(car, { rows: selection.toJSON(), windowMs: grid.windowMs });
   };
 
-  // ---- the picker tree ----------------------------------------------------
-  /** @type {Map<string, string[]>} SGBD -> its readable job names, once fetched. */
+  // ---- picker tree ----
+  /** @type {Map<string, string[]>} SGBD -> its readable job names */
   const jobCache = new Map();
   /** @type {Map<string, Array<{name: string, comment: string, unit: string}>>} */
   const keyCache = new Map();
 
-  // The plain-named lists. A chassis was built with more than one engine
-  // control unit and each has a list of its own, so which one is shown is
-  // never assumed: it is the one last picked for this chassis, or the one
-  // the car answers as, or none until the reader says.
+  // Comfort lists, one per engine control unit; shown: the last picked, or the
+  // only one, or none until picked.
   const comfortLists = logComfortLists(modules);
   /** @type {(typeof comfortLists)[number]|null} */
   let comfort =
@@ -338,8 +300,7 @@ async function logShowChassis(chassis) {
   const ecuNote = view.querySelector('.log-ecu-note');
 
   /**
-   * How many of the selected readings are measurement values of a control
-   * unit: one packet carries them all, and it has a limit.
+   * How many selected readings are measurement values of a control unit.
    * @param {string} sgbd
    * @returns {number}
    */
@@ -355,9 +316,8 @@ async function logShowChassis(chassis) {
   };
 
   /**
-   * Build the comfort list: groups of plainly named readings, each a
-   * checkbox on the same selection the tree edits.
-   * @param {string} needle - The search text, trimmed and lower-cased.
+   * Build the comfort list's checkboxes.
+   * @param {string} needle - search text, trimmed and lower-cased
    * @returns {void}
    */
   const paintComfort = (needle) => {
@@ -396,7 +356,6 @@ async function logShowChassis(chassis) {
             r.value &&
             packetCount(list.mod.sgbd) >= LOG_PACKET_MAX
           ) {
-            // one exchange carries them all, and it is full
             cb.checked = false;
             sbLeft.textContent = `the ${list.title} sends at most ${LOG_PACKET_MAX} values at once: untick one first`;
             return;
@@ -424,7 +383,7 @@ async function logShowChassis(chassis) {
   };
 
   /**
-   * Show which picker is up, on the switch and in the search box.
+   * Reflect the picker mode on the switch and search box.
    * @returns {void}
    */
   const paintMode = () => {
@@ -466,7 +425,7 @@ async function logShowChassis(chassis) {
     /**
      * Show one control unit's list.
      * @param {string} sgbd
-     * @param {string} note - What to say under the dropdown.
+     * @param {string} note - text under the dropdown
      * @returns {void}
      */
     const showEcu = (sgbd, note) => {
@@ -480,10 +439,7 @@ async function logShowChassis(chassis) {
       paintTree(searchEl.value);
     };
 
-    // With a cable on, ask the car which engine control unit it has: the
-    // lists' modules share one diagnostic address, and its group file tells
-    // them apart. Quietly -- no cable, no answer or an engine without a list
-    // of its own leaves the dropdown to the reader.
+    // with a cable, ask the car which engine control unit it has
     (async () => {
       if (
         typeof webBus === 'undefined' ||
@@ -517,7 +473,7 @@ async function logShowChassis(chassis) {
 
   /**
    * Build the module list, filtered by the search box.
-   * @param {string} q - The search text, lower-cased.
+   * @param {string} q - search text
    * @returns {void}
    */
   const paintTree = (q) => {
@@ -546,9 +502,7 @@ async function logShowChassis(chassis) {
         `<span class="log-mod-sgbd">${esc(m.sgbd)}</span></summary>` +
         `<div class="log-mod-body"></div>`;
       const body = det.querySelector('.log-mod-body');
-      // jobs are fetched only when a module is opened: a chassis carries
-      // ~90 modules and a jobs fetch each would be 90 archive reads for a
-      // list the user will look at one of
+      // fetch jobs on open
       det.addEventListener('toggle', async () => {
         if (!det.open || body.dataset.loaded) return;
         body.dataset.loaded = '1';
@@ -594,7 +548,7 @@ async function logShowChassis(chassis) {
               row.className = 'log-key';
               const cb = document.createElement('input');
               cb.type = 'checkbox';
-              // the chart card's remove button finds this box by series id
+              // found by series id from the chart's remove button
               cb.dataset.series = logSeriesKey(m.sgbd, job, k.name);
               cb.checked = selection.has(m.sgbd, job, k.name);
               cb.onchange = () => {
@@ -625,10 +579,10 @@ async function logShowChassis(chassis) {
 
   searchEl.oninput = () => paintTree(searchEl.value);
   paintTree('');
-  if (last) syncCharts(); // the kept readings get their cards back
+  if (last) syncCharts();
   paintSummary();
 
-  // ---- the controls -------------------------------------------------------
+  // ---- controls ----
   barEl.innerHTML = `
     <button class="btn primary log-start">Start</button>
     <button class="btn log-clear">Clear</button>
@@ -654,8 +608,7 @@ async function logShowChassis(chassis) {
   });
 
   /**
-   * The saved presets as dropdown rows: the name, and how many readings it
-   * holds at the right.
+   * The saved presets as dropdown rows with reading counts.
    * @returns {Array<{val: string, label: string, count: number}>}
    */
   const presetRows = () => {
@@ -666,9 +619,8 @@ async function logShowChassis(chassis) {
   };
 
   /**
-   * Load a preset by name: the selection becomes it, the samples go, the
-   * tree's checkboxes follow.
-   * @param {string} name - The preset name.
+   * Load a preset by name, clearing samples.
+   * @param {string} name
    * @returns {void}
    */
   const loadPreset = (name) => {
@@ -677,13 +629,11 @@ async function logShowChassis(chassis) {
     selection.fromJSON(saved);
     store.clear();
     syncCharts();
-    paintTree(searchEl.value); // checkboxes follow the loaded selection
+    paintTree(searchEl.value);
     sbLeft.textContent = `preset "${name}"`;
   };
 
-  // the fault lookup's dropdown (screens/lookup/filters.js), so the two
-  // pickers read alike; it is a loader, not a state, so it shows the
-  // placeholder again after each choice
+  // a loader dropdown: resets to the placeholder after each choice
   const presetDd = lookupDropdown('Load preset…', presetRows(), '', (name) => {
     loadPreset(name);
     presetDd.set('');
@@ -727,23 +677,14 @@ async function logShowChassis(chassis) {
     await logSaveCsv(`${car.toLowerCase()}-log.csv`, csv);
   };
 
-  /**
-   * Start or pause the run.
-   * @returns {void}
-   */
-  /** When the run in progress started: what a pause saves from. */
+  /** When the current run started. */
   let runFrom = 0;
-  /**
-   * The black box: a DME reset caught in the run goes into the History on
-   * its own, the half minute before it and the seconds after, so the moment
-   * is kept whatever happens to the rest of the run.
-   */
+  /** Save the stretch around a DME reset to the History. */
   const blackBox = logResetWatch(store, (at) => {
     const when = new Date(at).toLocaleTimeString();
     sbLeft.textContent = `DME reset at ${when} · keeping the moment`;
     setTimeout(async () => {
-      // what the DME itself says, read once the logger is going again: a
-      // self-reset leaves a count and a cause, an outside one nothing
+      // the DME's self-reset record, if any
       let record = null;
       if (
         typeof ms45ReadResetRecord === 'function' &&
@@ -767,12 +708,15 @@ async function logShowChassis(chassis) {
         sbLeft.textContent = `DME reset at ${when} · the moment is in the History`;
     }, LOG_RESET_AFTER_MS + 500);
   });
+  /**
+   * Start or pause the run.
+   * @returns {Promise<void>}
+   */
   const toggle = async () => {
     if (sched && sched.running) {
       const from = runFrom;
       await sched.stop();
-      // Paused: the run goes into the History whole, where it is looked at
-      // again with every reading on one time axis (replay.js).
+      // save the run to the History
       const log = logSnapshot(store, from, Date.now());
       if (log && log.series.some((s) => s.t.length > 1)) {
         const mods = [...new Set(log.series.map((s) => s.sgbd.toUpperCase()))];
@@ -806,10 +750,9 @@ async function logShowChassis(chassis) {
       },
       onJob: () => paintSummary(),
     });
-    // the run is registered so the leave hook can stop it from anywhere
     if (_logRun) stopDataLogging();
     const onCable = (ev) => {
-      // the cable went: the bus is gone, so stop rather than pile up failures
+      // stop on cable loss
       if (ev && ev.detail && ev.detail.connected === false) {
         sched.stop();
         sbLeft.textContent = 'cable disconnected · logging stopped';
@@ -822,8 +765,7 @@ async function logShowChassis(chassis) {
       sched,
       chassis: car,
       onCable,
-      // the rate readout is a second-scale fact, so it is repainted on its
-      // own slow timer rather than on every sample
+      // repaint rates every second
       timer: setInterval(paintSummary, 1000),
     };
     runFrom = Date.now();
@@ -833,7 +775,7 @@ async function logShowChassis(chassis) {
   startBtn.onclick = toggle;
 
   /**
-   * The F-key bar, which changes wording with the run state.
+   * Repaint the F-key bar for the run state.
    * @returns {void}
    */
   const paintActions = () => {
@@ -848,7 +790,7 @@ async function logShowChassis(chassis) {
 
   /**
    * The F-key row itself.
-   * @param {boolean} running - Whether a run is live.
+   * @param {boolean} running
    * @returns {void}
    */
   const paintActionRow = (running) => {
@@ -878,12 +820,9 @@ async function logShowChassis(chassis) {
 }
 
 /**
- * Write CSV to a file the user picks, falling back to a download where the
- * File System Access API is unavailable. Mirrors ipoSaveFileWrite's contract
- * (screens/ipo-runtime/dialogs.js) with a CSV media type, so a spreadsheet
- * opens it directly instead of treating it as plain text.
- * @param {string} suggested - The suggested file name.
- * @param {string} text - The CSV body.
+ * Save CSV to a picked file, or download it without the File System Access API.
+ * @param {string} suggested - suggested file name
+ * @param {string} text
  * @returns {Promise<void>}
  */
 async function logSaveCsv(suggested, text) {
@@ -897,7 +836,7 @@ async function logSaveCsv(suggested, text) {
       });
       picked = { name: handle.name, handle };
     } catch (e) {
-      return; // AbortError: the user cancelled
+      return; // cancelled
     }
   } else {
     const name = await inputDialog({

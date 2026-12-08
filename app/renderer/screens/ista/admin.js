@@ -1,64 +1,31 @@
 /**
- * @file The Administration dialog: the wrench icon's window.
+ * @file The Administration dialog, drawn from ISTA's layout with unused
+ * controls removed: page language, workshop country, breakdown preselection,
+ * and versions. Nothing is written until OK.
  *
- * DRAWN FROM THE TOOL'S OWN LAYOUT (AdministrationDialog), with what this
- * build cannot use taken out rather than drawn grey. The tool's dialog has
- * six tabs for a dealership's installation; a build one person runs on
- * their own car can act on a few of its settings, and an option that does
- * nothing is not an option. What stays, and where the tool has it:
- *
- *   Client settings   Select language: the tool's twenty languages. The
- *                     workshop pages' own words come from the tool's string
- *                     tables, which ship for all twenty; documents are in
- *                     English whatever is picked.
- *   Dealer data       Address: the workshop's country, which is what a
- *                     validity rule's country test compares (the tool reads
- *                     it from its dealer record, where it cannot be edited;
- *                     here it is the one field of that record there is).
- *                     Preselection operation type breakdown: whether a new
- *                     operation starts as a workshop case or a breakdown.
- *   Version           the tool's list of what is installed.
- *
- * WHAT IS LEFT OUT, and why:
- *   brand             this build serves one brand
- *   printing type     the browser's print dialog chooses the printer
- *   news range        there is no news feed
- *   delete order data nothing is uploaded or kept on a server to expire
- *   dealer numbers, licence, dealer data update   a franchise's records
- *   Initial operation settings   its one option starts the tool's trace
- *   Vehicle interface   the interface types and hosts are the tool's own
- *                     network equipment; the cable is chosen when it is
- *                     plugged in
- *   Data protection   it lists vehicles whose data is not sent to BMW, and
- *                     nothing is sent
- *
- * The app's own preferences that the tool has no place for (screen layout,
- * confirming actuator tests, original ECU texts) are on the app's Settings
- * screen, not here.
- *
- * NOTHING IS WRITTEN UNTIL OK, so Cancel really does cancel.
+ * Left out: brand, printing type, news range, order data deletion, dealer
+ * numbers, licence, dealer data update, initial operation settings,
+ * vehicle interface and data protection.
  */
 
 /* exported istaAdminOpen ISTA_ADMIN_KEEP istaAdminPrune istaAdminLanguage
    ISTA_ADMIN_LANG_KEY ISTA_ADMIN_BREAKDOWN_KEY */
 
-/** Settings key: the workshop pages' language, as a culture (en-GB). */
+/** Settings key: the workshop pages' language, such as en-GB. */
 const ISTA_ADMIN_LANG_KEY = 'bmweb.ista.lang';
 /** Settings key: Workshop | Breakdown, or unset for neither. */
 const ISTA_ADMIN_BREAKDOWN_KEY = 'bmweb.ista.breakdownPre';
 
-/** What of the tool's dialog this build keeps. */
+/** The parts of ISTA's dialog kept. */
 const ISTA_ADMIN_KEEP = {
   tabs: ['admClient', 'admDealer', 'admVersion'],
-  // a radio stays when it edits one of these settings
   radios: ['Settings.AppLanguage', 'Settings.BreakdownPreSelection'],
   labels: ['#SelectLanguage', '#BreakdownPreSelection'],
-  // the dealer record's one field there is here
   texts: ['#Address:'],
   values: ['OutletCountry'],
 };
 
-/** The workshop countries offered, as the dialog had them. */
+/** Workshop countries offered. */
 const ISTA_ADMIN_COUNTRIES = [
   ['', 'Browser region'],
   ['US', 'US'],
@@ -70,13 +37,9 @@ const ISTA_ADMIN_COUNTRIES = [
 ];
 
 /**
- * The tool's dialog with what this build cannot use taken out.
- *
- * A control stays when ISTA_ADMIN_KEEP names it; a container stays when
- * something in it does. A language radio's caption is a child text block
- * in the layout and becomes the radio's own text.
+ * Prune ISTA's dialog to what ISTA_ADMIN_KEEP names.
  * @param {object} node - a node of the compiled layout
- * @returns {object|null} the kept copy, or null when nothing in it stays
+ * @returns {object|null} the kept copy, or null when nothing stays
  */
 function istaAdminPrune(node) {
   const K = ISTA_ADMIN_KEEP;
@@ -84,7 +47,6 @@ function istaAdminPrune(node) {
   if (t === 'TabItem' && !K.tabs.includes(node.n)) return null;
   if (t === 'RadioButton') {
     if (!node.checked || !K.radios.includes(node.checked.bind)) return null;
-    // the caption sits somewhere inside the radio's own content
     const find = (n) =>
       n.t === 'TextBlock' && n.text
         ? n
@@ -94,7 +56,6 @@ function istaAdminPrune(node) {
       ...node,
       kids: [],
       text: node.text || (caption && caption.text) || { lit: '' },
-      // every language whose words ship is on offer
       en: undefined,
       vis: undefined,
     };
@@ -116,15 +77,11 @@ function istaAdminPrune(node) {
     return null;
   const kids = (node.kids || []).map(istaAdminPrune).filter(Boolean);
   if (!kids.length) return null;
-  // A RECORD THINNED TO ONE FIELD IS ONE LINE. The dealer record is a grid
-  // of a dozen rows, name over street over country; with only the country
-  // left, its caption and its value would sit rows apart in an otherwise
-  // empty grid. What is left is put on one row: caption, then value.
+  // Only the country left: put caption and value on one row.
   if (node.t === 'Grid' && node.rows && kids.every((k) => k.t === 'TextBlock'))
     return {
       ...node,
       rows: ['Auto'],
-      // caption, then value, from the left edge the other settings start at
       cols: kids.map((k, i) => (i < kids.length - 1 ? 'Auto' : '*')),
       a: { ...(node.a || {}), margin: '6,10,0,14' },
       kids: kids.map((k, i) => ({
@@ -136,7 +93,7 @@ function istaAdminPrune(node) {
 }
 
 /**
- * The workshop pages' language as the tool's dialog names it (en_GB).
+ * The workshop pages' language as the dialog names it, such as en_GB.
  * @returns {string}
  */
 function istaAdminLanguage() {
@@ -146,12 +103,10 @@ function istaAdminLanguage() {
 }
 
 /**
- * The Version tab's rows, in the tool's columns.
+ * The Version tab's rows.
  * @returns {Array<object>}
  */
 function istaAdminVersions() {
-  // the same answer every other screen gives: the build's version, or
-  // 'dev' on a checkout
   const app =
     typeof remoteVersion === 'function'
       ? remoteVersion()
@@ -172,10 +127,8 @@ function istaAdminVersions() {
 }
 
 /**
- * Open the Administration dialog over the page.
- *
- * Nothing is written until OK, so Cancel leaves every setting as it was.
- * @param {() => void} [onApply] - called after OK wrote the changes
+ * Open the Administration dialog.
+ * @param {() => void} [onApply] - called after OK
  * @returns {Promise<void>}
  */
 async function istaAdminOpen(onApply) {
@@ -189,7 +142,6 @@ async function istaAdminOpen(onApply) {
   const root = tpl && tpl.root ? istaAdminPrune(tpl.root) : null;
   const get = (key, def) =>
     typeof Settings === 'object' && Settings ? Settings.get(key, def) : def;
-  // the edits, applied on OK
   const state = {
     AppLanguage: istaAdminLanguage(),
     BreakdownPreSelection: get(ISTA_ADMIN_BREAKDOWN_KEY, ''),
@@ -248,7 +200,7 @@ async function istaAdminOpen(onApply) {
     host.replaceChildren(
       ...(root.kids || [root]).map((k) => istaXamlNode(k, ctx.data, ctx))
     );
-    // the dealer record's country is the one field that can be set here
+    // The country is the one editable field.
     const cell = host.querySelector('[data-xname="OutletCountry"]');
     if (cell) {
       const pick = document.createElement('select');
@@ -271,8 +223,7 @@ async function istaAdminOpen(onApply) {
   overlay.querySelector('.iradmin-x').onclick = () => close();
   overlay.querySelector('.iradmin-cancel').onclick = () => close();
   overlay.querySelector('.iradmin-ok').onclick = () => {
-    // only what was changed is written: an untouched language stays the
-    // app's own choice rather than being pinned by a press of OK
+    // Write only what changed.
     if (typeof Settings === 'object' && Settings && Settings.set) {
       if (state.AppLanguage !== first.AppLanguage)
         Settings.set(ISTA_ADMIN_LANG_KEY, state.AppLanguage.replace('_', '-'));

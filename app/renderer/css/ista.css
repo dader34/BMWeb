@@ -1,21 +1,10 @@
-/* The ista screen's rules, moved out of styles.css; linked after it. */
+/* ISTA screen styles; linked after styles.css. */
 
-/* ===========================================================================
-   ISTA SHELL (workshop mode). Chrome that stays up while the app's own
-   screens render underneath it: a banner naming the car, a tab bar, and a
-   strip of sub-tabs. Everything below the strip is an ordinary screen and is
-   NOT restyled from here -- the shell frames the app, it does not repaint it.
+/* ---- ISTA shell (workshop mode) ----
+   Car banner, tab bar and sub-tabs over the normal screens. Theme tokens
+   only; the screens below are not restyled here. */
 
-   Every colour is a theme token, so the chrome follows the skin rather than
-   fighting it. ISTA's own look (a light banner over dark tabs) survives as
-   PROPORTION and SHAPE -- a wide quiet header, pill sub-tabs, a rule under
-   the bar -- which read the same on the instrument, INPA and brackets skins.
-   =========================================================================== */
-
-/* The chrome is a sibling of .view, and .view is absolutely positioned, so
-   the chrome is too: it owns the top strip and hands the rest to the screen.
-   --ista-h is what the two agree on; the media queries below re-declare it
-   and .view follows automatically. */
+/* --ista-h is the chrome height; .view is placed below it */
 body.ista-mode {
   --ista-h: 104px;
 }
@@ -33,13 +22,12 @@ body.ista-mode {
 .ista-chrome[hidden] {
   display: none;
 }
-/* the screen starts under the chrome. The F-key bar stays: unlike the Apps
-   hub, a workshop screen's keys are the real controls of whatever is open. */
+/* screen under the chrome; the F-key bar stays */
 body.ista-mode .view {
   inset: calc(56px + var(--ista-h)) 0 52px 0;
   padding-top: 22px;
 }
-/* ---- the banner ---------------------------------------------------------- */
+/* ---- banner ---- */
 .ista-banner {
   display: flex;
   align-items: center;
@@ -95,9 +83,7 @@ body.ista-mode .view {
   text-transform: uppercase;
   flex: none;
 }
-/* the VIN in full, as the Garage shows it: this is the owner's own car on
-   the owner's own machine, and a banner whose VIN is starred out cannot be
-   checked against the plate. (Shared links and beta reports DO mask it.) */
+/* full VIN, unmasked */
 .ista-vin {
   font-size: 12px;
   color: var(--ink-dim);
@@ -151,7 +137,7 @@ body.ista-mode .view {
   color: var(--ink-dim);
   min-width: 42px;
 }
-/* ---- the tab bar --------------------------------------------------------- */
+/* ---- tab bar ---- */
 .ista-tabs {
   display: flex;
   align-items: stretch;
@@ -180,8 +166,7 @@ body.ista-mode .view {
   cursor: pointer;
   white-space: nowrap;
 }
-/* greyed until an operation is started: every tab but Operations is about a
-   car, and the tool asks which car before it offers to do anything to one */
+/* greyed until an operation (a car) is started */
 .ista-tab.off,
 .ista-tab:disabled {
   opacity: 0.42;
@@ -203,7 +188,7 @@ body.ista-mode .view {
   font-size: 15px;
   padding: 0 12px;
 }
-/* ---- the sub-tab strip --------------------------------------------------- */
+/* ---- sub-tabs ---- */
 .ista-subs {
   display: flex;
   align-items: center;
@@ -211,8 +196,7 @@ body.ista-mode .view {
   gap: 6px;
   flex: none;
   padding: 6px 14px;
-  /* no clipping here: the star's tooltip must be free to hang below the
-     row; the bar only scrolls (and so clips) on a narrow screen */
+  /* no clipping, so the star's tooltip can hang below */
   overflow: visible;
 }
 @media (max-width: 720px) {
@@ -254,8 +238,7 @@ body.ista-mode .view {
   font-weight: 600;
 }
 .ista-star {
-  /* one glyph, one box, whatever its state: pinned is a colour, not a
-     different character, so every star on the row is the same size */
+  /* same glyph and size in every state; pinned is a colour */
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -287,7 +270,7 @@ body.ista-mode .view {
   background: var(--amber-glow);
   border-color: var(--amber);
 }
-/* ---- the shell's home: the tabs as cards, for the keyboard --------------- */
+/* ---- home: tabs as cards ---- */
 .ista-home-note {
   margin: 0 0 22px;
   font-size: 13px;
@@ -356,7 +339,7 @@ body.ista-mode .view {
   color: var(--amber);
   font-size: 12px;
 }
-/* a greyed row still says WHY, in the slot the description would have used */
+/* a greyed row shows why in place of its description */
 .ista-row-off {
   cursor: default;
   opacity: 0.55;
@@ -374,7 +357,7 @@ body.ista-mode .view {
   color: var(--ink-faint);
   font-style: italic;
 }
-/* ---- the two pages the shell draws itself -------------------------------- */
+/* ---- shell pages ---- */
 .ista-page-title {
   margin: 0 0 4px;
   font-family: var(--display);
@@ -448,9 +431,7 @@ body.ista-mode .view {
 .ista-match {
   color: var(--green);
 }
-/* the saved and the read columns disagreeing is a FINDING (a cluster swap, a
-   mis-typed VIN, the wrong car picked), so the row says so rather than
-   quietly picking one */
+/* saved and read values differ */
 .ista-differs td {
   background: var(--amber-glow);
 }
@@ -462,7 +443,7 @@ body.ista-mode .view {
 .ista-equip > li {
   break-inside: avoid;
 }
-/* ---- the car picker ------------------------------------------------------ */
+/* ---- car picker ---- */
 .ista-pick-modal {
   width: min(560px, 92vw);
 }
@@ -506,9 +487,8 @@ body.ista-mode .view {
   font-weight: 500;
   color: var(--ink-dim);
 }
-/* ---- narrow windows and phones ------------------------------------------- */
-/* the banner stacks and the two strips keep scrolling sideways, so no tab is
-   ever unreachable -- just further along */
+/* ---- narrow windows and phones ---- */
+/* banner stacks; the tab strips scroll sideways */
 @media (max-width: 760px) {
   body.ista-mode {
     --ista-h: 132px;
@@ -542,8 +522,7 @@ body.ista-mode .view {
   .ista-vin {
     display: none;
   }
-  /* the details table is three columns of real content; let it scroll in its
-     own box rather than squeezing the page sideways */
+  /* details table scrolls in its own box */
   .ista-details {
     min-width: 460px;
   }
@@ -551,21 +530,12 @@ body.ista-mode .view {
     overflow-x: auto;
   }
 }
-/* ---- Repair/maintenance (screens/repair/) --------------------------------
-   ISTA's own visual language, and deliberately not the app's. A mechanic
-   reading a repair instruction is cross-checking it against a printed
-   manual or a colleague's screen, so the layout has to be recognisable:
-   white content, grey banded rows, dark grey header bars, teal for what is
-   selected, square corners, thin borders, no shadows.
-
-   Every rule is scoped under .ista-repair so that vocabulary stays inside
-   this section and never leaks into screens that use the app's own. The
-   colours are literals rather than theme tokens for the same reason: this
-   section must look like ISTA in every skin, not like the skin. */
+/* ---- Repair/maintenance (screens/repair/) ----
+   ISTA's own look in every skin: literal colours, all scoped to .ista-repair. */
 .ista-repair {
-  --rp-head: #4d4d4d; /* the dark grey header bars */
-  --rp-sel: #4f8f8f; /* the teal of the selected row */
-  --rp-band: #e6e6e6; /* the alternating row grey */
+  --rp-head: #4d4d4d; /* header bars */
+  --rp-sel: #4f8f8f; /* selected row */
+  --rp-band: #e6e6e6; /* alternating rows */
   --rp-line: #c4c4c4;
   --rp-ink: #111;
   background: #fff;
@@ -578,7 +548,7 @@ body.ista-mode .view {
   min-height: 0;
   height: 100%;
 }
-/* the third tab strip: cut-corner tabs, the way ISTA draws them */
+/* third tab strip: cut-corner tabs */
 .ista-repair .rp-views {
   display: flex;
   gap: 2px;
@@ -596,8 +566,7 @@ body.ista-mode .view {
   line-height: 1.2;
   color: var(--rp-ink);
   background: var(--rp-band);
-  /* the clipped top-right corner is the tab shape, not decoration: it is
-     what makes the strip read as ISTA's rather than as generic tabs */
+  /* clipped top-right corner */
   clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 100%, 0 100%);
 }
 .ista-repair .rp-view:hover {
@@ -672,9 +641,7 @@ body.ista-mode .view {
   background: #fff;
   color: var(--rp-ink);
 }
-/* depth is drawn by fill as well as indent: top level white, anything
-   nested grey, which is how ISTA's tree reads at a glance without counting
-   pixels of indent */
+/* nested nodes grey, top level white */
 .ista-repair .rp-node-deep {
   background: var(--rp-band);
 }
@@ -782,8 +749,7 @@ body.ista-mode .view {
   padding: 8px 0 0;
 }
 .ista-repair .rp-search-form {
-  /* centred on the page, the way the original puts it: the form is the
-     whole content of this view until there are results */
+  /* centred until there are results */
   margin: 28px auto 0;
   width: min(420px, 92%);
   display: flex;
@@ -901,8 +867,7 @@ body.ista-mode .view {
   padding: 9px 4px;
   border-bottom: 1px solid #eee;
 }
-/* the step number is the reader's place in the job, so it stays put at the
-   left edge while the body scrolls past it */
+/* step number stays at the left edge */
 .ista-repair .rp-step-n {
   flex: 0 0 26px;
   font-weight: 700;
@@ -947,8 +912,7 @@ body.ista-mode .view {
 .ista-repair .rp-hint-p:last-child {
   margin-bottom: 0;
 }
-/* the severities read as a ramp, so a glance down a page sorts them without
-   reading the labels */
+/* severity colour ramp */
 .ista-repair .rp-hint-note {
   border-left-color: #6b8fb5;
   background: #eef3f9;
@@ -975,9 +939,7 @@ body.ista-mode .view {
   background: #fbecec;
 }
 /* ---- torque tables ----
-   A tightening figure is the one thing here that injures someone when it is
-   read wrong, so it gets its own framed table and the unit sits in the same
-   cell as the number. */
+   Keep the unit in the same cell as the number. */
 .ista-repair .rp-tq {
   border: 1px solid var(--rp-line);
   margin: 8px 0;
@@ -1023,8 +985,7 @@ body.ista-mode .view {
   gap: 9px;
   padding: 18px;
 }
-/* narrow screens stack the panes: a tree beside a table needs width the
-   phone has not got, and a half-width tree is worse than a full-width one */
+/* narrow screens stack the panes */
 @media (max-width: 820px) {
   .ista-repair .rp-split {
     flex-direction: column;
@@ -1035,7 +996,7 @@ body.ista-mode .view {
     max-height: 46vh;
   }
 }
-/* the hits line and the bottom button bar, under the content */
+/* hit count and button bar */
 .ista-repair .rp-status {
   flex: 0 0 auto;
   display: flex;
@@ -1070,9 +1031,7 @@ body.ista-mode .view {
   color: #a0a0a0;
   cursor: default;
 }
-/* while a node's documents load, the right pane says so and offers to stop.
-   Cancelling leaves the previous list standing: the reader asked to stop,
-   not to lose what they were looking at. */
+/* loading notice with a stop button */
 .ista-repair .rp-searching {
   padding: 14px;
   display: flex;

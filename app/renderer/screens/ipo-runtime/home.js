@@ -1,25 +1,15 @@
 /**
- * @file BMWeb's home as an INPA script: the app's front door for any host
- * that runs .IPO (the terminal UI first), written in INPA's own language and
- * compiled by the app's own compiler. Pick a chassis, pick a module, and
- * `scriptchange` hands the screen to that module's script, the way INPA's
- * vehicle selection does.
+ * @file The app's home screen as an INPA script: pick a chassis and a module,
+ * then `scriptchange` opens that module's script. The vehicle list comes from
+ * the host via the `bmweb_pick` builtin.
  *
- * INPA's own start script (STARTUS.IPO) draws the info screen and reads the
- * battery and ignition lamps, but the vehicle list itself lives in INPA.INI
- * and the CFGDAT menus, read by INPA's program rather than by a script. Our
- * script gets that list from the host through one builtin of the app's own,
- * `bmweb_pick`, declared in home/bmweb.h beside the INPA builtins it uses.
- *
- * The source lives in app/renderer/home/ (the .ips and .h are the files a
- * person reads and the CLI ships); the copies below are what the app
- * compiles, and a test pins the two as identical.
+ * - The copies below must match app/renderer/home/ (a test checks this).
  */
 
 /* exported IPO_HOME_SGBD, IPO_HOME_HOST, ipoHomeSource, ipoHomeExec,
    ipoPickHome, ipoHomeEcuFor, showIpoHome */
 
-/** The SGBD name the home is seeded under: no BMW file has it. */
+/** SGBD name the home is stored under; no BMW file uses it. */
 const IPO_HOME_SGBD = 'bmweb_home';
 
 /** home/bmweb.h, verbatim. */
@@ -142,8 +132,7 @@ function ipoHomeSource() {
 let _ipoHomeExec = null;
 
 /**
- * Compile the home script (once) and seed it under IPO_HOME_SGBD so the
- * runtime opens it like any shipped module.
+ * Compile the home script once and register it under IPO_HOME_SGBD.
  * @returns {object} the exec
  */
 function ipoHomeExec() {
@@ -160,13 +149,12 @@ function ipoHomeExec() {
 }
 
 /**
- * What the host offers the home script's picks. The browser's default reads
- * the app's own chassis tree; a terminal host replaces it with its own.
+ * Lists the home script's picks draw from; a terminal host supplies its own.
  * @typedef {object} IpoHomeHost
- * @property {() => Promise<Array<{value: string, label: string, meta?: string}>>} chassis - every chassis, by id
- * @property {(chassis: string) => Promise<Array<{value: string, label: string, meta?: string}>>} modules - the modules of one chassis; value is the SGBD
- * @property {(chassis: string) => Promise<string>} vehicle - the whole-vehicle script's SGBD stem, '' when none ships
- * @property {() => string} status - one line for the home screen
+ * @property {() => Promise<Array<{value: string, label: string, meta?: string}>>} chassis - every chassis
+ * @property {(chassis: string) => Promise<Array<{value: string, label: string, meta?: string}>>} modules - value is the SGBD
+ * @property {(chassis: string) => Promise<string>} vehicle - whole-vehicle script stem, '' if none
+ * @property {() => string} status - one status line
  */
 
 /** @type {IpoHomeHost} */
@@ -209,11 +197,9 @@ const IPO_HOME_HOST = {
 };
 
 /**
- * The picker for a bmweb_pick suspension: the host's list for `step.what`
- * in a dialog with a filter box; resolves to the chosen value, or null on
- * cancel. A "vehicle" pick has one answer and needs no dialog.
+ * Show the picker for a bmweb_pick; resolves to the chosen value, or null on cancel.
  * @param {object} p - the program
- * @param {{what: string, arg: string}} step - the pick suspension
+ * @param {{what: string, arg: string}} step - the pick request
  * @returns {Promise<string|null>}
  */
 async function ipoPickHome(p, step) {
@@ -285,11 +271,8 @@ async function ipoPickHome(p, step) {
 }
 
 /**
- * The module record a home pick names, for the runtime's scriptchange: the
- * car's own row from the chassis config (so the module identifies itself on
- * entry the way opening it from the module list does), or the whole-vehicle
- * script's synthetic record.
- * @param {object} from - the home program's ecu (its chassis is the pick)
+ * Find the module record for a home pick, for scriptchange.
+ * @param {object} from - the home program's ecu
  * @param {string} script - the SGBD the script named
  * @returns {Promise<object|null>}
  */
@@ -316,9 +299,7 @@ async function ipoHomeEcuFor(from, script) {
 }
 
 /**
- * The home script as a screen of the app (#inpa): the same runtime and the
- * same picker a terminal host uses, so the script is exercised where it can
- * be seen.
+ * Show the home script as an app screen (#inpa).
  * @returns {Promise<void>}
  */
 async function showIpoHome() {

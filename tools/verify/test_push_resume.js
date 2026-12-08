@@ -1,13 +1,5 @@
 #!/usr/bin/env node
-// The interruptible push (core/flash/push-resume.js) against a mock DME:
-// the tail discriminator's three branches, the prefix search, the
-// torn-chunk guard, the would-not-take fallback and its bound. The
-// PROTOCOL is proven on the emulator (ms45-emu tools/flash_resume_test.py,
-// ALL OK on the BL image, 2026-10-27); this proves the client emits that
-// sequence and converges. No hardware, no NRV2B (the mock takes plain
-// bytes).
-//
-//   node tools/verify/test_push_resume.js
+// Checks the resumable flash push against a mock DME. No hardware.
 if (typeof global.window === 'undefined') global.window = {};
 const {
   fastFlashWire,
@@ -27,8 +19,7 @@ const check = (what, ok) => {
   } else console.log(`  ok    ${what}`);
 };
 
-/** A mock DME: the 8-chunk region as a chip buffer, AND-programming with
- * the body's read-back compare, CRC QUERY/VERIFY, READ, MARKS accounting. */
+/** A mock DME flash region with AND-programming and CRC checks. */
 function mockDme(setup) {
   const chip = new Uint8Array(N * CHUNK);
   for (let i = 0; i < chip.length; i++) chip[i] = (i * 31 + 7) & 0xff; // "old"
@@ -73,8 +64,7 @@ function mockDme(setup) {
   return dme;
 }
 
-// the target: a valid-shaped span whose tail chunk is NOT blank (the
-// discriminator's complete branch needs one), plus a blank-tail variant
+// the target, with a non-blank tail chunk, plus a blank-tail variant
 const target = new Uint8Array(N * CHUNK);
 for (let i = 0; i < target.length; i++) target[i] = (i * 13 + 5) & 0xff;
 target[target.length - 1] ^= 0x5a;
@@ -125,7 +115,7 @@ const converged = (dme, want) => dme.chip.every((b, i) => b === want[i]);
   {
     const dme = mockDme((chip) => {
       chip.set(target.subarray(0, 3 * CHUNK)); // pushed start...
-      // ...chunk 3 left as OLD content, the rest blank (a half-erased mess)
+      // ...chunk 3 old, the rest blank
       chip.fill(0xff, 4 * CHUNK);
     });
     const c = cb();
@@ -186,8 +176,7 @@ const converged = (dme, want) => dme.chip.every((b, i) => b === want[i]);
     const dme = mockDme((chip) => {
       chip.set(target.subarray(0, 3 * CHUNK));
       chip.fill(0xff, 3 * CHUNK);
-      chip.set(target.subarray(0, CHUNK), 5 * CHUNK); // foreign-but-AND-able? no:
-      // old bits at chunk 5 make the read-back refuse it
+      chip.set(target.subarray(0, CHUNK), 5 * CHUNK); // foreign bits at chunk 5
       chip.fill(0x0f, 5 * CHUNK, 6 * CHUNK);
     });
     const c = cb();

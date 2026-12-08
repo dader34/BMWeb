@@ -1,15 +1,6 @@
 /**
- * @file The flashing app's session log and history, kept in this browser.
- *
- * A session is one logical operation (a flash, a write, a read). While it
- * runs every job the engines execute, every note and every status line goes
- * to its log; when it ends the session is recorded -- when it began, what it
- * was, how it ended, the full log text and copies of the images written (when
- * that setting is on) -- in IndexedDB, which the History screen lists and the
- * Settings screen can clear. Nothing leaves the machine.
- *
- * Everything here is best-effort: a browser whose storage is blocked still
- * flashes; it just keeps no history.
+ * @file Flashing session log and history in IndexedDB. Best effort: without
+ * storage the app still flashes, without history.
  */
 /* exported flashLog, flashHistory */
 
@@ -18,7 +9,7 @@ const FLASH_DB_VERSION = 1;
 const FLASH_STORE = 'sessions';
 
 /**
- * Open (and on first use create) the history database.
+ * Open the history database.
  * @returns {Promise<IDBDatabase|null>}
  */
 function _flashDb() {
@@ -60,22 +51,18 @@ function _flashHex(bytes, max = 64) {
   return s;
 }
 
-/** The running session, or null. */
 let _flashSession = null;
 
-/**
- * The session log: every flash path reports how it goes through here, so the
- * history needs no call of its own at each of them.
- */
+/** The session log every flash path writes to. */
 const flashLog = {
-  /** Whether a session is logging. @returns {boolean} */
+  /** @returns {boolean} */
   get isActive() {
     return !!_flashSession;
   },
   /**
-   * Begin a session. A session already running is ended first.
+   * Begin a session, ending any running one.
    * @param {string} operation - e.g. flash-program, tcu-cal-write.
-   * @param {{vin?: string, module?: string}} [car] - The car at the time.
+   * @param {{vin?: string, module?: string}} [car]
    * @returns {Promise<void>}
    */
   async start(operation, car = {}) {
@@ -98,8 +85,8 @@ const flashLog = {
     };
   },
   /**
-   * Free-text note (a phase marker, an error, a decision).
-   * @param {string} text - The note.
+   * Add a free-text note.
+   * @param {string} text
    */
   note(text) {
     if (!_flashSession || !text) return;
@@ -107,37 +94,25 @@ const flashLog = {
     _flashSession.lines.push(_flashStamp() + text);
   },
   /**
-   * The status line the app shows: the last one is kept as the session's
-   * closing words. It says nothing about how the session went -- see
-   * {@link flashLog.outcome}.
-   * @param {string} text - The status.
+   * Record the shown status line; the last one is kept.
+   * @param {string} text
    */
   status(text) {
     if (!_flashSession || !text || text.startsWith('Logging to ')) return;
     _flashSession.lastStatus = text;
   },
   /**
-   * How the session went, said by the flow that ran it -- it holds the
-   * operation's own result. A session nobody speaks for is 'ended'.
-   *
-   * The outcome used to be READ OUT OF THE STATUS LINES: any line with
-   * "fail", "error", "denied", "cancel", "no data" or "not match" in it made
-   * the session failed for good, and one with "success", "written" or
-   * "saved" made it ok. So a flash that went through was recorded as failed
-   * when the fault clear after it could not run ("Clear failed: ..."), a
-   * finished Finish Programming ("Both signatures verified, DME reset") and
-   * a read of the installed maps were recorded as merely ended, and the
-   * wording of every status line had to be chosen around the words above.
-   * @param {'ok'|'failed'|'cancelled'} result - The outcome.
+   * Set the session's outcome (default 'ended').
+   * @param {'ok'|'failed'|'cancelled'} result
    */
   outcome(result) {
     if (_flashSession) _flashSession.result = result;
   },
   /**
-   * One job entry: name, arg summary, status, and the request/response telegrams.
-   * @param {string} name - The job.
-   * @param {string} argSummary - Its argument.
-   * @param {string} status - Its JOB_STATUS.
+   * Log a job with its telegrams.
+   * @param {string} name
+   * @param {string} argSummary
+   * @param {string} status - JOB_STATUS.
    * @param {Uint8Array|null} request - _TEL_AUFTRAG.
    * @param {Uint8Array|null} response - _TEL_ANTWORT.
    */
@@ -152,17 +127,17 @@ const flashLog = {
       _flashSession.lines.push(`    rx: ${_flashHex(response)}`);
   },
   /**
-   * A raw-wire trace line (what Ds2Wire reports), kept verbatim.
-   * @param {string} text - The line.
+   * Log a raw wire trace line.
+   * @param {string} text
    */
   trace(text) {
     if (!_flashSession || !text) return;
     _flashSession.lines.push(_flashStamp() + text);
   },
   /**
-   * Keep a copy of an image the session is about to write, when the setting is on.
-   * @param {string} name - A file name.
-   * @param {Uint8Array} bytes - The image.
+   * Keep a copy of an image to be written, if the setting is on.
+   * @param {string} name - File name.
+   * @param {Uint8Array} bytes
    */
   attach(name, bytes) {
     if (!_flashSession || !bytes) return;
@@ -174,7 +149,7 @@ const flashLog = {
   },
   /**
    * End the session and record it.
-   * @returns {Promise<Object|null>} The history entry, or null when none ran.
+   * @returns {Promise<Object|null>} The entry, or null when none ran.
    */
   async stop() {
     const s = _flashSession;
@@ -198,11 +173,9 @@ const flashLog = {
   },
 };
 
-/**
- * What was done to which car, newest first.
- */
+/** Recorded sessions, newest first. */
 const flashHistory = {
-  /** Fires after an entry is appended or the history is cleared. @type {(() => void)[]} */
+  /** @type {(() => void)[]} */
   _listeners: [],
   /**
    * @param {() => void} fn - Called on every change.
@@ -215,7 +188,7 @@ const flashHistory = {
       try {
         fn();
       } catch (e) {
-        /* a listener's problem */
+        /* ignore listener errors */
       }
     }
   },
@@ -238,8 +211,7 @@ const flashHistory = {
     flashHistory._notify();
   },
   /**
-   * Every entry, newest first, without the log text and files (those are
-   * fetched per entry).
+   * List entries newest first, without logs and files.
    * @returns {Promise<Object[]>}
    */
   async load() {
@@ -267,7 +239,7 @@ const flashHistory = {
             status: v.status,
             result: v.result,
             hasLog: !!v.log,
-            // a saved logging run (screens/logging/replay.js): opened, not downloaded
+            // A saved logging run (screens/logging/replay.js).
             hasData: !!v.dataLog,
             fileCount: (v.files || []).length,
           });
@@ -283,8 +255,8 @@ const flashHistory = {
     return rows;
   },
   /**
-   * One entry in full: log text and kept files.
-   * @param {number} id - The entry's id.
+   * One entry in full.
+   * @param {number} id
    * @returns {Promise<Object|null>}
    */
   async get(id) {
@@ -306,8 +278,8 @@ const flashHistory = {
     return row;
   },
   /**
-   * Forget one session, with its log, files and data.
-   * @param {number} id - The entry's id.
+   * Delete one session.
+   * @param {number} id
    * @returns {Promise<void>}
    */
   async remove(id) {
@@ -328,7 +300,7 @@ const flashHistory = {
     }
     flashHistory._notify();
   },
-  /** Forget every session. @returns {Promise<void>} */
+  /** Delete every session. @returns {Promise<void>} */
   async clear() {
     const db = await _flashDb();
     if (db) {
@@ -348,8 +320,8 @@ const flashHistory = {
     flashHistory._notify();
   },
   /**
-   * A human name for a session's operation.
-   * @param {string} operation - The operation.
+   * Display name for an operation.
+   * @param {string} operation
    * @returns {string}
    */
   describe(operation) {

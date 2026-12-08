@@ -1,21 +1,11 @@
 #!/usr/bin/env python3
 """Build the WDS wiring VIN-applicability index from ISTA's DiagDocDb.
 
-Each wiring schematic (XEP_INFOOBJECTS INFOTYPE='SSP', IDENTIFIER
-'...-SP0000NNNNNN') carries a validity rule, and ISTA reaches it through
-the diagnosis tree, whose nodes carry rules of their own. So a schematic
-applies to a car when its OWN rule holds AND some path of tree nodes down
-to it holds. Both are shipped as decoded rule trees, in ISTA's own grammar
-(tools/ista/validity_rules.py), and the app evaluates them against the car
-three-valued: true shows, false hides, undecidable keeps.
-
-THE RULE IS A TREE, NOT A BAG OF IDS. The previous index slid a four-byte
-window over the blob and kept any value that happened to be a chassis,
-engine or body id. That has no notion of AND, OR or NOT, so a rule reading
-"NOT engine M54" shipped as engine {M54} -- the exact inverse -- and a date
-was any number in a plausible range preceded by a byte the real grammar
-uses for NOT. Every blob decodes with the real grammar; one that does not
-is a corrupt row and is shipped as `u` (unsure), which the app keeps.
+A wiring schematic (INFOTYPE 'SSP') applies to a car when its own validity
+rule holds and some path of diagnosis-tree nodes down to it holds. Both ship
+as decoded rule trees (tools/ista/validity_rules.py) for the app to evaluate
+three-valued: true shows, false hides, undecidable keeps. A blob that does
+not decode ships as `u` (unsure), which the app keeps.
 
 Output (compact JSON, gzipped when the name ends in .gz):
 
@@ -59,14 +49,13 @@ from validity_rules import (                                     # noqa: E402
 
 ENGINE_ROOT = 53363595
 BODY_ROOT = 53046411
-# a document hangs under several tree nodes at most a handful of times; more
-# distinct paths than this is a data oddity, not something to ship whole
+# cap on distinct ancestor paths per document
 MAX_PATHS = 8
 MAX_DEPTH = 40
 
 
 def sp_of(ident):
-    """The SP document number inside an identifier, or None."""
+    """SP document number in an identifier, or None."""
     for part in str(ident or "").split("-"):
         if part.startswith("SP") and part[2:].isdigit():
             return part
@@ -74,7 +63,7 @@ def sp_of(ident):
 
 
 class Rules:
-    """Every rule blob, decoded once on first use."""
+    """Rule blobs, decoded lazily."""
 
     def __init__(self, con):
         self.raw = {r[0]: r[1] for r in con.execute("SELECT ID, RULE FROM XEP_RULES")}
@@ -100,7 +89,7 @@ class Rules:
 
 
 def tree_paths(con):
-    """The diagnosis tree as the maps a walk upward needs."""
+    """Diagnosis-tree maps for walking upward."""
     parent_of = {}
     for pid, cid in con.execute(
         "SELECT ID, DIAGNOSISOBJECTCONTROLID FROM XEP_REFDIAGNOSISTREE"
@@ -121,10 +110,9 @@ def tree_paths(con):
 
 
 def ancestor_paths(io_id, rules, parent_of, objs_by_ctrl, doc_ctrls):
-    """Every distinct path of gated ancestors above a document, nearest
-    first, as lists of object ids whose rule decoded. An ancestor whose rule
-    is unsure is left out of the path: the app would treat it as undecided,
-    which keeps the document, and that is what leaving it out does too."""
+    """Distinct paths of gated ancestors above a document, nearest first.
+
+    Ancestors with undecodable rules are left out, which keeps the document."""
     paths = []
     seen = set()
     for start in doc_ctrls.get(io_id, ()):
@@ -148,14 +136,14 @@ def ancestor_paths(io_id, rules, parent_of, objs_by_ctrl, doc_ctrls):
 
 
 def main():
-    """CLI entry: decode every SSP wiring document's applicability."""
+    """Decode every SSP wiring document's applicability."""
     ns = parse_args(__doc__, positional=("args", 2, "DiagDocDb.decrypted.sqlite OUT.json[.gz]"))
     db, out = ns.args
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     rules = Rules(con)
     parent_of, objs_by_ctrl, doc_ctrls = tree_paths(con)
 
-    # the chassis folds the reference-document importer packs by
+    # per-chassis folds
     typekeys = read_typekeys(con)
     char_names = read_char_names(con)
     chassis_names = sorted(

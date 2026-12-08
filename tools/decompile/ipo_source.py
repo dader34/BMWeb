@@ -1,40 +1,18 @@
 #!/usr/bin/env python3
 """`.IPO` -> INPA source (`.SRC`): the script the way its author wrote it.
 
-ipo_disasm.py reads the bytecode and names every token; ipo_compile.py
-round-trips the bytes through an assembly text. This goes one level up and
-writes the C-like INPA language BMW's authors used (MUST_EXX.SRC is the
-shipped example): globals with their initialisers, `MENU` / `ITEM` / `INIT`,
-`SCREEN` / `LINE`, functions with `in:` / `out:` parameters, `if` / `else` /
-`while`, infix expressions, calls with their arguments, `#include` lines.
+Writes the C-like INPA language (as in MUST_EXX.SRC): globals with
+initialisers, MENU / ITEM / INIT, SCREEN / LINE, functions with in: / out:
+parameters, if / else / while, infix expressions, #include lines.
 
-What the compiler kept and what it threw away decides what comes back:
-
-    kept     proc names, ITEM numbers and captions, LINE captions and key
-             lists, every literal, local types, the include list, the DLL
-             import table (dllcall #n is the n-th signature in Constant
-             Data), the global initialisers (compiled into
-             __inpa_startup__, read back here as `type name = value;`)
-    lost     variable names (slot numbers only), comments, layout
-    recovered anyway
-             globals declared by an included header keep their names, in
-             slot order (BMW_STD.H's GlobalBuffer, CR, LF, CRLF, HT ...);
-             a function the header also defines takes its parameter and
-             local names from there; other slots are named by type and
-             number (s7, i12, b15 ...). Parameter types come from the
-             builtin prototypes in Inpa.h and the other headers
-             (`extern midstr(out: string ResultStr, ...)`) whenever a
-             parameter is handed straight to one, else from how it is used.
-
-Control flow is rebuilt from the jump shapes the compiler emits:
-    cond stmt jfalse->END                       if
-    cond stmt jfalse->ELSE ... jump->END ELSE   if / else
-    L: cond stmt jfalse->END ... jump->L        while
-Anything else (a jump that fits no shape) stays as a `goto` comment with
-the target, so nothing is silently dropped.
-
-State machines (34 scripts) are emitted with their `%STATE` labels as
-section markers; their in-state jumps are best-effort.
+- Variable names, comments and layout are not in the .IPO. Globals and
+  functions an included header declares keep the header's names; other slots
+  are named by type and number (s7, i12, b15). Parameter types come from the
+  headers' builtin prototypes, else from use.
+- Control flow is rebuilt from the compiler's jump shapes (if, if / else,
+  while); a jump that fits no shape stays as a `goto` comment.
+- State machines keep their `%STATE` labels; their in-state jumps are
+  best-effort.
 
     python3 tools/decompile/ipo_source.py E46              # -> stdout
     python3 tools/decompile/ipo_source.py E46 -o e46.src
@@ -75,8 +53,7 @@ TYPE_PREFIX = {"bool": "b", "byte": "y", "int": "i", "long": "l",
 # procref kinds -> the declaration table the id indexes
 REF_KIND = {0x40: "screen", 0x41: "menu", 0x3e: "state", 0x3f: "statemachine",
             0x42: "state", 0x43: "statemachine"}
-# numbered builtins the disassembler leaves as builtin_xx, named by their
-# Inpa.h prototype (matched through the runtime's own table)
+# names for builtins the disassembler leaves numbered
 BUILTIN_ALIASES = {
     "builtin_09": "settimer", "builtin_0a": "testtimer",
     "builtin_12": "control", "builtin_14": "stop",
@@ -138,9 +115,7 @@ def _strip_comments(text):
 
 
 class Headers:
-    """What the included headers declare: builtin prototypes (parameter
-    modes and types), the globals they add (in slot order) and the bodies
-    of the functions they define (parameter and local names)."""
+    """Prototypes, globals and function signatures from the included headers."""
 
     def __init__(self, includes):
         self.protos = {}      # name -> [(mode, type, name)]
@@ -163,7 +138,7 @@ class Headers:
             self.protos[m.group(1)] = [
                 (p.group(1), p.group(2), p.group(3))
                 for p in _PARAM.finditer(m.group(2))]
-        # top-level globals: declarations outside any brace
+        # globals: declarations outside any brace
         depth = 0
         for line in text.split("\n"):
             if depth == 0:
@@ -200,9 +175,7 @@ class Source:
         try:
             self.file = C.read(self.data)
         except C.IpoError as e:
-            # the strict container reader rejects some dialects (inline
-            # strings, odd pool types); the tokens still decode, so go on
-            # with what the tokens alone say
+            # some dialects fail the container reader; the tokens still decode
             self.file = None
             self.notes.append(f"container not fully parsed ({e}): global "
                               "types inferred from use, imports unnamed")
@@ -228,8 +201,7 @@ class Source:
 
     @staticmethod
     def _constant_data(consts):
-        """The leading include names and the DLL import signatures, by
-        their index (dllcall #n names entry n)."""
+        """The leading include names, and DLL import names by pool index."""
         includes = []
         for t, v in consts:
             if t != 6:
@@ -245,9 +217,7 @@ class Source:
         return includes, imports
 
     def _includes_from_bytes(self):
-        """The include names as the Constant Data region lists them, when
-        the container reader could not: the strings right after the
-        `12 "Constant Data"` marker."""
+        """The include names read straight after the "Constant Data" marker."""
         m = self.data.find(b"\x12Constant Data\x0a")
         if m < 0:
             return []
@@ -262,8 +232,7 @@ class Source:
         return out
 
     def _global_types_from_use(self):
-        """Global slot types from the literals stored into them, int
-        otherwise, for a file whose slot table did not parse."""
+        """Global slot types from the literals stored into them, else int."""
         top = 0
         types = {}
         for p in self.procs:
@@ -279,9 +248,7 @@ class Source:
         return [0] + [inv.get(types.get(s, "int"), 3) for s in range(1, top + 1)]
 
     def _arities(self):
-        """How many arguments each user function is called with: the
-        values pushed between the call frame and the call (a binary
-        operator folds two into one)."""
+        """How many arguments each user function is called with."""
         arity = {}
         for p in self.procs:
             toks = p["toks"]
@@ -312,8 +279,7 @@ class Source:
         return procs
 
     def _globals(self):
-        """Names for the global slots (the headers' own, then by type) and
-        the initialisers the compiler put into __inpa_startup__."""
+        """Global slot names and their initialisers from __inpa_startup__."""
         names = {}
         hdr = self.headers.globals
         # slot 0 is the void slot; header globals follow in order
@@ -394,8 +360,7 @@ class Source:
     def literal(self, t):
         v, ty = t.get("v"), t.get("t")
         if ty == "?":
-            # a dialect whose literals the pool reader could not place: the
-            # pool index is all there is
+            # unreadable pool entry: show its index
             return f"__const_{t.get('n')}"
         if ty == "s":
             return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -445,9 +410,7 @@ class Function:
     # ---------------------------------------------------- slots ------
 
     def _scan_slots(self):
-        """Parameters and locals: the prologue declares the locals in
-        order (a `decl`, or a bare literal push for an initialised one);
-        every lower slot is a parameter."""
+        """Name parameters and locals; the prologue declares the locals."""
         toks = self.toks
         i = 1 if toks and toks[0]["op"] == "block" else 0
         prologue = []
@@ -455,11 +418,10 @@ class Function:
             t = toks[i]
             nxt = toks[i + 1]["op"] if i + 1 < len(toks) else None
             if t["op"] == "decl":
-                # an uninitialised local
                 prologue.append(("decl", t["type"]))
             elif t["op"] == "const" and (nxt in ("const", "decl") or
                                          self._prologue_const_end(i)):
-                # an initialised local: the literal alone declares it
+                # an initialised local
                 prologue.append(("init", LIT_TYPE.get(t["t"], "int"), t))
             else:
                 break
@@ -473,12 +435,11 @@ class Function:
                  if t["op"] == "procref" and t.get("kind") == LOCAL}
         max_slot = max(used) if used else -1
         if self.p["typ"] == "func" and self.p["id"] in self.src.arity:
-            # the call sites say how many arguments the function takes
             n_params = self.src.arity[self.p["id"]]
         elif self.p["typ"] != "func":
             n_params = 0
         else:
-            # never called from this file: whatever the locals leave
+            # never called here: slots the locals do not cover
             n_params = max(0, max_slot + 1 - len(prologue))
         hdr = self.src.headers.funcs.get(self.p["name"])
         hdr_params = hdr["params"] if hdr else []
@@ -504,8 +465,7 @@ class Function:
             init = entry[2] if entry[0] == "init" else None
             self.locals[slot] = (typ, name, init)
             slot += 1
-        # a slot the prologue did not declare (a lifted proc, a param
-        # miscount): still needs a name
+        # name slots the prologue did not declare
         for s in sorted(set(used)):
             if s >= n_params and s not in self.locals:
                 self.locals[s] = (types.get(s, "int"),
@@ -513,17 +473,15 @@ class Function:
                                   None)
 
     def _prologue_const_end(self, i):
-        """A literal at the prologue's end initialises the last local only
-        when the next token does not consume it (a store would)."""
+        """True if the literal at i ends the prologue as an initialised local."""
         nxt = self.toks[i + 1]["op"] if i + 1 < len(self.toks) else None
         return nxt in ("frame", "stmt", "ret", "ITEM", "LINE", "state")
 
     def _infer_types(self, n_params):
-        """A slot's type from how it is used: the literal it meets in an
-        expression, or the builtin prototype it is handed to."""
+        """Local slot types from the literals and prototypes they meet."""
         types = {}
         toks = self.toks
-        # literal partners in binops: var const binop / const var binop
+        # literal partners in binops
         for i, t in enumerate(toks):
             if t["op"] != "binop" or i < 2:
                 continue
@@ -671,9 +629,7 @@ class Function:
         return lines
 
     def _rebase_states(self, first):
-        """The walker resolves a state body's jumps against the machine's
-        block start; they count from the body after the label, as an
-        ITEM's do. Re-resolve them, and rebuild the byte index."""
+        """Re-resolve state-body jumps from the body after each label."""
         toks = self.toks
         base0 = self.p["lo"] + 4
         body = None
@@ -698,8 +654,7 @@ class Function:
         stack = []
         toks = self.toks
         start = i
-        # the WinKFP dialect (the PABD flash procedures) opens a call frame
-        # with the opcode the screen dialect uses for `ret`
+        # the flash-procedure dialect opens a call frame with `ret`'s opcode
         frame_ops = ("frame",) if any(t["op"] == "frame" for t in toks) \
             else ("frame", "ret")
         while i < end:
@@ -758,11 +713,10 @@ class Function:
                     stack = []
                     continue
                 if stack and stack[-1][0] != "frame":
-                    # a bare expression statement (rare)
                     lines.append(f"{pad}{stack.pop()[0]};")
                 stack = []
             elif op == "jfalse":
-                # a jfalse without its stmt (a lifted proc): treat alike
+                # a jfalse without its stmt
                 cond = stack.pop()[0] if stack and stack[-1][0] != "frame" else "TRUE"
                 i = self._structure(i, end, depth, cond, lines, start)
                 stack = []
@@ -770,7 +724,7 @@ class Function:
             elif op == "jump":
                 tgt = self.at.get(t["to"])
                 if tgt is not None and tgt >= self._body_end(i, end):
-                    # a jump past everything that follows: the body ends here
+                    # a jump past the body's end
                     lines.append(f"{pad}return;")
                 else:
                     lines.append(f"{pad}// goto {t['to']}")
@@ -787,8 +741,7 @@ class Function:
         return lines
 
     def _body_end(self, i, end):
-        """Where the body enclosing token i ends: the next ITEM / LINE /
-        state header at or after `end`, else the proc's end."""
+        """The next ITEM/LINE/state header at or after `end`, else the proc's end."""
         toks = self.toks
         for j in range(end, len(toks)):
             if toks[j]["op"] in ("ITEM", "LINE", "state"):
@@ -801,15 +754,13 @@ class Function:
         return f"({text})" if p < prec else text
 
     def _structure(self, i, end, depth, cond, lines, start=0):
-        """toks[i] is the jfalse of `cond`. Emit if / if-else / while and
-        return the token index the block continues at."""
+        """Emit if/else/while for the jfalse at i; returns the next token index."""
         toks = self.toks
         pad = INDENT * depth
         jf = toks[i]
         tgt = self.at.get(jf["to"])
         if tgt is not None and tgt > end and tgt >= self._body_end(i, end):
-            # the condition guards the rest of the body: the target is the
-            # body's end, which this block shares
+            # the condition guards the rest of the body
             tgt = end
         if tgt is None or tgt <= i or tgt > end:
             lines.append(f"{pad}if ({cond}) // jump target {jf['to']} not in this block")
@@ -846,8 +797,7 @@ class Function:
         return tgt
 
     def _cond_start(self, i):
-        """The first token of the condition whose jfalse is at i: walk back
-        over the expression to the previous statement boundary."""
+        """The first token of the condition whose jfalse is at i."""
         toks = self.toks
         j = i - 2          # past the stmt
         need = 1           # values the condition still has to supply

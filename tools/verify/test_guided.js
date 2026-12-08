@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// The guided-procedure engine, driven offline against real bytecode.
-//
-// S_ZUHEIZ's Pruefung is the canonical activate-then-observe machine. The
-// driver must: suspend on EVERY job (wireJobs), honour the builtin_1b waits
-// (2000ms settle, 10000ms run-on), serve wire results back through FeedHost,
-// resolve the segment-relative jumps past the state labels (the teardown was
-// unreachable before _segRemap), and surface the Weiter key's guard flag.
+// Checks the guided-procedure engine runs S_ZUHEIZ's Pruefung: suspends on jobs, waits, reaches teardown, offers Weiter.
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -14,7 +8,7 @@ const { loadClassic } = require('./lib/load_classic.js');
 const { IpoVm, FeedHost, scanQuitBox } = loadClassic('core/ipovm/');
 
 const T = require('./ecu_tree.js');
-/** An ECU's runnable script from the per-car tree (the folder by any case). */
+/** An ECU's runnable script from the per-car tree. */
 const load = (chassis, ecu) => {
   const dir = T.ecuFolder(chassis, ecu);
   assert.ok(dir, `data/chassis/${chassis} has no ${ecu} (run the data fetch)`);
@@ -29,7 +23,7 @@ const ok = (m) => {
   console.log(`  ok    ${m}`);
 };
 
-// ---- 1. the full Pruefung lifecycle, scripted -------------------------------
+// ---- 1. full Pruefung run ----
 {
   const exec = load('other', 's_zuheiz');
   const texts = [];
@@ -67,7 +61,6 @@ const ok = (m) => {
   }
   assert.strictEqual(step && step.kind, 'done', 'the machine never finished');
   const names = jobs.map(([j]) => j);
-  // preparation, in order
   assert.ok(
     names.includes('DIAGNOSE_TESTBIT'),
     'DIAGNOSE_TESTBIT never reached the wire (non-STEUERN jobs must suspend)'
@@ -77,7 +70,7 @@ const ok = (m) => {
     ['STEUERN_WASSERVENTIL', '100;100'],
     'the water-valve drive lost its 100;100 argument'
   );
-  // the heater goes ON after the first counter read...
+  // heater on after the first counter read
   const onIdx = jobs.findIndex(
     ([j, a]) => j === 'STEUERN_STANDHEIZUNG' && a === 'EIN'
   );
@@ -85,7 +78,7 @@ const ok = (m) => {
     onIdx > names.indexOf('STARTZAEHLER_LESEN'),
     'heater ON before the counter read'
   );
-  // ...and the TEARDOWN runs (unreachable before the segment-relative jump fix)
+  // teardown runs
   assert.ok(
     jobs.some(
       ([j, a]) =>
@@ -123,7 +116,7 @@ const ok = (m) => {
       `states ${[...new Set(states)].join(' ')}, Weiter pressed`
   );
 
-  // the counter fed through FeedHost surfaced in the machine's own print
+  // the fed counter shows in the machine's print
   assert.ok(
     texts.some((t) => /Startz\u00e4hler : 7|Startzähler : 7/.test(t)),
     `the fed STARTZAEHLER=7 never surfaced in the prints:\n${texts.join('\n')}`
@@ -131,7 +124,7 @@ const ok = (m) => {
   ok('FeedHost + onText: "Zuheizer : Startzähler : 7" printed by the machine');
 }
 
-// ---- 2. offline parity: wireJobs off keeps the old shape --------------------
+// ---- 2. wireJobs off ----
 {
   const exec = load('other', 's_zuheiz');
   const vm = new IpoVm(exec, { budget: 800000 });
@@ -144,7 +137,7 @@ const ok = (m) => {
   ok('parity: wireJobs off still parks at the first yield');
 }
 
-// ---- 3. the quit-box scan on ZKE5 -------------------------------------------
+// ---- 3. quit-box scan on ZKE5 ----
 {
   const exec = load('E46', 'zke5');
   const qb = scanQuitBox(exec.procs['sm_steuern']);

@@ -1,21 +1,11 @@
 /**
- * @file The AST -> the same token stream the walker reads out of an .IPO.
+ * @file Compiles the AST to the same token stream walk() reads from an .IPO,
+ * with byte offsets in walk()'s coordinates.
  *
- * The emitter's contract is that its output is indistinguishable from a
- * decoded file's: one 4-byte slot per ordinary token, an inline header's real
- * length for ITEM / LINE, and `at` / `to` as absolute byte offsets in the same
- * coordinate system walk() reports. That is what lets one runtime run a
- * compiled script and a decoded one without knowing which it has.
- *
- * Control flow compiles to the shapes the decompiler recognises, so a
- * decompile-then-compile round trip lands back on the same structure:
- *
- *     cond stmt jfalse->END                       if
- *     cond stmt jfalse->ELSE ... jump->END ELSE   if / else
- *     L: cond stmt jfalse->END ... jump->L        while
+ * Control flow uses the shapes the decompiler recognises, so round trips keep it.
  */
 
-/** Literal type -> the pool's type letter. */
+/** Literal type -> pool type letter. */
 const IPOF_LIT_TAG = {
   bool: 'b',
   byte: 'y',
@@ -25,20 +15,16 @@ const IPOF_LIT_TAG = {
   string: 's',
 };
 
-/** Slot scopes, as the walker reports them. */
+/** Slot scopes. */
 const IPOF_SC_GLOBAL = 0;
 const IPOF_SC_LOCAL = 2;
 
 /**
- * Builds one proc's token list, tracking byte offsets as it goes.
- *
- * Tokens are appended without their `at`, then a single pass assigns offsets
- * and resolves the recorded jump fixups -- a jump's target is usually a token
- * that has not been emitted yet, so it cannot be resolved inline.
+ * Builds one proc's token list; finish() assigns offsets and resolves jumps.
  */
 class IpofProcEmitter {
   /**
-   * @param {IpofCompiler} c The compiler, for its name tables.
+   * @param {IpofCompiler} c
    * @param {Object} proc The proc AST node.
    */
   constructor(c, proc) {
@@ -53,7 +39,7 @@ class IpofProcEmitter {
 
   /**
    * Append a token.
-   * @param {Object} t The token, without `at`.
+   * @param {Object} t
    * @returns {Object} The same token.
    */
   push(t) {
@@ -62,21 +48,17 @@ class IpofProcEmitter {
   }
 
   /**
-   * Reserve a label name that later resolves to the next token index.
-   * @returns {string} The label.
+   * A new unique label.
+   * @returns {string}
    */
   label() {
-    // A monotonic counter, NOT a name derived from the current position: a
-    // while reserves its top and its exit before emitting either, so two
-    // position-derived names would collide and the loop's back edge would be
-    // bound to the exit -- turning every loop into straight-line code.
     this._nlabel = (this._nlabel || 0) + 1;
     return `L${this._nlabel}`;
   }
 
   /**
-   * Bind a label to the next token to be emitted.
-   * @param {string} l The label.
+   * Bind a label to the next token.
+   * @param {string} l
    * @returns {void}
    */
   mark(l) {
@@ -84,9 +66,9 @@ class IpofProcEmitter {
   }
 
   /**
-   * Emit a jump whose target is filled in once the label is bound.
-   * @param {string} op Either 'jump' or 'jfalse'.
-   * @param {string} l The label to jump to.
+   * Emit a jump to a label, resolved in finish().
+   * @param {string} op 'jump' or 'jfalse'.
+   * @param {string} l
    * @returns {void}
    */
   jumpTo(op, l) {
@@ -96,8 +78,8 @@ class IpofProcEmitter {
 
   /**
    * A token's byte length: 4, except for the inline headers.
-   * @param {Object} t The token.
-   * @returns {number} Its length in bytes.
+   * @param {Object} t
+   * @returns {number}
    */
   static size(t) {
     if (t.op === 'ITEM' || t.op === 'LINE') {
@@ -109,14 +91,9 @@ class IpofProcEmitter {
   }
 
   /**
-   * Assign every token its byte offset and resolve the jump fixups.
-   *
-   * A jump's target is a BYTE offset, so it is computed from the target
-   * token's offset -- the same number walk() reconstructs from the file's
-   * block-relative dword index.
-   *
-   * @param {number} start The byte offset the proc's first token sits at.
-   * @returns {number} The byte offset just past the proc.
+   * Assign byte offsets and resolve jump targets.
+   * @param {number} start Offset of the first token.
+   * @returns {number} Offset just past the proc.
    */
   finish(start) {
     let at = start;
@@ -140,9 +117,8 @@ class IpofProcEmitter {
  */
 class IpofCompiler {
   /**
-   * @param {{includes: string[], globals: Object[], procs: Object[]}} ast The
-   *   parsed main file.
-   * @param {Object} [opts] Options.
+   * @param {{includes: string[], globals: Object[], procs: Object[]}} ast
+   * @param {Object} [opts]
    * @param {Object<string, number>} [opts.builtins] Builtin name -> number.
    * @param {string[]} [opts.imports] DLL import names, by index.
    */
@@ -160,9 +136,9 @@ class IpofCompiler {
   }
 
   /**
-   * Record a compile error against a source line.
-   * @param {string} message What is wrong.
-   * @param {number} line The source line.
+   * Record a compile error.
+   * @param {string} message
+   * @param {number} line
    * @returns {void}
    */
   error(message, line) {
@@ -171,17 +147,15 @@ class IpofCompiler {
 
   /**
    * Assign global slots and proc ids, then compile every proc.
-   * @returns {{ecu: string, procs: Object, byid: Object, errors: Object[]}} The
-   *   exec object plus any errors; procs is empty when errors is not.
+   * @returns {{ecu: string, procs: Object, byid: Object, errors: Object[]}}
    */
   compile() {
-    // slot 0 is the void slot the format reserves; globals start at 1
+    // slot 0 is reserved
     let slot = 1;
     for (const g of this.ast.globals) {
       if (!this.globals.has(g.name)) this.globals.set(g.name, slot++);
     }
-    // ids are per declaration TABLE, and the walker's procref reads them that
-    // way: a screen id and a menu id may both be 3 without colliding
+    // ids count per kind
     const nextId = {
       func: 0,
       menu: 0,
@@ -189,11 +163,7 @@ class IpofCompiler {
       statemachine: 0,
       state: 0,
     };
-    // A script that already carries a library function's body -- as every
-    // decompiled file does, the includes having been compiled in -- must not
-    // get a second copy when that library is supplied as an include too. The
-    // definition from the script itself wins, and the duplicate is dropped
-    // rather than reported: it is the same function, not a conflict.
+    // on duplicate definitions the script's (last) one wins
     const kept = [];
     for (let k = this.ast.procs.length - 1; k >= 0; k -= 1) {
       const p = this.ast.procs[k];
@@ -211,8 +181,6 @@ class IpofCompiler {
     const procs = {};
     const byid = {};
     let at = 0;
-    // the global initialisers live in the startup proc, exactly as the real
-    // compiler puts them there
     const startup = this.startupProc();
     if (startup) this.ast.procs.unshift(startup);
     for (const p of this.ast.procs) {
@@ -223,7 +191,7 @@ class IpofCompiler {
         if (!(err instanceof IpofSyntaxError)) throw err;
         this.error(err.message.replace(/^line \d+: /, ''), err.line);
       }
-      at = e.finish(at) + 32; // a gap for the next declaration header
+      at = e.finish(at) + 32; // room for the next declaration header
       procs[p.name] = e.toks;
       const id = this.procIds.get(p.name);
       if (id) byid[`${id.kind}:${id.id}`] = p.name;
@@ -237,18 +205,9 @@ class IpofCompiler {
   }
 
   /**
-   * A function's real parameter modes, correcting a lost `out:`.
-   *
-   * A parameter the body assigns to, or hands to a builtin's own out slot, is
-   * written through by the callee and must therefore be passed by reference --
-   * whatever the declaration says. This matters because a decompiled source
-   * can lose the marker: ipo_source.py infers modes from use, and a parameter
-   * only ever forwarded to another function's out slot reads as `in:` to it.
-   * Compiling that literally would pass the value instead of the destination,
-   * and the callee's results would go nowhere.
-   *
+   * A function's parameter modes; any parameter the body writes becomes `out`.
    * @param {Object} p The proc node.
-   * @returns {string[]} One mode per parameter.
+   * @returns {string[]}
    */
   inferModes(p) {
     const modes = (p.params || []).map((x) => x.mode);
@@ -256,8 +215,7 @@ class IpofCompiler {
     (p.params || []).forEach((x, k) => byName.set(x.name, k));
     if (!byName.size) return modes;
     /**
-     * Mark a parameter as written through.
-     * @param {string} name The argument's name.
+     * @param {string} name
      * @returns {void}
      */
     const markOut = (name) => {
@@ -265,8 +223,8 @@ class IpofCompiler {
       if (k !== undefined && modes[k] === 'in') modes[k] = 'out';
     };
     /**
-     * Walk a statement list, marking every parameter the body writes to.
-     * @param {Object[]} body The statements.
+     * Mark every parameter the statements write.
+     * @param {Object[]} body
      * @returns {void}
      */
     const scan = (body) => {
@@ -287,7 +245,6 @@ class IpofCompiler {
             }
           }
         }
-        // a block's body is a list; a while's is one statement
         if (s.body) scan(Array.isArray(s.body) ? s.body : [s.body]);
         if (s.then) scan([s.then]);
         if (s.alt) scan([s.alt]);
@@ -299,8 +256,8 @@ class IpofCompiler {
   }
 
   /**
-   * The synthetic proc that carries the global initialisers.
-   * @returns {Object|null} The proc node, or null when nothing is initialised.
+   * A startup proc holding the global initialisers, or null.
+   * @returns {Object|null}
    */
   startupProc() {
     const body = this.ast.globals
@@ -328,13 +285,13 @@ class IpofCompiler {
   }
 
   /**
-   * Compile one proc's body into its emitter.
-   * @param {IpofProcEmitter} e The emitter.
+   * Compile one proc.
+   * @param {IpofProcEmitter} e
    * @param {Object} p The proc node.
    * @returns {void}
    */
   emitProc(e, p) {
-    // params first, then locals: the slot order the format fixes
+    // params, then locals
     let n = 0;
     for (const par of p.params) {
       e.slots.set(par.name, {
@@ -346,12 +303,9 @@ class IpofCompiler {
     for (const l of p.locals) {
       e.slots.set(l.name, { n: n++, scope: IPOF_SC_LOCAL, ref: false });
     }
-    // the block header, whose dword count the runtime reads as the prologue's
-    // end; it is patched once the prologue's real length is known
     const header = e.push({ op: 'block', dwords: 0 });
     for (const l of p.locals) {
-      // an initialised local declares as a bare literal push, an
-      // uninitialised one as a typed decl -- the two forms the prologue has
+      // initialised: a literal push; otherwise a typed decl
       if (l.init) this.emitExpr(e, l.init, p);
       else e.push({ op: 'decl', type: l.type });
     }
@@ -363,14 +317,13 @@ class IpofCompiler {
     e.mark(end);
     e.push({ op: 'ret' });
     e.push({ op: 'endproc' });
-    // the header's dword count is the block's own extent, which is only ever
-    // read as documentation -- the runtime walks the tape, not this number
+    // informational; the runtime doesn't use it
     header.dwords = e.toks.length - 1;
   }
 
   /**
    * Compile one ITEM / LINE / STATE section.
-   * @param {IpofProcEmitter} e The emitter.
+   * @param {IpofProcEmitter} e
    * @param {Object} s The section node.
    * @param {Object} p The enclosing proc.
    * @returns {void}
@@ -392,7 +345,7 @@ class IpofCompiler {
       if (s.keys) t.keys = s.keys;
       e.push(t);
     }
-    // an inline header re-bases the jumps inside its own body
+    // jumps inside count from the section header
     e.base = e.toks.length;
     const mark = e.toks.length;
     const end = e.label();
@@ -405,9 +358,9 @@ class IpofCompiler {
   }
 
   /**
-   * The state index a `%LABEL` carries.
-   * @param {string} name The label name.
-   * @returns {number} Its index.
+   * The state index of a `%LABEL`.
+   * @param {string} name
+   * @returns {number}
    */
   stateIndex(name) {
     if (!this._states) this._states = new Map();
@@ -416,9 +369,8 @@ class IpofCompiler {
   }
 
   /**
-   * Compile a list of statements.
-   * @param {IpofProcEmitter} e The emitter.
-   * @param {Object[]} body The statements.
+   * @param {IpofProcEmitter} e
+   * @param {Object[]} body
    * @param {Object} p The enclosing proc.
    * @returns {void}
    */
@@ -427,8 +379,7 @@ class IpofCompiler {
   }
 
   /**
-   * Compile one statement.
-   * @param {IpofProcEmitter} e The emitter.
+   * @param {IpofProcEmitter} e
    * @param {Object} s The statement node.
    * @param {Object} p The enclosing proc.
    * @returns {void}
@@ -448,8 +399,7 @@ class IpofCompiler {
       return;
     }
     if (s.node === 'return') {
-      // an early exit is a jump to the body's end, the shape the decompiler
-      // reads back as `return;`
+      // a jump to the body's end
       e.jumpTo('jump', e.endLabel);
       return;
     }
@@ -459,8 +409,7 @@ class IpofCompiler {
       const t = { op: 'store', n: slot.n, sc: slot.scope };
       if (slot.ref) t.ref = true;
       e.push(t);
-      // a store is followed by the statement separator, as the compiled files
-      // show: the tape's evaluation stack is cleared between statements
+      // statement separator clears the stack
       e.push({ op: 'stmt', n: 1 });
       return;
     }
@@ -506,8 +455,8 @@ class IpofCompiler {
   }
 
   /**
-   * Compile one call, opening its argument frame first.
-   * @param {IpofProcEmitter} e The emitter.
+   * Compile one call.
+   * @param {IpofProcEmitter} e
    * @param {Object} c The call node.
    * @param {Object} p The enclosing proc.
    * @returns {void}
@@ -515,8 +464,6 @@ class IpofCompiler {
   emitCall(e, c, p) {
     e.push({ op: 'frame' });
     const proc = this.procIds.get(c.name);
-    // an out/inout parameter is passed by reference: the argument compiles to
-    // a procref carrying the slot, not to an ordinary push
     const modes =
       proc && proc.kind === 'func'
         ? this.paramModes.get(c.name) || []
@@ -537,8 +484,7 @@ class IpofCompiler {
     }
     const n = this.builtins[c.name];
     if (n === undefined) {
-      // a builtin the tables do not number cannot be compiled: there is no
-      // opcode to emit, and inventing one would send an unknown call to the car
+      // never invent a builtin number
       this.error(
         `unknown function "${c.name}" -- no builtin number for it`,
         c.line
@@ -550,12 +496,9 @@ class IpofCompiler {
   }
 
   /**
-   * Compile one call argument.
-   *
-   * A bare name that names a proc is a procref (the form `setscreen(s_main,
-   * TRUE)` uses); a name that names an out parameter passes by reference.
-   *
-   * @param {IpofProcEmitter} e The emitter.
+   * Compile one call argument; a proc name becomes a procref, a by-reference
+   * name its slot.
+   * @param {IpofProcEmitter} e
    * @param {Object} a The argument expression.
    * @param {Object} p The enclosing proc.
    * @returns {void}
@@ -579,8 +522,6 @@ class IpofCompiler {
       return;
     }
     if (byRef && a.node === 'name') {
-      // the destination slot itself, in the scope it lives in -- the same
-      // encoding the walker reads back as a procref over a variable
       const slot = this.resolveSlot(e, a.name, a.line);
       e.push({ op: 'procref', kind: slot.scope, n: slot.n });
       return;
@@ -590,20 +531,17 @@ class IpofCompiler {
 
   /**
    * Resolve a name to its slot.
-   * @param {IpofProcEmitter} e The emitter.
-   * @param {string} name The name.
-   * @param {number} line The source line, for errors.
-   * @returns {{n: number, scope: number, ref: boolean}} The slot.
+   * @param {IpofProcEmitter} e
+   * @param {string} name
+   * @param {number} line For errors.
+   * @returns {{n: number, scope: number, ref: boolean}}
    */
   resolveSlot(e, name, line) {
     if (e.slots.has(name)) return e.slots.get(name);
     if (this.globals.has(name)) {
       return { n: this.globals.get(name), scope: IPOF_SC_GLOBAL, ref: false };
     }
-    // A name shaped like the decompiler's own placeholder for a slot it could
-    // not name (`v2`, `s17`, `gb44`) is a slot the source never declared
-    // because the .IPO never named it. Give it one rather than refusing the
-    // file: the alternative is that no decompiled script round-trips.
+    // decompiler placeholder names (`v2`, `gb44`) get a slot of their own
     if (/^(?:g?[bylirsv])\d+$/.test(name)) {
       const slot = { n: e.slots.size, scope: IPOF_SC_LOCAL, ref: false };
       e.slots.set(name, slot);
@@ -615,15 +553,14 @@ class IpofCompiler {
 
   /**
    * Compile an expression, leaving its value on the stack.
-   * @param {IpofProcEmitter} e The emitter.
+   * @param {IpofProcEmitter} e
    * @param {Object} x The expression node.
    * @param {Object} p The enclosing proc.
    * @returns {void}
    */
   emitExpr(e, x, p) {
     if (x.node === 'lit') {
-      // a bool is a byte in the pool, so it reads back as 1 / 0 -- never as a
-      // JS boolean, which would not compare equal to a decoded file's value
+      // bools are 1 / 0, as in a decoded file
       const v = x.type === 'bool' ? (x.value ? 1 : 0) : x.value;
       e.push({
         op: 'const',
@@ -669,14 +606,9 @@ class IpofCompiler {
   }
 
   /**
-   * The pool index a literal would occupy.
-   *
-   * The exec form inlines every constant's value, so the index is only an
-   * identity -- but it has to be stable and unique per distinct literal, the
-   * way a real pool's is.
-   *
+   * A stable pool index per distinct literal.
    * @param {Object} x The literal node.
-   * @returns {number} Its slot.
+   * @returns {number}
    */
   constSlot(x) {
     if (!this._consts) this._consts = new Map();
@@ -687,11 +619,10 @@ class IpofCompiler {
 }
 
 /**
- * A builtin's canonical name for a number, matching what the walker emits.
- *
- * @param {number} n The builtin number.
+ * A builtin's name for its number, as the walker gives it.
+ * @param {number} n
  * @param {Object<number, string>} [names] An override table.
- * @returns {string} The name.
+ * @returns {string}
  */
 function ipofBuiltinNameFor(n, names) {
   const table = names || IPOF_BUILTINS;

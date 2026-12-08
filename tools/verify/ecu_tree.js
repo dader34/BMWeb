@@ -1,14 +1,7 @@
 /**
- * @file Find an ECU's generated files in the per-car tree.
+ * @file Read-only lookup of an ECU's generated files in data/chassis/ for the
+ * JS tests (mirror of tools/sgbd/ecu_tree.py).
  */
-//
-// data/chassis/<CHASSIS>/<ECU>/ holds everything for one ECU, and an SGBD used
-// by several cars is written into each of them. The copies are written
-// together by tools/sgbd/ecu_tree.py, so any one of them will do -- this just
-// finds the first.
-//
-// The Python side is the writer; this is the read-only mirror the JS test
-// harnesses need.
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -20,7 +13,7 @@ const CONFIG = path.join(ROOT, 'data', 'chassis-config');
 let _owners = null;
 
 /**
- * Which cars use each SGBD, from INPA's resolved config (cached).
+ * Which cars use each SGBD (cached).
  * @returns {Object<string, Array<[string, string]>>} sgbd -> [[chassis, ecuCode], ...]
  */
 function owners() {
@@ -48,9 +41,9 @@ function owners() {
 }
 
 /**
- * Every tree folder holding this SGBD's files, one per owning car.
- * @param {string} sgbd - the SGBD name, any case
- * @returns {string[]} absolute folder paths
+ * Every tree folder holding this SGBD's files, one per car.
+ * @param {string} sgbd - any case
+ * @returns {string[]}
  */
 function ecuDirs(sgbd) {
   return (owners()[String(sgbd).toLowerCase()] || []).map(([cid, code]) =>
@@ -59,16 +52,10 @@ function ecuDirs(sgbd) {
 }
 
 /**
- * One ECU's folder in a car's tree, by a name of any case.
- *
- * THE FOLDER IS SPELLED AS INPA SPELLS THE ECU (E46/ME9_4N, other/S_ZUHEIZ)
- * and a variant's as its SGBD (E46/me9k_ng4), so a path built from a
- * lower-cased name opens on a Mac, whose filesystem does not tell case
- * apart, and nowhere else: a test that did so passed here and could not
- * find its file on a Linux runner.
+ * One ECU's folder in a car's tree, matched case-insensitively.
  * @param {string} chassis - the car's folder (E46, other, ...)
- * @param {string} name - the ECU code or SGBD, any case
- * @returns {string|null} the absolute folder path, or null when there is none
+ * @param {string} name - ECU code or SGBD
+ * @returns {string|null}
  */
 function ecuFolder(chassis, name) {
   const cd = path.join(TREE, chassis);
@@ -79,10 +66,10 @@ function ecuFolder(chassis, name) {
 }
 
 /**
- * Read one file for an SGBD, transparently inflating a .gz sibling.
- * @param {string} sgbd - the SGBD name
- * @param {string} name - the file name inside the ECU folder
- * @returns {string|null} the file's text, or null when no car ships it
+ * Read one file for an SGBD, inflating a .gz sibling.
+ * @param {string} sgbd
+ * @param {string} name - file name inside the ECU folder
+ * @returns {string|null} null when no car ships it
  */
 function readEcu(sgbd, name) {
   for (const d of ecuDirs(sgbd)) {
@@ -97,9 +84,9 @@ function readEcu(sgbd, name) {
 
 /**
  * readEcu(), parsed as JSON.
- * @param {string} sgbd - the SGBD name
- * @param {string} name - the file name inside the ECU folder
- * @returns {*} the parsed value, or null when absent or unparsable
+ * @param {string} sgbd
+ * @param {string} name
+ * @returns {*} null when absent or unparsable
  */
 function readEcuJson(sgbd, name) {
   const s = readEcu(sgbd, name);
@@ -112,9 +99,7 @@ function readEcuJson(sgbd, name) {
 }
 
 /**
- * Every screens.json in the tree, ONCE each. An SGBD in several cars has a
- * copy per car; walking the folders blind would count it many times over, so
- * key by SGBD and take the first.
+ * Every screens.json in the tree, once per SGBD.
  * @returns {Array<{sgbd: string, chassis: string, code: string, path: string}>}
  */
 function screenCorpus() {

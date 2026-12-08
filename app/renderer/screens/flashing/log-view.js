@@ -1,16 +1,6 @@
 /**
- * @file Flashing/Backups: a session's log, looked at instead of read.
- *
- * A session log (core/flash/flash-history.js) is a few thousand lines of
- * timestamps, job names and hex. What somebody opening one wants to know is
- * short: what was done, how far it got, where it stopped and why. So Open
- * Log shows the log as a session: a timeline with every job on it (a failed
- * one in red, where it happened), the jobs counted by kind with the time
- * each took, and the lines themselves underneath, filterable, with a job's
- * telegrams a click away. The file is still there to save.
- *
- * fbLogParse and fbLogSummary have no page in them and are tested on their
- * own; fbLogOpen is the dialog.
+ * @file Flashing/Backups: shows a flash session log as a job timeline,
+ * time per job kind, and filterable lines with each job's telegrams.
  */
 
 /* exported fbLogParse, fbLogSummary, fbLogOpen */
@@ -33,8 +23,8 @@ const FB_LOG_JOB = /^(\S+?)(?: \[(.*)\])? -> (.*)$/;
 const FB_LOG_DAY_MS = 86400000;
 
 /**
- * A log's text as events on the session's own clock.
- * @param {string} text - The log, as flashLog wrote it.
+ * Parses a log into events timed from the session start.
+ * @param {string} text
  * @returns {{operation: string, started: string, ended: string, events: FbLogEvent[], total: number}}
  */
 function fbLogParse(text) {
@@ -60,7 +50,7 @@ function fbLogParse(text) {
     const clock =
       ((Number(m[1]) * 60 + Number(m[2])) * 60 + Number(m[3])) * 1000 +
       Number(m[4]);
-    // the stamps are times of day: a session that ran past midnight wraps
+    // Handle a session that ran past midnight.
     if (lastClock != null && clock < lastClock - FB_LOG_DAY_MS / 2) days++;
     lastClock = clock;
     const abs = clock + days * FB_LOG_DAY_MS;
@@ -92,8 +82,7 @@ function fbLogParse(text) {
           }
     );
   }
-  // a line is stamped when it is written, which for a job is when it ended:
-  // the time it took is the time since the line before it
+  // A job's line is written when it ends.
   for (let i = events.length - 1; i > 0; i--)
     events[i].took = events[i].at - events[i - 1].at;
   return {
@@ -104,7 +93,7 @@ function fbLogParse(text) {
 }
 
 /**
- * What a session came to: its jobs by kind, and where it first went wrong.
+ * Jobs by kind, the first failure and the slowest job.
  * @param {ReturnType<typeof fbLogParse>} log
  * @returns {{jobs: number, failed: number, notes: number, kinds: Array<{name: string, n: number, failed: number, ms: number}>, firstFailure: FbLogEvent|null, slowest: FbLogEvent|null}}
  */
@@ -143,7 +132,7 @@ function fbLogSummary(log) {
 }
 
 /**
- * A duration in words a glance takes in.
+ * A short duration text.
  * @param {number} ms
  * @returns {string}
  */
@@ -164,8 +153,8 @@ function fbLogClock(ms) {
 }
 
 /**
- * Show a session's log as a session.
- * @param {HTMLElement} host - Emptied and filled.
+ * Shows a session's log.
+ * @param {HTMLElement} host
  * @param {{started: number, operation: string, result?: string, vin?: string, module?: string, details?: string, status?: string, log: string}} entry
  * @param {{title?: string, onClose?: () => void, saveFile?: () => void}} [opts]
  * @returns {{close: () => void}}
@@ -209,7 +198,7 @@ function fbLogOpen(host, entry, opts = {}) {
   const list = q('.fb-logview-list');
   const detail = q('.fb-logview-detail');
 
-  // ---- the facts: what a reader came for, in a row --------------------------
+  // ---- facts ----
   const fact = (label, value, cls = '') =>
     `<div class="fb-logview-fact ${cls}"><span>${esc(label)}</span><b>${esc(value)}</b></div>`;
   q('.fb-logview-facts').innerHTML =
@@ -228,7 +217,7 @@ function fbLogOpen(host, entry, opts = {}) {
         )
       : fact('Ended', entry.status || 'no status recorded', 'wide'));
 
-  // ---- the jobs by kind, the longest first -------------------------------------
+  // ---- jobs by kind ----
   const most = Math.max(1, ...sum.kinds.map((k) => k.ms));
   q('.fb-logview-kinds').innerHTML =
     '<div class="fb-logview-head">Where the time went</div>' +
@@ -246,7 +235,7 @@ function fbLogOpen(host, entry, opts = {}) {
           .join('')
       : '<div class="fb-logview-none">No jobs were logged in this session.</div>');
 
-  // ---- the lines -----------------------------------------------------------------
+  // ---- lines ----
   const shown = () =>
     log.events
       .map((e, i) => ({ e, i }))
@@ -277,9 +266,9 @@ function fbLogOpen(host, entry, opts = {}) {
       : `<div class="fb-logview-none">${state.filter === 'failed' ? 'Nothing failed in this session.' : 'Nothing to show.'}</div>`;
   };
   /**
-   * Pick one line: mark it in the list and on the timeline, show its telegrams.
-   * @param {number} i - Its index in the log, or -1 for none.
-   * @param {boolean} [reveal] - Bring its row into view.
+   * Selects a line and shows its telegrams.
+   * @param {number} i - Event index, or -1.
+   * @param {boolean} [reveal] - Scroll it into view.
    * @returns {void}
    */
   const pick = (i, reveal = false) => {
@@ -312,9 +301,7 @@ function fbLogOpen(host, entry, opts = {}) {
     paintList();
   };
 
-  // ---- the timeline: every job where it happened ----------------------------------
-  // the palette is the stylesheet's (--lv-*: quiet greys, one colour for a
-  // failure; the classic skin overrides them), read once the view is in
+  // ---- timeline ----
   const styleOf = getComputedStyle(host.querySelector('.fb-logview'));
   const tone = (name, fallback) =>
     (styleOf.getPropertyValue(name) || '').trim() || fallback;
@@ -345,7 +332,6 @@ function fbLogOpen(host, entry, opts = {}) {
     const bottom = h - 20;
     g.fillStyle = 'rgba(138, 151, 163, 0.10)';
     g.fillRect(8, top, w - 16, bottom - top);
-    // each job is the stretch it took, ending at its line
     for (const e of log.events) {
       if (e.kind !== 'job') continue;
       const x1 = xOf(w, e.at);
@@ -360,12 +346,11 @@ function fbLogOpen(host, entry, opts = {}) {
       );
     }
     g.globalAlpha = 1;
-    // a note is a moment: a mark under the band
+    // Notes as marks under the band.
     g.fillStyle = colours.note;
     for (const e of log.events)
       if (e.kind === 'note')
         g.fillRect(Math.round(xOf(w, e.at)), bottom + 2, 1.5, 5);
-    // the clock along the bottom
     g.fillStyle = colours.tick;
     g.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
     g.textBaseline = 'top';
@@ -393,7 +378,6 @@ function fbLogOpen(host, entry, opts = {}) {
     let best = -1;
     let gap = Infinity;
     log.events.forEach((e, i) => {
-      // inside a job's own stretch counts as on it
       const d =
         e.kind === 'job' && ms >= e.at - e.took && ms <= e.at
           ? 0
@@ -426,7 +410,7 @@ function fbLogOpen(host, entry, opts = {}) {
   canvas.onclick = (ev) => {
     const i = nearest(ev);
     if (i < 0) return;
-    // the row may be filtered out: show everything so it can be seen
+    // Clear a filter that hides the row.
     const e = log.events[i];
     if (
       (state.filter === 'failed' && !e.failed) ||
@@ -457,7 +441,7 @@ function fbLogOpen(host, entry, opts = {}) {
   };
 
   paintList();
-  // open on what went wrong, when something did
+  // Open on the first failure.
   if (sum.firstFailure) pick(log.events.indexOf(sum.firstFailure), true);
   else draw();
   return { close };

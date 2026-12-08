@@ -1,38 +1,24 @@
 #!/usr/bin/env python3
 """Compile ISTA's own screen layouts into templates the app can render.
 
-ISTA's screens are WPF: one XAML file per view, compiled to BAML inside
-ISTAGUI.exe. Decompiled back to XAML they are NOT obfuscated, so they are
-the tool's own statement of what each screen holds: which columns a table
-has and how wide, which buttons sit in which order, which string key each
-label shows, and which binding shows, hides or disables a control.
-
-This turns one XAML file into one JSON template. screens/ista/xaml.js draws a
-template against a data context the app supplies, so a screen's STRUCTURE is
-BMW's and only its data and its button handlers are ours.
+ISTA's screens are WPF views; decompiled to XAML they state each screen's
+tables and columns, button order, string keys and bindings. This turns one
+XAML file into one JSON template that screens/ista/xaml.js draws against the
+app's data, so the structure is BMW's and only data and handlers are ours.
 
     python3 tools/ista/xaml_compile.py                      # the pilot views
     python3 tools/ista/xaml_compile.py --all                # every ISTAGUI view
     python3 tools/ista/xaml_compile.py views/tabs/pcodeview.xaml
     python3 tools/ista/xaml_compile.py --src /path/decompiled --out data/ista/xaml
 
-Reads $BMWFILES/ista/extracted/decompiled/<assembly>/xaml/ (see that folder's
-README for how the BAML was converted) and the localization table beside it.
-Writes <View>.json per view, strings.<culture>.json per language and
-index.json. The output is BMW-derived data: data/ista/ is gitignored and
-hosted like the rest of the ISTA extracts.
+Reads $BMWFILES/ista/extracted/decompiled/<assembly>/xaml/ and the
+localization table beside it. Writes <View>.json per view, strings.<culture>.json
+per language and index.json (data/ista/ is gitignored).
 
-WHAT A TEMPLATE KEEPS. Structure (panels, grids, tables and their columns),
-sizes, every text as a string key or a binding, and the visibility / enabled /
-command / items bindings. WHAT IT DROPS. Styles, control templates, triggers
-and animations: the app paints with its own stylesheet, and a WPF control
-template has no HTML equivalent worth generating. A style's KEY is kept so
-the renderer can map it to a class.
-
-A custom control that is itself a XAML view (a status bar part, a legend) is
-inlined, so a template is self-contained. One that is C# only (the control
-unit tree, the fault filter graph) stays a named placeholder for the app to
-fill with its own widget.
+A template keeps structure, sizes, texts (string key or binding) and the
+visibility / enabled / command / items bindings; styles, control templates,
+triggers and animations are dropped (a style's key is kept). Custom controls
+that are XAML views are inlined; C#-only ones stay named placeholders.
 """
 import argparse
 import json
@@ -152,8 +138,7 @@ def parse_binding(body):
         elif i == 0:
             out["Path"] = part
         elif last:
-            # a value with commas of its own (ConverterParameter=ISTA,ISTA_PLUS)
-            # is not quoted in BAML, so a bare part continues the one before
+            # a bare part continues an unquoted value with commas
             out[last] += "," + part
     return out
 
@@ -291,12 +276,7 @@ class Compiler:
         return out
 
     def local_styles(self, root):
-        """{style key: {property: value}} for the styles a view declares.
-
-        Only what a grid track needs: a view spaces its rows with a keyed
-        style (RowDistanceHeight) rather than a Height on each definition,
-        and a track without its size collapses the spacing.
-        """
+        """{style key: {property: value}} for a view's styles, for grid track sizes."""
         out = {}
         for el in root.iter():
             if local(el.tag) != "Style" or not el.get(X + "Key"):
@@ -327,8 +307,7 @@ class Compiler:
                 c[slot] = expr(el.get(k))
         if el.get("SortMemberPath"):
             c["sort"] = el.get("SortMemberPath")
-        # a header written as a bare "#Key" is a string key: the grid control
-        # translates it, so the template says so
+        # a bare "#Key" header is a string key to translate
         h = c.get("header")
         if h and h.get("lit", "").startswith("#"):
             c["header"] = {"loc": h["lit"]}
@@ -433,8 +412,7 @@ class Compiler:
         if cols:
             n["columns"] = cols
 
-        # a BMW control that is itself a view: inline it, so the template is
-        # self-contained; its DataContext binding is kept on the node
+        # inline a control that is itself a view, keeping its DataContext
         if is_custom(el.tag) and not kids and not cols and depth < 12:
             path = self.classes.get(name)
             if path:

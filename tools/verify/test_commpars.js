@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// set_communication_pars decoded the way EDIABAS reads it -- against the
-// real blobs of ms450ds0 (MS45) and the D_0012 group probe. A wrong index
-// here is a wrong wait on every telegram.
+// set_communication_pars decodes as EDIABAS reads it (ms450ds0, D_0012).
 const assert = require('assert');
 const fs = require('fs');
 const zlib = require('zlib');
@@ -71,14 +69,12 @@ assert.deepStrictEqual(
 );
 ok('d_0012: both DS2 steps 1000 ms answer timeout, regen 200 then 100');
 
-// the old guess would have taken 5000 for every 0x1xx concept
+// the 0x78 busy timeout (5000) is not the answer timeout
 assert.notStrictEqual(by[0x10d].timeout, 5000);
 ok('the 0x78 busy timeout is no longer mistaken for the answer timeout');
 
-// ---- xreps rides on comm --------------------------------------------------
-// The init job's set_repeat_counter must reach the transport: the coding
-// SGBD for the EWS asks for 2, the diagnostic one for 4, and an xsetpar that
-// runs after the xreps (their real order) must keep it.
+// ---- xreps rides on comm ----
+// set_repeat_counter reaches the transport and survives a later xsetpar.
 {
   const runInit = (sgbd) => {
     const code = load(`data/ecu-src/${sgbd}.job-code.json.gz`);

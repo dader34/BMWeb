@@ -1,23 +1,11 @@
 /**
- * @file The two pages the ISTA shell draws itself: Vehicle details and
- * Vehicle equipment.
- *
- * EVERY VALUE HERE IS READ BY CODE THAT ALREADY EXISTS. The FA comes out of
- * viFaText (which routes a packed 6-bit stream through the shipped FA.PRG
- * job rather than unpacking it by hand), the option names out of
- * readIdentityCodes and viOptionItem, the odometer out of
- * viReadStoredOdometer. This file decodes nothing. It is a layout over what
- * the identity screen already knows how to ask for, in the two shapes a
- * workshop wants them: "what is this car" and "what was it built with".
- *
- * What the Garage saved and what the car says are shown SIDE BY SIDE rather
- * than merged. When they disagree that is a finding -- a cluster swap, a
- * mis-typed VIN, the wrong car picked -- and merging them would hide it.
+ * @file The ISTA shell's Vehicle details and Vehicle equipment pages, built
+ * on existing reads. Garage data and car data show side by side, not merged.
  */
 
 /* exported istaShowDetails istaShowEquipment */
 
-/** Odometer readings above this are not believed (see column.js VI_KM_MAX). */
+/** Odometer readings above this are ignored. */
 const ISTA_KM_MAX = 2000000;
 
 /**
@@ -43,9 +31,9 @@ function istaDetailRow(label, saved, read) {
 }
 
 /**
- * Kilometres as a workshop writes them.
- * @param {number|null|undefined} km - the reading
- * @returns {string} e.g. "184 300 km", or '' when there is none
+ * Format kilometres, such as "184 300 km".
+ * @param {number|null|undefined} km
+ * @returns {string} '' when there is none
  */
 function istaKm(km) {
   if (km == null || !Number.isFinite(Number(km))) return '';
@@ -55,18 +43,12 @@ function istaKm(km) {
 }
 
 /**
- * Read what the car says about itself: VIN, odometer, and its build order.
- *
- * Reuses the identity screen's own discovery and column read, so a module
- * that can answer is found the same way and the FA is decoded by the same
- * job. Returns nulls rather than throwing: with no cable this page still has
- * the Garage half to show, and "the car did not answer" is a fine answer.
+ * Read the car's VIN, odometer and build order; nulls instead of throwing.
  * @param {string} chassis - the chassis id
  * @param {(t: string) => void} [say] - progress callback
  * @returns {Promise<{vin: string|null, km: number|null, fa: object|null,
  *   prod: number, etk: object|null, sources: number}>} etk is the parts
- *   catalogue's decode of the read VIN (model, body, motor), the same decode
- *   the Garage saved its own columns from
+ *   catalogue's decode of the VIN
  */
 async function istaReadCar(chassis, say) {
   const out = { vin: null, km: null, fa: null, prod: 0, etk: null, sources: 0 };
@@ -85,8 +67,7 @@ async function istaReadCar(chassis, say) {
     const famName = (m) =>
       typeof viFamilyName === 'function' ? viFamilyName(fam, m) : null;
     const sources = [];
-    // every master is asked; the first that answers a field fills it, so a
-    // cluster with no VIN still contributes its odometer
+    // The first module to answer a field fills it.
     for (let i = 0; i < masters.length; i++) {
       const m = masters[i];
       if (say)
@@ -98,15 +79,14 @@ async function istaReadCar(chassis, say) {
       try {
         col = await viReadColumn(m, sources, famName);
       } catch (e) {
-        continue; // a module that fails is not a page failure
+        continue;
       }
       out.sources++;
       if (!out.vin && col.vin) out.vin = col.vin;
       if (out.km == null && col.km != null) out.km = col.km;
       if (!out.fa && col.fa) out.fa = col.fa;
     }
-    // the parts catalogue's decode of the VIN: model, body, engine and the
-    // build date (which also dates the SA names, BMW reused option numbers)
+    // The catalogue's VIN decode, including the build date.
     if (out.vin && typeof viEtkDecode === 'function') {
       try {
         const etk = await viEtkDecode(out.vin);
@@ -117,13 +97,13 @@ async function istaReadCar(chassis, say) {
       }
     }
   } catch (e) {
-    /* nothing answered; the saved half still draws */
+    /* the saved half still draws */
   }
   return out;
 }
 
 /**
- * Vehicle details: what the car is, from the Garage and from the car.
+ * Draw Vehicle details from the Garage and from the car.
  * @param {HTMLElement} host - where the page draws
  * @param {object|null} car - the picked GarageCar
  * @param {string} chassis - the chassis id
@@ -148,7 +128,6 @@ async function istaShowDetails(host, car, chassis) {
     `<span>Asking the car…</span></div>`;
 
   const read = await istaReadCar(id, say);
-  // the page may have been left while the bus was slow
   if (!host.isConnected) return;
 
   const savedProd =
@@ -161,9 +140,6 @@ async function istaShowDetails(host, car, chassis) {
       : '';
   const fa = read.fa;
   const etk = read.etk;
-  // Model, body and engine are the parts catalogue's decode of the VIN on
-  // BOTH sides (the Garage saved its columns from the same decode), so the
-  // rows compare like with like; the raw type key gets its own row
   const bodyText = (b) =>
     b && typeof bodyLabel === 'function' ? bodyLabel(b) : b || '';
   const rows =
@@ -202,12 +178,7 @@ async function istaShowDetails(host, car, chassis) {
 }
 
 /**
- * Vehicle equipment: the SA option list, with names.
- *
- * readIdentityCodes is the whole read: it tries the build order first (its
- * tokens are already catalogue numbers), then the ZCS coding key through
- * BMW's chassis tables, and refuses to let a blank all-FF key fabricate a
- * list. viOptionItem names each one, dated, because BMW reused numbers.
+ * Draw Vehicle equipment: the option list with names.
  * @param {HTMLElement} host - where the page draws
  * @param {object|null} car - the picked GarageCar
  * @param {string} chassis - the chassis id
@@ -233,8 +204,6 @@ async function istaShowEquipment(host, car, chassis) {
     return;
   }
 
-  // a build without the tables, or a bus that answers nothing, reads as "no
-  // list" rather than taking the page down
   const got = await (async () => {
     try {
       if (typeof loadTables === 'function') await loadTables();
@@ -247,8 +216,7 @@ async function istaShowEquipment(host, car, chassis) {
   if (!host.isConnected) return;
 
   const codes = (got && got.codes) || [];
-  // the order's codes stay with the car: the validity rules' SA leaves are
-  // decided from them on every later visit, without a cable
+  // Save the codes on the car for later rule checks without a cable.
   if (car && codes.length && typeof garageUpdateCar === 'function')
     garageUpdateCar(car.id, {
       sa: typeof istaOrderWords === 'function' ? istaOrderWords(got) : codes,
@@ -261,8 +229,7 @@ async function istaShowEquipment(host, car, chassis) {
     return;
   }
 
-  // the build date the names are picked by: the saved one is enough, and it
-  // does not cost a second read
+  // Option names depend on the build date.
   let date = 0;
   if (car && car.prod) date = Number(String(car.prod).padEnd(8, '0')) || 0;
   const items =

@@ -1,24 +1,10 @@
 #!/usr/bin/env node
 /**
- * @file Read every packed file the way the app will, before a build ships it.
+ * @file Read every packed file back with the app's own readers and check its
+ * length and CRC-32 before a build ships it.
  */
-// A release must not carry a pack its own decoder cannot read. The packers
-// (scripts/build/pack_offline.py, tools/export/kfp_spdaten_pack.py) check
-// their work with the zstd command; the app unpacks with vendor/fzstd.js, a
-// different decoder with a known limit (see that file's header). So before
-// a build takes packed data, every file in it is read back here through the
-// app's own readers AND fzstd, and checked against its recorded length and
-// CRC-32.
-//
 //   node scripts/build/verify_packs.mjs --site <overlay or site dir>
 //   node scripts/build/verify_packs.mjs --spdaten <packed sp-daten folder>
-//
-// --site     api/ecu-packs: every pack unpacks to its length, every ECU and
-//            config checks, and every ECU opens as the archive the app reads;
-//            data/ista/packs, data/wiring/packs, data/docs/packs, data/packs,
-//            data/etk/packs: every pack, every car's list, every member; and
-//            every parts-catalogue picture a car names is there as a file
-// --spdaten  every file of every pack is rebuilt and checked
 import { createRequire } from 'node:module';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -44,8 +30,8 @@ const fail = (what) => {
 };
 
 /**
- * The ECU packs of a site or overlay folder.
- * @param {string} dir - the folder that holds api/ecu-packs
+ * Check the ECU packs.
+ * @param {string} dir - holds api/ecu-packs
  */
 function site(dir) {
   const at = join(dir, 'api', 'ecu-packs');
@@ -87,7 +73,7 @@ function site(dir) {
         continue;
       }
       try {
-        // what the app does with it next
+        // open it as the app does
         if (ecu) files += Object.keys(fflate.unzipSync(body)).length;
         else JSON.parse(new TextDecoder().decode(body));
       } catch (e) {
@@ -104,12 +90,11 @@ function site(dir) {
 }
 
 /**
- * A folder of packed archives (core/packs.js `archives`): every pack, every
- * archive's list, every member.
- * @param {string} at - the folder
- * @param {string} label - what it holds, for the report
- * @param {(what: string, body: Uint8Array) => void} [onMember] - handed
- *   each distinct member that checked, by "<archive>/<member>"
+ * Check a folder of packed archives: packs, lists and members.
+ * @param {string} at
+ * @param {string} label - for the report
+ * @param {(what: string, body: Uint8Array) => void} [onMember] - gets each
+ *   distinct good member as "<archive>/<member>"
  */
 function archives(at, label, onMember) {
   if (!existsSync(join(at, 'index.json'))) {
@@ -171,9 +156,8 @@ function archives(at, label, onMember) {
 }
 
 /**
- * The parts catalogue of a site or overlay folder: its packs, and that every
- * picture a car's list names is there as a file.
- * @param {string} dir - the folder that holds data/etk
+ * Check the parts catalogue packs and that every named picture exists.
+ * @param {string} dir - holds data/etk
  */
 function etk(dir) {
   const root = join(dir, 'data', 'etk');
@@ -188,7 +172,7 @@ function etk(dir) {
   });
   let missing = 0;
   for (const name of wanted) {
-    // the same folder rule as the app (screens/etk/data.mjs) and the packer
+    // same folder rule as screens/etk/data.mjs
     const head = name.slice(0, 2).toLowerCase();
     const shard = /^[a-z0-9]{2}$/.test(head) ? head : '_';
     if (!existsSync(join(root, 'img', shard, name))) {
@@ -205,8 +189,8 @@ function etk(dir) {
 }
 
 /**
- * A packed SP-Daten folder.
- * @param {string} dir - the folder that holds index.json and packs/
+ * Check a packed SP-Daten folder.
+ * @param {string} dir - holds index.json and packs/
  */
 function spdaten(dir) {
   const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'));
@@ -220,7 +204,7 @@ function spdaten(dir) {
       );
       opened.files.forEach((f, place) => {
         try {
-          // read() throws on a file that is not the one that was packed
+          // read() throws on a mismatch
           bytes += opened.read(place).bytes.length;
           files++;
         } catch (e) {

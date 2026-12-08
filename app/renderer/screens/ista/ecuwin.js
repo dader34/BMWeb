@@ -1,45 +1,17 @@
 /**
- * @file The control unit window: what opens from "Call up ECU functions",
- * and the hover panel the bus map shows over a box.
+ * @file The control unit window and the bus map's hover panel.
  *
- * ONE CONTROL UNIT, FOUR QUESTIONS. The real tool opens a window titled
- * "Engine electronics (DME)" with four tabs: what this unit IS
- * (Identification), what it can tell you (Diagnosis scan), what it can be
- * made to do (Component triggering), and what software it carries (Software
- * information, which needs the programming data this build does not have).
- *
- * NOTHING RUNS WHEN IT OPENS. Identification is drawn from the scan the
- * Garage already holds. The other two tabs LIST what the module offers and
- * touch the car only when the reader presses Read state or Trigger
- * component -- the same rule the rest of the shell follows, and the reason
- * a technician can open this window on a car that is asleep.
- *
- * READ AND WRITE ARE SPLIT BY THE SAME CLASSIFIER the rest of the app uses
- * (isWriteJob, default-deny). Diagnosis scan gets the screens that read;
- * Component triggering gets the ones that drive something. A screen nobody
- * can classify counts as a write and lands under triggering behind its
- * confirm, because the cost of getting that backwards is a component firing
- * when someone expected a number.
+ * - Nothing reaches the car until Read state or Trigger component.
+ * - Unclassified jobs count as writes (isWriteJob) and sit behind a confirm.
  */
 
 /* exported istaEcuFnLists istaEcuFnRows istaEcuWindow istaEcuTip istaEcuScreens */
 
 /**
- * The identification rows, in the order the tool prints them.
- *
- * Each entry is [label, result names in preference order]. The names are
- * real EDIABAS result fields: an E-series module answers with different ones
- * than the F-series the tool was drawn against, so several are tried and the
- * first present wins. A row nothing answered shows "-", which is the honest
- * difference between "this module does not report it" and "we did not ask".
+ * Identification rows: [label, result names, first present wins].
  * @type {Array<[string, string[]]>}
  */
 const ISTA_IDENT_ROWS = [
-  // THE NAMES ARE THE ECU'S, NOT A GUESS AT THEM. An E46 cluster answers
-  // IDENT with ID_BMW_NR, ID_COD_INDEX, ID_DIAG_INDEX, ID_BUS_INDEX and
-  // ID_LIEF_TEXT -- none of which the first list held, so the window showed
-  // a dash for every row but the two whose names it happened to have right.
-  // Checked against the real car with `bmweb job kombi46r IDENT`.
   [
     'BMW part number',
     ['BMW_NUMMER', 'ID_BMW_NR', 'AIF_ZB_NR', 'ID_ZB_NR', 'ZB_NR'],
@@ -73,18 +45,15 @@ const ISTA_IDENT_ROWS = [
 
 /**
  * The first present value among preferred result names.
- * @param {object|null} ident - the module's stored identification
- * @param {string[]} keys - result names, best first
+ * @param {object|null} ident
+ * @param {string[]} keys - best first
  * @returns {string} the value, or ''
  */
 function istaIdentValue(ident, keys) {
   if (!ident) return '';
-  // this generation reports the build date as a CALENDAR WEEK and a year,
-  // never as one field, so it is put back together rather than left blank
+  // Build date given as calendar week and year.
   if (keys[0] === 'DATUM' && ident.ID_DATUM_KW != null) {
     const kw = String(ident.ID_DATUM_KW).trim();
-    // a year the module did not report stays absent: padding '' to '00'
-    // once printed "KW 12/00", a year the ECU never said
     const raw = String(
       ident.ID_DATUM_JAHR == null ? '' : ident.ID_DATUM_JAHR
     ).trim();
@@ -100,22 +69,14 @@ function istaIdentValue(ident, keys) {
 }
 
 /**
- * The hover panel the bus map shows over a control unit.
- *
- * Its nine rows are the tool's own, and every one comes from something this
- * build already knows: the tree data places the unit on its bus, the
- * identification read says which variant is in the slot and what its numbers
- * are. A car nobody has read shows the address and the bus and "-" for the
- * rest, which is exactly what is true of it.
+ * The bus map's hover panel over a control unit.
  * @param {object} box - the tree's ECU box {name, addr, bus, col, row}
- * @param {object|null} slot - its slot, from istaSlots
+ * @param {object|null} slot - from istaSlots
  * @returns {string} HTML
  */
 function istaEcuTip(box, slot) {
   const id = (slot && slot.ident) || null;
   const dash = (v) => (v ? esc(String(v)) : '-');
-  // the tool prints the diagnostic address in hex, which is how it appears
-  // on a wiring diagram and in every EDIABAS trace
   const hex = (v) => {
     const n = Number(v);
     return Number.isFinite(n)
@@ -124,9 +85,6 @@ function istaEcuTip(box, slot) {
   };
   const rows = [
     ['Address', hex(box.addr)],
-    // Group type is the SLOT's own short name and Name its long one; they
-    // are two different facts and concatenating them ("EML (0x22)EML") made
-    // one unreadable string out of both
     ['Group type', (box && box.name) || (slot && slot.abbr) || ''],
     ['Name', (slot && slot.name) || ''],
     ['Variant', istaIdentValue(id, ISTA_IDENT_ROWS[10][1])],
@@ -154,14 +112,9 @@ function istaEcuTip(box, slot) {
 }
 
 /**
- * A module's screens, split into the ones that read and the ones that drive.
- *
- * The IR's menus carry every screen the INPA script offers with the caption
- * it shows. Which side a screen falls on is the app's own write classifier
- * over the job it sends, so this page and the rest of the app can never
- * disagree about what counts as a write.
+ * A module's screens, split into reads and writes by the jobs they send.
  * @param {object|null} ir - the module's decoded script
- * @returns {{read: object[], write: object[]}} the two lists
+ * @returns {{read: object[], write: object[]}}
  */
 function istaEcuScreens(ir) {
   /** @type {object[]} */
@@ -177,15 +130,14 @@ function istaEcuScreens(ir) {
       if (!name || seen.has(name)) continue;
       seen.add(name);
       const label = item.label || item.short || name;
-      // a screen with no caption is a jump target the script uses to get
-      // somewhere, not a function a technician chooses
+      // A screen with no caption is a jump target, not a function to choose.
       if (!item.label && !item.short) continue;
       const scr = screens[name] || {};
       const jobs = [];
       for (const j of scr.jobs || []) jobs.push(j.job || j.name || j);
       const writes = jobs.length
         ? jobs.some((j) => typeof isWriteJob === 'function' && isWriteJob(j))
-        : // no job means the screen only draws; it cannot touch the car
+        : // no job: the screen only draws
           false;
       (writes ? write : read).push({ name, label, jobs, writes });
     }
@@ -193,14 +145,7 @@ function istaEcuScreens(ir) {
 }
 
 /**
- * The window's two lists from the tool's own function data.
- *
- * ISTA does not list the INPA script's screens: per ECU variant its
- * database carries function groups (ECUStateReadStructure under Diagnosis
- * scan, ECUControllingActuatorStructure under Component triggering), each
- * with English-titled leaves that name one EDIABAS job, its arguments and
- * the results to show. tools/ista/ecu_functions_extract.py ships that per
- * variant; this hands the window the groups as the tool draws them.
+ * The window's read and trigger lists from ISTA's per-variant function data.
  * @param {object|null} fn - data/ista/ecufn/<variant>.json, or null
  * @returns {{read: object[], write: object[]}} groups of items
  */
@@ -222,10 +167,7 @@ function istaEcuFnLists(fn) {
 }
 
 /**
- * The rows the right pane shows after a run: each declared result of the
- * item, found in the job's result sets by name (the VM uppercases result
- * keys), with its unit. An item that declares no results shows every value
- * the first data set carried, so nothing a module answered is hidden.
+ * The result rows for an item: its declared results, else the whole first set.
  * @param {object} item - the list item that ran
  * @param {object[]} sets - the job's result sets
  * @returns {Array<[string, string]>} label/value pairs
@@ -269,14 +211,13 @@ function istaEcuFnRows(item, sets) {
 
 /**
  * The control unit window.
- * @param {object} ctx - what to draw
- * @param {object} ctx.slot - the slot, from istaSlots
+ * @param {object} ctx
+ * @param {object} ctx.slot - from istaSlots
  * @param {object|null} ctx.box - its tree box, when opened from the map
  * @param {object|null} ctx.ir - the module's decoded script
- * @param {(screen: object) => Promise<object[]>} ctx.run - run one screen and
- *   give back its result rows as [label, value] pairs
- * @param {string} [ctx.notice] - what the result pane says before anything
- *   runs: an unidentified slot names the candidate its lists came from
+ * @param {(screen: object) => Promise<object[]>} ctx.run - run one screen,
+ *   giving [label, value] rows
+ * @param {string} [ctx.notice] - result pane text before anything runs
  * @returns {void}
  */
 function istaEcuWindow(ctx) {
@@ -288,9 +229,7 @@ function istaEcuWindow(ctx) {
   let picked = null;
   /** @type {Array<[string, string]>} rows the last run produced */
   let results = ctx.notice ? [['Control unit', String(ctx.notice)]] : [];
-  // ISTA's lists drill down: the groups first, then a group's items. With
-  // the tool's function data the pane shows groups; a script-only module
-  // keeps the flat screen list the app can offer.
+  // Groups then items; without ISTA data, the script's flat screen list.
   const fn = ctx.fn ? istaEcuFnLists(ctx.fn) : null;
   /** @type {object|null} the group opened on the current tab */
   let group = null;
@@ -311,7 +250,7 @@ function istaEcuWindow(ctx) {
     `</div>`;
   const { overlay, close } = openModal(html);
 
-  /** The Identification tab: what the scan already knows. */
+  /** The Identification tab, from the stored scan. */
   function identHtml() {
     const id = slot.ident || null;
     const state =
@@ -359,8 +298,6 @@ function istaEcuWindow(ctx) {
   function paneHtml(list, headLeft) {
     let rows;
     if (fn) {
-      // groups, or the opened group's items; a ticked item reads on Read
-      // state (the scan tab takes several, the trigger tab one)
       rows = group
         ? group.items
             .map(
@@ -416,15 +353,8 @@ function istaEcuWindow(ctx) {
     const tabs = [
       ['ident', 'Identification'],
       ['scan', 'Diagnosis scan'],
-      // ONE LINE EACH. The frames show these labels hyphenated across two
-      // lines only because the real tool's tab is too narrow for them; that
-      // is its layout losing an argument with its own text, not a name with
-      // a hyphen in it. Ours are wide enough, so they read as words.
       ['trigger', 'Component triggering'],
-      // no Software information tab: it is the tool's programming view
-      // (software identifiers, integration level against target, pending
-      // update actions), fed by programming data this build does not
-      // carry, and flashing is deliberately not offered
+      // No Software information tab: it needs programming data.
     ];
     overlay.querySelector('.irecu-tabs').innerHTML = tabs
       .map(
@@ -484,8 +414,6 @@ function istaEcuWindow(ctx) {
       };
     });
 
-    // the bottom row, per tab; only Read state and Trigger component reach
-    // the car, and neither has been pressed yet
     const act = overlay.querySelector('.irecu-actions');
     const btns = [];
     const undo = () => {
@@ -525,8 +453,8 @@ function istaEcuWindow(ctx) {
   }
 
   /**
-   * Run the picked screen on the car and show what it answered.
-   * @param {object} screen - the picked screen
+   * Run the picked screen on the car and show the answer.
+   * @param {object} screen
    * @returns {Promise<void>}
    */
   async function fire(screen) {
@@ -544,10 +472,8 @@ function istaEcuWindow(ctx) {
   }
 
   /**
-   * Run the ticked items of the opened group and show their results in
-   * the right pane, the way the tool does: one job per distinct job and
-   * argument string, each item's declared results picked out by name.
-   * @param {boolean} write - Component triggering (the job commands the ECU)
+   * Run the ticked items, once per distinct job and argument, and show results.
+   * @param {boolean} write - Component triggering
    * @returns {Promise<void>}
    */
   async function fireItems(write) {

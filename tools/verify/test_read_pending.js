@@ -1,12 +1,5 @@
 #!/usr/bin/env node
-// A read that resolves while nobody is awaiting it must keep its bytes.
-//
-// THE RACE THIS PINS. readSome leaves a timed-out read outstanding on
-// this.pending. After the next K-line write the bus sleeps for the DTR
-// hold; if the outstanding read resolves in that window with the echo's
-// first chunk, the next readSome must hand those bytes back, not arm a
-// fresh read that only sees the rest. On Windows every DS2 echo came back
-// missing its first byte until this held.
+// Checks bytes from a read nobody awaits go to the next readSome.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');

@@ -1,50 +1,21 @@
-// Flashing/Tuning: the programming log (AIF/UIF) editor, a page of the rail.
-// BENCH ONLY (localhost), and only for a DME identified with the
-// boot loader, whose boot-region flasher it rides on.
+// Programming log (AIF) editor page for an identified MS45.1, via the fast
+// flasher. Localhost only.
 //
-// The log is the tail of the boot sector, ext 0x1FB34-0x1FFFF, in 64-byte
-// slots. The area would hold 19, but the DME serves 14: its AIF read
-// (service 23, what AIF_LESEN uses) answers offsets below 0x380 and refuses
-// the rest (7F 23 52, measured on the emulated program 2026-10-27), so the
-// SGBD counts 14 and so does this page. Every reader walks the slots
-// from the first and stops at the first one that starts 0xFF. The page reads
-// the log (through the flasher's READ, or imported from a file), shows
-// each slot as fields and as bytes, and stages edits locally. Writing
-// classifies the edits first: flash only clears bits, so a change that only
-// clears bits is programmed over the slot as it stands (direct: no erase, the
-// boot sector untouched), and anything else rewrites the whole boot sector
-// (erase, restore, verify) -- the same ladder Wipe AIF runs.
-//
-// The wire steps live in core/flash/aif.js (aifLog), which this page drives:
-//   aifLog.writeDirect(client, edits, cb)  edits = [{at, bytes}], each one
-//     bit-clear over the chip: ARM -> CHUNK -> VERIFY -> DONE per edit.
-//   aifLog.rewrite(client, aif, cb, opts)  aif = the whole log (0x4CC
-//     bytes); opts.sector = a trusted [0x8000, 0x20000) to check against
-//     the chip and restore from, else read off the DME: ARM -> ERASE ->
-//     blank-check -> CHUNK x24 -> VERIFY -> DONE.
-//   cb = {stage, progress, note}, as every fast-flasher push gets.
-// Until that file is loaded the page reads, edits, imports and exports, and
-// says why it cannot write.
+// - Readers stop at the first slot starting 0xFF.
+// - Edits that only clear bits are written over the slot; others rewrite
+//   the whole boot area.
 /* exported fbAifEdShow, fbAifEdPageHtml, fbAifEdReadLoader, fbAifEdAvailable */
 
-/** Where the log sits on the external chip, and its geometry. */
+/** Log location on the external chip. */
 const FB_AIF_ED_START = 0x1fb34;
 const FB_AIF_ED_END = 0x20000;
-const FB_AIF_ED_LEN = FB_AIF_ED_END - FB_AIF_ED_START; // 0x4CC
+const FB_AIF_ED_LEN = FB_AIF_ED_END - FB_AIF_ED_START;
 const FB_AIF_ED_SLOT = 64;
-/** The slots the DME serves (0x380 bytes); what lies past them it never reads. */
+/** Slots the DME reads. */
 const FB_AIF_ED_SLOTS = 14;
 const FB_AIF_ED_BOOT = 0x8000;
 
-/**
- * A slot's fields, as the SGBD's AIF_LESEN reads them (decoded 2026-10-27
- * by running ms450ds0's job on a marked slot): '@' then the VIN's last 7
- * characters, a space, the programming date (BCD YY MM DD), the assembly,
- * calibration-dataset and office numbers (BCD, 6 bytes each, shown as 7
- * digits), the dealer number (BCD, 3 bytes), the tester number (5 ASCII),
- * the mileage (one byte, 600 km a step), the program reference (12 ASCII)
- * and the VIN's first 10 characters. 0x3D-0x3F nothing reads.
- */
+/** A slot's fields, as the ECU description file reads them. */
 const FB_AIF_ED_FIELDS = [
   { key: 'vin', label: 'Vehicle identification no.', kind: 'vin' },
   { key: 'date', label: 'Programming date', kind: 'date', at: 9 },
@@ -98,13 +69,12 @@ const FB_AIF_ED_FIELDS = [
     pad: 0x00,
   },
 ];
-/** The VIN's two halves: the last 7 after the '@', the first 10 at the end. */
+/** VIN's last 7 and first 10 characters. */
 const FB_AIF_ED_VIN_SHORT = 1;
 const FB_AIF_ED_VIN_HEAD = 0x33;
-/** The mileage byte counts in 600 km steps. */
 const FB_AIF_ED_KM_STEP = 600;
 
-/** The bytes a field covers, as [offset, length] runs. */
+/** Bytes a field covers, as [offset, length] runs. */
 function fbAifEdRuns(f) {
   if (f.kind === 'vin')
     return [
@@ -116,10 +86,7 @@ function fbAifEdRuns(f) {
   return [[f.at, f.len]];
 }
 
-/**
- * How a field's staged bytes differ from the base: '' unchanged, 'direct'
- * when they only clear bits, 'rewrite' when one sets a bit.
- */
+/** How a field changed: '' none, 'direct' clears bits only, 'rewrite' sets a bit. */
 function fbAifEdFieldClass(slot, old, f) {
   let c = '';
   for (const [at, len] of fbAifEdRuns(f))
@@ -136,7 +103,7 @@ function fbAifEdFieldDef(key) {
   return FB_AIF_ED_FIELDS.find((f) => f.key === key);
 }
 
-/** What a slot's edit needs, worst first: the plan follows the worst. */
+/** Write kinds, worst first. */
 const FB_AIF_ED_CLASS = {
   rewrite: {
     label: 'rewrite',
@@ -149,24 +116,23 @@ const FB_AIF_ED_CLASS = {
   same: { label: '', title: 'Unchanged' },
 };
 
-/** The editor's state, kept across visits like the rest of the screen's. */
+/** Editor state, kept across visits. */
 function fbAifEd() {
   if (!fbState.aifEd)
     fbState.aifEd = {
-      /** What the DME holds (or the file held), or null before a read. */
+      /** Log as read, or null. */
       base: null,
-      /** The staged log. */
+      /** Staged log. */
       edit: null,
-      /** 'dme' | 'file' and how it was got, for the header. */
+      /** 'dme' | 'file'. */
       source: null,
       sourceNote: '',
-      /** The selected slot. */
       sel: 0,
     };
   return fbState.aifEd;
 }
 
-// ---- the model --------------------------------------------------------------------------------------------
+// ---- model ----
 /** @param {Uint8Array} log @param {number} i @returns {Uint8Array} */
 function fbAifEdSlot(log, i) {
   return log.subarray(i * FB_AIF_ED_SLOT, (i + 1) * FB_AIF_ED_SLOT);
@@ -183,8 +149,7 @@ function fbAifEdSame(a, b) {
 }
 
 /**
- * The slots every reader sees: the walk from slot 0, stopping at the first
- * that starts 0xFF.
+ * Number of slots before the first that starts 0xFF.
  * @param {Uint8Array} log
  * @returns {number}
  */
@@ -194,7 +159,7 @@ function fbAifEdUsed(log) {
   return n;
 }
 
-/** ASCII as the SGBD shows it: up to the first NUL or 0xFF. */
+/** ASCII up to the first NUL or 0xFF. */
 function fbAifEdAscii(b) {
   let out = '';
   for (const x of b) {
@@ -210,7 +175,7 @@ function fbAifEdPutAscii(b, text, pad) {
     b[i] = i < text.length ? text.charCodeAt(i) : pad;
 }
 
-/** A BCD byte's two digits, or null when a nibble is not a digit. */
+/** A BCD byte's two digits, or null. */
 function fbAifEdBcd(x) {
   return x >> 4 < 10 && (x & 15) < 10 ? x.toString(16).padStart(2, '0') : null;
 }
@@ -234,7 +199,7 @@ function fbAifEdField(slot, f) {
   );
   if (b.every((x) => x === 0xff)) return '';
   const digits = b.map(fbAifEdBcd);
-  // not BCD: the bytes as they are, so nothing is hidden
+  // Not BCD: show raw bytes.
   if (digits.includes(null))
     return b
       .map((x) => x.toString(16).padStart(2, '0'))
@@ -245,14 +210,14 @@ function fbAifEdField(slot, f) {
     return `${dd}.${mm}.${Number(yy) >= 90 ? '19' : '20'}${yy}`;
   }
   const all = digits.join('');
-  // the SGBD shows the last `digits`; more only when they are not zeros
+  // Show the last `digits`, unless the leading ones are not zeros.
   const cut = all.length - f.digits;
   return /^0*$/.test(all.slice(0, cut)) ? all.slice(cut) : all;
 }
 
 /**
- * Put a field's text into a slot, encoded the way the SGBD reads it.
- * @returns {string|null} Why the text cannot go in, or null.
+ * Encode a field's text into a slot.
+ * @returns {string|null} error, or null
  */
 function fbAifEdSetField(slot, f, text) {
   const t = text.trim();
@@ -319,8 +284,7 @@ function fbAifEdClassOf(i) {
 }
 
 /**
- * The write the staged log needs: nothing, direct over the changed slots,
- * or the boot-sector rewrite.
+ * The write the staged log needs.
  * @returns {{path: 'none'|'direct'|'rewrite', slots: number[]}}
  */
 function fbAifEdPlan() {
@@ -334,8 +298,7 @@ function fbAifEdPlan() {
     slots.push(i);
     if (c === 'rewrite') rewrite = true;
   }
-  // the area past the 14 slots is never staged, but a whole-log import can
-  // change it: that is a rewrite too
+  // An import can change the area past the slots.
   const tail = FB_AIF_ED_SLOTS * FB_AIF_ED_SLOT;
   if (!fbAifEdSame(s.base.subarray(tail), s.edit.subarray(tail)))
     rewrite = true;
@@ -346,9 +309,7 @@ function fbAifEdPlan() {
 }
 
 /**
- * A new entry: the newest entry carried over (VIN, numbers, dealer,
- * mileage, program reference), dated today with this app's tester number,
- * so only what differs needs typing.
+ * A new entry: a copy of the newest, dated today with this app's tester number.
  * @returns {Uint8Array}
  */
 function fbAifEdTemplate(log) {
@@ -374,7 +335,7 @@ function fbAifEdTemplate(log) {
   return b;
 }
 
-// ---- the page ---------------------------------------------------------------------------------------------
+// ---- page ----
 function fbAifEdPageHtml() {
   return `
     <div class="fb-page fb-aif" id="fb-page-aif" hidden>
@@ -401,19 +362,16 @@ function fbAifEdPageHtml() {
     </div>`;
 }
 
-/** Wire the page's buttons once and paint it; the rail calls this on every show. */
+/** Wire the buttons once and paint the page. */
 function fbAifEdShow() {
   const page = fbEls['page-aif'];
   if (!page) return;
-  // reopened on this page (its address) before a bootloader DME is identified
   if (!fbAifEdAvailable()) {
     fbShowPage('flashing');
     return;
   }
   if (!page.dataset.wired) {
     page.dataset.wired = '1';
-    // autoEnter: true -- fbDmeGuard pre-runs the one-click to enter the
-    // fast flasher if no ring is already installed, then runs the action
     fbEls['aif-read'].onclick = () =>
       fbDmeGuard('Read AIF', fbAifEdRead, { autoEnter: true });
     fbEls['aif-import'].onclick = () => fbAifEdImport();
@@ -427,9 +385,7 @@ function fbAifEdShow() {
       fbAifEd().edit.fill(0xff);
       fbAifEdPaint();
     };
-    // asked FIRST, then fbDmeGuard: the question names what the write does
-    // to the boot sector, and on a DME with no ring the guard's autoEnter
-    // starts the flasher -- a "no" after that left the DME sitting in it
+    // Confirm before the guard starts the flasher.
     fbEls['aif-write'].onclick = async () => {
       if (fbState.running || !(await fbAifEdConfirmWrite())) return;
       await fbDmeGuard('Write AIF', () => fbAifEdWrite(true), {
@@ -440,24 +396,14 @@ function fbAifEdShow() {
   fbAifEdPaint();
 }
 
-// ---- the fast flash bootloader ------------------------------------------------------------------------------
-/**
- * The editor runs on the boot-region flasher (ms45-emu tools/bl.py,
- * tools/build/bl.py): a ring in the boot sector's blank span, entered at key-on
- * with the line held, whose 16-byte stamp reads "MS45BL", the version, the
- * flags (bit 1 the boot-sector window the log needs) and two CPU addresses.
- * the current ring keeps it at ext 0x17140 (its park window took 0x17080), the old layout at
- * 0x17080; BL's is looked for first. The body is the v13 one, READ
- * included.
- */
+// ---- fast flash bootloader ----
+/** Bootloader stamp addresses, newest layout first; magic and flag bits. */
 const FB_AIF_ED_LOADER_AT = [0x17140, 0x17080];
 const FB_AIF_ED_LOADER_MAGIC = 'MS45BL';
 const FB_AIF_ED_LOADER_BOOT_WINDOW = 0x02;
 
 /**
- * Identify's read of the bootloader's stamp, on its KWP session (one
- * telegram an address; a stock boot sector answers 0xFF there). Found, it
- * is remembered for a DME that later stops in its loader.
+ * Read the bootloader stamp during identify and remember it.
  * @returns {Promise<void>}
  */
 async function fbAifEdReadLoader() {
@@ -484,26 +430,20 @@ async function fbAifEdReadLoader() {
         fbAifEdAdopt(d.bootLoader);
         return;
       } catch (e) {
-        /* the next address, then the remembered one */
+        /* try the next address */
       }
     }
   const status = d.ident.programmingStatus;
   const stopped = !!status && status !== 'Normalbetrieb';
-  // a running DME that answered without the stamp has no bootloader
+  // A running DME that answered without the stamp has no bootloader.
   if (!stopped) {
     if (answered) fbAifEdForget();
     return;
   }
-  // a DME stopped in its loader (a push cut by a power loss) may answer
-  // neither its part number nor the stamp read: the bootloader identified
-  // on the last DME that had one stands in. Only BL is reachable from
-  // there (its park window); a wrong guess costs one entry attempt, which
-  // finds no flasher and writes nothing.
+  // A stopped DME may not answer: use the remembered bootloader.
   const r = fbAifEdRemembered();
   if (!r || r.version < 15) return;
-  // ...but only for the DME it was seen on: a stopped DME that still tells
-  // its hardware number or VIN, and tells a different one, is another unit
-  // (an MS45.0 on the bench after the car's MS45.1 had BL, say)
+  // Only for the same DME (hardware number and VIN).
   if (
     [
       [d.ident.hwRef, r.hwRef],
@@ -527,7 +467,7 @@ async function fbAifEdReadLoader() {
   fbAifEdAdopt(d.bootLoader);
 }
 
-/** Where the last identified bootloader is kept (this browser only). */
+/** Storage key of the last identified bootloader. */
 const FB_AIF_ED_LOADER_KEY = 'bmweb-fast-bootloader';
 
 /** @param {{version: number, flags: number, stampAt: number}} have */
@@ -539,7 +479,7 @@ function fbAifEdRemember(have) {
       JSON.stringify({ ...have, hwRef: id.hwRef || '', vin: id.vin || '' })
     );
   } catch (e) {
-    /* private window: only the stopped-DME fallback is lost */
+    /* storage unavailable */
   }
 }
 
@@ -561,10 +501,7 @@ function fbAifEdRemembered() {
 }
 
 /**
- * The bootloader IS a fast flasher (its body is the v13 one, entered the
- * same way): Fast Flash Tune / Program / Read go through it when the DME
- * carries no ready resident flasher of its own -- and on a DME stopped in
- * its loader only BL (the park window) can be reached at all.
+ * Use the bootloader as the fast flasher.
  * @param {{version: number, flags: number}} have
  */
 function fbAifEdAdopt(have) {
@@ -572,9 +509,7 @@ function fbAifEdAdopt(have) {
   const status = d.ident.programmingStatus;
   const stopped = !!status && status !== 'Normalbetrieb';
   if (stopped && have.version < 15) return;
-  // the bootloader comes first in the boot path, so a held line lands in it
-  // even beside an old resident flasher: it is the fast flasher. The
-  // resident one is noted, and the next program flash leaves it out
+  // The bootloader runs first; note any older installed flasher.
   const resident =
     d.fastFlasher && !d.fastFlasher.bootLoader && d.fastFlasher.hooked
       ? d.fastFlasher.version
@@ -584,10 +519,7 @@ function fbAifEdAdopt(have) {
 }
 
 /**
- * The bootloader as the fast-flasher detection the flashing flows read
- * (core/flash/fast-flasher.js parseDetection's shape): its body is v13 with
- * every v13 feature, it is reached by the same reset-and-break entry, and it
- * needs no MPC hook. `bootLoader` carries its own version (14 or 15).
+ * The bootloader as a fast flasher detection record.
  * @param {{version: number, flags: number}} have
  * @returns {object}
  */
@@ -606,33 +538,18 @@ function fbAifEdLoaderAsFlasher(have) {
   };
 }
 
-/** Whether the rail offers the editor: an identified MS45.1 (the editor
- * reads and writes through the fast flasher, which is proven on the MS45.1
- * only). Entry into the fast flasher happens on click (fbDmeGuard
- * autoEnter), so neither a pre-installed ring nor a prior one-click this
- * session is required. */
+/** Whether the editor is offered: an identified MS45.1, or the dev UI. */
 function fbAifEdAvailable() {
-  if (fbDevUi()) return true; // the dev UI toggle forces the rail page on
+  if (fbDevUi()) return true;
   const d = fbState.dme;
   return !!(fbState.module === 'dme' && d && d.identified && fbDmeIsMs45());
 }
 
-/** Why the DME cannot be read or written from here, or null.
- *
- * Previously this required a bootloader version of 14+ and the
- * boot-window flag (FB_AIF_ED_LOADER_BOOT_WINDOW) -- i.e. the FFBL ring installed in
- * ext flash. That gate is gone: the triggered v21 body (one-click into
- * SRAM) already serves the full AIF ladder and the boot-sector window
- * (PERM_LOW=0x8000, AIF-marker-armed writes). fbDmeGuard's {autoEnter}
- * triggers it on first click, and dme-oneclick.js then synthesises
- * d.bootLoader so this gate's version/flags look true to any downstream
- * code too.
- */
+/** Why the DME cannot be read or written here, or null. */
 function fbAifEdWhyNot(write) {
   const d = fbState.dme;
   if (fbState.module !== 'dme' || !d || !d.identified)
     return 'Identify the DME on the Flashing tab first.';
-  // (the page can be up on another DME: the dev UI shows it for any)
   if (!fbDmeIsMs45()) return 'The AIF editor is for the MS45 only.';
   if (typeof webBus === 'undefined' || !webBus.port || !webBus.port.setSignals)
     return 'Needs a cable that can hold the break line (Web Serial or a gateway).';
@@ -654,8 +571,7 @@ function fbAifEdPaint() {
   fbEls['aif-export'].disabled = !loaded;
   fbEls['aif-revert'].disabled = !loaded || plan.path === 'none';
   fbEls['aif-clear'].disabled = !loaded || fbAifEdBlank(s.edit);
-  // only what came off the DME is written back: a file's log has nothing
-  // on the car to be compared with
+  // Only a log read from the DME can be written back.
   fbEls['aif-write'].disabled =
     !loaded ||
     s.source !== 'dme' ||
@@ -688,7 +604,7 @@ function fbAifEdPaint() {
   for (let i = 0; i < FB_AIF_ED_SLOTS; i++) {
     const slot = fbAifEdSlot(s.edit, i);
     const blank = fbAifEdBlank(slot);
-    const hidden = !blank && i > used; // past the walk's end: no reader sees it
+    const hidden = !blank && i > used; // no reader sees it
     const c = fbAifEdClassOf(i);
     const f = (k) => esc(fbAifEdField(slot, fbAifEdFieldDef(k)));
     const tr = document.createElement('tr');
@@ -746,7 +662,7 @@ function fbAifEdPaintDetail() {
   if (!blank) {
     html += '<div class="fb-grid2 fb-aif-fields">';
     for (const f of FB_AIF_ED_FIELDS) {
-      // amber: changed, written directly; red: sets a bit, needs the rewrite
+      // Amber: written directly; red: needs the rewrite.
       const c = fbAifEdFieldClass(slot, old, f);
       const cls = c === 'rewrite' ? ' fb-aif-sets' : c ? ' fb-aif-changed' : '';
       const was = c ? ` title="was ${esc(fbAifEdField(old, f))}"` : '';
@@ -758,8 +674,7 @@ function fbAifEdPaintDetail() {
     html += '</div><div class="fb-faint" id="fb-aif-field-why"></div>';
   }
 
-  // the slot as bytes, 16 a row with the ASCII beside; a changed byte is
-  // amber, one that needs a bit set (an erase) red
+  // Hex view, colored as the fields.
   html += `<details class="fb-aif-raw" id="fb-aif-raw"${s.rawOpen ? ' open' : ''}><summary class="fb-faint">Raw bytes</summary><div class="fb-aif-hex">`;
   for (let r = 0; r < FB_AIF_ED_SLOT; r += 16) {
     html += `<span class="fb-aif-off">${r.toString(16).padStart(2, '0').toUpperCase()}</span>`;
@@ -804,8 +719,7 @@ function fbAifEdPaintDetail() {
       slot.set(old);
       fbAifEdPaint();
     };
-  // a field or a byte takes effect when it is left (or Enter): repainting
-  // on every keystroke would take the caret away
+  // Apply on change, not per keystroke, so the caret stays put.
   box.querySelectorAll('.fb-aif-input').forEach((el) => {
     const f = fbAifEdFieldDef(el.dataset.key);
     el.onchange = () => {
@@ -834,8 +748,8 @@ function fbAifEdPaintDetail() {
   });
 }
 
-// ---- loading and saving -----------------------------------------------------------------------------------
-/** Take a log in as the base and the staged copy alike. */
+// ---- loading and saving ----
+/** Load a log as both base and staged copy. */
 function fbAifEdLoad(log, source, note) {
   const s = fbAifEd();
   s.base = log.slice();
@@ -846,11 +760,7 @@ function fbAifEdLoad(log, source, note) {
   fbAifEdPaint();
 }
 
-/**
- * Import: a log saved by Export (0x4CC bytes) or a whole external flash
- * image (1 MB). Staged over what the DME holds when a read is up, so it can
- * be written; otherwise opened as a file's log.
- */
+/** Import a log or a full external flash image; staged over a DME log if one was read. */
 async function fbAifEdImport() {
   const file = await fbPickFile('.bin,application/octet-stream');
   if (!file) return;
@@ -884,8 +794,8 @@ function fbAifEdExport() {
   fbSaveBytes(`${who}_AIF_0x1FB34.bin`, s.edit);
 }
 
-// ---- the DME ------------------------------------------------------------------------------------------------
-/** Read the log through the flasher and restart the DME on its program. */
+// ---- DME ----
+/** Read the log through the flasher and restart the DME. */
 async function fbAifEdRead() {
   const why = fbAifEdWhyNot(false);
   if (why) {
@@ -914,7 +824,6 @@ async function fbAifEdRead() {
       await client.reset();
       return { skipped: false, summary: `read ${fbAifEdUsed(log)} entries` };
     },
-    // the DME was only read: no identify after
     after: async () => {},
   });
   if (log) {
@@ -929,13 +838,8 @@ async function fbAifEdRead() {
 }
 
 /**
- * Write the staged log: direct over the changed slots when every edit only
- * clears bits, else the boot-sector rewrite. Refuses unless the DME's log is
- * still the one the edits were staged against, and reads it back after.
- */
-/**
- * What Write AIF says before it starts, by the path the staged edits take.
- * @param {{path: string, slots: number[]}} plan - fbAifEdPlan().
+ * Confirmation text for the write.
+ * @param {{path: string, slots: number[]}} plan
  * @returns {string}
  */
 function fbAifEdWriteQuestion(plan) {
@@ -946,8 +850,8 @@ function fbAifEdWriteQuestion(plan) {
 }
 
 /**
- * Write AIF's gate and its question, before the DME is touched.
- * @returns {Promise<boolean>} True to go on.
+ * Check and confirm the write before touching the DME.
+ * @returns {Promise<boolean>}
  */
 async function fbAifEdConfirmWrite() {
   const why = fbAifEdWhyNot(true);
@@ -963,8 +867,10 @@ async function fbAifEdConfirmWrite() {
 }
 
 /**
- * @param {boolean} [confirmed] - The question was asked already
- *   (fbAifEdConfirmWrite, by the button before the flasher is entered).
+ * Write the staged log and verify it.
+ *
+ * - Refuse unless the DME's log still matches the base the edits were made on.
+ * @param {boolean} [confirmed] - already confirmed
  */
 async function fbAifEdWrite(confirmed = false) {
   const why = fbAifEdWhyNot(true);
@@ -979,8 +885,7 @@ async function fbAifEdWrite(confirmed = false) {
   const base = s.base.slice();
   const next = s.edit.slice();
   const rewrite = plan.path === 'rewrite';
-  // a loaded full image whose boot content is the DME's lets the rewrite
-  // skip reading the sector off the car (aif.js checks it against the chip)
+  // A loaded full image can spare the rewrite a boot area read.
   const sector =
     d.flash && d.flash.length >= FB_AIF_ED_END
       ? d.flash.slice(FB_AIF_ED_BOOT, FB_AIF_ED_END)
@@ -996,10 +901,7 @@ async function fbAifEdWrite(confirmed = false) {
     note: `DME ${d.ident.hwRef} / ${fbDmeFlasherNote()} / AIF ${plan.path} write, slots ${plan.slots.join(',') || 'tail'}`,
     prepare: async () => ({ attach: ['aif_staged_0x1FB34.bin', next] }),
     push: async (client, cb) => {
-      // a rewrite cut after its erase (this write's own first attempt, when
-      // the push is run again, or an earlier one) is finished first, from
-      // the image it held: the boot sector is part erased until then, and
-      // the log read below would be the erased one
+      // Finish any interrupted rewrite first.
       const finished = await aifLog.finishInterrupted(client, cb);
       cb.stage('Reading the programming log');
       const now = await fastFlashWire.readArea(
@@ -1008,8 +910,6 @@ async function fbAifEdWrite(confirmed = false) {
         FB_AIF_ED_LEN
       );
       if (finished && fbAifEdSame(now, next)) {
-        // that rewrite was this write: it is on the DME, only the checks
-        // below are left
         cb.note('the interrupted rewrite was this write: nothing more to send');
       } else {
         if (!fbAifEdSame(now, base)) {
@@ -1017,7 +917,6 @@ async function fbAifEdWrite(confirmed = false) {
             throw new Error(
               'The log on the DME is not the one the edits were made against (read it again). Nothing was written.'
             );
-          // what the DME now holds is the truth the page shows
           s.base = now.slice();
           throw new Error(
             'An interrupted rewrite of the boot sector was finished first, and the log it put back is not the one these edits were made against. The page now shows what the DME holds: check the edits and write again.'
@@ -1040,7 +939,6 @@ async function fbAifEdWrite(confirmed = false) {
         FB_AIF_ED_LEN
       );
       if (!fbAifEdSame(back, next)) {
-        // what the DME now holds is the truth the page shows
         s.base = back.slice();
         throw new Error('The log read back differs from what was written.');
       }
@@ -1049,9 +947,7 @@ async function fbAifEdWrite(confirmed = false) {
       await client.reset();
       return { skipped: false, summary: `${plan.path} write verified` };
     },
-    // the push ended with the flasher's RESET: the DME restarts on its own
-    // (through the rewritten loader after a rewrite) and is identified again,
-    // which also re-reads the log's fields from the DME
+    // Re-identify after the reset.
     after: () => fbDmeIdentify(true),
   });
   if (wrote) s.base = next.slice();

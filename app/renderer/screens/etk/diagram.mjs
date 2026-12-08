@@ -1,8 +1,6 @@
 /**
- * @file A main group opened: the wiring-style split -- its function-group
- * tree of diagrams on the left, the selected diagram (exploded view + parts
- * table) on the right, all honouring the active variant filter, plus the
- * printable sheet of one diagram.
+ * @file An open main group: diagram tree beside the selected drawing and its
+ * parts table, filtered to the chosen vehicle, plus its printout.
  */
 
 import { etkImageUrl, loadEtkHotspots } from './data.mjs';
@@ -38,55 +36,47 @@ import {
   setLastScreen,
 } from './shell.mjs';
 
-/** The media query below which the tree and the diagram are exclusive panes. */
+/** Below this width the tree and diagram are separate panes. */
 const ETK_PHONE_QUERY = '(max-width: 760px)';
 
-/** Exploded views narrower than this are upscaled so their callouts stay legible. */
+/** Drawings narrower than this are upscaled. */
 const ETK_IMG_SMALL_PX = 500;
 
-/** How much a small exploded view is upscaled by. */
 const ETK_IMG_UPSCALE = 2;
 
-/** Widest an upscaled exploded view may become. */
 const ETK_IMG_MAX_PX = 700;
 
-/** @type {(() => void)|null} teardown for the callout overlay of the diagram on screen */
+/** @type {(() => void)|null} */
 let etkDropHotspots = null;
 
 /**
- * Bumped on every diagram render. The hotspot file is fetched asynchronously,
- * so a response that lands after the reader has moved on is discarded rather
- * than drawn over the diagram that replaced it.
+ * Bumped per render so a late callout file is discarded.
  * @type {number}
  */
 let etkRenderToken = 0;
 
 /**
- * The parts that fit the active variant (parts with no fit data always show).
- * @param {EtkPart[]} parts - a diagram's parts
+ * Parts that fit the chosen vehicle.
+ * @param {EtkPart[]} parts
  * @returns {EtkPart[]}
  */
 function etkFitParts(parts, d) {
-  // "Show all" in the tree header lifts the variant filter without
-  // forgetting the variant, so "My car" can put it back
   if (ETK_STATE.variant == null || ETK_STATE.showAll) return parts.slice();
   const res = etkRulesFor(d, parts);
   if (res) return parts.filter((_, i) => res.keep.has(i));
   return parts.filter(etkPartFits);
 }
 
-/** @type {Map<string, EtkRulesResult>} diagram number -> its evaluation for the car the key names */
+/** @type {Map<string, EtkRulesResult>} diagram number -> evaluation */
 const ETK_RULES_EVAL = new Map();
 
-/** The car the cached evaluations were made for (etkRulesCarKey). */
+/** The car the cached evaluations are for. */
 let etkRulesEvalKey = '';
 
 /**
- * The catalogue's own filter for a diagram, when its sidecar record is
- * there (rules.js), evaluated once per diagram and car. Null means the
- * plain fit/line test decides, as before the sidecar existed.
- * @param {EtkDiagram|undefined} d - the diagram
- * @param {EtkPart[]} parts - the parts being filtered; must be the diagram's own
+ * A diagram's rules evaluation for the current car, cached; null without rules.
+ * @param {EtkDiagram|undefined} d
+ * @param {EtkPart[]} parts - must be the diagram's own
  * @returns {EtkRulesResult|null}
  */
 function etkRulesFor(d, parts) {
@@ -111,10 +101,8 @@ function etkRulesFor(d, parts) {
 }
 
 /**
- * Does a part fit the chosen vehicle: its type key (the bundle's `fit`),
- * and its line's window, steering side and gearbox against what the VIN
- * or the picked variant said (lines.js)?
- * @param {EtkPart} p - a part row
+ * Whether a part fits the chosen vehicle.
+ * @param {EtkPart} p
  * @returns {boolean}
  */
 function etkPartFits(p) {
@@ -123,10 +111,9 @@ function etkPartFits(p) {
 }
 
 /**
- * Whether a part fits the chosen variant, regardless of the Show all toggle:
- * what marks a diagram or group as off-build for the "My car" filter.
- * @param {EtkPart[]} parts - a diagram's parts
- * @returns {number} how many parts fit the variant (all of them without one)
+ * How many parts fit the chosen vehicle, ignoring Show all.
+ * @param {EtkPart[]} parts
+ * @returns {number}
  */
 function etkFitCount(parts, d) {
   if (ETK_STATE.variant == null) return parts.length;
@@ -136,10 +123,8 @@ function etkFitCount(parts, d) {
 }
 
 /**
- * Recount the tree after the car changed (an answer to a condition, the
- * Show all toggle): each leaf's fitting parts, each group's fitting
- * diagrams, and the off marks the "My car" filter hides by.
- * @param {HTMLElement|null} treeEl - the tree
+ * Recount the tree's parts and diagrams after the filter changed.
+ * @param {HTMLElement|null} treeEl
  * @returns {void}
  */
 function etkRefreshTreeCounts(treeEl) {
@@ -171,10 +156,9 @@ function etkRefreshTreeCounts(treeEl) {
 }
 
 /**
- * One collapsible function group in the tree: a header with the diagram
- * count, then a leaf per diagram.
- * @param {EtkGroup} g - the function group
- * @param {(leaf: HTMLButtonElement, d: EtkDiagram) => void} onLeaf - a leaf was clicked
+ * One collapsible group in the tree.
+ * @param {EtkGroup} g
+ * @param {(leaf: HTMLButtonElement, d: EtkDiagram) => void} onLeaf
  * @returns {HTMLDivElement}
  */
 function etkTreeGroup(g, onLeaf) {
@@ -182,8 +166,6 @@ function etkTreeGroup(g, onLeaf) {
   grp.className = 'etk-tgroup';
   const hdr = document.createElement('button');
   hdr.className = 'etk-tgroup-hdr';
-  // with a variant chosen, the count is the diagrams that carry a part for
-  // it; a diagram with none is marked off so the "my car" filter can hide it
   const fitting = g.diagrams.filter((d) => etkFitCount(d.parts, d) > 0);
   const count =
     ETK_STATE.variant != null && !ETK_STATE.showAll
@@ -209,7 +191,7 @@ function etkTreeGroup(g, onLeaf) {
     if (ETK_STATE.variant != null && !etkFitCount(d.parts, d))
       leaf.dataset.off = '1';
     leaf._btnr = d.btnr;
-    leaf._parts = d.parts; // so the toggle can recount without a rebuild
+    leaf._parts = d.parts;
     leaf._diagram = d;
     leaf.onclick = () => onLeaf(leaf, d);
     kids.appendChild(leaf);
@@ -220,13 +202,9 @@ function etkTreeGroup(g, onLeaf) {
 }
 
 /**
- * The header over the tree when a variant is chosen: the vehicle, and a
- * My car / Show all toggle like the wiring viewer's. My car (the default)
- * hides the diagrams and groups that carry nothing for this variant and
- * counts only the parts that fit; Show all lifts the filter from the counts
- * and the open diagram's parts list as well, not just from the rows.
- * @param {HTMLElement} treeEl - the tree whose class carries the filter
- * @param {() => void} redraw - redraws the open diagram under the new filter
+ * Tree header with the My car / Show all toggle.
+ * @param {HTMLElement} treeEl
+ * @param {() => void} redraw - redraws the open diagram
  * @returns {HTMLDivElement}
  */
 function etkTreeBanner(treeEl, redraw) {
@@ -242,7 +220,6 @@ function etkTreeBanner(treeEl, redraw) {
   const apply = (on) => {
     ETK_STATE.showAll = !on;
     treeEl.classList.toggle('etk-fit-only', on);
-    // the counts follow: fitting diagrams and parts, or every one
     etkRefreshTreeCounts(treeEl);
     if (redraw) redraw();
     seg
@@ -259,11 +236,11 @@ function etkTreeBanner(treeEl, redraw) {
 }
 
 /**
- * Show one main group: the diagram tree beside the open diagram.
- * @param {EtkBundle} data - the loaded archive
- * @param {string} chassisId - chassis code, any case
- * @param {EtkMainGroup} mg - the main group to open
- * @param {string|null} [openBtnr] - a diagram to open (deep link), else the first
+ * Show one main group.
+ * @param {EtkBundle} data
+ * @param {string} chassisId - any case
+ * @param {EtkMainGroup} mg
+ * @param {string|null} [openBtnr] - diagram to open, else the first
  * @returns {void}
  */
 export function showEtkGroup(data, chassisId, mg, openBtnr = null) {
@@ -277,9 +254,7 @@ export function showEtkGroup(data, chassisId, mg, openBtnr = null) {
     { label: `${mg.hg} ${mg.name}` },
   ]);
   dom.view.innerHTML = '';
-  // wds-nofkeys hides the F-key bar; apps-section reveals the topbar Back button
-  // (the ETK diagram screen has no toolbar Back of its own, unlike the WDS
-  // viewer -- so it needs the topbar one).
+  // Hide the F-key bar; show the top bar Back button.
   document.body.classList.add('wds-nofkeys');
   document.body.classList.add('apps-section');
 
@@ -293,16 +268,14 @@ export function showEtkGroup(data, chassisId, mg, openBtnr = null) {
   dom.view.appendChild(split);
   const treeEl = split.querySelector('#etk-tree');
   const viewEl = split.querySelector('#etk-view');
-  // On a phone the panes are exclusive, WDS-style: the tree OR the diagram,
-  // never both squeezed side by side. data-pane drives the CSS; desktop
-  // ignores it (the rules live in the mobile media block).
+  // On a phone, data-pane shows either the tree or the diagram.
   const bodyEl = split.querySelector('.etk-body');
   const phone = () => window.matchMedia(ETK_PHONE_QUERY).matches;
   bodyEl.dataset.pane = 'tree';
 
   let selectedLeaf = null;
-  let shownDiagram = null; // the diagram currently on screen
-  ETK_STATE.showAll = false; // a group opens on "My car"
+  let shownDiagram = null;
+  ETK_STATE.showAll = false;
   if (ETK_STATE.variant != null)
     split.querySelector('.etk-nav').prepend(
       etkTreeBanner(treeEl, () => {
@@ -313,18 +286,16 @@ export function showEtkGroup(data, chassisId, mg, openBtnr = null) {
     if (selectedLeaf) selectedLeaf.classList.remove('active');
     leaf.classList.add('active');
     selectedLeaf = leaf;
-    shownDiagram = d; // remember it for Print
+    shownDiagram = d;
     renderDiagram(data, id, d, viewEl);
     if (phone()) bodyEl.dataset.pane = 'doc';
-    // reflect the open diagram in the URL so it's a shareable deep link
     if (typeof routeSetEtkDiagram === 'function') {
       routeSetEtkDiagram(id, mg.hg, d.btnr, ETK_STATE.vin);
     }
   };
   mg.groups.forEach((g) => treeEl.appendChild(etkTreeGroup(g, onLeaf)));
 
-  // open the requested diagram (deep link), else the first so the pane isn't
-  // empty. A deep-linked leaf may sit in a collapsed group -- open it first.
+  // Open the requested diagram, expanding its group.
   let target = null;
   if (openBtnr) {
     target = [...treeEl.querySelectorAll('.etk-tleaf')].find(
@@ -334,29 +305,22 @@ export function showEtkGroup(data, chassisId, mg, openBtnr = null) {
       const kids = target.closest('.etk-tkids');
       if (kids && kids.style.display === 'none') {
         const hdr = kids.previousElementSibling;
-        if (hdr) hdr.click(); // expand the group
+        if (hdr) hdr.click();
       }
       target.scrollIntoView({ block: 'center' });
     }
   }
-  // no deep link: the first diagram, and with a variant chosen the first
-  // that carries a part for it (the filter hides the others)
+  // Else the first diagram that fits.
   (
     target ||
     treeEl.querySelector('.etk-tleaf:not([data-off])') ||
     treeEl.querySelector('.etk-tleaf')
   )?.click();
-  // the auto-opened FIRST diagram must not steal the screen on a phone --
-  // land on the tree so the group is navigable. A deep-linked diagram was
-  // asked for by name, so that one does take the screen.
+  // On a phone, stay on the tree unless deep-linked.
   if (!openBtnr) bodyEl.dataset.pane = 'tree';
 
   dom.sbLeft.textContent = mg.name;
-  // a back action so the mobile top-left chevron appears (and Esc works),
-  // returning to this chassis's main-group grid. On a phone, Back from a
-  // DIAGRAM returns to the tree first (panes are exclusive there, so leaving
-  // outright would skip a level -- same rule as the WDS viewer). Print emits
-  // a clean, theme-agnostic sheet of the diagram currently open.
+  // On a phone, Back from a diagram goes to the tree first.
   const leaveGroup = () => {
     if (phone() && bodyEl.dataset.pane === 'doc') {
       bodyEl.dataset.pane = 'tree';
@@ -378,12 +342,11 @@ export function showEtkGroup(data, chassisId, mg, openBtnr = null) {
 }
 
 /**
- * A single diagram as a clean printout: exploded-view image on top, the
- * numbered parts list below (filtered to the active variant, same as on screen).
- * @param {EtkBundle} data - the loaded archive
- * @param {string} chassisId - chassis code
- * @param {EtkMainGroup} mg - the main group the diagram belongs to
- * @param {EtkDiagram} d - the diagram
+ * Print one diagram and its filtered parts list.
+ * @param {EtkBundle} data
+ * @param {string} chassisId
+ * @param {EtkMainGroup} mg
+ * @param {EtkDiagram} d
  * @returns {void}
  */
 function printEtkDiagram(data, chassisId, mg, d) {
@@ -443,12 +406,11 @@ function printEtkDiagram(data, chassisId, mg, d) {
 }
 
 /**
- * Render one diagram into the right pane: exploded-view image on top, its
- * numbered parts list below, filtered to the chosen variant.
- * @param {EtkBundle} data - the loaded archive
- * @param {string} chassisId - chassis code (unused today; kept so callers match the print path)
- * @param {EtkDiagram} d - the diagram
- * @param {HTMLElement} viewEl - the pane to draw into
+ * Draw one diagram and its filtered parts list.
+ * @param {EtkBundle} data
+ * @param {string} chassisId
+ * @param {EtkDiagram} d
+ * @param {HTMLElement} viewEl
  * @returns {void}
  */
 function renderDiagram(data, chassisId, d, viewEl) {
@@ -462,9 +424,9 @@ function renderDiagram(data, chassisId, d, viewEl) {
   wrap.appendChild(title);
 
   const url = etkImageUrl(data, d.img);
-  /** @type {HTMLImageElement|null} the drawing, so the callouts can attach to it */
+  /** @type {HTMLImageElement|null} */
   let figImg = null;
-  /** @type {HTMLElement|null} the plate the callout layer is positioned inside */
+  /** @type {HTMLElement|null} */
   let figEl = null;
   if (url) {
     const fig = document.createElement('div');
@@ -486,9 +448,7 @@ function renderDiagram(data, chassisId, d, viewEl) {
     figEl = fig;
   }
 
-  // the conditions the catalogue would ask about for this diagram (which
-  // options the car has), with the rules' verdicts; an answer re-evaluates
-  // the diagram and the tree's counts
+  // Options the rules ask about; an answer re-evaluates.
   const res = etkRulesFor(d, d.parts);
   if (res && res.conds.length)
     wrap.appendChild(
@@ -502,11 +462,6 @@ function renderDiagram(data, chassisId, d, viewEl) {
 
   const table = document.createElement('table');
   table.className = 'etk-parts';
-  // THE CATALOGUE'S OWN LAYOUT: one row per callout and part number, the
-  // parts sharing a callout folded under it with a + to expand, an i on
-  // every part that opens its Part information window (the line's note
-  // lives there too), and the columns the tool prints -- No.,
-  // Description, Supplement, Qty, From, Up to, Kat, Ge, Le, Part number
   table.innerHTML =
     `<thead><tr><th class="etk-ctl"></th><th>No.</th><th>Description</th>` +
     `<th>Supplement</th><th class="etk-num">Qty</th><th>From</th>` +
@@ -519,23 +474,13 @@ function renderDiagram(data, chassisId, d, viewEl) {
   viewEl.appendChild(wrap);
   viewEl.scrollTop = 0;
 
-  // the callout overlay: fetched per chassis, cached, and entirely optional.
-  // It arrives after the drawing, so the diagram is never held up waiting for
-  // it -- and a diagram re-rendered in the meantime must not be overwritten by
-  // a late arrival, which is what the staleness check below guards.
-  //
-  // The previous diagram's overlay is released FIRST, whether or not this one
-  // has a drawing of its own: innerHTML has already dropped its rectangles
-  // from the DOM, but its window keydown/resize listeners and its
-  // ResizeObserver outlive that and would accumulate one set per diagram
-  // viewed. Bumping the token here also cancels a fetch still in flight for
-  // the diagram being replaced.
+  // Release the previous overlay; its listeners outlive the DOM.
   if (etkDropHotspots) etkDropHotspots();
   etkDropHotspots = null;
   const token = ++etkRenderToken;
   if (figImg && figEl) {
     loadEtkHotspots(chassisId).then((hs) => {
-      if (token !== etkRenderToken) return; // a different diagram is on screen
+      if (token !== etkRenderToken) return;
       const rects = hs && hs.bt ? hs.bt[d.btnr] : null;
       if (!rects || !rects.length) return;
       etkDropHotspots = etkAttachHotspots({
@@ -554,12 +499,9 @@ function renderDiagram(data, chassisId, d, viewEl) {
 }
 
 /**
- * The catalogue's condition table for a diagram: one row per option its
- * rules ask about -- the name, the code, and Yes / No / ? -- showing the
- * value the car has (from the order, or the reader's answer) and the rules'
- * verdicts in the header. Yes/No/? write ETK_STATE.answers and redraw.
- * @param {EtkRulesResult} res - the diagram's evaluation
- * @param {() => void} redraw - re-evaluates after an answer
+ * Yes / No / ? panel for the options a diagram's rules ask about.
+ * @param {EtkRulesResult} res
+ * @param {() => void} redraw
  * @returns {HTMLDivElement}
  */
 function etkConditionPanel(res, redraw) {
@@ -598,13 +540,10 @@ function etkConditionPanel(res, redraw) {
 }
 
 /**
- * The catalogue's Part information window for one part: what the row shows
- * and what the sidecar knows about the part, in the app's modal -- the
- * part number and name as the head, the short facts as a grid, the line's
- * note, and the lists as tables.
- * @param {EtkPart} p - the part
- * @param {object} ln - the line shown for the chosen car ({} when none)
- * @param {object|null} info - the part's sidecar record, if any
+ * The Part information dialog for one part.
+ * @param {EtkPart} p
+ * @param {object} ln - line shown for the car ({} when none)
+ * @param {object|null} info - extra part record
  * @returns {void}
  */
 function etkPartInfoDialog(p, ln, info) {
@@ -661,15 +600,10 @@ function etkPartInfoDialog(p, ln, info) {
 }
 
 /**
- * Fill a parts table body the way the catalogue lays it out (etkRows): a
- * plain row per lone part, a collapsed group row per callout with several
- * parts (+ expands it), and an i on every part that opens its Part
- * information window (which also carries the line's note). Every part row
- * carries its callout in .etk-pos, which is what the drawing's callouts
- * join to.
- * @param {HTMLTableSectionElement} tb - the tbody to fill
- * @param {EtkPart[]} parts - the parts to draw, already filtered
- * @param {Object<string, object>|null} [pt] - Part information per part number
+ * Fill the parts table; callouts with several parts fold into a group.
+ * @param {HTMLTableSectionElement} tb
+ * @param {EtkPart[]} parts - already filtered
+ * @param {Object<string, object>|null} [pt] - Part information by part number
  * @returns {void}
  */
 function etkTableRows(tb, parts, pt = null) {
@@ -683,9 +617,9 @@ function etkTableRows(tb, parts, pt = null) {
         }));
   const month = (ym) => (typeof etkMonth === 'function' ? etkMonth(ym) : '');
   /**
-   * One part's row, with the i that opens its Part information window.
-   * @param {{part: EtkPart, line: object|null}} it - the item
-   * @param {boolean} sub - drawn under a group row
+   * One part's row.
+   * @param {{part: EtkPart, line: object|null}} it
+   * @param {boolean} sub - under a group row
    * @returns {HTMLTableRowElement}
    */
   const itemRow = (it, sub) => {
@@ -749,14 +683,10 @@ function etkTableRows(tb, parts, pt = null) {
 }
 
 /**
- * Give the diagram pane its callout overlay back after the lightbox took the
- * rows from it. Only one controller may own a table's row handlers at a time,
- * so the lightbox drops the pane's on open -- this puts it back on close.
- * Does nothing when the pane has moved on (a different diagram is open, or a
- * re-render already rebuilt the overlay).
- * @param {string|undefined} btnr - the diagram whose rectangles to restore
- * @param {string|undefined} chassisId - chassis code, for the hotspot file
- * @param {string|null} [pin] - a callout the enlarged view was closed on, to start pinned
+ * Restore the pane's callout overlay after the lightbox closes.
+ * @param {string|undefined} btnr
+ * @param {string|undefined} chassisId
+ * @param {string|null} [pin] - callout to start pinned
  * @returns {void}
  */
 function etkRestorePaneHotspots(btnr, chassisId, pin) {
@@ -779,25 +709,17 @@ function etkRestorePaneHotspots(btnr, chassisId, pin) {
   });
 }
 
-/** How much the loupe magnifies the scan. */
 const ETK_LOUPE_ZOOM = 2.5;
 
-/** The loupe's diameter, px. */
+/** Magnifier diameter, px. */
 const ETK_LOUPE_PX = 220;
 
 /**
- * The enlarged view: the scan as big as the window allows on a white plate,
- * with a round magnifier that follows the pointer over it. Esc, the ×, or a
- * click on the backdrop closes it.
- *
- * The enlarged drawing carries the same callout overlay as the pane behind
- * it. That is the view where the numbers are actually legible, so it is the
- * one where pointing at them matters most; it highlights the rectangles and
- * the parts rows underneath at once, since the table is still in the DOM.
- * @param {string} url - the image URL (a blob URL from the archive)
- * @param {string} name - the diagram's name, for the caption
- * @param {string} [btnr] - the diagram number, to look its rectangles up
- * @param {string} [chassisId] - chassis code, for the hotspot file
+ * Enlarged drawing with a magnifier and the callout overlay.
+ * @param {string} url
+ * @param {string} name
+ * @param {string} [btnr]
+ * @param {string} [chassisId]
  * @returns {void}
  */
 function etkOpenLightbox(url, name, btnr, chassisId) {
@@ -820,23 +742,18 @@ function etkOpenLightbox(url, name, btnr, chassisId) {
   const loupe = box.querySelector('.etk-loupe');
   box.querySelector('.etk-lightbox-close').onclick = () => m.close();
 
-  // the enlarged drawing gets its own overlay over its own (larger) rendering
-  // of the image, cross-highlighting the parts table still on screen behind it
   /** @type {(() => void)|null} */
   let dropHs = null;
-  /** @type {string|null} the callout a pick in here closed the view on */
+  /** @type {string|null} */
   let carry = null;
-  /** @type {HTMLElement|null} the pane's table, cross-highlighted from in here too */
+  /** @type {HTMLElement|null} */
   const paneTable = document.querySelector('.etk-parts');
   if (btnr && chassisId && typeof loadEtkHotspots === 'function') {
     loadEtkHotspots(chassisId).then((hs) => {
-      // the reader may have closed the lightbox before the file arrived
       if (!box.isConnected) return;
       const rects = hs && hs.bt ? hs.bt[btnr] : null;
       if (!rects || !rects.length) return;
-      // the pane behind has its own controller on these same rows; drop it
-      // first so only one owns the row handlers at a time, and rebuild it
-      // when the lightbox goes (see the teardown below)
+      // Only one overlay may own the rows; the pane's is restored on close.
       if (etkDropHotspots) etkDropHotspots();
       etkDropHotspots = null;
       dropHs = etkAttachHotspots({
@@ -845,8 +762,7 @@ function etkOpenLightbox(url, name, btnr, chassisId) {
         hotspots: rects,
         table: paneTable,
         scrollRows: false,
-        // a pick in the enlarged view answers the question and leaves: the
-        // view closes and the pane behind opens on that callout, row in view
+        // A pick closes the view and pins the callout in the pane.
         onPick: (pos) => {
           carry = pos;
           m.close();
@@ -854,9 +770,7 @@ function etkOpenLightbox(url, name, btnr, chassisId) {
       });
     });
   }
-  // the modal closes by four routes (the x, Escape, the backdrop, a caller),
-  // so the overlay is torn down when the box actually leaves the DOM rather
-  // than on any one of them
+  // Tear down when the box leaves the DOM, however it closed.
   if (typeof MutationObserver === 'function') {
     const gone = new MutationObserver(() => {
       if (box.isConnected) return;
@@ -871,13 +785,7 @@ function etkOpenLightbox(url, name, btnr, chassisId) {
   loupe.style.width = loupe.style.height = ETK_LOUPE_PX + 'px';
   loupe.style.backgroundImage = `url("${url}")`;
   const plate = box.querySelector('.etk-lightbox-plate');
-  // The loupe follows the pointer over the PLATE, not over the <img>. The
-  // callout overlay sits on top of the drawing and takes the pointer, so
-  // tracking the image itself would fire pointerleave the moment the pointer
-  // reached a callout -- killing the magnifier exactly over the numbers a
-  // reader most wants magnified. The plate contains both, so neither hides it;
-  // the fraction is still measured against the image, and the loupe is hidden
-  // whenever the pointer is over the plate's margins rather than the drawing.
+  // Track the plate, not the image, since the overlay covers the image.
   plate.onpointermove = (ev) => {
     const r = img.getBoundingClientRect();
     const pr = plate.getBoundingClientRect();
@@ -891,12 +799,10 @@ function etkOpenLightbox(url, name, btnr, chassisId) {
     const bw = r.width * ETK_LOUPE_ZOOM;
     const bh = r.height * ETK_LOUPE_ZOOM;
     loupe.hidden = false;
-    // the loupe sits in the plate, so it is placed against the plate's box
     loupe.style.left = ev.clientX - pr.left - ETK_LOUPE_PX / 2 + 'px';
     loupe.style.top = ev.clientY - pr.top - ETK_LOUPE_PX / 2 + 'px';
     loupe.style.backgroundSize = `${bw}px ${bh}px`;
     loupe.style.backgroundPosition = `${ETK_LOUPE_PX / 2 - fx * bw}px ${ETK_LOUPE_PX / 2 - fy * bh}px`;
-    // the lit callout, magnified under the glass with the drawing
     if (typeof etkLoupeMarks === 'function')
       etkLoupeMarks(loupe, plate, img, fx, fy, bw, bh);
   };

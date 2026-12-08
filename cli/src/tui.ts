@@ -1,19 +1,10 @@
 /**
- * @file `tui`: a module's INPA screens in the terminal.
+ * @file `tui`: a module's INPA screens in the terminal (IpoUi over plain ANSI).
  *
- * The program is the app's (screens/ipo-runtime/program.js IpoProgram):
- * entry, menus, key presses in one persistent VM, screen cycles, the
- * script's own Back as the release, inpaexit on leave. What is written here
- * is the UI CONTRACT the program drives (ipoMakeUi's IpoUi), for a terminal
- * instead of a page: the F-key bar, the painted grid, the progress line,
- * the dialogs as prompts, and the confirmation before any write, answered
- * on the keyboard. A "no" aborts the key; a held actuator is released on
- * exit the way the app releases it (the leaving menu's Back job through
- * registerMenuLeave, then inpaexit).
+ * - Every write asks for confirmation first; "no" aborts the key.
+ * - Release a held actuator on exit (the menu's Back job, then inpaexit).
  *
- * Keys: 1..9 and 0 are F1..F10, the shifted symbols on those keys
- * (! @ # $ % ^ & * ( )) and Shift+F1..F10 are the shifted bank, Esc is
- * Back, q quits. Plain ANSI; no screen library.
+ * Keys: 1..0 are F1..F10, their shifted symbols the shifted bank, Esc Back, q quits.
  */
 import { writeFileSync } from 'node:fs';
 import { createInterface, emitKeypressEvents } from 'node:readline';
@@ -45,11 +36,7 @@ import { VEHICLE_SCRIPTS } from './scan.ts';
 import type { LiveOptions } from './live.ts';
 
 /**
- * The home script's host for the terminal: the chassis list and each
- * chassis's modules from the site's config JSON (through the runtime's
- * fetch, so it is cached like every other archive), the whole-vehicle
- * script by the name the site files it under, and a status line naming
- * the CLI and the cable.
+ * The home script's host for the terminal.
  * @param api - the engine client
  * @param status - the status line
  * @returns the host
@@ -202,8 +189,7 @@ export function nodeTerminal(): Terminal {
           rl.on('close', () => res(null));
         });
       } finally {
-        // readline's close() PAUSES stdin: without resuming it no keypress
-        // arrives again and the TUI is deaf (Ctrl+C included)
+        // close() pauses stdin: resume it or no key press arrives again
         rl.close();
         input.resume();
         raw(true);
@@ -219,19 +205,7 @@ export function nodeTerminal(): Terminal {
 }
 
 /**
- * The terminal UI adapter: the IpoUi contract over a Terminal.
- *
- * The TUI owns the terminal's ALTERNATE SCREEN (the buffer vim and htop
- * use) for as long as it runs: the shell's scrollback is never touched, and
- * leaving restores the shell exactly as it was. Paint draws one FRAME from
- * the program's cells (INPA's grid, row by row, as the app's INPA mode
- * does), the key bar from its items, then the status and progress lines,
- * and redraws it IN PLACE from the top of the screen: only the lines that
- * changed are written, so a state machine's ticks paint nothing while
- * nothing changes. Lists (the home's picks, components, Select) are a
- * picker: arrows move, typing filters, Enter picks, Esc cancels. The typed
- * prompts (values, confirmations) use readline below the frame with raw
- * mode off, and the frame is drawn fresh afterwards.
+ * The IpoUi contract over a Terminal, on its alternate screen; repaints only changed lines.
  */
 export class TuiUi implements IpoUi {
   readonly term: Terminal;
@@ -245,7 +219,7 @@ export class TuiUi implements IpoUi {
   private frame: string[] = [];
   /** a picker owns the keyboard: the program's key handler must stand back */
   modal = false;
-  /** the first line of the viewer shown (INPA's viewer scrolls; so does this) */
+  /** the first viewer line shown */
   private viewTop = 0;
   /** the view the scroll position belongs to; a new view starts at the top */
   private viewShown: unknown = null;
@@ -275,21 +249,14 @@ export class TuiUi implements IpoUi {
     if (term.onResize) term.onResize(() => this.resized());
   }
 
-  /**
-   * The terminal changed size: the frame on screen no longer fits its
-   * rows, so it is erased (as far as the cursor can climb back over it)
-   * and drawn again for the new size.
-   */
+  /** Redraw from scratch after a resize. */
   resized(): void {
     this.frame = [];
     if (this.program) this.paint(this.program);
   }
 
   /**
-   * BMWeb's own picker (the home script's bmweb_pick): the host's list as
-   * numbered rows; a number picks, anything else narrows the list to the
-   * rows containing it, an empty answer cancels. A vehicle pick has one
-   * answer and asks nothing.
+   * The home script's picker (bmweb_pick); a vehicle pick asks nothing.
    * @param _p - the program
    * @param step - the pick suspension
    * @returns the chosen value, or null for cancel
@@ -317,16 +284,11 @@ export class TuiUi implements IpoUi {
   }
 
   /**
-   * The picker: a list the keyboard walks. Up/Down (and PageUp/PageDown)
-   * move the bar, typing narrows the list to the rows containing the text,
-   * Backspace widens it again, Enter picks the row under the bar (Space
-   * marks a row when several may be picked, Enter then takes the marked
-   * ones, or the bar's row when none is marked), Esc cancels. Drawn as the
-   * frame, so it repaints in place like a screen.
+   * A list picker: arrows move, typing filters, Space marks, Enter picks, Esc cancels.
    * @param title - what is being picked
    * @param options - the rows
    * @param multiple - whether several rows may be picked
-   * @returns the picked values (one, unless multiple), or null for cancel
+   * @returns the picked values, or null for cancel
    */
   async pickList(
     title: string,
@@ -445,9 +407,7 @@ export class TuiUi implements IpoUi {
   }
 
   /**
-   * A typed prompt under the frame (readline, raw mode off). It moves the
-   * cursor, so the frame is forgotten and the next paint clears the screen
-   * and draws fresh.
+   * A typed prompt under the frame; the next paint redraws fully.
    * @param prompt - the prompt text
    * @returns the answer, or null when cancelled
    */
@@ -488,13 +448,9 @@ export class TuiUi implements IpoUi {
   }
 
   /**
-   * INPA's prompts, answered on the keyboard with the meanings irAskInput
-   * gives them: inputdigital is the script's two words and stores 1 for the
-   * true word; the plain OK/Cancel box stores 0 for OK; inputhex takes a hex
-   * string, input2text words, inputnum a real, the rest whole numbers within
-   * the declared range. A cancel (empty answer, Esc) abandons the key.
+   * INPA's input prompts, answered as irAskInput answers them.
    * @param step - the input suspension
-   * @param label - the key's caption, when the script gave no title
+   * @param label - fallback title
    * @returns what resume() stores, or null for cancel
    */
   async askInput(
@@ -583,9 +539,7 @@ export class TuiUi implements IpoUi {
   }
 
   /**
-   * INPA's togglelist: the active screen's LINE declarations, numbered;
-   * one is picked and switched on or off (a tick list with the multiple
-   * flag, every picked key ';'-joined).
+   * INPA's togglelist: pick a component on the screen and switch it.
    */
   async pickComponent(
     p: IpoProgramLike,
@@ -672,18 +626,13 @@ export class TuiUi implements IpoUi {
   }
 
   printScreen(p: IpoProgramLike): void {
-    // INPA's printscreen: the grid as text, to a file (the alternate
-    // screen keeps nothing once the TUI leaves)
     const name = `bmweb-screen-${Date.now()}.txt`;
     writeFileSync(name, this.gridLines(p).join('\n') + '\n', 'utf8');
     this.status(p, `printed the screen to ${name}`);
   }
 
   /**
-   * The module a scriptchange names. From the home script it is the car's
-   * own config row for the picked chassis (home.js ipoHomeEcuFor), prepared
-   * the way opening it from the module list prepares it; from any other
-   * script it is the module the car identifies (open.js).
+   * The module a scriptchange names.
    */
   async resolveScriptEcu(
     from: EcuRecord,
@@ -697,7 +646,7 @@ export class TuiUi implements IpoUi {
         const api = runtimeGlobals().api as ApiFn;
         return (await prepareModule(row, api)).ecu;
       } catch {
-        // no script or no answer: the row itself still names the module
+        // fall back to the config row
         return row;
       }
     }
@@ -734,7 +683,7 @@ export class TuiUi implements IpoUi {
     this.drawFooter();
   }
 
-  /** The F-key bar: the write verdict per key marks what will ask. */
+  /** Mark the keys that send writes, then paint. */
   renderKeys(p: IpoProgramLike): void {
     this.writeKeys = new Set();
     const jobsOf = runtimeGlobals().irItemBodyJobs as
@@ -750,14 +699,13 @@ export class TuiUi implements IpoUi {
     this.paint(p);
   }
 
-  /** Redraw everything: title, grid, keys, footer -- in place. */
+  /** Redraw the frame in place. */
   paint(p: IpoProgramLike): void {
     this.flush(this.frameLines(p));
   }
 
   /**
-   * Scroll the viewer by a key: a line, a page, or to an end. Nothing
-   * happens without a viewer on screen.
+   * Scroll the viewer a line, a page, or to an end.
    * @param how - 'up' | 'down' | 'pageup' | 'pagedown' | 'home' | 'end'
    * @returns whether the key was for the viewer
    */
@@ -783,12 +731,9 @@ export class TuiUi implements IpoUi {
   }
 
   /**
-   * The frame as lines: title, rule, the view or the grid, a blank, the
-   * key bar, then the status and progress lines. Cut to the terminal's
-   * width (a wrapped line would break the row count the redraw relies on)
-   * and to its height, the body giving way first.
+   * The frame as lines, cut to the terminal's size.
    * @param p - the program
-   * @returns the lines, none wider than the terminal
+   * @returns the lines
    */
   frameLines(p: IpoProgramLike): string[] {
     const w = this.term.columns;
@@ -799,9 +744,7 @@ export class TuiUi implements IpoUi {
     const room = Math.max(1, this.term.rows - 1 - head.length - tail.length);
     let body: string[];
     if (p.view) {
-      // the viewer (a fault protocol, a report) is a window the arrow keys
-      // move over its lines, INPA's viewer being scrollable; a line under
-      // the window says where it is when there is more than fits
+      // scrolling viewer, with a position line when it overflows
       const lines = [...(p.view.lines || [])];
       if (p.view !== this.viewShown) {
         this.viewShown = p.view;
@@ -819,9 +762,7 @@ export class TuiUi implements IpoUi {
         );
     } else {
       body = this.gridLines(p);
-      // INPA lays a screen out on up to 25 rows, most of them blank; when
-      // the terminal is shorter, runs of blank rows close up first, and only
-      // then is the body cut, saying so on its last line
+      // too tall: close blank runs, then cut
       if (body.length > room) body = body.filter((l, i) => l || body[i - 1]);
       if (body.length > room) {
         const hidden = body.length - (room - 1);
@@ -839,13 +780,7 @@ export class TuiUi implements IpoUi {
   }
 
   /**
-   * Put a frame on the screen over the last one. The frame always starts
-   * at the top-left of the alternate screen: go there, rewrite the lines
-   * that differ (each erased to the end of the row), step over the ones
-   * that match, and erase whatever the old frame had below the new one.
-   * With no frame to build on (first paint, after a prompt, after a
-   * resize) the screen is cleared first -- on the alternate screen that
-   * costs no scrollback.
+   * Draw a frame over the last one, rewriting only changed lines.
    * @param lines - the new frame
    */
   private flush(lines: string[]): void {
@@ -860,16 +795,13 @@ export class TuiUi implements IpoUi {
       if (i < prev.length && prev[i] === line) s += '\x1b[B';
       else s += `\r${line}\x1b[K\r\n`;
     });
-    // the cursor is under the new frame; anything of the old one below it
-    // goes (\x1b[J erases to the end of the screen)
     if (lines.length < prev.length) s += '\r\x1b[J';
     this.term.write(s);
     this.frame = lines;
   }
 
   /**
-   * The grid as text rows: cells placed at their column, a lamp as a dot
-   * and its word, a gauge as a bar and its number, the rest as its text.
+   * The grid as text rows.
    */
   gridLines(p: IpoProgramLike): string[] {
     const w = this.term.columns;
@@ -910,11 +842,7 @@ export class TuiUi implements IpoUi {
     return out;
   }
 
-  /**
-   * The two bottom lines of the frame: status and progress. They are part
-   * of the frame, so a change repaints it (which writes just those lines);
-   * before a program exists the text is written on its own.
-   */
+  /** Draw the status and progress lines. */
   private drawFooter(): void {
     if (this.program) {
       this.paint(this.program);
@@ -930,8 +858,7 @@ export class TuiUi implements IpoUi {
 }
 
 /**
- * A cell as grid text: a lamp is a dot and its word, a gauge a bar and
- * its number, the rest its text.
+ * A cell as grid text.
  * @param c - the cell
  * @returns the text
  */
@@ -981,13 +908,10 @@ export interface TuiOptions extends LiveOptions {
 }
 
 /**
- * Run a script in the terminal until the user quits: a module's, given a
- * chassis and an SGBD, or the app's own home (home/bmweb-home.ips) when
- * neither is given. The home starts with or without a cable; a module
- * needs one.
+ * Run a module's script, or the home script when neither is given, until the user quits.
  * @param chassis - the chassis id, or undefined for the home
- * @param sgbd - the module (SGBD or INPA code), the chassis for its whole-vehicle script, or undefined
- * @param opts - see TuiOptions
+ * @param sgbd - the module (SGBD or INPA code), or undefined
+ * @param opts
  * @returns the program's job log
  */
 export async function tuiCommand(
@@ -1000,13 +924,12 @@ export async function tuiCommand(
 }> {
   const R = loadRuntime();
   const home = !chassis && !sgbd;
-  // the program reaches the car through the runtime's own api(): a client
-  // handed in (a test's fake car) stands in for the shim while this runs
+  // a client handed in (a test's fake car) stands in for the shim
   if (opts.apiFn) setApiImpl(opts.apiFn);
   let cable = false;
   if (!opts.noBus) {
     if (home) {
-      // the home starts without a car; the cable is taken when there is one
+      // the home runs without a cable too
       try {
         await connectBus(opts);
         cable = true;
@@ -1024,7 +947,7 @@ export async function tuiCommand(
       cable || (opts.noBus && !home) ? 'cable connected' : 'no cable'
     }`.trim()
   );
-  // the status builtin reads home.js's host by name: hang the CLI's on it
+  // the status builtin reads this shared host object
   Object.assign(R.IPO_HOME_HOST, host);
   const term = opts.term || nodeTerminal();
   const ui = new TuiUi(term, R, host);
@@ -1079,8 +1002,7 @@ export async function tuiCommand(
       if (what === null) return;
       if (what === 'quit') {
         if (leaving) {
-          // a second Ctrl+C while the exit job is still on the wire: out,
-          // now, with the terminal put back (only on a real terminal)
+          // a second Ctrl+C leaves at once
           if (k.ctrl && !opts.term) {
             term.close();
             process.exit(130);
@@ -1088,8 +1010,7 @@ export async function tuiCommand(
           return;
         }
         leaving = true;
-        // the script's own exit (inpaexit) runs first; whether it finishes,
-        // fails, or hangs on a silent module, the TUI leaves within QUIT_MS
+        // run inpaexit, but leave within QUIT_MS
         const done = program.leaveModule().catch(() => {});
         const late = new Promise<void>((r) => setTimeout(r, QUIT_MS));
         Promise.race([done, late]).then(() => ui.left());

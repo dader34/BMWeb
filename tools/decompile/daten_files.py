@@ -3,12 +3,10 @@
 
     tools/decompile/daten_files.py      -> app/renderer/data/daten/<CHASSIS>.json
 
-NCS never matches names. It goes module list (SGFAM) -> coding SGBD ->
-coding index -> selection table (SGET: slot + CBD -> SGNAME, SGBD, CABD) ->
-the coding file SGNAME.Cxx. So the files travel under their own names
-(IHK_E46, GM5, PDC, ...), every one of them, one file per chassis that the
-Coding app loads when it codes that chassis. datenmap.js (keyed by
-diagnostic SGBD, for the older coding screens) is unchanged.
+NCS goes module list (SGFAM) -> coding SGBD -> coding index -> selection
+table (SGET) -> the coding file SGNAME.Cxx, matching no names, so the files
+ship under their own names (IHK_E46, GM5, ...), one file per chassis for the
+Coding app.
 
 Each module entry has the shape a datenmap.js entry has, scoped to the one
 chassis -- {daten, chassis: {CH: variants}, layout: {CH: layout}, blocks} --

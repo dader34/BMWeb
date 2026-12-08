@@ -1,40 +1,28 @@
 /**
- * @file Constant pool of an .IPO, decoded in the browser.
+ * @file Decodes an .IPO's constant pool.
  *
- * Port of tools/decompile/ipo_disasm.py's find_pool / _tok_pool /
- * _find_pool_suffix. The pool is the body of a declaration literally named
- * "Constant Data": a typed literal stream, one entry per source literal, in
- * emission order. The code stream refers to entries by index, so getting the
- * pool's START byte right is what makes every `const` token correct -- a start
- * one entry early shifts every index in the file.
- *
- * Kept byte-for-byte faithful to the Python because the shipped
- * data/inpa-ir/<stem>.ipoexec.json dumps are produced by that code: a dropped
- * script has to decode to the same tokens the shipped ones did, or the same
- * runtime would run two different programs depending on where the file came
- * from.
+ * Must match tools/decompile/ipo_disasm.py byte for byte, so a dropped
+ * script decodes to the same tokens as the shipped dumps.
  */
 
-/** Bytes a pool string may contain: everything printable-ish except newline. */
+/** Lowest byte allowed in a pool string. */
 const IPOF_PRINTABLE_LO = 0x09;
 
 /**
  * Whether a byte may appear inside a pool string.
- *
- * @param {number} c Byte value.
- * @returns {boolean} True when the byte is allowed in a string entry.
+ * @param {number} c
+ * @returns {boolean}
  */
 function ipofPrintable(c) {
   return c >= IPOF_PRINTABLE_LO && c !== 0x0a;
 }
 
 /**
- * Read a little-endian unsigned integer from a byte array.
- *
- * @param {Uint8Array} data The file bytes.
- * @param {number} at Offset of the first byte.
+ * Read a little-endian unsigned integer.
+ * @param {Uint8Array} data
+ * @param {number} at
  * @param {number} n Byte count (1..4).
- * @returns {number} The value.
+ * @returns {number}
  */
 function ipofUint(data, at, n) {
   let v = 0;
@@ -43,12 +31,11 @@ function ipofUint(data, at, n) {
 }
 
 /**
- * Decode `n` bytes as latin-1 text, the encoding INPA's own tooling uses.
- *
- * @param {Uint8Array} data The file bytes.
- * @param {number} lo First byte offset.
- * @param {number} hi End offset, exclusive.
- * @returns {string} The decoded text.
+ * Decode bytes as Latin-1 text.
+ * @param {Uint8Array} data
+ * @param {number} lo
+ * @param {number} hi Exclusive.
+ * @returns {string}
  */
 function ipofLatin1(data, lo, hi) {
   let s = '';
@@ -57,12 +44,11 @@ function ipofLatin1(data, lo, hi) {
 }
 
 /**
- * Index of the next newline in `data` within a window, or -1.
- *
- * @param {Uint8Array} data The file bytes.
- * @param {number} from First offset to look at.
- * @param {number} to End offset, exclusive.
- * @returns {number} The offset of the newline, or -1.
+ * Offset of the next newline in a window, or -1.
+ * @param {Uint8Array} data
+ * @param {number} from
+ * @param {number} to Exclusive.
+ * @returns {number}
  */
 function ipofFindNl(data, from, to) {
   const end = Math.min(to, data.length);
@@ -72,11 +58,10 @@ function ipofFindNl(data, from, to) {
 }
 
 /**
- * Read a 64-bit float, the pool's `real` entry.
- *
- * @param {Uint8Array} data The file bytes.
- * @param {number} at Offset of the first byte.
- * @returns {number} The value.
+ * Read a little-endian double.
+ * @param {Uint8Array} data
+ * @param {number} at
+ * @returns {number}
  */
 function ipofFloat64(data, at) {
   const dv = new DataView(data.buffer, data.byteOffset + at, 8);
@@ -84,17 +69,11 @@ function ipofFloat64(data, at) {
 }
 
 /**
- * Tokenize `data[start:end]` as a pure literal stream.
- *
- * Entry types match the Python: 06 string, 03 int, 05 real, 01 bool, 02 byte,
- * 04 long. Each entry becomes `[typeLetter, value]` exactly as the Python
- * tuples do, because the walker inlines both fields into every const token.
- *
- * @param {Uint8Array} data The file bytes.
- * @param {number} start First offset.
- * @param {number} end End offset, exclusive.
- * @returns {Array<Array>|null} The entries, or null when the region is not a
- *   clean literal stream.
+ * Decode a byte range as pool entries, each `[typeLetter, value]`.
+ * @param {Uint8Array} data
+ * @param {number} start
+ * @param {number} end Exclusive.
+ * @returns {Array<Array>|null} null when the range is not a clean literal stream.
  */
 function ipofTokPool(data, start, end) {
   const entries = [];
@@ -102,8 +81,6 @@ function ipofTokPool(data, start, end) {
   while (i < end) {
     const t = data[i];
     if (t === 0x06) {
-      // No length cap: one corpus pool holds a 377-byte string, and the
-      // declaration's entry count validates the walk end to end anyway.
       const j = ipofFindNl(data, i + 1, data.length);
       if (j < 0) return null;
       for (let k = i + 1; k < j; k += 1)
@@ -138,13 +115,12 @@ function ipofTokPool(data, start, end) {
 }
 
 /**
- * Every offset at which the byte pattern occurs.
- *
- * @param {Uint8Array} data The file bytes.
- * @param {number[]} pat The bytes to find.
- * @param {number} from First offset to search from.
- * @param {number} to End offset, exclusive.
- * @returns {number[]} The matching offsets.
+ * Every offset where a byte pattern occurs.
+ * @param {Uint8Array} data
+ * @param {number[]} pat
+ * @param {number} from
+ * @param {number} to Exclusive.
+ * @returns {number[]}
  */
 function ipofFindAll(data, pat, from, to) {
   const out = [];
@@ -162,20 +138,14 @@ function ipofFindAll(data, pat, from, to) {
   return out;
 }
 
-/** The literal bytes of the pool declaration's name, ".Constant Data\n". */
+/** The pool declaration's name bytes. */
 const IPOF_POOL_NAME = Array.from('Constant Data').map((c) => c.charCodeAt(0));
 
 /**
- * Match the pool declaration header at a candidate name offset.
- *
- * The declaration has the same grammar as every proc:
- * `<type> <name> \n <u32 id> \n [version] \n \x00 <u16 count>`; the u16 is the
- * ENTRY COUNT, which is what validates the walk.
- *
- * @param {Uint8Array} data The file bytes.
- * @param {number} nameAt Offset of the "C" of "Constant Data".
- * @returns {{start: number, declared: number}|null} Body start and declared
- *   entry count, or null when the bytes are not a declaration.
+ * Match the pool declaration header at a name offset.
+ * @param {Uint8Array} data
+ * @param {number} nameAt Offset of "Constant Data".
+ * @returns {{start: number, declared: number}|null} Body start and entry count.
  */
 function ipofPoolHeader(data, nameAt) {
   let i = nameAt + IPOF_POOL_NAME.length;
@@ -185,7 +155,7 @@ function ipofPoolHeader(data, nameAt) {
   i += 4; // the u32 id
   if (data[i] !== 0x0a) return null;
   i += 1;
-  // the optional version string: up to 32 printable bytes, then a newline
+  // optional version string
   let j = i;
   const cap = Math.min(data.length, i + 33);
   while (j < cap && data[j] !== 0x0a) {
@@ -199,14 +169,9 @@ function ipofPoolHeader(data, nameAt) {
 }
 
 /**
- * The constant pool: its start offset and its entries.
- *
- * The LAST "Constant Data" declaration wins, as in the Python -- earlier
- * matches can be a string inside the code region.
- *
- * @param {Uint8Array} data The file bytes.
- * @returns {{start: number|null, entries: Array<Array>}} Pool start (null when
- *   the file has none) and the decoded entries.
+ * Find the constant pool; the last "Constant Data" declaration wins.
+ * @param {Uint8Array} data
+ * @returns {{start: number|null, entries: Array<Array>}} start is null when none.
  */
 function ipofFindPool(data) {
   const hits = ipofFindAll(data, IPOF_POOL_NAME, 0, data.length);
@@ -223,19 +188,14 @@ function ipofFindPool(data) {
 }
 
 /**
- * Fallback: the longest EOF-suffix that tokenizes as literals AND whose
- * indexing agrees with the code's own references.
- *
- * A too-early start prepends fake entries and shifts every index, so
- * candidates are scored on a semantic anchor: at a sampled
- * `text(row, col, str)` call site, pool[r..r+2] must type-match (int,int,str).
- *
- * @param {Uint8Array} data The file bytes.
- * @returns {{start: number|null, entries: Array<Array>}} Pool start and entries.
+ * Fallback: the literal suffix of the file whose start best matches the
+ * code's `text(row, col, str)` calls (int, int, string).
+ * @param {Uint8Array} data
+ * @returns {{start: number|null, entries: Array<Array>}}
  */
 function ipofFindPoolSuffix(data) {
   const n = data.length;
-  // ok[i]: data[i:] tokenizes cleanly to EOF. Computed descending, O(n).
+  // ok[i]: data[i:] decodes cleanly to the end
   const ok = new Uint8Array(n + 1);
   ok[n] = 1;
   for (let i = n - 1; i >= 0; i -= 1) {
@@ -318,16 +278,10 @@ function ipofFindPoolSuffix(data) {
 }
 
 /**
- * Where PROC CODE ends: at the trailing metadata region, not at the pool.
- *
- * Nearly every file closes its last proc then carries `11 "Global Data"` (the
- * global-slot type table) and `12 "Constant Data"` before the pool proper.
- * Counting that region as the last proc's body buries a file under "unknown
- * code" that was never code.
- *
- * @param {Uint8Array} data The file bytes.
+ * Where proc code ends: at the "Global Data" block if present, else the pool.
+ * @param {Uint8Array} data
  * @param {number|null} ps The pool start, or null.
- * @returns {number} The end of the code region.
+ * @returns {number}
  */
 function ipofCodeEnd(data, ps) {
   const end = ps || data.length;
@@ -340,17 +294,10 @@ function ipofCodeEnd(data, ps) {
 }
 
 /**
- * The flat const-slot list of a coding dispatcher (the `A_<cabd>` dialect), or
- * null when the file is not one.
- *
- * These share the bytecode with the screen scripts but have no screen-style
- * pool, and their entries are tagged differently (04 string, 02 int, 01 bool).
- * Every record from the header on is a slot INCLUDING the include names and
- * the import signatures: `const n` indexes the whole stream, so skipping them
- * shifts every high index.
- *
- * @param {Uint8Array} data The file bytes.
- * @returns {Array<Array>|null} The entries, or null.
+ * The constant list of a coding dispatcher (`A_<cabd>`), which uses other
+ * type tags; null when the file is not one.
+ * @param {Uint8Array} data
+ * @returns {Array<Array>|null}
  */
 function ipofAPool(data) {
   const marker = [0x12].concat(

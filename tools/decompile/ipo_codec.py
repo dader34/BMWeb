@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
 """Lossless .IPO block codec -- the inverse of the layout ipo_disasm.py reads.
 
-ipo_disasm.py decompiles an .IPO into *meaning* (screens, fields, calls); it
-throws away the file scaffolding to do it. This module is the other half: a
-byte-exact reader/writer for the file's structure, so a tool can take a
-compiled .IPO apart, change something, and put it back together with every
-other byte where INPACOMP left it.
-
-FILE LAYOUT (v5.x, what INPA's SGDAT ships; the same layout NCSEXPERT's v1.x
-files use, only the type-byte vocabulary differs -- see ipo_disasm.py and the
-version notes below)
+A byte-exact reader/writer for the file's structure, so a tool can take a
+compiled .IPO apart, change something, and write it back with every other
+byte unchanged. Layout (v5.x; NCSEXPER's v1.x differs only in type bytes):
 
     HEADER      <u8 verHi> <u8 verLo> <ascii magic> 0a
     BLOCK*      one after another until EOF, each:
@@ -27,10 +21,8 @@ version notes below)
                         | ULong/Numeric/Object s32
         04 LOGICTABLE   size * 12 bytes (u32 value, u32 mask, u32 out)
 
-Blocks are self-delimiting: the header names the payload length (via `size` and
-the type), so the whole file tiles with no gaps -- exactly how INPA's own parser
-walks it. Reading then writing reproduces the input byte-for-byte; that identity
-is what the editor and the compiler round-trip stand on.
+Blocks are self-delimiting, so the file tiles with no gaps; read then write
+reproduces the input byte for byte.
 
 Read-only against cars: this only ever touches files.
 """
@@ -96,19 +88,14 @@ class IpoError(Exception):
 
 
 class Block:
-    """One block header plus its raw payload bytes.
-
-    The payload is kept verbatim so write() is a pure inverse of read(); the
-    typed views (instructions / constants / globals) decode it on demand and
-    re-encode it when a tool asks to change something.
-    """
+    """One block header plus its verbatim payload, with typed views on demand."""
 
     __slots__ = ("type", "name", "block_id", "flags", "arg1", "arg2",
                  "marker", "size", "payload")
 
     def __init__(self, type, name, block_id, flags, arg1, arg2, marker, size,
                  payload):
-        """Hold one header (as read) and its payload bytes verbatim."""
+        """Hold one header and its payload bytes."""
         self.type = type
         self.name = name            # bytes, latin-1 on the wire
         self.block_id = block_id
@@ -122,7 +109,7 @@ class Block:
     # -- typed views ---------------------------------------------------------
 
     def is_code(self) -> bool:
-        """Is this a code block (proc, screen, menu, state machine)?"""
+        """Whether this is a code block."""
         return self.type in CODE_BLOCKS
 
     def instructions(self):
@@ -136,7 +123,7 @@ class Block:
         return out
 
     def set_instructions(self, instrs):
-        """Replace the payload with `(op, a, c)` triples re-packed as words."""
+        """Replace the payload with `(op, a, b)` triples packed as words."""
         buf = bytearray()
         for op, a, b in instrs:
             w = (op & 0xff) | ((a & 0xff) << 8) | ((b & 0xffff) << 16)
@@ -151,18 +138,13 @@ class Block:
         return list(self.payload)
 
     def constants(self):
-        """[(type_byte, value)] for a CONSTANTDATA block.
-
-        Strings come back as bytes (their on-wire form, LF stripped); numbers
-        as int/float; bool as bool. Real keeps its exact 8 wire bytes too so a
-        value the tool does not touch re-encodes bit-for-bit.
-        """
+        """[(type_byte, value)] for a CONSTANTDATA block; strings as bytes."""
         if self.type != BLOCK_CONSTANTDATA:
             raise IpoError("not a constantdata block")
         return _decode_constants(self.payload, self.size)
 
     def set_constants(self, entries):
-        """Replace the payload with `(type, value)` entries re-encoded."""
+        """Replace the payload with encoded `(type, value)` entries."""
         self.payload = _encode_constants(entries)
         self.size = len(entries)
 
@@ -209,7 +191,7 @@ def _decode_constants(payload: bytes, count: int) -> List[Tuple[int, object]]:
 
 
 def _encode_constants(entries) -> bytes:
-    """`(type_byte, value)` pairs back to pool bytes; inverse of decode.
+    """Encode `(type_byte, value)` pairs as pool bytes.
 
     Raises:
         IpoError: On a type byte that has no encoding.
@@ -238,7 +220,7 @@ def _encode_constants(entries) -> bytes:
 
 
 def _as_s32(v: int) -> int:
-    """An integer wrapped to the signed 32-bit range the pool stores."""
+    """Wrap to signed 32-bit."""
     v &= 0xffffffff
     return v - 0x100000000 if v >= 0x80000000 else v
 
@@ -294,7 +276,7 @@ class IpoFile:
 
 
 class _Reader:
-    """A cursor over the file bytes with the three primitive reads."""
+    """A cursor over the file bytes."""
 
     def __init__(self, data):
         """Start at offset 0 of `data`."""
@@ -329,7 +311,7 @@ class _Reader:
 
 
 def _payload_len(reader, type, size):
-    """How many bytes the payload of a block of this type/size occupies."""
+    """The payload length in bytes for a block of this type and size."""
     if type in CODE_BLOCKS:
         return size * 4
     if type == BLOCK_GLOBALDATA:
@@ -359,7 +341,7 @@ def _payload_len(reader, type, size):
             else:
                 raise IpoError(f"unknown constant type 0x{t:02x}")
         return i - reader.i
-    # unknown block: the reference skips `size` bytes
+    # unknown block: skip `size` bytes
     return size
 
 
@@ -390,10 +372,10 @@ def read(data):
 
 
 def main():
-    """CLI entry: list an .IPO's blocks and prove read().write() is the identity.
+    """List an .IPO's blocks and check the read/write round-trip.
 
     Returns:
-        The process exit code (1 when the round-trip is not byte-identical).
+        The exit code, 1 when the round-trip differs.
     """
     import os
     import sys

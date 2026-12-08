@@ -1,26 +1,6 @@
 #!/usr/bin/env node
-// EVERY SHIPPED CODING SCRIPT, through the dispatcher, in both directions.
-//
-//   node tools/verify/test_coding_scripts.js
-//
-// The offline rig (test_coding_dispatch.js) proves one script end to end
-// against a simulated cluster. This one proves the other thing that matters
-// before a script meets a car: that no script reaches a call the host cannot
-// serve after it has started writing. Each script in
-// app/renderer/data/coding-dispatch runs a read (CODIERDATEN_LESEN) and a
-// write (SG_CODIEREN) against a stub bus that answers every job OKAY and
-// echoes request buffers back. Asserted:
-//   - no read and no write stops on an unserved call ("not supported");
-//   - a write whose script calls something the host refuses (another module
-//     to code) is refused before any job goes out;
-//   - the factory tool's vehicle-order walk (getFaElement) hands EWS3 its
-//     upholstery and paint codes, and no order ends the run before its
-//     paint/upholstery job;
-//   - CDHGetInfo serves the module's ident lists, and ends the run without;
-//   - the write runner refuses EWS3 up front without an order;
-//   - the post-reset wait (settimer/testtimer) really waits.
-// The stub's data is not a module's: a script that fails on it for a data
-// reason (a function the stub description lacks) is fine here.
+// Every shipped coding script runs a read and a write on a stub bus using only
+// host calls it can serve, and refuses writes that would code another module.
 
 const fs = require('fs');
 const path = require('path');
@@ -29,8 +9,7 @@ const ROOT = path.join(__dirname, '..', '..');
 const R = path.join(ROOT, 'app/renderer');
 const CD = require(path.join(R, 'core/coding/dispatch.js'));
 const W = require(path.join(R, 'core/coding/write.js'));
-// the repository's own copy (the fetch puts it there; a build lays it
-// beside the page)
+// the repository's own copy
 const DIR = path.join(ROOT, 'data/coding-dispatch');
 
 let failures = 0;
@@ -69,9 +48,8 @@ const VIN = 'WBAAV33471FU91768';
 const FA = 'E46_#0904*AV31&LCSW%475$205$249$302';
 
 /**
- * A bus that answers every job OKAY, a coding index of 01, and a request
- * buffer with itself.
- * @param {Array<[string, string]>} trace - jobs and arguments, in order.
+ * A stub bus: every job OKAY, coding index 01, buffers echoed.
+ * @param {Array<[string, string]>} trace - jobs and arguments, in order
  */
 function stubJob(trace) {
   return async (sg, job, arg, o) => {

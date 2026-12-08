@@ -1,8 +1,7 @@
 /**
- * @file Tuning screen: the entry point. Draws the toolbar and workspace,
- * builds the hex view, wires file loading, and owns the three operations
- * every other piece routes through -- writing bytes into the image,
- * recounting changes, and repainting the status line. Loads last.
+ * @file Tuning screen entry point: builds the toolbar, workspace and hex
+ * view, wires file loading, and owns byte writes, change counting and the
+ * status line. Loads last.
  */
 
 /* exported showTuning, tnMount, tnWriteBytes, tnRecountChanges, tnUpdateStatus, tnShowLoadedImage */
@@ -12,7 +11,7 @@
  * @returns {string}
  */
 function tnToolbarHtml() {
-  // Read tune from ECU stays on the bench (localhost) only
+  // Read tune from ECU: local builds only.
   const readEcu =
     typeof fbProtectTesting === 'function' && fbProtectTesting()
       ? `<button class="btn tn-read-ecu" title="Read the DME's calibration and open it here">Read tune from ECU…</button>`
@@ -32,7 +31,7 @@ function tnToolbarHtml() {
 }
 
 /**
- * The workspace markup: definitions (left) | hex (right).
+ * The workspace markup: definitions left, hex right.
  * @returns {string}
  */
 function tnWorkspaceHtml() {
@@ -150,7 +149,7 @@ function tnReadFileBytes(file) {
 }
 
 /**
- * Show the loaded image's name and size, and enable what needs an image.
+ * Show the loaded image's name and size and enable image controls.
  * @param {TuningEditor} ed
  * @returns {void}
  */
@@ -174,11 +173,10 @@ async function tnOnBinChosen(ed, file) {
     const bytes = await tnReadFileBytes(file);
     tnAdoptImage(bytes, file.name || 'firmware.bin');
     tnShowLoadedImage(ed);
-    tnBuildCoverage(); // addresses are BIN-relative; rebuild for this image
+    tnBuildCoverage();
     tnSaveSoon();
     ed.hex.refresh();
     tnOfferDefinitionFor(ed, bytes); // ask, never auto-load
-    // re-decode any open definition against the new image
     if (tuningState.def) tnRenderDefs(ed);
     tnUpdateStatus(ed);
   } catch (e) {
@@ -187,8 +185,7 @@ async function tnOnBinChosen(ed, file) {
 }
 
 /**
- * A .xdf was picked from disk. Parse errors (bad XML, encrypted) surface in
- * the defs pane, non-fatally.
+ * A .xdf was picked from disk; parse errors show in the definitions pane.
  * @param {TuningEditor} ed
  * @param {File|undefined} file
  * @returns {Promise<void>}
@@ -214,12 +211,11 @@ async function tnOnXdfChosen(ed, file) {
 }
 
 /**
- * Applying an edit: splice new bytes into the working image, recount
- * changes, repaint the hex view, and refresh the status line.
+ * Write bytes into the working image and repaint; every edit goes through here.
  * @param {TuningEditor} ed
  * @param {number} address
  * @param {Uint8Array} bytes
- * @returns {boolean} False when the write would run outside the image.
+ * @returns {boolean} false when outside the image
  */
 function tnWriteBytes(ed, address, bytes) {
   if (
@@ -233,16 +229,13 @@ function tnWriteBytes(ed, address, bytes) {
   tnRecountChanges();
   ed.hex.refresh();
   tnUpdateStatus(ed);
-  // LIVE mode: mirror a calibration edit onto a running ECU. Done after the
-  // local write so the editor never waits on the wire, and a live failure
-  // only shows in the live status line, never undoes the local edit.
+  // Live mode sends after the local write; a live failure never undoes it.
   if (typeof tnLiveOnWrite === 'function') tnLiveOnWrite(address, bytes.length);
   return true;
 }
 
 /**
- * Recount the bytes differing from the load-time snapshot, and schedule a
- * session save.
+ * Recount bytes changed since load and schedule a session save.
  * @returns {void}
  */
 function tnRecountChanges() {
@@ -259,10 +252,7 @@ function tnRecountChanges() {
 }
 
 /**
- * Repaint the map toggle. The control only means anything once a
- * definition has been placed against a BIN. Its label carries the coverage
- * figure, which is the useful number: how much of this image the
- * definition actually describes.
+ * Repaint the map toggle with the share of the image described.
  * @param {TuningEditor} ed
  * @returns {void}
  */
@@ -284,8 +274,7 @@ function tnPaintMapToggle(ed) {
 }
 
 /**
- * Repaint the toolbar status line, the status-bar figure, the Clear
- * button and the map toggle.
+ * Repaint the status line, status bar figure, Clear button and map toggle.
  * @param {TuningEditor} ed
  * @returns {void}
  */
@@ -314,19 +303,18 @@ function tnUpdateStatus(ed) {
 }
 
 /**
- * Open the tuning editor: the Tuning page of the Flashing/Tuning app.
+ * Open the Tuning page of the Flashing/Tuning app.
  * @returns {Promise<void>}
  */
 function showTuning() {
-  // the editor is a page of the Flashing/Tuning app (screens/flashing/)
   return showFlashing('tuning');
 }
 
 /**
- * Build the editor inside `host`, a page of the Flashing/Tuning app.
- * @param {HTMLElement} host - The page to fill.
- * @param {object} backAction - The app's Back entry for the action bar.
- * @returns {Array<object>} The action bar's entries while this page shows.
+ * Build the editor inside `host`.
+ * @param {HTMLElement} host
+ * @param {object} backAction - the app's Back entry
+ * @returns {Array<object>} action bar entries
  */
 function tnMount(host, backAction) {
   if (typeof cancelSweep === 'function') cancelSweep();
@@ -362,7 +350,7 @@ function tnMount(host, backAction) {
     ownerAt: tnOwnerTitleAt,
   });
 
-  // the legend: one dot per colour slot, so the rotation is self-explaining
+  // Legend: one dot per colour slot.
   if (els.mapToggle) {
     els.mapToggle.querySelector('.tn-map-swatches').innerHTML = Array.from(
       { length: TN_COVER_SLOTS },
@@ -378,8 +366,7 @@ function tnMount(host, backAction) {
   if (els.readEcu) els.readEcu.onclick = () => tnOpenReadTune(ed);
   els.loadBin.onclick = () => els.binInput.click();
   els.loadXdf.onclick = () => els.xdfInput.click();
-  // iOS turns the accept list into document types and greys out a .xdf it
-  // has no type for, so there the picker is left open to every file
+  // iOS greys out .xdf with an accept list.
   if (fbIsIos()) els.xdfInput.removeAttribute('accept');
   els.browseXdf.onclick = () => tnOpenXdfBrowser(ed);
   els.binInput.onchange = () => {
@@ -394,14 +381,11 @@ function tnMount(host, backAction) {
 
   if (typeof tnLiveInit === 'function') tnLiveInit(ed);
 
-  // kept: live mode's rejoin waits for the saved session before it arms
+  // Live mode's rejoin waits on this.
   ed.restored = tnRestoreSession(ed);
 
   els.save.onclick = () => tnSaveBin(ed);
 
-  // jump-to-offset. Accepts decimal, 0x-hex, bare hex, and relative
-  // (+0x100 / -256). The parse lives in the hex view because a relative
-  // jump is measured from the cursor, which only it knows about.
   els.goto.onkeydown = (e) => {
     if (e.key !== 'Enter') return;
     const raw = els.goto.value.trim();
@@ -409,7 +393,7 @@ function tnMount(host, backAction) {
     if (!ed.hex.gotoExpr(raw)) shake(els.goto);
   };
 
-  // restore any state from a previous visit
+  // State from a previous visit.
   if (tuningState.bin) {
     tnShowLoadedImage(ed);
     ed.hex.refresh();
@@ -419,7 +403,7 @@ function tnMount(host, backAction) {
 
   return [
     backAction,
-    // hidden while live mode is on (tnLivePaint): the image is the car's then
+    // Loading is hidden while live mode is on.
     {
       key: '1',
       label: 'Load BIN',

@@ -1,28 +1,25 @@
 /**
- * @file Modal dialogs: the shared overlay lifecycle and the three INPA-shaped
- * prompts built on it (confirm, message box, value input).
+ * @file Modal dialogs: confirm, progress, message box and value input, on a
+ * shared overlay.
  */
 
 /* exported confirmDialog, progressDialog, messageDialog, inputDialog */
 
-/** How long the overlay's fade-out runs before the node is removed. */
 const MODAL_FADE_MS = 160;
-/** How long an empty input shakes when submitted. */
 const INPUT_SHAKE_MS = 350;
 
 /**
- * A modal handle.
  * @typedef {Object} ModalHandle
- * @property {HTMLElement} overlay - The overlay element; query the dialog inside it.
- * @property {(val?: any) => void} close - Close, forwarding `val` to onClose.
+ * @property {HTMLElement} overlay
+ * @property {(val?: any) => void} close - forwards `val` to onClose.
  */
 
 /**
- * Shared modal lifecycle: overlay, captured keydown, backdrop click, fade-out.
- * @param {string} html - The dialog markup.
+ * Open a modal: overlay, captured keys, backdrop click, fade-out.
+ * @param {string} html
  * @param {Object} [opts]
  * @param {(e: KeyboardEvent, close: (val?: any) => void) => void} [opts.onKey] - Overrides Esc-to-close.
- * @param {(val: any) => void} [opts.onClose] - Receives whatever close() was given.
+ * @param {(val: any) => void} [opts.onClose]
  * @param {any} [opts.backdropValue] - What a backdrop click closes with.
  * @returns {ModalHandle}
  */
@@ -53,18 +50,15 @@ function openModal(html, { onKey, onClose, backdropValue } = {}) {
 }
 
 /**
- * Confirm modal. Enter confirms, Esc cancels.
+ * Confirm modal; Enter confirms, Esc dismisses.
  * @param {Object} opts
- * @param {string} opts.title - Dialog title (trusted HTML).
- * @param {string} opts.body - Dialog body (trusted HTML).
- * @param {string} [opts.confirmLabel='Confirm'] - Confirm button caption.
- * @param {string} [opts.cancelLabel='Cancel'] - Cancel button caption.
- * @param {boolean} [opts.danger=false] - Red styling for a destructive action.
- * @param {any} [opts.dismissValue=false] - What Esc / a backdrop click resolve
- *   with. false by default (a dismissal is a cancel); a caller whose two
- *   buttons are both real answers (INPA's inputdigital, where either word may
- *   be the one that sends) passes null so a dismissal is neither.
- * @returns {Promise<boolean|any>} true on confirm, false on cancel, else dismissValue.
+ * @param {string} opts.title - trusted HTML.
+ * @param {string} opts.body - trusted HTML.
+ * @param {string} [opts.confirmLabel='Confirm']
+ * @param {string} [opts.cancelLabel='Cancel']
+ * @param {boolean} [opts.danger=false]
+ * @param {any} [opts.dismissValue=false] - what Esc or the backdrop resolve with.
+ * @returns {Promise<boolean|any>}
  */
 function confirmDialog({
   title,
@@ -108,19 +102,8 @@ function confirmDialog({
 }
 
 /**
- * INPA's messagebox: one OK button, information only. The interpreted-screen
- * path pops these with the script's own words when a live job fails, which is
- * what INPA itself does ("Wrong JOB_STATUS : ...").
- * @param {Object} opts
- * @param {string} opts.title - Dialog title (trusted HTML).
- * @param {string} opts.body - Dialog body (trusted HTML).
- * @param {boolean} [opts.danger=false] - Red styling.
- * @returns {Promise<true>} Resolves when dismissed.
- */
-/**
- * A progress popup: a title, one status line that the caller updates, and
- * a Cancel button. The backdrop does not dismiss it (the work is still
- * running); Esc or the button cancels.
+ * Progress popup with an updatable status line; Esc or Cancel cancels, the
+ * backdrop does not.
  * @param {{title: string, text?: string, cancelLabel?: string, onCancel?: () => void}} opts
  * @returns {{update: (text: string) => void, close: () => void}}
  */
@@ -167,6 +150,14 @@ function progressDialog({
   };
 }
 
+/**
+ * Message box with one OK button.
+ * @param {Object} opts
+ * @param {string} opts.title - trusted HTML.
+ * @param {string} opts.body - trusted HTML.
+ * @param {boolean} [opts.danger=false]
+ * @returns {Promise<true>}
+ */
 function messageDialog({ title, body, danger = false }) {
   return new Promise((resolve) => {
     const { overlay, close } = openModal(
@@ -196,16 +187,15 @@ function messageDialog({ title, body, danger = false }) {
 }
 
 /**
- * Value-input modal for INPA functions. Enter submits, Esc cancels; an empty
- * value shakes the field instead of submitting.
+ * Value-input modal; an empty value shakes instead of submitting.
  * @param {Object} opts
- * @param {string} opts.title - Dialog title (trusted HTML).
- * @param {string} [opts.body] - Prompt text (trusted HTML).
- * @param {'text'|'number'|'hex'} [opts.kind='text'] - Field kind.
- * @param {string} [opts.example=''] - Placeholder example.
- * @param {string} [opts.confirmLabel='Run'] - Confirm button caption.
- * @param {boolean} [opts.danger=false] - Red styling.
- * @returns {Promise<string|null>} The trimmed value, or null when cancelled.
+ * @param {string} opts.title - trusted HTML.
+ * @param {string} [opts.body] - trusted HTML.
+ * @param {'text'|'number'|'hex'} [opts.kind='text']
+ * @param {string} [opts.example=''] - placeholder.
+ * @param {string} [opts.confirmLabel='Run']
+ * @param {boolean} [opts.danger=false]
+ * @returns {Promise<string|null>} trimmed value, null when cancelled.
  */
 function inputDialog({
   title,

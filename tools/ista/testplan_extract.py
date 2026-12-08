@@ -1,56 +1,27 @@
 #!/usr/bin/env python3
 """Extract what ISTA's test plan calculation reads, for one chassis.
 
-"Calculate test plan" is three lookups, and this ships the rows each one
-returns so the app can run the same calculation offline. They are taken from
-the tool's own database provider (DatabaseProviderSQLite, de-obfuscated), not
-inferred from the result:
+"Calculate test plan" is three lookups in ISTA's database provider, shipped
+here per chassis so the app can run it offline:
 
-  GetDiagObjectsByFaultCode
-      XEP_REFDIAGOBJECTS WHERE ID = <fault code id>      -> the diagnosis
-      objects a fault points at, through DIAGNOSISOBJECTCONTROLID. The link
-      is dropped when the FAULT's own validity rule says no, and an object is
-      dropped when it is not valid for the vehicle.
-  GetInfoObjectsByDiagObjectControlId
-      XEP_REFINFOOBJECTS WHERE ID = <object control id>  -> EVERY info
-      object linked to the object. There is no filter on the link type: the
-      plan lists documents (FUB, SSP, ...) beside test modules (ABL).
-  GetChildDiagObjects
-      XEP_REFDIAGNOSISTREE WHERE ID = <object control id> -> the objects
-      beneath one. The calculation descends into these only when an object
-      has no test module of its own.
+  GetDiagObjectsByFaultCode            fault code -> diagnosis objects
+                                       (XEP_REFDIAGOBJECTS)
+  GetInfoObjectsByDiagObjectControlId  object -> every linked info object,
+                                       documents and test modules alike
+  GetChildDiagObjects                  object -> objects beneath it, used
+                                       only when it has no test module
 
-VALID FOR THE VEHICLE is IsDiagObjectValid: the object's own rule holds, and
-so does the rule of at least one chain of parents up to a root. That chain is
-what scopes the result to a platform -- the branch an E46 lives under carries
-the rule that names it -- so a fault code shared with another series does not
-pull that series' components in.
-
-THE RULES ARE DECIDED TWICE. Here, against the CHASSIS, three-valued, by the
-same decoder the other extracts use (validity_rules.py): no rule keeps,
-undecided keeps, only a decided no drops -- that is what cuts the database
-down to one series. Then again in the app, against the CAR: a chassis is the
-union of its builds, so "an M54 or an N42" is true of an E46 and false of
-any one E46. Every rule that survives the first pass is therefore shipped
-(`r`) for the app to decide with the car's own engine, build date and
-options, which is the question the tool itself asks.
-
-An object's `r` is the whole of IsDiagObjectValid in one tree: its own rule
-AND (any one chain of its parents' rules). An info object's is its own rule;
-it is only ever reached from an object that is already valid.
+An object is valid for the vehicle when its own rule holds and so does one
+chain of parent rules up to a root. Rules are checked here against the whole
+chassis (only a decided no drops) and shipped (`r`) for the app to check
+against the one car.
 
     python3 tools/ista/testplan_extract.py --chassis E46
     python3 tools/ista/testplan_extract.py --chassis E46 --db /path/DiagDocDb.sqlite
 
-FAULT PATTERNS go through the same objects. A symptom points at diagnosis
-objects exactly as a fault code does (GetDiagAndInfoObjectsByPerceivedSymptomsId:
-XEP_REFDIAGOBJECTS WHERE ID = <symptom id>), and the page that picks one
-shows THREE trees over one table (PerceivedSymptomsTree): the component
-fault patterns (RootCon), the functional ones (RootFun, with RootFM's
-children filed under the same root) and the older Fault patterns tree
-(RootOld). A node is shown when it is a car's (PKW is 1 or unset) and its own
-rule holds, and only under a parent that is shown; siblings are ordered by
-the tool's SortingTag.
+Fault patterns (symptoms) point at diagnosis objects the same way, and the
+page shows three trees over one table (RootCon, RootFun with RootFM's
+children, RootOld); a node is shown when it is a car's and its rule holds.
 
 Writes data/ista/testplan/<CHASSIS>.json.gz:
 
@@ -62,21 +33,9 @@ Writes data/ista/testplan/<CHASSIS>.json.gz:
     trees       [{"id", "label", "vfc", "sel", "r", "kids": [...]}, ...]  the roots
     noAnswer    {"<ecu group>": [{"c": code, "t": text}, ...]}  see below
 
-A CONTROL UNIT THAT DOES NOT ANSWER gets a fault of its own. When a module
-fails to identify, the tool adds the virtual fault codes filed under its ECU
-group with ECUNOANSWER = 1 (VehicleIdent.AddVirtualErrorCodesIfNeeded) --
-"S 0003 No communication possible with ..." -- and shows them in the fault
-memory. They carry no relevance verdict, so they never reach the test plan;
-`noAnswer` is what the fault memory lists for a silent module.
-
-Only DATATYPE 'F' fault codes are read: that is the type the tool asks for
-when it resolves a fault from a control unit. `k` lists an object's valid
-children wherever the calculation can descend: below an object with no test
-module of its own on the fault path, and below every object on the symptom
-path, which always descends.
-
-The output is BMW-derived data: data/ista/ is gitignored and hosted like the
-rest of the ISTA extracts.
+`noAnswer` lists the virtual "no communication" fault codes the tool adds
+for a control unit that does not answer. Only DATATYPE 'F' fault codes are
+read. data/ista/ is gitignored.
 """
 import argparse
 import json
@@ -354,9 +313,7 @@ def main():
         extra = kids_of.get(second, ()) if second is not None else ()
         trees.append(build(root, frozenset(), extra))
 
-    # every object the calculation can arrive at: the linked ones, and below
-    # an object with no test module of its own, its children (and so on);
-    # below a symptom's objects the tool always descends
+    # every object the calculation can reach
     info_rows = {}
     objects = {}
     wanted = set()

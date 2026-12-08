@@ -1,26 +1,13 @@
 /**
- * @file BMWeb beta report collector and remote-session signaling mailbox.
+ * @file BMWeb beta report collector and remote-session signaling mailbox: a
+ * Cloudflare Worker over KV. Reading reports needs the bearer token.
+ *
+ *   wrangler kv namespace create BETA   # id goes into wrangler.toml
+ *   wrangler secret put TOKEN           # any long random string, for reading
+ *   wrangler deploy
+ *
+ * Then in the app: Settings.set('betaEndpoint', 'https://<worker-url>/report')
  */
-// BMWeb beta report collector -- a Cloudflare Worker in front of a KV
-// namespace (R2 needs a dashboard opt-in; KV does not, and a beta's report
-// volume sits well inside KV's free tier). POST /report stores a JSON
-// report; GET /reports lists them and GET /report?key= fetches one (both
-// behind a bearer token).
-//
-// TWO KINDS, TWO SHELVES. A bug report (the Report button, and the wire
-// errors that file themselves) is kept under r/. What a user answers to the
-// feedback prompt (core/feedback.js: used it before? rating? what should
-// change?) arrives at the same door marked kind 'feedback' and is kept under
-// f/, so reading one kind never means paging through the other:
-//   GET /reports             the bug reports (prefix r/, as before)
-//   GET /reports?prefix=f/   the feedback
-//
-//   wrangler kv namespace create BETA   # id goes into wrangler.toml
-//   wrangler secret put TOKEN           # any long random string, for reading
-//   wrangler deploy
-//
-// Then in the app (once, per tester or baked into the build):
-//   Settings.set('betaEndpoint', 'https://<worker-url>/report')
 
 const CORS = {
   'access-control-allow-origin': '*',
@@ -31,22 +18,16 @@ const MAX_BYTES = 1_000_000; // a report with a full wire ring is ~50-200 KB
 
 export default {
   /**
-   * Route one request: CORS preflight, /rtc/* signaling, POST /report, and
-   * the token-gated GET /reports and GET /report?key= readers.
-   * @param {Request} req - the incoming request
-   * @param {{BETA: KVNamespace, TOKEN: string}} env - the bound KV namespace
-   *   and the reader token
-   * @returns {Promise<Response>} the JSON response
+   * Route one request.
+   * @param {Request} req
+   * @param {{BETA: KVNamespace, TOKEN: string}} env - KV namespace and reader token
+   * @returns {Promise<Response>}
    */
   async fetch(req, env) {
     const url = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
 
-    // ---- remote-diagnostics signaling -----------------------------------
-    // A one-shot mailbox that pairs two browsers by code: offer/answer/ICE
-    // in, the counterpart out. Data never flows here -- once the peers
-    // connect over WebRTC, the car traffic is browser-to-browser. Everything
-    // is stored in KV with a short TTL so an abandoned code disappears.
+    // remote-diagnostics signaling: pairs two browsers by code for WebRTC
     if (req.method === 'POST' && url.pathname.startsWith('/rtc/')) {
       const action = url.pathname.slice(5);
       let m;
@@ -62,10 +43,7 @@ export default {
       const TTL = { expirationTtl: 600 }; // 10 min; a session re-offers to refresh
 
       if (action === 'offer') {
-        // A new offer is a new round: the owner re-offers under the SAME code
-        // when its helper drops, so the code they were given keeps working.
-        // The previous answer and ICE must go, or the next join is 'taken'.
-        // (Codes are unguessable, so a collision is a retry, not a takeover.)
+        // a new offer starts a new round: clear the old answer and ICE
         await Promise.all(
           [K('answer'), K('ownerIce'), K('helperIce')].map((k) =>
             env.BETA.delete(k)
@@ -77,7 +55,7 @@ export default {
       if (action === 'answer') {
         if (!(await env.BETA.get(K('offer'))))
           return json({ error: 'no session' }, 404);
-        // one joiner: first answer wins, later ones are refused
+        // first answer wins
         if (await env.BETA.get(K('answer')))
           return json({ error: 'taken' }, 409);
         await env.BETA.put(K('answer'), JSON.stringify(m.answer), TTL);
@@ -102,7 +80,7 @@ export default {
         }
         if (want === 'ownerIce' || want === 'helperIce') {
           const c = await env.BETA.get(K(want));
-          // read-once so candidates are not re-applied every poll
+          // read once
           if (c) await env.BETA.delete(K(want));
           return json({ ice: c ? JSON.parse(c) : [] });
         }
@@ -122,14 +100,12 @@ export default {
       } catch {
         return json({ error: 'not json' }, 400);
       }
-      // a report is an object; anything else that parses (null, a number,
-      // a list) used to reach `.tester` below and answer 500
+      // a report must be a JSON object
       if (!body || typeof body !== 'object' || Array.isArray(body))
         return json({ error: 'not a report' }, 400);
       const day = new Date().toISOString().slice(0, 10);
       const shelf = body.kind === 'feedback' ? 'f' : 'r';
-      // the tester id names the key: letters, digits and dashes only, so
-      // nothing a client sends can put a slash in it
+      // letters, digits and dashes only, so no slash reaches the key
       const tester =
         String(body.tester || 'anon')
           .replace(/[^A-Za-z0-9-]/g, '')
@@ -144,7 +120,7 @@ export default {
       return json({ ok: true, key });
     }
 
-    // reading is yours alone
+    // reading needs the token
     const auth = req.headers.get('authorization') || '';
     if (auth !== `Bearer ${env.TOKEN}`) {
       if (url.pathname === '/reports' || url.pathname === '/report') {
@@ -178,10 +154,10 @@ export default {
 };
 
 /**
- * A JSON response with the CORS headers attached.
- * @param {*} o - the body, serialised with JSON.stringify
- * @param {number} [status=200] - the HTTP status
- * @returns {Response} the response
+ * A JSON response with CORS headers.
+ * @param {*} o
+ * @param {number} [status=200]
+ * @returns {Response}
  */
 function json(o, status = 200) {
   return new Response(JSON.stringify(o), {

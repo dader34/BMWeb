@@ -1,46 +1,21 @@
 #!/usr/bin/env python3
 """Extract a word index for ISTA's "Search in document", small enough to ship.
 
-The tool answers a content search from an FTS4 index over every document
-body (xmlvalueprimitive_ENGB.sqlite, `fts`), asking it for each term as a
-prefix: DATA MATCH '"term*"' (GetMatchingInfoObjectIdsForContentSearch).
-The bodies are fifteen gigabytes. What a search needs from them is far
-less: which documents hold which words.
+ISTA answers a content search from an FTS4 index over every document body,
+matching each term as a prefix. This ships only the words, as one inverted
+index for every chassis:
 
-SO THIS SHIPS THE WORDS, NOT THE BODIES. One inverted index for every
-chassis at once:
+    content/ids.json.gz     every indexed document id, in order; a document
+                            is named by its place here
+    content/<xx>.json.gz    the words of two or more characters starting with
+                            xx: {"<word>": [first place, then the gaps], ...}
+    content/1<x>.json.gz    for one-character terms: every document holding a
+                            word that begins with x
 
-    content/ids.json.gz     every indexed document's id, in order; a
-                            document is named in the index by its place here
-    content/<xx>.json.gz    the words of two characters and more that
-                            start with xx:
-                            {"<word>": [first place, then the gaps], ...}
-
-A search fetches only the shards its terms start with (a few tens of
-kilobytes each), reads every word that begins with the term, and joins the
-places. The chassis's own search index (search_index_extract.py) then says
-which of those documents this car may see, exactly as for a title hit.
-
-WHICH DOCUMENTS: the ones some chassis's search index lists, so the union
-of data/ista/search/<CHASSIS>.json.gz. Run that extract first.
-
-WHICH WORDS: exactly the tool's. Its index is FTS4 with the "simple"
-tokenizer over the stored XML as it is, markup and all: lower-cased runs of
-ASCII letters and digits, and of anything above ASCII. So a tool number in
-an attribute is found, and so is a tag's name; and every word is kept,
-however short or common, because a term the tool would match must match
-here.
-
-A ONE-CHARACTER TERM is a prefix too, and matches any word beginning with
-that character. Rather than every shard that starts with it, a search
-fetches one list made for the purpose:
-
-    content/1<x>.json.gz    every document holding a word that begins
-                            with x: {"": [first place, then the gaps]}
-
-A document's words come from the tool's own copy of the body
-(fts_content), found from the document by the tool's own join
-(GetInfoObjectIdsByIoContents).
+Documents are those some chassis's search index lists (run
+search_index_extract.py first); the chassis index then filters by car.
+Words are tokenized as ISTA's "simple" FTS4 tokenizer does over the stored
+XML, markup included, and every word is kept.
 
     python3 tools/ista/search_content_extract.py
 
@@ -72,11 +47,7 @@ PLAIN = re.compile("[0-9a-z]")
 
 
 def words(data):
-    """The distinct words the tool's index holds for one stored body.
-
-    The simple tokenizer folds ASCII case only and reads the text as it is
-    stored, so nothing is stripped or unescaped first.
-    """
+    """The distinct words ISTA's index holds for one stored body, as stored."""
     return set(WORD.findall((data or "").translate(FOLD)))
 
 

@@ -1,38 +1,25 @@
 /**
- * @file The MS45 recoveries (MS45.1 and MS45.0), as the recovery script's
- * host: identify the DME, say whether it needs its program, and when it
- * does, flash the newest program and data for it.
- *
- * The script (home/bmweb-recovery.ips) draws the screen and owns the keys.
- * It starts a step with bmweb_recovery and reads the fields below with
- * bmweb_recovery_read on every cycle of its screen, which is how a step
- * that takes minutes shows its progress without the script waiting on it.
- *
- * NOTHING HERE TALKS TO THE CAR ITSELF. Identify is the Flashing app's
- * Identify; the flash is its Flash Program, with its questions, its checks
- * and its log. For the MS45.1 that is whichever way its own button would
- * reach this DME (the fast flasher, the one-click, the stock loader); for
- * the MS45.0 it is always the DME's own loader. This file chooses the
- * files -- the SP-Daten WebKFP programs from -- and hands them over.
+ * @file Host for the MS45 recovery script: identifies the DME and, if it
+ * needs its program, flashes the newest program and data from SP-Daten.
+ * The script (home/bmweb-recovery.ips) draws the screen and reads the fields below.
  */
 
 /* exported fbRecoveryFor, IPO_RECOVERY_HOST, FB_RECOVERY_TARGETS, fbRecoveryVerdict, fbRecoveryPick, fbRecoveryNewest, fbRecoveryBar */
 
-/** The DME's programming status when its program runs (the SGBD's word). */
+/** The programming status of a DME running its program. */
 const FB_RECOVERY_NORMAL = 'Normalbetrieb';
 
 /**
  * A DME a recovery is for.
  * @typedef {object} FbRecoveryTarget
- * @property {string} name - What it is called on the screen.
- * @property {string} hwRef - Its hardware reference.
- * @property {string} folder - The SP-Daten folder with its programs and data.
- * @property {boolean} stockLoader - The flash always goes through the DME's
- *   own loader, never the fast flasher or the one-click.
+ * @property {string} name
+ * @property {string} hwRef
+ * @property {string} folder - SP-Daten folder.
+ * @property {boolean} stockLoader - Flash only through the DME's own loader.
  */
 
 /**
- * The DMEs that have a recovery, by the name the screens open one with.
+ * The DMEs that have a recovery.
  * @type {Object<string, FbRecoveryTarget>}
  */
 const FB_RECOVERY_TARGETS = {
@@ -50,23 +37,16 @@ const FB_RECOVERY_TARGETS = {
   },
 };
 
-/** How long the screen's own looking for a DME waits between two tries. */
+/** Pause between the screen's automatic identify tries. */
 const FB_RECOVERY_RETRY_MS = 1000;
 
-/** How many characters the progress bar is drawn with. */
 const FB_RECOVERY_BAR_CELLS = 40;
 
 /**
- * What an identification says about a DME.
- *   ''        nothing identified yet
- *   'silent'  it did not answer
- *   'other'   it answered and is not the DME this recovery is for
- *   'ok'      that DME, on a working program
- *   'recover' that DME, and not: its loader reports the program or the
- *             data missing, unsigned or mismatched, or it sits in a flasher
- * @param {object|null} dme - The Flashing app's DME state (fbState.dme).
- * @param {FbRecoveryTarget} [target] - The DME the recovery is for (the
- *   MS45.1 when not given).
+ * What an identification says about a DME: not read, silent, another DME,
+ * fine, or needing recovery.
+ * @param {object|null} dme - fbState.dme.
+ * @param {FbRecoveryTarget} [target] - Default MS45.1.
  * @returns {''|'silent'|'other'|'ok'|'recover'}
  */
 function fbRecoveryVerdict(dme, target = FB_RECOVERY_TARGETS.ms451) {
@@ -81,16 +61,13 @@ function fbRecoveryVerdict(dme, target = FB_RECOVERY_TARGETS.ms451) {
 }
 
 /**
- * The program and data a DME should be flashed with: the newest assembly
- * number its own leads to, the way WinKFP's ZB update finds it, and the two
- * files that assembly number names.
- * @param {string} zb - The DME's assembly number (its AIF's ZB number).
- * @param {string} tableText - The family's ZB table (.DAT).
- * @param {string} historyText - Its ZB history (.HIS); '' when it has none.
- * @param {string[]} names - The files its folder holds.
+ * The newest assembly number that replaces the DME's own, and its two files.
+ * @param {string} zb - The DME's assembly number.
+ * @param {string} tableText - ZB table (.DAT).
+ * @param {string} historyText - ZB history (.HIS), or ''.
+ * @param {string[]} names - Files in the folder.
  * @returns {{zb: string, program: string, data: string}}
- * @throws {Error} When the table does not lead from this assembly number to
- *   one whose two files are there.
+ * @throws {Error}
  */
 function fbRecoveryPick(zb, tableText, historyText, names) {
   if (!/^\d{7}$/.test(String(zb || '')))
@@ -112,17 +89,10 @@ function fbRecoveryPick(zb, tableText, historyText, names) {
 }
 
 /**
- * The assembly numbers a folder's newest cars carry, newest first, for a
- * DME that does not say which one it is: every row nothing has replaced,
- * whose program and data files are both there. "Newest" is the highest
- * number, which is how the numbers were given out.
- *
- * THIS IS NOT THE CAR'S OWN. A folder holds the data of every engine,
- * gearbox and market the DME was built into, and nothing here knows which
- * of them the car is; the recovery says so before it writes one.
- * @param {string} tableText - The family's ZB table (.DAT).
- * @param {string} historyText - Its ZB history (.HIS); '' when it has none.
- * @param {string[]} names - The files its folder holds.
+ * Every unreplaced assembly number with both files present, newest first.
+ * @param {string} tableText - ZB table (.DAT).
+ * @param {string} historyText - ZB history (.HIS), or ''.
+ * @param {string[]} names - Files in the folder.
  * @returns {{zb: string, program: string, data: string}[]}
  */
 function fbRecoveryNewest(tableText, historyText, names) {
@@ -139,11 +109,11 @@ function fbRecoveryNewest(tableText, historyText, names) {
   return out.sort((a, b) => Number(b.zb) - Number(a.zb));
 }
 
-/** Whether a DME's assembly number is one (seven digits). */
+/** Whether an assembly number is valid (seven digits). */
 const fbRecoveryZbKnown = (zb) => /^\d{7}$/.test(String(zb || ''));
 
 /**
- * A progress bar in text, the way a bare screen draws one.
+ * A text progress bar.
  * @param {number} pct - 0..100.
  * @returns {string} "[#####...............]  25 %"
  */
@@ -153,26 +123,17 @@ function fbRecoveryBar(pct) {
   return `[${'#'.repeat(on)}${'.'.repeat(FB_RECOVERY_BAR_CELLS - on)}]  ${p} %`;
 }
 
-/**
- * How many of the newest assembly numbers are tried, newest first, for a
- * DME that does not report its own, before the recovery gives up: a file
- * that does not decode or does not pair is passed over for the next.
- */
+/** How many of the newest assembly numbers to try when the DME reports none. */
 const FB_RECOVERY_NEWEST_TRIES = 6;
 
 /**
- * Fetch the program and data to recover the identified DME with, and build
- * the pair Flash Program writes: the program's external flash with the data
- * in its calibration area, and its MPC.
- *
- * A DME that reports its assembly number gets the newest that replaced it
- * (fbRecoveryPick). One that reports none gets the newest in its folder
- * (fbRecoveryNewest), marked `guessed`: it may not be this car's data.
+ * Fetches and builds the program pair to flash; `guessed` when the DME
+ * reports no assembly number.
  * @param {object} dme - fbState.dme, identified.
- * @param {FbRecoveryTarget} target - The DME the recovery is for.
+ * @param {FbRecoveryTarget} target
  * @returns {Promise<{zb: string, program: string, data: string,
  *   flash: Uint8Array, mpc: Uint8Array, guessed: boolean}>}
- * @throws {Error} With the reason, in words for the screen.
+ * @throws {Error}
  */
 async function fbRecoveryFetch(dme, target) {
   const folder = target.folder;
@@ -185,7 +146,7 @@ async function fbRecoveryFetch(dme, target) {
     );
   const textOf = (e) => (name) =>
     wkfpText(wkfpRemoteFile(e.path + name, name, e.files[name]));
-  /** A chassis's folder: its table, its history and its file names. */
+  /** A chassis folder's table, history and file names. */
   const folderOf = async (chassis) => {
     const entry = byChassis[chassis];
     const names = Object.keys(entry.files);
@@ -199,7 +160,7 @@ async function fbRecoveryFetch(dme, target) {
       history: history ? await textOf(entry)(history) : '',
     };
   };
-  /** The pair a choice names, decoded and checked against this DME. */
+  /** Decodes a choice's files and checks them against this DME. */
   const build = async (entry, pick) => {
     const text = textOf(entry);
     const program = ms45ExchangeFile.decodeProgramText(
@@ -223,8 +184,7 @@ async function fbRecoveryFetch(dme, target) {
 
   const zb = dme.aif && dme.aif.AIF_ZB_NR;
   if (fbRecoveryZbKnown(zb)) {
-    // the folder is kept per chassis, each with the assembly numbers of the
-    // cars it was built into: the one that knows this DME's is the one
+    // Use the chassis folder that knows this assembly number.
     let why = null;
     for (const chassis of chassisList) {
       const f = await folderOf(chassis);
@@ -232,7 +192,6 @@ async function fbRecoveryFetch(dme, target) {
       try {
         pick = fbRecoveryPick(zb, f.table, f.history, f.names);
       } catch (err) {
-        // the first chassis's answer is the one to show when none knows it
         if (!why) why = err;
         continue;
       }
@@ -241,7 +200,7 @@ async function fbRecoveryFetch(dme, target) {
     throw why;
   }
 
-  // no assembly number: the newest across the chassis folders, newest first
+  // No assembly number: try the newest across all chassis folders.
   const seen = new Set();
   const newest = [];
   for (const chassis of chassisList) {
@@ -271,25 +230,23 @@ async function fbRecoveryFetch(dme, target) {
 }
 
 /**
- * The recovery, as the script reaches it.
+ * The recovery as the script calls it.
  * @type {{start: (what: string) => void, read: (what: string) => string,
  *   use: (kind: string) => void}}
  */
 const IPO_RECOVERY_HOST = (() => {
-  /** The step running now: 'ident', 'watch', 'recover' or null. */
+  /** 'ident', 'watch', 'recover' or null. */
   let running = null;
-  /** When the screen's own looking may try again (FB_RECOVERY_RETRY_MS). */
+  /** When the next automatic identify may run. */
   let watchAfter = 0;
-  /** What the last step ended with, when it has something to say. */
+  /** The last step's message. */
   let note = '';
-  /** The files the last recovery chose: "7545150  7561382A.0PA + P7561533.0DA". */
+  /** The files the last recovery chose. */
   let newest = '';
-  /** The DME this recovery is for (use). */
   let target = FB_RECOVERY_TARGETS.ms451;
 
   /**
-   * Point the recovery at a DME, as its screen opens: what the last screen
-   * left behind is not this one's.
+   * Points the recovery at a DME and clears the last state.
    * @param {string} kind - A key of FB_RECOVERY_TARGETS.
    */
   function use(kind) {
@@ -299,21 +256,18 @@ const IPO_RECOVERY_HOST = (() => {
     watchAfter = 0;
   }
 
-  /** What the identification says about this recovery's DME. */
   const verdictNow = () => fbRecoveryVerdict(dme(), target);
 
   const dme = () => (typeof fbState !== 'undefined' && fbState.dme) || null;
 
-  /** Whether there is a cable to ask through, without asking for one. */
+  /** Whether a cable is open, without asking for one. */
   const cabled = () =>
     (typeof fbOnSharedCar === 'function' && fbOnSharedCar()) ||
     (typeof webBus !== 'undefined' && !!webBus && !!webBus.connected);
 
   /**
-   * The Flashing app's Identify, on the DME.
-   * @param {boolean} [quiet] - A try the screen makes by itself: what
-   *   Identify would put up as a message (no answer, the cable) is left in
-   *   its log, and the screen asks again.
+   * Runs the Flashing app's Identify on the DME.
+   * @param {boolean} [quiet] - No message dialogs.
    */
   async function identify(quiet) {
     fbMountHidden();
@@ -321,18 +275,14 @@ const IPO_RECOVERY_HOST = (() => {
       fbModuleDd.set('dme');
       fbModuleChanged();
     }
-    // a read from before says nothing about the DME now
     fbState.dme.ident = { ...fbState.dme.ident, answered: null };
     if (quiet) await fbQuietly(fbIdentify);
     else await fbIdentify();
   }
 
   /**
-   * The screen looking for a DME by itself: one quiet Identify, while none
-   * is identified and a cable is there (the cable is never asked for from
-   * here: opening one is the user's click).
-   * @returns {(() => Promise<void>)|null} The step, or null when it is not
-   *   due.
+   * A quiet Identify step while no DME is identified and a cable is open.
+   * @returns {(() => Promise<void>)|null} Null when not due.
    */
   function watch() {
     const verdict = verdictNow();
@@ -347,7 +297,7 @@ const IPO_RECOVERY_HOST = (() => {
     };
   }
 
-  /** Choose the files, ask, hand them to Flash Program, identify again. */
+  /** Chooses the files, asks, flashes them and identifies again. */
   async function recover() {
     const title = `${target.name} recovery`;
     const d = dme();
@@ -355,8 +305,7 @@ const IPO_RECOVERY_HOST = (() => {
     const got = await fbRecoveryFetch(d, target);
     newest = `${got.zb}  ${got.program} + ${got.data}`;
     const from = d.aif && d.aif.AIF_ZB_NR;
-    // with no assembly number the files are the newest there are, not the
-    // car's own: said first, because it is what the user is agreeing to
+    // Say first when the files are a guess.
     const which = got.guessed
       ? `This DME does not report its assembly number, so the data for this car cannot be chosen. The newest in the SP-Daten is ${got.zb}; its data may be for a different engine or gearbox.\n\n`
       : `This DME is assembly number ${from}` +
@@ -387,12 +336,11 @@ const IPO_RECOVERY_HOST = (() => {
         status: `Recovery: loaded ${got.program} and ${got.data}.`,
       }
     );
-    // a gate of the loader's own may have been answered No, which unloads
     if (!d.flash || !d.mpc) {
       note = 'Recovery not started: the files were not accepted.';
       return;
     }
-    // the question above was this flash's: Flash Program does not ask again
+    // Already asked above.
     await fbDmeGuard('Flash Program', () =>
       target.stockLoader
         ? fbDmeViaStockLoader('Flash Program', () =>
@@ -409,10 +357,8 @@ const IPO_RECOVERY_HOST = (() => {
   }
 
   /**
-   * Start a step and come straight back. One step at a time, and none while
-   * the Flashing app itself is talking to the car.
-   * @param {string} what - 'ident', 'watch' (the screen's own quiet try,
-   *   made only while no DME is identified) or 'recover'.
+   * Starts a step without waiting; one at a time, none while flashing runs.
+   * @param {string} what - 'ident', 'watch' or 'recover'.
    */
   function start(what) {
     if (running || (typeof fbState !== 'undefined' && fbState.running)) return;
@@ -430,7 +376,6 @@ const IPO_RECOVERY_HOST = (() => {
     if (what !== 'recover') newest = '';
     step()
       .catch((e) => {
-        // a try of the screen's own says nothing and is made again
         if (what === 'watch') return;
         note = `${what === 'ident' ? 'Identify' : 'Recovery'} failed: ${(e && e.message) || e}`;
       })
@@ -439,7 +384,7 @@ const IPO_RECOVERY_HOST = (() => {
       });
   }
 
-  /** The line that says where things stand, in words. */
+  /** The status headline. */
   function headline() {
     if (running === 'ident') return 'Identifying the DME...';
     if (running === 'watch') return 'Looking for the DME...';
@@ -461,8 +406,7 @@ const IPO_RECOVERY_HOST = (() => {
   }
 
   /**
-   * A program or data reference as the DME gave it, or '' when what it
-   * gave is not one: an erased program reads back as twelve FF bytes.
+   * A reference as text, or '' when not printable (erased).
    * @param {string} ref
    * @returns {string}
    */
@@ -470,8 +414,8 @@ const IPO_RECOVERY_HOST = (() => {
     /^[\x20-\x7e]+$/.test(String(ref || '')) ? String(ref).trim() : '';
 
   /**
-   * One field, as text.
-   * @param {string} what - The field (home/bmweb-recovery.h lists them).
+   * One field as text.
+   * @param {string} what - Listed in home/bmweb-recovery.h.
    * @returns {string}
    */
   function read(what) {
@@ -516,11 +460,9 @@ const IPO_RECOVERY_HOST = (() => {
 })();
 
 /**
- * The recovery for one DME, pointed at it: how the rest of the app reaches
- * the recovery (an entry of the flashing part, scripts/build/chunks.json).
+ * The recovery host set up for one DME.
  * @param {string} kind - A key of FB_RECOVERY_TARGETS.
- * @returns {{host: typeof IPO_RECOVERY_HOST, name: string}} The script's
- *   host and the DME's name.
+ * @returns {{host: typeof IPO_RECOVERY_HOST, name: string}}
  */
 function fbRecoveryFor(kind) {
   IPO_RECOVERY_HOST.use(kind);

@@ -1,12 +1,9 @@
 /**
- * @file DESKTOP expert coding: one searchable nested tree, Module > Function
- * > Values, expanded in place. Data is BMW's DATEN description (datenFor)
- * fused with the scan's current values; a filter narrows across every level.
+ * @file Desktop expert coding: a searchable tree of Module > Function > Values.
  */
 
 /**
- * A module with its resolved function list, as the tree and the write path
- * carry it.
+ * A module with its resolved function list.
  * @typedef {CodeableModule & {fns: FunctionList, chassisId?: string}} BuiltModule
  */
 
@@ -15,13 +12,13 @@ const TREE_MODULE_CAP = 400;
 
 /**
  * Draw the expert tree.
- * @param {string} chassisId - chassis id.
- * @param {CodeableModule[]} mods - the modules the car answered.
- * @param {HTMLElement} cont - the panel to draw into.
- * @param {() => void} back - the Back action.
- * @param {ScanCache|null} scan - the scan.
- * @param {(() => Promise<void>)|null} reScan - the hub's re-read, when any.
- * @returns {Promise<void>} resolves once drawn.
+ * @param {string} chassisId
+ * @param {CodeableModule[]} mods - modules that answered
+ * @param {HTMLElement} cont
+ * @param {() => void} back
+ * @param {ScanCache|null} scan
+ * @param {(() => Promise<void>)|null} reScan - the hub's re-read
+ * @returns {Promise<void>}
  */
 async function expertTree(chassisId, mods, cont, back, scan, reScan) {
   cont.className = 'coding-panel coding-tree-wrap';
@@ -34,12 +31,10 @@ async function expertTree(chassisId, mods, cont, back, scan, reScan) {
   const treeEl = cont.querySelector('#coding-tree');
   const filterEl = cont.querySelector('#tree-filter');
 
-  // The scan already kept only the modules that answered, and applied the
-  // car's equipment to the selection table's rows (scanCoding).
+  // already filtered by the scan
   const shown = mods;
 
-  // pull each module's DATEN functions (chassis variant union) once; skip
-  // modules with no functions -- a 0-function row is a dead expand.
+  // Load each module's DATEN functions once; skip modules with none.
   /** @type {BuiltModule[]} */
   const built = [];
   for (const m of shown) {
@@ -54,8 +49,7 @@ async function expertTree(chassisId, mods, cont, back, scan, reScan) {
         ...m,
         fns,
         chassisId,
-        // where this module's coding was read from: a write goes back the
-        // same way, or not at all
+        // a write goes back the way the coding was read, or not at all
         source: (scan && scan.sources && scan.sources.get(m.sgbd)) || null,
       });
   }
@@ -63,8 +57,7 @@ async function expertTree(chassisId, mods, cont, back, scan, reScan) {
   const label = (name) =>
     typeof datLabel === 'function' ? datLabel(name) : name;
 
-  // Per-function state: fkey "sgbd:name" -> {current, staged}, seeded from the
-  // scan (seedState), so a function shows the same current + options everywhere.
+  // "sgbd:name" -> {current, staged}, seeded from the scan
   /** @type {Map<string, FunctionState>} */
   const state = new Map();
   const fkeyOf = (sgbd, name) => `${sgbd}:${name}`;
@@ -82,17 +75,17 @@ async function expertTree(chassisId, mods, cont, back, scan, reScan) {
   const openFns = new Set();
 
   /**
-   * One module's expandable node with its function list.
-   * @param {BuiltModule} m - the module.
-   * @param {DatenField[]} shownFns - the functions to list.
-   * @param {string} q - the active filter, lowercased.
-   * @returns {HTMLElement} the node.
+   * One module's expandable node.
+   * @param {BuiltModule} m
+   * @param {DatenField[]} shownFns
+   * @param {string} q - filter, lowercased
+   * @returns {HTMLElement}
    */
   const moduleNode = (m, shownFns, q) => {
     const node = document.createElement('details');
     node.className = 'tree-mod';
     node.dataset.sgbd = m.sgbd;
-    // keep whatever was open across a redraw; a filter also expands hits
+    // stay open across redraws; a filter expands matches
     if (q || openMods.has(m.sgbd)) node.open = true;
     node.ontoggle = () =>
       node.open ? openMods.add(m.sgbd) : openMods.delete(m.sgbd);
@@ -112,11 +105,7 @@ async function expertTree(chassisId, mods, cont, back, scan, reScan) {
     let lastBlock = null; // emit a group header when the block changes
     for (let i = 0; i < cap; i++) {
       const f = shownFns[i];
-      // BMW names each coding block ("Grundkonfiguration_ALC-SG"). Heading
-      // the run of fields with it turns a flat list of 83 into the labelled
-      // sections NCS-Expert shows. Fields arrive grouped by address, so a
-      // simple change-detect is enough -- no re-sorting, which would break
-      // the address order the rest of the screen relies on.
+      // block name header; fields arrive in address order
       if (f.block !== lastBlock) {
         lastBlock = f.block;
         const bn = blockName(m.sgbd, f.block);
@@ -183,7 +172,7 @@ async function expertTree(chassisId, mods, cont, back, scan, reScan) {
     updateBar();
   };
 
-  // pick a value option: stage it (values were read up front by the scan)
+  // click a value to stage it
   treeEl.addEventListener('click', (e) => treeOptionClick(e, state, draw));
 
   filterEl.oninput = () => {
@@ -196,8 +185,7 @@ async function expertTree(chassisId, mods, cont, back, scan, reScan) {
     }
   };
 
-  // the softkey bar reflects the staged count: Review / Discard appear once
-  // something is changed, the same shape the coding editor keeps.
+  // Review / Discard appear once something is staged
   const updateBar = () => {
     const n = treeStagedCount(state);
     const acts = [];
@@ -241,7 +229,7 @@ async function expertTree(chassisId, mods, cont, back, scan, reScan) {
   draw();
 }
 
-// The pieces the other coding screens call; published explicitly so the shared surface is visible.
+// Shared with the other coding screens.
 if (typeof window !== 'undefined') {
   window.expertTree = expertTree;
 }

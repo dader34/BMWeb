@@ -1,15 +1,13 @@
 /**
- * @file Tuning screen: the pure arithmetic behind the table editor --
- * value bounds, engineering-unit limits, step sizes, interpolation and
- * smoothing over a selection, and the tab-separated clipboard format. No DOM
- * and no state: every function takes the decoded cells and returns results.
+ * @file Tuning screen: table editor arithmetic (limits, steps,
+ * interpolation, smoothing, TSV). No DOM, no state.
  */
 
 /* exported tnCellBounds, tnEngineeringLimits, tnStorageLimits, tnStepSizes, tnInterpolateH, tnInterpolateV, tnInterpolate2D, tnSmoothSelection, tnSelectionBounds, tnParseCellKey, tnCellKey, tnCellsTsv, tnParseTsvGrid, tnMaxDelta */
 
 /**
  * @typedef {Object} SelBounds
- * The bounding rectangle of a selection, inclusive.
+ * Inclusive bounding rectangle of a selection.
  * @property {number} r0
  * @property {number} r1
  * @property {number} c0
@@ -19,7 +17,7 @@
 /** @typedef {[number, number, number]} CellValue - [row, col, engineering value] */
 
 /**
- * The "r,c" key a selection set holds for a cell.
+ * A cell's "r,c" selection key.
  * @param {number} r
  * @param {number} c
  * @returns {string}
@@ -41,8 +39,8 @@ function tnParseCellKey(k) {
 /**
  * Lowest and highest finite cell value.
  * @param {(number|null)[][]} cells
- * @returns {{ lo: number, hi: number, span: number, count: number }} `count`
- *   is the number of finite cells; lo/hi are ±Infinity when it is zero.
+ * @returns {{ lo: number, hi: number, span: number, count: number }} lo/hi are
+ *   ±Infinity when count is 0
  */
 function tnCellBounds(cells) {
   let lo = Infinity,
@@ -60,22 +58,8 @@ function tnCellBounds(cells) {
 }
 
 /**
- * The definition's DECLARED range for a table's Z axis, in ENGINEERING
- * units. A DISPLAY hint only -- it flags cells worth a second look and
- * labels the footer. It must never bound a write: see tnStorageLimits for
- * the limit that actually applies, and the GS20 table documented there for
- * what clamping to this did.
- *
- * XDFAXIS spells its limits <min>/<max> (XDFCONSTANT uses rangelow/
- * rangehigh); accept either so both shapes of definition are honoured.
- *
- * min/max are in the STORAGE domain (raw bytes), but every value the user
- * types and every cell shown is ENGINEERING (post-MATH). A table with math
- * "32 * X" and max 255 means 8160 rpm, not 255 rpm -- comparing a typed
- * 1600 rpm against a raw 255 clamped every cell to 255 (the "why is it 256"
- * bug). Convert the limits through the same math and take the true low/high,
- * since a subtractive equation (e.g. 0.375*X - 35.625) flips the ends. A
- * math failure falls back to the raw limits rather than blocking.
+ * The definition's declared Z range in engineering units. Display only;
+ * never use it to bound a write (use tnStorageLimits).
  * @param {XdfAxis} z
  * @returns {{ lo: number|null|undefined, hi: number|null|undefined }}
  */
@@ -99,7 +83,7 @@ function tnEngineeringLimits(z) {
       if (finite.length) {
         lo = rawLo != null && rawHi != null ? Math.min(...finite) : lo;
         hi = rawLo != null && rawHi != null ? Math.max(...finite) : hi;
-        // when only one end is given, map that one through
+        // Only one end given.
         if (rawLo != null && rawHi == null) {
           lo = Math.min(...finite);
           hi = null;
@@ -110,32 +94,15 @@ function tnEngineeringLimits(z) {
         }
       }
     } catch (e) {
-      /* keep the raw limits: better a wide clamp than none */
+      /* keep the raw limits */
     }
   }
   return { lo, hi };
 }
 
 /**
- * The STORAGE limits for a table's Z axis, in ENGINEERING units: what the
- * cell's own bytes can physically hold, mapped through the MATH.
- *
- * This -- not the definition's <min>/<max> -- is what bounds a write. A
- * TunerPro definition treats min/max as DISPLAY hints and does not clamp to
- * them, and real definitions carry values that contradict their own storage:
- * the GS20 gearbox "Up/Downshift OSS Global thresholds" declares 16-bit
- * cells with <max>255</max> while the shipped image holds 5800 in the very
- * next row. Clamping to that max rewrote every selected cell to 255 and
- * silently destroyed the map. The element size is the honest limit, so the
- * bound is 0..65535 for a 16-bit unsigned cell, -32768..32767 signed, and
- * so on, converted through the same MATH the cells are shown in.
- *
- * A subtractive or negative-slope equation flips the ends, so take the true
- * low/high after conversion rather than assuming raw-low maps to eng-low.
- * When the MATH will not compile there is nothing to convert through and we
- * return nulls: the encoder still refuses anything the bytes cannot hold, so
- * the write is bounded either way.
- * @param {ScalarSpec} spec - The Z axis storage spec (from the decoded table).
+ * What a Z cell's bytes can hold, in engineering units; this bounds writes.
+ * @param {ScalarSpec} spec
  * @param {XdfAxis} z
  * @returns {{ lo: number|null, hi: number|null }}
  */
@@ -161,13 +128,9 @@ function tnStorageLimits(spec, z) {
 }
 
 /**
- * STEP SIZE for the +/- keys. One raw LSB is the smallest change the image
- * can actually hold, so that is the fine step: derive it from the MATH by
- * measuring what one raw count is worth in engineering units. The coarse
- * step is a round 10x of that, floored at the display resolution so a press
- * always visibly moves the number rather than rounding away.
+ * Key step sizes: fine is one raw count, coarse ten, at least one display digit.
  * @param {XdfAxis} z
- * @param {number} dp - Display decimal places.
+ * @param {number} dp
  * @returns {{ fine: number, coarse: number }}
  */
 function tnStepSizes(z, dp) {
@@ -182,19 +145,10 @@ function tnStepSizes(z, dp) {
   return { fine, coarse: Math.max(fine * 10, Math.pow(10, -dp)) };
 }
 
-// ---- interpolation, smoothing -----------------------------------------------
-//
-// Interpolation is the operation every established tuning tool has and the
-// one most used after typing a number. It fills the INTERIOR of a selection
-// by walking a straight line between its edge cells. The line is drawn
-// against the REAL AXIS VALUES where the axis is numeric, not against the
-// cell index -- on a non-uniform axis (and RPM/load axes are never uniform)
-// those give visibly different answers, and the axis one is the physically
-// meaningful result.
+// ---- interpolation, smoothing ----
 
 /**
- * The numeric position of breakpoint `i`: its label when that is a number,
- * else the index.
+ * Breakpoint `i`'s position: its numeric label, else the index.
  * @param {(string|null)[]|null} labels
  * @param {number} i
  * @returns {number}
@@ -218,12 +172,11 @@ function tnLerp(x, x1, x2, y1, y2) {
 }
 
 /**
- * Horizontal: for each row of the selection, run the line from the leftmost
- * selected column to the rightmost, rewriting everything between.
+ * Interpolate each selected row between its end columns.
  * @param {(number|null)[][]} cells
  * @param {(string|null)[]} xLabels
  * @param {SelBounds} b
- * @param {CellValue[]} out - Receives the new values.
+ * @param {CellValue[]} out - receives the new values
  * @returns {void}
  */
 function tnInterpolateH(cells, xLabels, b, out) {
@@ -242,7 +195,7 @@ function tnInterpolateH(cells, xLabels, b, out) {
 }
 
 /**
- * Vertical: the same, down each column.
+ * Interpolate each selected column between its end rows.
  * @param {(number|null)[][]} cells
  * @param {(string|null)[]} yLabels
  * @param {SelBounds} b
@@ -265,10 +218,7 @@ function tnInterpolateV(cells, yLabels, b, out) {
 }
 
 /**
- * 2D: bilinear from the four CORNERS of the selection, which is what makes
- * "select a region, flatten it into a plane" a single action. (Running
- * vertical then horizontal reaches the same place; doing it in one pass
- * from the corners avoids depending on the order.)
+ * Bilinear interpolation from the selection's four corners.
  * @param {(number|null)[][]} cells
  * @param {(string|null)[]} xLabels
  * @param {(string|null)[]} yLabels
@@ -289,7 +239,7 @@ function tnInterpolate2D(cells, xLabels, yLabels, b, out) {
     y2 = tnAxisPos(yLabels, b.r1);
   for (let r = b.r0; r <= b.r1; r++) {
     for (let c = b.c0; c <= b.c1; c++) {
-      if (r === b.r0 && c === b.c0) continue; // corners are the input
+      if (r === b.r0 && c === b.c0) continue; // skip corners
       if (r === b.r0 && c === b.c1) continue;
       if (r === b.r1 && c === b.c0) continue;
       if (r === b.r1 && c === b.c1) continue;
@@ -302,15 +252,12 @@ function tnInterpolate2D(cells, xLabels, yLabels, b, out) {
 }
 
 /**
- * Smooth: 3x3 neighbourhood average blended with the original by alpha.
- * Reads from a snapshot so the pass is simultaneous rather than cascading
- * across the selection, and only cells INSIDE the selection contribute or
- * move.
+ * Blend selected cells with their 3x3 average, read from a snapshot.
  * @param {(number|null)[][]} cells
  * @param {(r: number, c: number) => boolean} isSelected
  * @param {SelBounds} b
  * @param {CellValue[]} out
- * @param {number} alpha - 0 = unchanged, 1 = the plain average.
+ * @param {number} alpha - 0 unchanged, 1 plain average
  * @returns {void}
  */
 function tnSmoothSelection(cells, isSelected, b, out, alpha) {
@@ -339,8 +286,8 @@ function tnSmoothSelection(cells, isSelected, b, out, alpha) {
 
 /**
  * The bounding box of a selection.
- * @param {Set<string>} keys - "r,c" keys.
- * @returns {SelBounds|null} null when nothing is selected.
+ * @param {Set<string>} keys - "r,c" keys
+ * @returns {SelBounds|null}
  */
 function tnSelectionBounds(keys) {
   if (!keys.size) return null;
@@ -359,10 +306,7 @@ function tnSelectionBounds(keys) {
 }
 
 /**
- * A rectangle of cells as TAB-SEPARATED VALUES, because that is what
- * spreadsheets speak. The BOUNDING BOX, because a rectangle is the only
- * shape a spreadsheet can represent; holes inside it carry their real
- * values rather than blanks.
+ * A selection's bounding box as tab-separated values.
  * @param {(number|null)[][]} cells
  * @param {SelBounds} b
  * @param {number} dp
@@ -386,7 +330,7 @@ function tnCellsTsv(cells, b, dp) {
 }
 
 /**
- * Pasted text as a grid of raw cell strings (line and tab separated).
+ * Pasted text as a grid of cell strings.
  * @param {string} text
  * @returns {string[][]}
  */
@@ -399,8 +343,7 @@ function tnParseTsvGrid(text) {
 }
 
 /**
- * The largest change in either direction between two tables, which sets full
- * saturation for the "vs original" shading.
+ * The largest absolute change between two tables.
  * @param {(number|null)[][]} cells
  * @param {(number|null)[][]} base
  * @param {number} rows

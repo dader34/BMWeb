@@ -1,8 +1,6 @@
 /**
- * @file The tree pane: folder and leaf rows for the WDS diagram tree and the
- * ISTA document tree, the flat search results that replace the tree while
- * typing, the deep-link expansion that lands a reader in context, and the
- * document counts the status bar shows.
+ * @file The wiring tree pane: diagram and document trees, search results,
+ * deep-link expansion and document counts.
  */
 
 import { esc } from './shell.mjs';
@@ -27,11 +25,11 @@ import {
 export const WIRING_TREE_INDENT_BASE = 10;
 /** Extra left padding per nesting level, px. */
 export const WIRING_TREE_INDENT_STEP = 12;
-/** Search results are capped so a one-letter query stays responsive. */
+/** Most search results shown. */
 export const WIRING_SEARCH_MAX_HITS = 300;
-/** The kind-coloured dot every row starts with. */
+/** The kind-coloured dot at the start of a row. */
 export const WIRING_DOT_HTML = '<span class="wiring-dot"></span>';
-/** The star a row wears when it matches the decoded VIN. */
+/** Star on a row that matches the decoded VIN. */
 export const WIRING_VIN_STAR_HTML =
   '<span class="wiring-vinstar" title="Matches your vehicle">★</span>';
 
@@ -45,8 +43,8 @@ export function wiringTreeIndent(depth) {
 }
 
 /**
- * The class a row carries for its VIN verdict; nothing for neutral.
- * @param {WiringVinMatch} vm - the verdict
+ * A row's class for its VIN verdict.
+ * @param {WiringVinMatch} vm
  * @returns {string}
  */
 export function wiringVinClass(vm) {
@@ -54,8 +52,8 @@ export function wiringVinClass(vm) {
 }
 
 /**
- * The star markup for a matching row; nothing otherwise.
- * @param {WiringVinMatch} vm - the verdict
+ * The star markup for a matching row.
+ * @param {WiringVinMatch} vm
  * @returns {string}
  */
 export function wiringVinStar(vm) {
@@ -65,17 +63,17 @@ export function wiringVinStar(vm) {
 /**
  * What a leaf row needs to draw.
  * @typedef {Object} WiringLeafSpec
- * @property {string} kind - tree kind, sets the dot colour (kind-<kind>)
- * @property {string} html - the row's inner markup, already escaped
- * @property {() => void} onClick - what opening the row does
- * @property {WiringVinMatch} [vm] - VIN verdict; tags the row for the filter
+ * @property {string} kind - sets the dot colour
+ * @property {string} html - inner markup, already escaped
+ * @property {() => void} onClick
+ * @property {WiringVinMatch} [vm] - VIN verdict
  * @property {number} [depth] - nesting depth; omitted on a search result
  * @property {string} [title] - tooltip
  */
 
 /**
- * A leaf row: a button with the kind dot, the name and any VIN marks.
- * @param {WiringLeafSpec} spec - what to draw
+ * A leaf row button.
+ * @param {WiringLeafSpec} spec
  * @returns {HTMLButtonElement}
  */
 export function wiringLeafButton(spec) {
@@ -91,8 +89,8 @@ export function wiringLeafButton(spec) {
 }
 
 /**
- * A spinner with a caption, for the waits the archives impose.
- * @param {string} text - what is being waited for
+ * A spinner with a caption.
+ * @param {string} text
  * @returns {HTMLDivElement}
  */
 export function wiringLoadingEl(text) {
@@ -104,17 +102,13 @@ export function wiringLoadingEl(text) {
 }
 
 /**
- * A collapsing folder row, shared by the diagram tree and the document tree
- * (their leaf rows differ, but the folder is identical): a caret + name
- * button that lazily builds its children via `recurse` on first open, and
- * carries data-vin-empty so the VIN filter can hide a wholly-off-build branch
- * without expanding it.
+ * A collapsing folder row that builds its children on first open.
  * @template T
  * @param {T & {name: string}} c - the folder node
- * @param {HTMLElement} parent - where the row goes
- * @param {number} depth - nesting depth
+ * @param {HTMLElement} parent
+ * @param {number} depth
  * @param {(node: T, parent: HTMLElement, depth: number) => void} recurse - draws the children
- * @param {(node: T) => boolean} hasMatch - the per-tree subtree test (diagrams vs docs)
+ * @param {(node: T) => boolean} hasMatch - whether the subtree matches the VIN
  * @returns {void}
  */
 export function wiringMakeFolder(c, parent, depth, recurse, hasMatch) {
@@ -143,12 +137,10 @@ export function wiringMakeFolder(c, parent, depth, recurse, hasMatch) {
 }
 
 /**
- * The WDS tree: folders collapse, leaves open. A leaf with a doc is a
- * diagram or description; a childless leaf without one is a glossary /
- * signal definition.
+ * Draw the wiring diagram tree; a childless leaf without a doc is a glossary entry.
  * @param {WiringTreeNode} node - subtree root
- * @param {HTMLElement} parent - where the rows go
- * @param {number} depth - nesting depth
+ * @param {HTMLElement} parent
+ * @param {number} depth
  * @param {(entry: WiringTreeNode) => void} onOpen - opens a leaf
  * @returns {void}
  */
@@ -156,7 +148,7 @@ export function wiringRenderTree(node, parent, depth, onOpen) {
   const recurse = (n, p, d) => wiringRenderTree(n, p, d, onOpen);
   for (const c of node.children || []) {
     if (c.doc) {
-      const vm = wiringDiagramMatch(c.doc); // match | off | neutral
+      const vm = wiringDiagramMatch(c.doc);
       parent.appendChild(
         wiringLeafButton({
           kind: c.kind,
@@ -173,7 +165,6 @@ export function wiringRenderTree(node, parent, depth, onOpen) {
     } else if (c.children && c.children.length > 0) {
       wiringMakeFolder(c, parent, depth, recurse, wiringSubtreeHasMatch);
     } else {
-      // Glossary / Signal definition leaf
       parent.appendChild(
         wiringLeafButton({
           kind: 'specs',
@@ -190,11 +181,10 @@ export function wiringRenderTree(node, parent, depth, onOpen) {
 }
 
 /**
- * A docs-tree node -> DOM (mirrors wiringRenderTree but for ISTA doc leaves,
- * which wear a type badge).
+ * Draw the ISTA document tree.
  * @param {DocsTreeNode} node - subtree root
- * @param {HTMLElement} parent - where the rows go
- * @param {number} depth - nesting depth
+ * @param {HTMLElement} parent
+ * @param {number} depth
  * @param {(entry: WiringTabEntry) => void} onOpen - opens a document tab
  * @returns {void}
  */
@@ -224,9 +214,8 @@ export function wiringRenderDocsTree(node, parent, depth, onOpen) {
 }
 
 /**
- * Count the diagrams the current mode would show (all, or only those not
- * off-build when the VIN filter is on).
- * @param {WiringTreeNode} tree - the archive's root
+ * Count the diagrams shown under the current VIN filter.
+ * @param {WiringTreeNode} tree
  * @returns {number}
  */
 export function wiringCountShown(tree) {
@@ -242,10 +231,9 @@ export function wiringCountShown(tree) {
 }
 
 /**
- * The path of nodes from the root down to a document: every folder above it,
- * then the leaf itself.
+ * The nodes from the root down to a document, leaf last.
  * @param {WiringTreeNode} node - subtree root
- * @param {string} doc - SP doc id
+ * @param {string} doc - doc id
  * @param {WiringTreeNode[]} [trail] - folders walked so far
  * @returns {WiringTreeNode[] | null}
  */
@@ -261,8 +249,7 @@ export function wiringDocPath(node, doc, trail = []) {
 }
 
 /**
- * A folder button is "<caret>▸</caret><span>Name</span>" -- read the label
- * span, not textContent (which includes the caret glyph).
+ * A folder button's label, without the caret.
  * @param {HTMLElement} b - a .wiring-folder button
  * @returns {string}
  */
@@ -272,21 +259,16 @@ export function wiringFolderLabel(b) {
 }
 
 /**
- * Expand the tree down to a specific document and highlight/scroll to it.
- * Used by the deep-link path so a shared #apps/wiring/<CHASSIS>/<DOC> link
- * lands the reader IN CONTEXT, not on a diagram with a collapsed tree. The
- * tree is lazy (folders build children only when opened), so walk the doc's
- * path in the data and click each folder open in order, then find the leaf.
+ * Expand the tree down to a document and highlight it.
  * @param {HTMLElement} treeEl - the tree pane
- * @param {WiringTreeNode} tree - the archive's root
- * @param {string} doc - SP doc id
+ * @param {WiringTreeNode} tree
+ * @param {string} doc - doc id
  * @returns {void}
  */
 export function wiringExpandTreeToDoc(treeEl, tree, doc) {
   const path = wiringDocPath(tree, doc);
   if (!path) return;
   let container = treeEl;
-  // every path element except the last is a folder to open
   for (let i = 0; i < path.length - 1; i++) {
     const name = path[i].name;
     const folder = [
@@ -295,10 +277,9 @@ export function wiringExpandTreeToDoc(treeEl, tree, doc) {
       ),
     ].find((b) => wiringFolderLabel(b) === name);
     if (!folder) return;
-    if (!folder.classList.contains('open')) folder.click(); // builds+shows kids
+    if (!folder.classList.contains('open')) folder.click();
     container = folder.parentElement.querySelector('.wiring-kids') || container;
   }
-  // highlight + scroll the leaf
   const leaf = [...container.querySelectorAll(':scope > .wiring-leaf')].find(
     (b) =>
       (b.querySelector('.wiring-leaf-name') || {}).textContent ===
@@ -314,12 +295,11 @@ export function wiringExpandTreeToDoc(treeEl, tree, doc) {
 }
 
 /**
- * Title search across the active category: Diagrams searches the WDS index,
- * Components/Repair search the docs of that category.
- * @param {string} q - the query, trimmed and lower-cased
- * @param {WiringCategory} cat - the active category
- * @param {WiringIndexEntry[]} index - the flat WDS index
- * @param {DocsTreeNode | null} docsTree - the docs tree, or null before it loads
+ * Title search in the active category.
+ * @param {string} q - trimmed, lower-cased
+ * @param {WiringCategory} cat
+ * @param {WiringIndexEntry[]} index - the flat diagram index
+ * @param {DocsTreeNode | null} docsTree - null before it loads
  * @returns {WiringIndexEntry[] | DocsIndexEntry[]}
  */
 export function wiringSearchHits(q, cat, index, docsTree) {
@@ -334,11 +314,10 @@ export function wiringSearchHits(q, cat, index, docsTree) {
 }
 
 /**
- * Flat search results, one row per hit with its folder for context; "no
- * match" when there are none. A doc hit opens as an ISTA-doc tab.
- * @param {WiringIndexEntry[] | DocsIndexEntry[]} hits - what wiringSearchHits found
- * @param {WiringCategory} cat - the category searched
- * @param {(entry: WiringTabEntry) => void} onOpen - opens a hit
+ * Flat search results, each with its folder.
+ * @param {WiringIndexEntry[] | DocsIndexEntry[]} hits
+ * @param {WiringCategory} cat
+ * @param {(entry: WiringTabEntry) => void} onOpen
  * @returns {HTMLDivElement}
  */
 export function wiringSearchResultsEl(hits, cat, onOpen) {

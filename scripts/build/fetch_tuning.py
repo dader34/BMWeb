@@ -3,28 +3,21 @@
 
     python3 scripts/build/fetch_tuning.py <dataset> <dist>/data
 
-A different dataset from everything else the build pulls (bmw-files, not
-bmweb-etk), which is why it needs its own step rather than another pattern on
-the ISTA fetch. 32 definitions, ~29 MB, so it ships with every variant.
+From the bmw-files dataset (not bmweb-etk), hence its own step. Ships with
+every variant.
 
-The floor below is the same guard the ISTA fetch carries: snapshot_download
-exits 0 when its patterns match nothing, so without it the build would succeed
-and the Tuning screen would come up empty only once someone opened it with no
-internet.
+FLOOR fails the fetch when too few files arrive: snapshot_download exits 0
+when its patterns match nothing.
 """
 import os
 import sys
 
 from huggingface_hub import snapshot_download
 
-# ANONYMOUS DOWNLOADS ARE RATE LIMITED HARD. A release fetches tens of
-# thousands of small files, and without a token the hub starts answering 429
-# part way through -- the build then crawls at one file per 245-second
-# backoff. The workflow already holds an HF_TOKEN secret; passing it makes
-# the same fetch run at full speed. It stays optional so a fork without the
-# secret still builds, just slowly.
+# Anonymous downloads are rate limited; HF_TOKEN, when set, is passed for full
+# speed. It stays optional so a fork without the secret still builds.
 
-FLOOR = 20  # 32 today; a floor, so regenerating the library does not fail CI
+FLOOR = 20  # a floor below the library's size, so regenerating it does not fail CI
 
 
 def main():

@@ -1,45 +1,21 @@
-// Flashing/Tuning: the DME's flash ISN at ext 0x1FB00, read and (bench
-// only, localhost) written through the fast flash bootloader's boot-sector
-// ladder. The capability is the same one the AIF editor and the bootloader
-// install use (ARM -> ERASE the 96 KB boot sector -> CHUNK -> VERIFY ->
-// DONE); no new body service is needed.
-//
-// WHERE THE ISN LIVES (verified 2026-10-28 on the ms45-emu emulator and
-// against PA Soft): six bytes at ext 0x1FB00 are three transformed copies
-// of the 16-bit ISN V. The DME's boot routine (fn_FFFDB600) reads them,
-// votes, and copies the winner into the RAM the EWS handshake reads -- so
-// this, not the EEPROM record, is what the car presents to the EWS.
-//
-//   byte[0..1] = ~V            (fully inverted)
-//   byte[2..3] = (~hi)<<8 | lo (high byte inverted, low byte straight)
-//   byte[4..5] = hi<<8 | (~lo) (high byte straight, low byte inverted)
-//
-// so V = (byte[4] << 8) | byte[3]. The three copies must agree after their
-// transforms, which is how a tool reads the value back out.
-//
-// The boot CRC word at 0x1F800 covers only 0x0-0x1EFFF, so 0x1FB00 is
-// ABOVE it: changing the ISN does not touch any checksum (confirmed on the
-// emulator). The write still erases and rewrites the whole 96 KB boot
-// sector, because flash only clears bits; a bit-set in the ISN cannot be
-// done in place.
+// The DME's ISN in flash, which is what the DME presents to the EWS. Read
+// anywhere; written on the bench only, by rewriting the whole boot sector.
+// Stored as three transformed copies of the 16-bit ISN that must agree.
 
-/** The ISN's six bytes start here (ext offset, inside the 96 KB boot sector). */
 const ISN_FLASH_AT = 0x1fb00;
 const ISN_FLASH_LEN = 6;
 const ISN_BOOT = 0x8000;
-const ISN_BOOT_LEN = 0x18000; // [0x8000, 0x20000)
+const ISN_BOOT_LEN = 0x18000;
 
-// bl.js loads AFTER this file (it depends on isnFlash), so the reference
-// is resolved lazily, not captured at load time.
+// bl.js loads after this file, so look it up lazily.
 function isnFlashBl() {
   if (typeof bl !== 'undefined') return bl;
   return require('./bl.js').bl;
 }
 
 /**
- * The 16-bit ISN a six-byte triple holds, or null when the three copies
- * do not agree (not an ISN field, or a torn read).
- * @param {ArrayLike<number>} six - The bytes at 0x1FB00.
+ * The ISN the six bytes hold, or null when the copies disagree.
+ * @param {ArrayLike<number>} six
  * @returns {number|null}
  */
 function isnFromTriple(six) {
@@ -53,17 +29,10 @@ function isnFromTriple(six) {
   return a && b && c ? V : null;
 }
 
-// NOT HERE: the 12-byte record in the serial EEPROM (0x04 / 0x14). It is a
-// per-DME identity word in the same three-copy shape, but it is not the
-// EWS's ISN and no sync rewrites it (two DMEs with different records both
-// started the same car, 2026-10-28). An earlier reader decoded a "16-bit
-// ISN" from it; that gave garbage (42F6 for a DME whose ISN is 2086) and
-// was removed. The flash triple above is the only store that pairs.
-
 /**
- * The six bytes that encode a 16-bit ISN, the DME's own layout.
+ * The six bytes that encode an ISN.
  * @param {number} isn - 0x0000..0xFFFF
- * @returns {Uint8Array} six bytes for 0x1FB00
+ * @returns {Uint8Array}
  */
 function isnToTriple(isn) {
   if (!Number.isInteger(isn) || isn < 0 || isn > 0xffff)
@@ -80,20 +49,18 @@ function isnToTriple(isn) {
   ]);
 }
 
-/** The ISN as four hex digits, the way the tools show it. @returns {string} */
+/** The ISN as four hex digits. @returns {string} */
 function isnFlashText(isn) {
   return isn.toString(16).toUpperCase().padStart(4, '0');
 }
 
 /**
- * The boot sector with a new ISN spliced in at 0x1FB00 and the boot CRC
- * word kept right (it is unaffected, but recomputed for hygiene, exactly
- * as every other boot-sector write does).
- * @param {Uint8Array} low - [0x0, 0x4000) off the DME (for the CRC).
- * @param {Uint8Array} sect8k - [0x4000, 0x6000) off the DME.
- * @param {Uint8Array} mid - [0x6000, 0x8000) off the DME.
- * @param {Uint8Array} boot - [0x8000, 0x20000) off the DME.
- * @param {number} isn - the ISN to write.
+ * The boot sector with a new ISN and the boot CRC recomputed.
+ * @param {Uint8Array} low - [0x0, 0x4000), for the CRC.
+ * @param {Uint8Array} sect8k - [0x4000, 0x6000).
+ * @param {Uint8Array} mid - [0x6000, 0x8000).
+ * @param {Uint8Array} boot - [0x8000, 0x20000).
+ * @param {number} isn
  * @returns {{boot: Uint8Array, was: number|null, changed: boolean}}
  */
 function isnSpliceBoot(low, sect8k, mid, boot, isn) {
@@ -104,21 +71,15 @@ function isnSpliceBoot(low, sect8k, mid, boot, isn) {
   const triple = isnToTriple(isn);
   const nb = Uint8Array.from(boot);
   nb.set(triple, at);
-  // the CRC word is outside 0x1FB00's reach, but keep every boot-sector
-  // write consistent: recompute it over the final content
   const withCrc = isnFlashBl().withBootCrc(low, sect8k, mid, nb);
   const same = withCrc.every((x, i) => x === boot[i]);
   return { boot: withCrc, was, changed: !same };
 }
 
 /**
- * The boot sector with the ISN blanked to 0xFF (virginize): the DME then
- * reads a blank ISN and presents 0xFFFF to the EWS, the state an un-coded
- * DME ships in. Verified on the emulator: the reader stores 0xFFFF into the
- * handshake RAM when 0x1FB00 is all 0xFF. The EWS does NOT fill it back in
- * during a sync (car, 2026-10-28): pairing is spliceBoot with the car's ISN.
+ * The boot sector with the ISN blanked to 0xFF; the EWS will not refill it.
  * @param {Uint8Array} low @param {Uint8Array} sect8k @param {Uint8Array} mid
- * @param {Uint8Array} boot - As read off the DME.
+ * @param {Uint8Array} boot
  * @returns {{boot: Uint8Array, was: number|null, changed: boolean}}
  */
 function isnBlankBoot(low, sect8k, mid, boot) {

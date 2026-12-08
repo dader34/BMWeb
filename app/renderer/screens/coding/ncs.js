@@ -1,25 +1,13 @@
 /**
- * @file NCS Expert, recreated the way WebKFP recreates WinKFP: BMW's coding
- * tool's own window, keys and dialogs, over BMWeb's coding engine.
- *
- * The flow is NCS Expert's. Main: VIN/ZCS/FA (enter the car's key, read it
- * from an ECU, load it from a file, or just pick the chassis), then Process
- * ECU: pick the module, pick the job, execute. Read ECU writes the module's
- * coding as FSW_PSW.TRC; SG_CODIEREN codes it with FSW_PSW.MAN laid over what
- * it holds — the expert's usual round trip.
- *
- * Underneath is the coding engine, unchanged: one ECU is read through its own
- * coding script (scanCoding), decoded with BMW's DATEN (moduleFunctions), and
- * written through treeWriteModule, which backs the module up and proves the
- * write by reading it back. The flow lives in ncs-actions.js; the files and
- * FSW_PSW format in ncs-files.js.
+ * @file NCS Expert screen: the coding tool's window, keys, menu and dialogs.
+ * The actions live in ncs-actions.js, files in ncs-files.js.
  */
 
 /* exported showNcsExpert */
 /* global ncsProfile, ncsFiles, ncsSaveFiles, NCS_PROFILES, ncsBindActions,
    ncsBindDummy */
 
-/** One NCS per page: coming back finds the car and module as they were. */
+/** One NCS state per page, kept across visits. */
 const ncsLive = { state: null, win: null };
 
 /**
@@ -69,15 +57,11 @@ function showNcsExpert() {
       busy: false,
     });
   const profile = ncsProfile();
-  // The INPA-style layout is NCS Expert's own window; the modern one is the
-  // same flow -- the same keys, menu, dialogs and actions, bound to the same
-  // ids -- drawn as a BMWeb screen (styles.css, .ncs-modern).
+  // classic window in the INPA-style layout; same ids in the modern one
   const modern = !inpaMode();
 
   const win = document.createElement('div');
   if (modern) {
-    // (.ncsm-coding: this screen's own arrangement of the shared modern
-    // skin -- the car and the keys in a side column, the messages beside)
     win.className = 'ncs-modern ncsm-coding';
     win.innerHTML =
       '<div class="ncsm-head">' +
@@ -122,8 +106,7 @@ function showNcsExpert() {
   if (!modern) winMaximizable(win);
   const $ = (id) => win.querySelector('#' + id);
 
-  // The flow (keys, dialogs, read/code) is bound here; `ctx` is everything it
-  // needs of this render.
+  // what the actions need of this render
   const ctx = {
     state,
     profile,
@@ -137,7 +120,7 @@ function showNcsExpert() {
     keys: () => keys(),
   };
 
-  // ---- painting --------------------------------------------------------------
+  // ---- painting ----
   function paint() {
     const profileName = NCS_PROFILES[profile.id] || 'Expertmode';
     $('ncs-title').textContent = modern
@@ -165,8 +148,7 @@ function showNcsExpert() {
   }
 
   /**
-   * The modern layout's progress line: the car, the module, the job -- what
-   * NCS's window says across its panels, as three steps.
+   * Modern layout progress line: car, module, job.
    */
   function paintSteps() {
     const steps = [
@@ -209,8 +191,7 @@ function showNcsExpert() {
     if (state.mode !== 'ecu' || !state.mod) return [];
     const r = state.read;
     const src = r && r.source;
-    // the files NCS names: the coding file SGET routed it to, the coding
-    // script, the coding SGBD
+    // coding file, script and SGBD
     const file =
       src && src.file
         ? `${src.file}.${src.cbd}`
@@ -241,9 +222,9 @@ function showNcsExpert() {
     ncsSaveFiles(f);
   }
 
-  // ---- the F-keys ------------------------------------------------------------
+  // ---- F-keys ----
   const actions = ncsBindActions(ctx);
-  // NCS Dummy's half: the trace as a table of English names and options
+  // trace editor
   if (typeof ncsBindDummy === 'function')
     Object.assign(actions, ncsBindDummy(ctx, actions));
   ctx.traceEditor = actions.traceEditor;
@@ -275,8 +256,7 @@ function showNcsExpert() {
       ];
     return [
       ['VIN/ZCS/FA', idle, () => setMode('vin')],
-      // Process car is not offered; its slot stays empty so the keys keep
-      // NCS's places (Process ECU on F3)
+      // empty slot keeps the other keys in place
       ['', false],
       ['Process ECU', idle && car, actions.chooseEcu],
       ['Clear fields', idle, clearFields],
@@ -288,9 +268,7 @@ function showNcsExpert() {
     const box = $('ncs-fkeys');
     box.innerHTML = '';
     if (modern) {
-      // the same six keys as buttons, their F-key beside the name; NCS's
-      // blank slots are left out. The last key is always the way out (Exit,
-      // Back): it is drawn apart from the ones that do something
+      // keys as buttons, blanks dropped, the last one drawn apart
       const all = keys();
       all.forEach(([label, on, fn], i) => {
         if (!label) return;
@@ -321,8 +299,7 @@ function showNcsExpert() {
     });
   }
   /**
-   * Clear fields: no chassis, VIN, ZCS/FA or module, the job back to
-   * SG_CODIEREN, and the main window. The profile and the trace files stay.
+   * Clear the car, module and job; keep the profile and trace files.
    */
   function clearFields() {
     if (state.busy) return;
@@ -359,14 +336,12 @@ function showNcsExpert() {
   };
   document.addEventListener('keydown', onKey);
 
-  // ---- the menu --------------------------------------------------------------
+  // ---- menu ----
   let openMenu = null;
   function closeMenu() {
     if (openMenu) openMenu.remove();
     openMenu = null;
   }
-  // NCS Expert's menu bar (from NCSEXPER.exe MENU 2048/2): the profile, then
-  // the trace and report views, all under File; Help; nothing else.
   function menus() {
     const idle = !state.busy;
     const SEP = ['-'];
@@ -400,7 +375,6 @@ function showNcsExpert() {
     for (const [name, items] of menus()) {
       const b = document.createElement('button');
       b.className = modern ? 'btn ncsm-menu' : 'wkfp-menu';
-      // NCS's File menu holds the profile, the MAN file and the trace views
       b.textContent = modern
         ? name === 'File'
           ? 'Files & traces ▾'

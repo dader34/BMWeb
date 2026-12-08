@@ -5,21 +5,10 @@
 #   scripts/setup/data-cache.sh clean    # delete the .json, keep the .gz
 #   scripts/setup/data-cache.sh status
 #
-# The generated data is fetched GZIPPED (38 MB); the .json beside it is a
-# working copy, gitignored and regenerable. Both existing at once is 565 MB of
-# duplication, which is most of what makes data/ feel crammed.
-#
-# The tools read .json -- web_export.py, test_ir_render.js, sgbd_export.py,
-# test_bestvm.js, test_writeguard.js -- so expand before running them and
-# clean when the disk matters. The Pages workflow does its own expand for
-# exactly this reason.
+# The tools read .json; the fetched data is .json.gz.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-# groups ships/loads as .json.gz directly (bytecode + local tables +
-# variants); it is listed so tests that want a readable .json can expand it,
-# and clean keeps only ever removing a .json that has a .gz twin -- which
-# leaves variants.json and index.json (fetched plain) alone.
 DIRS="job-code job-meta sgbd-tables inpa-ir groups"
 
 case "${1:-status}" in
@@ -32,8 +21,7 @@ case "${1:-status}" in
     echo "expanded: $(find $(printf 'data/%s ' $DIRS) -name '*.json' 2>/dev/null | wc -l | tr -d ' ') files"
     ;;
   clean)
-    # only ever removes a .json that HAS a .gz twin: an unpaired .json is
-    # something a generator just wrote and has not been compressed yet.
+    # remove only a .json with a .gz twin; an unpaired one is fresh generator output
     n=0
     for d in $DIRS; do
       [ -d "data/$d" ] || continue

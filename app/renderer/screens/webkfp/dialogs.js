@@ -1,15 +1,11 @@
-// WebKFP's dialog boxes, drawn the way WinKFP 5.3 draws them: a draggable
-// window with a title bar and buttons, and the message box on top of it. The
-// coding screens borrow wkfpDraggable. The screen is screens/webkfp/screen.js.
+// WebKFP dialogs in the WinKFP style: draggable dialog and message box.
 
 /* exported wkfpDraggable, wkfpDialog, wkfpMessage */
 
-// ---- the window's dialogs ----------------------------------------------------
+// ---- dialogs ----
 /**
- * Let a dialog be moved by its title bar, as a Windows dialog is. It moves
- * by a translate, so it starts where the layout centres it, and its title
- * bar stays on screen.
- * @param {HTMLElement} dlg - the dialog (.wkfp-dlg).
+ * Make a dialog draggable by its title bar, kept on screen.
+ * @param {HTMLElement} dlg - .wkfp-dlg
  */
 function wkfpDraggable(dlg) {
   const bar = dlg.querySelector('.wkfp-dlg-title');
@@ -22,14 +18,14 @@ function wkfpDraggable(dlg) {
     e.preventDefault();
     const x0 = e.clientX - dx;
     const y0 = e.clientY - dy;
-    // the layout's own place, without the move so far
+    // untranslated position
     const r = dlg.getBoundingClientRect();
     const left0 = r.left - dx;
     const top0 = r.top - dy;
     const titleH = bar.offsetHeight;
     bar.setPointerCapture(e.pointerId);
     const move = (ev) => {
-      // keep the title bar reachable: at least 60px of it in view
+      // keep 60px of the title bar in view
       const minX = 60 - r.width - left0;
       const maxX = window.innerWidth - 60 - left0;
       const minY = -top0;
@@ -49,9 +45,8 @@ function wkfpDraggable(dlg) {
   });
 }
 /**
- * A WinKFP dialog over the window: a title bar, the body, the buttons.
- * Enter presses the first button, Esc the last (or closes with null).
- * @param {HTMLElement} win - The window it sits over.
+ * Show a WinKFP dialog; Enter presses the first button, Esc the last.
+ * @param {HTMLElement} win - Parent window.
  * @param {{title: string, body: HTMLElement|string, buttons: string[],
  *   cls?: string, onOpen?: (el: HTMLElement) => void,
  *   check?: (button: string, el: HTMLElement) => boolean}} o
@@ -77,7 +72,6 @@ function wkfpDialog(win, o) {
     win.appendChild(shade);
     wkfpDraggable(dlg);
     const close = (v) => {
-      // a window with work in hand may refuse to go (o.canClose)
       if (o.canClose && !o.canClose(v)) return;
       if (v != null && o.check && !o.check(v, dlg)) return;
       shade.remove();
@@ -85,7 +79,7 @@ function wkfpDialog(win, o) {
       resolve(v);
     };
     const onKey = (e) => {
-      // only the topmost dialog answers the keyboard
+      // topmost dialog only
       const shades = document.querySelectorAll('.wkfp-shade');
       if (shades[shades.length - 1] !== shade) return;
       if (e.key === 'Escape') {
@@ -97,7 +91,7 @@ function wkfpDialog(win, o) {
         e.stopPropagation();
         close(o.buttons[0]);
       } else if (/^F\d$/.test(e.key)) {
-        // the window's F-keys wait while a dialog is open
+        // block F-keys while open
         e.preventDefault();
         e.stopPropagation();
       }
@@ -117,11 +111,11 @@ function wkfpDialog(win, o) {
 }
 /**
  * WinKFP's message box.
- * @param {HTMLElement} win - The window.
- * @param {'info'|'error'|'warn'|'question'} kind - Its icon.
- * @param {string} text - What it says (plain text).
+ * @param {HTMLElement} win
+ * @param {'info'|'error'|'warn'|'question'} kind - Icon.
+ * @param {string} text - Plain text.
  * @param {string[]} [buttons] - OK by default.
- * @param {string} [title] - Its own title, where WinKFP gives one.
+ * @param {string} [title]
  * @returns {Promise<string|null>}
  */
 function wkfpMessage(win, kind, text, buttons, title) {

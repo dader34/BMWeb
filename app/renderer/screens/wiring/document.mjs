@@ -1,9 +1,6 @@
 /**
- * @file The document pane: draws whatever a tab holds into the view -- a WDS
- * schematic (SVG, zoomable), a WDS description (HTML with archive photos and
- * cross-links), an ISTA reference document (typed blocks), a glossary entry
- * (a reference designation with the diagrams that mention it), or the empty
- * placeholder.
+ * @file Wiring document pane: draws a tab's schematic, description, ISTA
+ * document or glossary entry.
  */
 
 import {
@@ -26,11 +23,11 @@ import { wiringExpandTreeToDoc } from './tree.mjs';
 import { WIRING_ZOOM_STEP, fitAndPan } from './viewer.mjs';
 import { wiringVinHit } from './vin.mjs';
 
-/** Below this width the panes are exclusive: one of tree / document shows. */
+/** Below this width only one pane shows. */
 export const WIRING_PHONE_QUERY = '(max-width: 760px)';
 
 /**
- * Is the layout in its one-pane-at-a-time (phone) form?
+ * Whether the one-pane phone layout is active.
  * @returns {boolean}
  */
 export function wiringIsPhone() {
@@ -38,33 +35,32 @@ export function wiringIsPhone() {
 }
 
 /**
- * The live state of one open wiring view, shared by the pane renderers, the
- * tree and the screen that mounts them.
+ * State of one open wiring view.
  * @typedef {Object} WiringViewCtx
- * @property {string} chassisId - chassis code
- * @property {boolean} classic - INPA mode (WDS chrome)
- * @property {HTMLElement} split - the whole frame
- * @property {HTMLElement} body - the .wiring-body holding both panes
- * @property {HTMLElement} treeEl - the tree pane
- * @property {HTMLElement} viewEl - the document pane
- * @property {HTMLInputElement} searchEl - the search box
- * @property {HTMLElement | null} catHost - the category tab strip (modern layout only)
- * @property {(mode: 'tree' | 'split' | 'doc', remember?: boolean) => void} setPane - show a pane
- * @property {() => void} leaveWiring - Back: the tree on a phone, else the picker
- * @property {Array<Object>} browseActions - the F-key set while browsing
- * @property {WiringArchive} data - the loaded .wiring archive
- * @property {WiringIndexEntry[]} index - the flat WDS index, in tree order
- * @property {WiringTabStrip} tabs - the open-document tabs
- * @property {DocsArchive | null} docsData - the .docs archive, once a document category needs it
- * @property {WiringCategory} cat - the category the tree shows
- * @property {number} atIndex - position of the open WDS document in `index`, for prev/next
- * @property {() => void} refreshCount - keep the doc count faithful to the filter
+ * @property {string} chassisId
+ * @property {boolean} classic - Classic (WDS-style) layout.
+ * @property {HTMLElement} split - Whole frame.
+ * @property {HTMLElement} body - Holds both panes.
+ * @property {HTMLElement} treeEl
+ * @property {HTMLElement} viewEl
+ * @property {HTMLInputElement} searchEl
+ * @property {HTMLElement | null} catHost - Category tabs (modern layout).
+ * @property {(mode: 'tree' | 'split' | 'doc', remember?: boolean) => void} setPane
+ * @property {() => void} leaveWiring - Back.
+ * @property {Array<Object>} browseActions - F-keys while browsing.
+ * @property {WiringArchive} data
+ * @property {WiringIndexEntry[]} index - Flat index, tree order.
+ * @property {WiringTabStrip} tabs
+ * @property {DocsArchive | null} docsData
+ * @property {WiringCategory} cat
+ * @property {number} atIndex - Open document's position in `index`.
+ * @property {() => void} refreshCount
  */
 
 /**
- * The bar above a document: its title and kind.
- * @param {string} title - document title
- * @param {string} kind - what sort of document it is
+ * The title bar above a document.
+ * @param {string} title
+ * @param {string} kind
  * @returns {HTMLDivElement}
  */
 export function wiringDocBar(title, kind) {
@@ -77,15 +73,13 @@ export function wiringDocBar(title, kind) {
 }
 
 /**
- * Draw a tab's document into the view pane. A glossary leaf has no doc id --
- * route it to the glossary viewer; an ISTA document is keyed "d:<id>".
- * @param {WiringViewCtx} ctx - the open view
- * @param {WiringTabEntry} entry - what the tab holds
+ * Draw a tab's document into the view pane.
+ * @param {WiringViewCtx} ctx
+ * @param {WiringTabEntry} entry
  * @returns {void}
  */
 export function wiringRenderEntry(ctx, entry) {
-  // which draw this is: one that had to wait for its document (a packed
-  // archive) must not land on top of a later one
+  // so a late draw never covers a newer one
   ctx.renderSeq = (ctx.renderSeq || 0) + 1;
   if (entry.isDoc || (entry.doc && String(entry.doc).startsWith('d:')))
     wiringRenderIstaDoc(ctx, entry);
@@ -94,8 +88,8 @@ export function wiringRenderEntry(ctx, entry) {
 }
 
 /**
- * The empty state: the document count and a hint.
- * @param {WiringViewCtx} ctx - the open view
+ * Empty state: document count and a hint.
+ * @param {WiringViewCtx} ctx
  * @returns {void}
  */
 export function wiringRenderPlaceholder(ctx) {
@@ -109,11 +103,9 @@ export function wiringRenderPlaceholder(ctx) {
 }
 
 /**
- * Render an ISTA reference document (Components/Repair) into the view pane,
- * reusing the fault-modal typography. The .docs archive loads here on first
- * use when a deep link arrives before the document tree did.
- * @param {WiringViewCtx} ctx - the open view
- * @param {WiringTabEntry} entry - the document's tab entry
+ * Render an ISTA reference document, loading the archive if needed.
+ * @param {WiringViewCtx} ctx
+ * @param {WiringTabEntry} entry
  * @returns {Promise<void>}
  */
 export async function wiringRenderIstaDoc(ctx, entry) {
@@ -151,10 +143,9 @@ export async function wiringRenderIstaDoc(ctx, entry) {
 }
 
 /**
- * The "referenced in" list of a glossary entry: every diagram whose title
- * carries the designation, or a hint to search when none does.
- * @param {WiringIndexEntry[]} related - diagrams mentioning the code
- * @param {string} code - the reference designation
+ * A glossary entry's "referenced in" list, or a search hint.
+ * @param {WiringIndexEntry[]} related
+ * @param {string} code
  * @returns {string}
  */
 export function wiringGlossaryRelatedHtml(related, code) {
@@ -190,10 +181,9 @@ export function wiringGlossaryRelatedHtml(related, code) {
 }
 
 /**
- * The glossary / signal definition viewer: the designation, its meaning, and
- * the diagrams it appears in.
- * @param {WiringViewCtx} ctx - the open view
- * @param {WiringTabEntry} entry - the glossary leaf
+ * Show a glossary entry and the diagrams it appears in.
+ * @param {WiringViewCtx} ctx
+ * @param {WiringTabEntry} entry
  * @returns {void}
  */
 export function wiringRenderGlossary(ctx, entry) {
@@ -242,12 +232,9 @@ export function wiringRenderGlossary(ctx, entry) {
 }
 
 /**
- * Hand a description's pictures their bytes. Pictures live in the archive,
- * not on a server, so an <img src> of "img/x.png" resolves to nothing; one
- * not in this archive comes from the CDN the hosted build keeps them on, and
- * a picture that is gone is removed (a box helps nobody).
- * @param {HTMLElement} art - the rendered description
- * @param {WiringArchive} data - the archive
+ * Load a description's images from the archive or mirrors; drop missing ones.
+ * @param {HTMLElement} art
+ * @param {WiringArchive} data
  * @returns {void}
  */
 export function wiringResolveImages(art, data) {
@@ -259,8 +246,6 @@ export function wiringResolveImages(art, data) {
       return;
     }
     im.classList.add('wiring-img-loading');
-    // a packed archive is asked for the picture first; only one it does not
-    // hold comes from the CDN
     wiringNeed(data, [path])
       .then(() => data.files.get(path) || wiringFetchImage(path.slice(4)))
       .then((got) => {
@@ -275,10 +260,9 @@ export function wiringResolveImages(art, data) {
 }
 
 /**
- * Cross-document links resolve inside the app, never the network: an
- * "#wds/<DOC>" href opens that document as a tab.
- * @param {HTMLElement} art - the rendered description
- * @param {WiringViewCtx} ctx - the open view
+ * Open "#wds/<DOC>" links as tabs.
+ * @param {HTMLElement} art
+ * @param {WiringViewCtx} ctx
  * @returns {void}
  */
 export function wiringBindCrossLinks(art, ctx) {
@@ -293,19 +277,10 @@ export function wiringBindCrossLinks(art, ctx) {
 }
 
 /**
- * The component a schematic link names, and where it lives in this archive.
- *
- * BMW's schematics are not linked by file: every clickable label in the SVG
- * is `<a xlink:href="javascript:locateTree('X60004')">X60004</a>`, the call
- * WDS's own frame answered by selecting that component in its tree. The
- * archive's tree carries the same components as folders ("A8680 Fuse
- * carrier...") and documents ("X60004, X60005 (DME MS42)" location views,
- * "A8680, X8680" connector views), so the id is matched as a whole token
- * against each entry's name and the folders above it. Whole token: F3 must
- * not land on F34.
- * @param {WiringIndexEntry[]} index - the flat archive index
- * @param {string} id - the component id from the link (X60004, A8680, F3)
- * @returns {WiringIndexEntry[]} every document about that component, tree order
+ * Documents about a component id, matched as a whole token in names and folders.
+ * @param {WiringIndexEntry[]} index
+ * @param {string} id - e.g. X60004
+ * @returns {WiringIndexEntry[]}
  */
 export function wiringComponentDocs(index, id) {
   const tok = new RegExp(
@@ -316,7 +291,7 @@ export function wiringComponentDocs(index, id) {
   );
 }
 
-/** Which of a component's documents a link opens first, by document kind. */
+/** Kind preference when a link opens a component's document. */
 export const WIRING_LOCATE_ORDER = [
   'connector',
   'location',
@@ -326,15 +301,10 @@ export const WIRING_LOCATE_ORDER = [
 ];
 
 /**
- * Cross-links inside a schematic: each `locateTree('<id>')` label opens the
- * component's own document as a tab and reveals it in the tree, which is
- * what WDS did with the call. A connector's pin view comes before its
- * location view, a control unit's location before its schematic; a
- * component the archive has no document for stays a plain label rather
- * than a link that does nothing. The original href is removed so the
- * browser can never try to run the script.
- * @param {SVGElement} svg - the injected schematic
- * @param {WiringViewCtx} ctx - the open view
+ * Make schematic component labels open their document in a tab.
+ * Always remove the original href so its script never runs.
+ * @param {SVGElement} svg
+ * @param {WiringViewCtx} ctx
  * @returns {void}
  */
 export function wiringBindSvgLinks(svg, ctx) {
@@ -358,8 +328,7 @@ export function wiringBindSvgLinks(svg, ctx) {
     };
     const hit = docs.slice().sort((x, y) => rank(x) - rank(y))[0];
     a.classList.add('wiring-svg-link');
-    // a press on a label is a click, not the start of a pan: the stage's
-    // mousedown must not see it
+    // not a pan
     a.addEventListener('mousedown', (ev) => ev.stopPropagation());
     a.addEventListener('click', (ev) => {
       ev.preventDefault();
@@ -372,11 +341,9 @@ export function wiringBindSvgLinks(svg, ctx) {
 }
 
 /**
- * The F-keys while a schematic is up: zoom in/out/fit, plus Print and Back
- * again -- this list replaces browseActions, and Cmd/Ctrl+P and the mobile
- * ƒ sheet read THIS list.
- * @param {WiringViewCtx} ctx - the open view
- * @param {WiringPanZoom} zoom - the schematic's camera
+ * F-keys while a schematic is shown: zoom, fit, print, back.
+ * @param {WiringViewCtx} ctx
+ * @param {WiringPanZoom} zoom
  * @returns {Array<Object>}
  */
 export function wiringSchematicActions(ctx, zoom) {
@@ -401,8 +368,7 @@ export function wiringSchematicActions(ctx, zoom) {
       kind: 'print',
       fn: () => printWiring(ctx.chassisId),
     },
-    // leaveWiring, not showWiringChassis: on a phone back from a diagram
-    // returns to the tree first (identical on desktop)
+    // on a phone, Back goes to the tree first
     {
       key: 'Escape',
       keyLabel: 'Esc',
@@ -414,12 +380,10 @@ export function wiringSchematicActions(ctx, zoom) {
 }
 
 /**
- * A WDS description: HTML straight from the archive, with its photos and
- * cross-links resolved. A description has no zoom controls, so its bar gets
- * a Share button (schematics get theirs from fitAndPan, into the same bar).
- * @param {WiringViewCtx} ctx - the open view
- * @param {HTMLElement} bar - the document bar
- * @param {WiringDocContent} doc - the inflated document
+ * Render a description with its images and links.
+ * @param {WiringViewCtx} ctx
+ * @param {HTMLElement} bar
+ * @param {WiringDocContent} doc
  * @returns {void}
  */
 export function wiringRenderDescription(ctx, bar, doc) {
@@ -434,10 +398,10 @@ export function wiringRenderDescription(ctx, bar, doc) {
 }
 
 /**
- * A WDS schematic: drop the SVG in, then pan/zoom.
- * @param {WiringViewCtx} ctx - the open view
- * @param {HTMLElement} bar - the document bar
- * @param {WiringDocContent} doc - the inflated document
+ * Render a schematic with pan and zoom.
+ * @param {WiringViewCtx} ctx
+ * @param {HTMLElement} bar
+ * @param {WiringDocContent} doc
  * @returns {void}
  */
 export function wiringRenderSchematic(ctx, bar, doc) {
@@ -450,42 +414,35 @@ export function wiringRenderSchematic(ctx, bar, doc) {
   // drop BMW's per-drawing <title> ("...Copyright BMW AG 2004"): it's an SVG
   // tooltip, so hovering popped a copyright notice. Name's in the bar.
   svg.querySelectorAll(':scope > title').forEach((t) => t.remove());
-  // component/connector cross-links in the drawing open in-app, never the frame
   wiringBindSvgLinks(svg, ctx);
-  // WDS kept zoom buttons in the footer; the modern layout on the bar
+  // zoom buttons: footer in classic, bar in modern
   const zoomHost = ctx.classic
     ? ctx.split.querySelector('#wds-zoomgroup')
     : bar;
   const zoom = fitAndPan(svg, stage, zoomHost, ctx.classic);
-  // zoom keys on the bar too (a trackpad-less machine)
   setActions(wiringSchematicActions(ctx, zoom));
 }
 
 /**
- * The document pane for a WDS leaf: a schematic or a description. Reflects
- * the open diagram in the URL so it's a shareable deep link
- * (#apps/wiring/<CHASSIS>/<DOC>); best-effort, the viewer works without it.
- * @param {WiringViewCtx} ctx - the open view
- * @param {WiringTabEntry} entry - the leaf's tab entry
+ * Show a wiring leaf and put it in the URL as a deep link.
+ * @param {WiringViewCtx} ctx
+ * @param {WiringTabEntry} entry
  * @returns {void}
  */
 export function wiringRenderDocument(ctx, entry) {
   ctx.atIndex = ctx.index.findIndex((e) => e.doc === entry.doc);
   if (typeof routeSetWiringDoc === 'function' && entry && entry.doc) {
-    // the filtered vehicle rides along, so a reload keeps the filter
+    // keep the VIN filter in the link
     const vin =
       typeof wiringVinHit !== 'undefined' && wiringVinHit && wiringVinHit.vin
         ? wiringVinHit.vin
         : null;
     routeSetWiringDoc(ctx.chassisId, entry.doc, vin);
   }
-  // ONE PANE AT A TIME ON A PHONE: below 760px the CSS hides the unselected
-  // pane, so loading into it means a 0x0 stage. Switch to it; no-op on
-  // desktop.
+  // show the pane first so the stage has a size
   if (wiringIsPhone()) ctx.setPane('doc', false);
   if (ctx.data && ctx.data.packed) {
-    // an offline build's packs: the document is read now, then drawn,
-    // unless another has been opened in the meantime
+    // draw once read, unless another was opened meanwhile
     const seq = ctx.renderSeq;
     wiringNeed(ctx.data, [
       `svg/${entry.doc}.svgz`,
@@ -499,9 +456,9 @@ export function wiringRenderDocument(ctx, entry) {
 }
 
 /**
- * Draw a WDS leaf whose document is at hand (see wiringRenderDocument).
- * @param {WiringViewCtx} ctx - the open view
- * @param {WiringTabEntry} entry - the leaf's tab entry
+ * Draw a loaded wiring leaf.
+ * @param {WiringViewCtx} ctx
+ * @param {WiringTabEntry} entry
  * @returns {void}
  */
 function wiringDrawDocument(ctx, entry) {
@@ -514,7 +471,7 @@ function wiringDrawDocument(ctx, entry) {
   );
   viewEl.appendChild(bar);
 
-  setActions(ctx.browseActions); // reset; a schematic adds its zoom keys
+  setActions(ctx.browseActions);
   if (!doc) {
     viewEl.insertAdjacentHTML(
       'beforeend',

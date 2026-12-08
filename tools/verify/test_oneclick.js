@@ -1,14 +1,6 @@
 #!/usr/bin/env node
-// The selector-5 one-click client (core/flash/oneclick.js) against the
-// REAL RUN's bytes: the emulator proof with the true slot-5 factors
-// (ms45-emu tools/experiments/noinstall_v5r.py, "ONE-CLICK FLASH CONTROL:
-// PASS" 2026-11-04, v5r_real_PASS.log) handed out seed 7c510fe3c232ee01,
-// computed T fdffa0ee.. and the answer x 9b7b98fb.. in the limbs_le form
-// granted on -- this proves the client reproduces exactly that arithmetic,
-// then the whole login -> grant -> trigger chain against a mock DME that
-// checks the answer the way the loader does. No hardware.
-//
-//   node tools/verify/test_oneclick.js
+// Checks the selector-5 flash login against known values and the login ->
+// grant -> trigger chain against a mock DME. No hardware.
 if (typeof global.window === 'undefined') global.window = {};
 const { oneClick } = require('../../app/renderer/core/flash/oneclick.js');
 const { triggerWire } = require('../../app/renderer/core/flash/trigger.js');
@@ -27,8 +19,7 @@ const check = (what, ok, detail) => {
 const hex = (b) =>
   Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 
-// The real run's values (v5r_real_PASS.log), embedded as literals so a
-// regression in the constants or the math cannot pass against itself.
+// known values as literals
 const REAL = {
   seed: '7c510fe3c232ee01',
   T: 'fdffa0ee194270b5062cbfd33cb5ac37',
@@ -39,8 +30,7 @@ const REAL = {
   ),
 };
 
-// an independent modular exponentiation, so the round-trips below do not
-// lean on the module's own
+// independent modular exponentiation
 const pow = (b, e, m) => {
   let r = 1n,
     x = b % m;
@@ -71,8 +61,7 @@ const t = _md5(
   ])
 );
 check("math: T is the real run's MD5", hex(t) === REAL.T, hex(t));
-// the two views of T the proof parses (noinstall_v5r.py: little, and the
-// dword-rotated big-endian)
+// the two views of T: little-endian and dword-rotated big-endian
 let leView = 0n;
 for (let i = 15; i >= 0; i--) leView = (leView << 8n) | BigInt(t[i]);
 const rot = new Uint8Array(16);
@@ -114,12 +103,8 @@ check(
 );
 
 // ---- a mini-DME for the login -------------------------------------------------
-// Models the loader's side with its own arithmetic: answers 23 reads out of
-// a RAM map, hands out seeds and STAGES the unit's EB7 field as it does
-// (zeros before the ask -- the bench-build find this test guards), checks
-// the 31 08 (the li wire form's x, accepted when x^7 is either view of the
-// seed's T), flips the slots on a pass, and echoes 71 08 even on a fail --
-// the lie the real loader tells.
+// Checks the 31 08 answer (x^7 equals either view of T) and answers 71 08
+// even on a fail, as the loader does.
 function miniDme(seedHexes, opts = {}) {
   const ram = new Map();
   const put = (at, bytes) => bytes.forEach((b, i) => ram.set(at + i, b));
@@ -147,7 +132,7 @@ function miniDme(seedHexes, opts = {}) {
       return [0x71, 0x07, ...seed];
     }
     if (data[0] === 0x31 && data[1] === 0x08) {
-      // 31 08 00 00 00 10 + 64 limb bytes (the proven six-byte header)
+      // 31 08 00 00 00 10 + 64 limb bytes
       if (data.length !== 70) return [0x7f, 0x31, 0x12];
       // the seed the DME is currently holding
       const seed = Array.from(
@@ -217,9 +202,7 @@ function miniDme(seedHexes, opts = {}) {
     hex(m1.state.telegrams[2].slice(6, 14)) === 'd586c84747427a3a'
   );
 
-  // 1b: the bench build's field ('104M', staged by the ask -- zeros before
-  // it) grants too, on a different x: the client must hash what it reads
-  // AFTER the ask, never a value it read (or assumed) before
+  // 1b: another field grants too: the client must hash what it reads after the ask
   const m1b = miniDme([REAL.seed], { field: '104M' });
   const g1b = await oneClick.login(m1b.dme, { note: () => {} });
   check(

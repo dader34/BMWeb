@@ -1,36 +1,7 @@
 #!/usr/bin/env python3
-"""Extract ISTA diagnostic content into the app's fault database.
+"""Extract ISTA fault descriptions and diagnosis documents for the Fault Lookup.
 
-BMWeb's Fault Lookup already shows ISTA fault-description fields (from an earlier
-one-off extraction that was never committed). This rebuilds that data
-reproducibly AND adds the guided-diagnostic layer, so the app can grow from a
-DTC list into "Diagnostic Plans and Trouble Codes".
-
-TWO DATABASES, one is the index and one is the content -- this is exactly how
-ISTA's own RheingoldDatabaseSQLiteConnector.dll does it (decompiled to confirm):
-
-    DiagDocDb.decrypted.sqlite        the STRUCTURE
-      XEP_FAULTCODES.ID == RG_ECUFAULT_DOCIDS.ECUFAULT_ID  (fault -> its doc)
-      RG_ECUFAULT_DOCIDS.CONTENT_ENGB   -> an English content id
-      XEP_FAULTLABELS.CODE / .SAECODE   -> DTC number + SAE P-code + title
-      XEP_INFOOBJECTS / XEP_REFINFOOBJECTS -> diagnosis documents per component
-         │ content id + language
-         ▼
-    xmlvalueprimitive_ENGB.sqlite     the CONTENT
-      SELECT data FROM xmlvalueprimitive WHERE id = <content id>
-      (per-language file; ISTA opens xmlvalueprimitive_<LANG>.sqlite)
-
-A fault's own CONTENT_ENGB always resolves to an <FKB> (Fehlerkodebeschreibung)
-document -- the description/set-condition/service-measure fields the modal
-already renders. The <DIAGNOSISDOCUMENT> guided procedures attach to components
-in the diagnosis tree, reached via XEP_REFINFOOBJECTS, and are added on top.
-
-Output (mirrors the shape lookup.js already consumes):
-    data/ista/faultinfo.json   hexOrCode -> {docIdx -> {description, setCondition,
-                               monitoring, serviceMeasure, ...}}     (Tier 1: FKB)
-    data/ista/faulttests.json  slug -> {title, chapters:[{heading, blocks:[...]}]}
-                               block = {t:"p"|"bullet", s} | {t:"table", rows}
-                               the DIAGNOSISDOCUMENT functional descriptions (Tier 2)
+Writes data/ista/faultinfo.json and data/ista/faulttests.json.
 
 Usage:
     tools/ista_extract.py --diagdoc DiagDocDb.decrypted.sqlite \
@@ -47,8 +18,7 @@ import xml.etree.ElementTree as ET
 
 
 # ---- ISTA FKB (fault-description) XML -> flat fields ------------------------
-# The FKB schema is a fixed set of German-named sections, each wrapping
-# PARAGRAPHs. Map them to the same keys lookup.js's _infoFields already renders.
+# FKB section -> the field lookup.js shows
 FKB_FIELDS = {
     "BESCHREIBUNG": "description",
     "SETZBEDINGUNG": "setCondition",
@@ -69,26 +39,19 @@ _BLOCK_TAGS = ("PARAGRAPH", "LISTENTRY")
 
 
 def _flat(el):
-    """Full text of ONE element, inline children included, space-normalised.
-
-    ISTA paragraphs carry inline markup -- <SUB>, <SUP>, emphasis, xrefs --
-    and .text stops at the first such child ("voltage above 9V for 2 s"
-    would ship as "voltage above"). itertext() walks the whole subtree,
-    picking up child text and tails in document order."""
+    """Full text of one element, inline children included, space-normalised."""
     return re.sub(r"\s+", " ", "".join(el.itertext())).strip()
 
 
 def _text_of(el):
-    """All PARAGRAPH/LISTENTRY text under an element, joined, whitespace-
-    normalised. Each block keeps its inline-child text (see _flat)."""
+    """All PARAGRAPH/LISTENTRY text under an element, joined."""
     parts = []
 
     def walk(node):
         """Collect each block's text, keeping nested blocks as separate lines."""
         for child in node:
             if child.tag in _BLOCK_TAGS:
-                # a LISTENTRY may itself wrap PARAGRAPHs: take its direct
-                # text, then recurse so nested blocks stay separate lines
+                # own text, then nested blocks as separate lines
                 if any(g.tag in _BLOCK_TAGS for g in child.iter()
                        if g is not child):
                     if child.text and child.text.strip():
@@ -133,16 +96,11 @@ def parse_fkb(xml):
 
 
 # ---- ISTA DIAGNOSISDOCUMENT (guided procedure) XML -> chapters --------------
-# Content is emitted as a list of typed BLOCKS so a real <TABLE> stays a table
-# instead of being flattened into orphaned cell paragraphs:
-#   {"t": "p",     "s": "prose text"}
-#   {"t": "bullet","s": "list item"}
-#   {"t": "table", "rows": [["cell", "cell"], ...]}   # first row may be a header
+# Blocks: {"t": "p"|"bullet", "s"} or {"t": "table", "rows"}.
 
 
 def _cell_text(entry):
-    """All PARAGRAPH text inside one <ENTRY>, space-joined (inline children
-    included -- table cells are where the <SUB>/<SUP> units live)."""
+    """All PARAGRAPH text inside one <ENTRY>, space-joined."""
     parts = [t for t in (_flat(p) for p in entry.iter("PARAGRAPH")) if t]
     if not parts:
         t = _flat(entry)
@@ -151,8 +109,7 @@ def _cell_text(entry):
 
 
 def _parse_table(tbl):
-    """<TABLE><TGROUP><THEAD?/><TBODY><ROW><ENTRY>..  -> rows of cells, ordered
-    by ENTRY COLNAME so columns line up even when the source omits empties."""
+    """A <TABLE> as rows of cells, placed by COLNAME."""
     rows = []
     for grp in tbl.iter("TGROUP"):
         for section in grp:
@@ -169,8 +126,7 @@ def _parse_table(tbl):
 
 
 def _collect_blocks(el):
-    """Walk a chapter/section subtree in document order into typed blocks.
-    Handles nested SUBSECTION2 / LIST / GENERALLIST and real TABLEs."""
+    """A chapter or section subtree as typed blocks."""
     blocks = []
 
     def walk(node):
@@ -245,8 +201,7 @@ def parse_diagnosis_doc(xml):
 
 
 def _collect_blocks_shallow(ch):
-    """Direct PARAGRAPH/LIST/TABLE children of a chapter, not descending into
-    SUBSECTION2 (those are collected separately with their own heading)."""
+    """A chapter's blocks, excluding its SUBSECTION2s."""
     blocks = []
     for node in ch:
         if node.tag == "PARAGRAPH":
@@ -271,8 +226,7 @@ def _collect_blocks_shallow(ch):
 
 # ---- content-store access ---------------------------------------------------
 class Content:
-    """xmlvalueprimitive lookup: id -> data (the DATA column, per ISTA's own
-    GetXmlValuePrimitivesById: SELECT data ... WHERE id=@id)."""
+    """Content store lookup: id -> data."""
 
     def __init__(self, path):
         """Open the content database read-only."""
@@ -289,8 +243,7 @@ class Content:
         if row is None:
             return None
         data = row[0]
-        # the column has no declared text affinity, so sqlite3 may hand back
-        # bytes; callers substring-match and parse, so give them str
+        # the column may come back as bytes; callers want str
         if isinstance(data, bytes):
             data = data.decode("utf-8", "replace")
         return data
@@ -298,11 +251,7 @@ class Content:
 
 # ---- extraction passes ------------------------------------------------------
 def extract_fkb(diag, content, limit=None):
-    """Tier 1: fault CODE -> FKB service-document fields.
-
-    Keyed by the DTC number (XEP_FAULTLABELS.CODE) the app already uses. A code
-    can carry several docs across ECU variants; index them 0..N like the
-    existing faultinfo (hex -> {docIdx -> fields})."""
+    """Fault code -> {docIdx -> FKB fields}."""
     cur = diag.execute(
         "SELECT f.CODE, r.CONTENT_ENGB "
         "FROM XEP_FAULTCODES f "
@@ -339,10 +288,7 @@ def extract_fkb(diag, content, limit=None):
 
 
 def extract_diagnosis_docs(diag, content, limit=None):
-    """Tier 2: DIAGNOSISDOCUMENT functional descriptions, grouped by their
-    info-object title (component). Reached from XEP_IOCONTENTS whose data is a
-    DIAGNOSISDOCUMENT. Keyed by a slug of the component title so the modal can
-    show 'how this system works / how to test it' beside a fault."""
+    """Diagnosis documents keyed by a slug of their component title."""
     # every English XML io-content that is a diagnosis document
     cur = diag.execute(
         "SELECT c.CONTENT_ENGB, c.TITLE_ENGB "
@@ -365,8 +311,7 @@ def extract_diagnosis_docs(diag, content, limit=None):
         slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
         if not slug:
             continue
-        # on a title collision keep the RICHER doc (more paragraph text): the
-        # store carries many empty stubs sharing a title with the real one
+        # on a title collision keep the doc with more text (many are empty stubs)
         weight = 0
         for ch in doc["chapters"]:
             for b in ch["blocks"]:
@@ -387,8 +332,7 @@ def extract_diagnosis_docs(diag, content, limit=None):
 
 
 def main():
-    """CLI entry: write faultinfo.json and (unless ``--fkb-only``)
-    faulttests.json into the output directory."""
+    """CLI entry: write faultinfo.json and, unless ``--fkb-only``, faulttests.json."""
     ap = argparse.ArgumentParser(description="Extract ISTA diagnostic content")
     ap.add_argument("--diagdoc", required=True, help="DiagDocDb.decrypted.sqlite")
     ap.add_argument("--content", required=True, help="xmlvalueprimitive_ENGB.sqlite")

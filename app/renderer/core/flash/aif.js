@@ -1,41 +1,12 @@
-// Flashing/Tuning: the programming-log (AIF/UIF) wire client, the protocol
-// the AIF editor page drives. BENCH ONLY (localhost), like the fast flasher
-// it rides on.
+// Programming-log (AIF/UIF) writer for the AIF editor page. Bench only.
+// writeDirect programs bit-clearing edits in place; rewrite redoes the whole
+// boot sector (loader included) with the new log spliced in.
 //
-// Everything here was proven on the emulator against the bootloader image
-// (ms45-emu tools/aif_editor_test.py, 2026-10-27, ALL OK) over the same
-// services the page can already reach -- READ anywhere, SECTOR_QUERY,
-// CHUNK, VERIFY and the v11+ marker ladder the AIF wipe uses:
-//
-//   writeDirect  a bit-clear-only edit of one or more slots, no erase:
-//                per edit ARM -> CHUNK -> VERIFY -> DONE. The body's own
-//                read-back refuses a chunk that would set bits (NAK 4), so
-//                a mis-classified edit fails safe.
-//   rewrite      the whole 96 KB boot sector, because the log shares its
-//                erase block with the loader: the sector below the log is
-//                either checked against a trusted file (one QUERY CRC) or
-//                read off the DME, the new log spliced in, then
-//                ARM -> ERASE -> blank-check -> CHUNK x24 -> VERIFY -> DONE.
-//                The loader comes back byte-identical; between the ERASE and
-//                the restore the DME holds no loader, which the page's
-//                confirm says plainly.
-//
-// Both paths spend one marker-ladder slot per ARM/DONE (64 exist) and
-// re-read the ladder after every step: an ARMED marker from an interrupted
-// attempt is resumed, a DONE one means the ladder is spent and nothing is
-// erased, and any other value is a foreign tail -- nothing was written.
-//
-// A REWRITE CUT AFTER ITS ERASE. The sector's image is built off the DME,
-// so once the erase is out it exists only here. It is kept (the wire's
-// rewriteBegin / rewriteEnd) until its verify passes, and every boot-sector
-// operation starts with aifFinishInterrupted: an image still open is
-// written before anything is read off the DME again. Without it the retry
-// after one lost frame read the half-erased sector as "the loader" and
-// wrote that back, verified -- a DME only a BDM rig recovers, reported as a
-// success. aifBootSectorWhole is the second line: no operation takes its
-// image from a boot sector whose tail reads erased.
+// - Start every boot-sector operation with aifFinishInterrupted.
+// - Rewrite only from the image kept from erase to verify, never from a re-read
+//   of a cut sector or one whose tail reads erased (aifBootSectorWhole).
 
-/** Where the log and its sector sit (fastFlashWire carries the same numbers). */
+/** Log and sector bounds (same as fastFlashWire). */
 const AIF_LOG_START = 0x1fb34;
 const AIF_LOG_END = 0x20000;
 const AIF_LOG_LEN = AIF_LOG_END - AIF_LOG_START; // 0x4CC
@@ -43,17 +14,14 @@ const AIF_SECTOR = 0x8000; // the boot sector the log ends in
 const AIF_SECTOR_LEN = AIF_LOG_END - AIF_SECTOR; // 0x18000 = 24 x 4 KB
 const AIF_CHUNK = 0x1000;
 
-// the wire's constants and CRC: a later classic script sees the page's
-// fastFlashWire; the verify harness loads this file as a module
+// The page's fastFlashWire, or required when loaded as a module.
 const aifWire =
   typeof fastFlashWire !== 'undefined'
     ? fastFlashWire
     : require('./fast-flasher-wire.js').fastFlashWire;
 
 /**
- * The marker ladder as the DME reports it: fresh, the ARM of an attempt
- * that never committed, or spent-through (the body answers DONE when every
- * slot is used). @param {number} mk @returns {string}
+ * Name a marker state for the log. @param {number} mk @returns {string}
  */
 function aifLadderName(mk) {
   const M = aifWire.MARK;
@@ -67,8 +35,7 @@ function aifLadderName(mk) {
 }
 
 /**
- * Reach an ARMED marker: arm a fresh one, accept one already armed (the
- * erase of that attempt never completed), refuse anything else.
+ * Arm the marker, accepting one already armed; refuse anything else.
  * @param {FastFlashClient} client
  * @param {(msg: string) => void} log
  * @returns {Promise<void>}
@@ -103,21 +70,13 @@ async function aifLadderDone(client) {
     throw new Error('the AIF marker is still armed after the commit');
 }
 
-/**
- * The part of the boot sector no healthy DME has blank: its tail from the
- * boot CRC table up to the ISN (the table, the hardware number and what
- * lies between), in the sector's last 4 KB -- the last chunk a rewrite
- * puts back, so a rewrite cut anywhere before its end leaves it erased.
- */
+/** Boot sector tail, never blank on a healthy DME. */
 const AIF_TAIL_START = 0x1f800;
 const AIF_TAIL_END = 0x1fb00;
 
 /**
- * Whether a boot sector read off a DME can be the source of a rewrite: its
- * tail is not erased. One that reads blank there is a rewrite that was cut
- * (the loader below it is missing chunks too); writing it back would make
- * the gap permanent.
- * @param {Uint8Array} sector - From AIF_SECTOR; at least up to the log.
+ * Whether a read boot sector is whole (tail not erased), so safe to write back.
+ * @param {Uint8Array} sector - From AIF_SECTOR, at least up to the log.
  * @returns {boolean}
  */
 function aifBootSectorWhole(sector) {
@@ -128,7 +87,7 @@ function aifBootSectorWhole(sector) {
   return false;
 }
 
-/** What an operation says when the boot sector on the DME is not whole. */
+/** Error for a boot sector that is not whole. */
 function aifNotWholeError() {
   return new Error(
     'the boot sector on the DME reads erased where no loader is blank: a rewrite of it was cut short, and this page no longer holds the image to finish it from. Nothing was written. Do NOT switch the ignition off or restart the DME: it has no loader to start from. Its flasher is still running and can write the sector back from a full read of this DME.'
@@ -136,16 +95,14 @@ function aifNotWholeError() {
 }
 
 /**
- * Erase one sector, check it blank, write it back 4 KB at a time and verify
- * the whole of it -- with the image kept open from the erase to the verify
- * (see the header). The marker must be armed already.
+ * Erase, write and verify one sector, keeping its image until verified. Marker must be armed.
  * @param {FastFlashClient} client
- * @param {number} base - The sector's ext offset.
- * @param {Uint8Array} data - The whole sector, a multiple of 4 KB.
+ * @param {number} base - Sector offset.
+ * @param {Uint8Array} data - Whole sector, a multiple of 4 KB.
  * @param {{stage: (s: string) => void, progress: (pct: number) => void}} cb
- * @param {string} what - The sector in words.
- * @param {number} pct0 - Where the writing starts on the bar.
- * @param {number} pct1 - Where it ends.
+ * @param {string} what - Sector name for messages.
+ * @param {number} pct0 - Progress start.
+ * @param {number} pct1 - Progress end.
  * @returns {Promise<void>}
  */
 async function aifRewriteSector(client, base, data, cb, what, pct0, pct1) {
@@ -155,8 +112,7 @@ async function aifRewriteSector(client, base, data, cb, what, pct0, pct1) {
   try {
     await client.erase(base);
   } catch (e) {
-    // refused outright (a NAK): nothing was erased, so nothing is open. An
-    // erase that simply went unanswered may have run: that one stays open.
+    // A NAK erased nothing; an unanswered erase may have run, so stays open.
     if (e instanceof aifWire.Nak) aifWire.rewriteEnd();
     throw e;
   }
@@ -180,11 +136,7 @@ async function aifRewriteSector(client, base, data, cb, what, pct0, pct1) {
 }
 
 /**
- * Finish a sector rewrite that an earlier attempt left open, from the image
- * that attempt held: nothing if none is open or the record is not about
- * what this DME holds (the wire's rewriteState decides, and drops such a
- * record); the marker closed if the sector turns out whole (only the last
- * answer was lost); else the sector written again.
+ * Finish a sector rewrite an earlier attempt left open, from its kept image.
  * @param {FastFlashClient} client
  * @param {{stage: (s: string) => void, progress: (pct: number) => void, note: (msg: string) => void}} cb
  * @returns {Promise<boolean>} Whether a rewrite was finished.
@@ -214,10 +166,7 @@ async function aifFinishInterrupted(client, cb) {
 }
 
 /**
- * The no-erase write: program each edit's bytes straight over the slot it
- * belongs to. Only works while every edit only CLEARS bits -- the DME's
- * read-back-compare refuses anything that would set them (NAK 4), which
- * surfaces as "would not take".
+ * Program each edit over its slot without erasing; bit-clearing edits only.
  * @param {FastFlashClient} client
  * @param {{at: number, bytes: Uint8Array}[]} edits
  * @param {{stage: (s: string) => void, progress: (pct: number) => void, note: (msg: string) => void}} cb
@@ -263,17 +212,10 @@ async function aifWriteDirect(client, edits, cb) {
 }
 
 /**
- * The boot-sector rewrite: the log cannot be erased alone, so the whole
- * sector goes -- the loader with it -- and comes back byte-identical with
- * the new log spliced in at its end.
- *
- * The sector below the log is taken from `opts.sector` (a whole
- * [0x8000, 0x20000) image, e.g. the loaded flash file) when its
- * below-the-log span matches the chip by CRC, else read off the DME; the
- * read happens BEFORE the marker is armed, so nothing is committed until
- * every byte the restore needs is in hand.
+ * Rewrite the boot sector with the new log spliced in; the rest comes from
+ * `opts.sector` if its CRC matches the chip, else is read before arming.
  * @param {FastFlashClient} client
- * @param {Uint8Array} aif - The new log, exactly 0x4CC bytes.
+ * @param {Uint8Array} aif - The new log, AIF_LOG_LEN bytes.
  * @param {{stage: (s: string) => void, progress: (pct: number) => void, note: (msg: string) => void}} cb
  * @param {{sector?: Uint8Array}} [opts]
  * @returns {Promise<void>}
@@ -283,7 +225,7 @@ async function aifRewrite(client, aif, cb, opts = {}) {
     throw new Error(`the log must be ${AIF_LOG_LEN} bytes (got ${aif.length})`);
   const crc = aifWire.crc32;
 
-  // ---- everything the restore needs, before anything is committed -------
+  // ---- gather data ----
   let below;
   const have = opts.sector || null;
   if (have && have.length === AIF_SECTOR_LEN) {
@@ -305,14 +247,13 @@ async function aifRewrite(client, aif, cb, opts = {}) {
       (n) => cb.progress(Math.floor((n * 30) / (AIF_LOG_START - AIF_SECTOR)))
     );
   }
-  // what goes back as the loader must be one: a sector cut by an earlier
-  // rewrite is not written back as if it were whole
+  // Never write back a sector cut by an earlier rewrite.
   if (!aifBootSectorWhole(below)) throw aifNotWholeError();
   const sector = new Uint8Array(AIF_SECTOR_LEN);
   sector.set(below, 0);
   sector.set(aif, AIF_LOG_START - AIF_SECTOR);
 
-  // ---- the ladder, then the committed window -----------------------------
+  // ---- arm and write ----
   await aifLadderArm(client, cb.note);
   cb.note('erasing: committed until the restore lands');
   await aifRewriteSector(
@@ -329,7 +270,7 @@ async function aifRewrite(client, aif, cb, opts = {}) {
   cb.progress(100);
 }
 
-/** The AIF editor's wire client, consumed by screens/flashing/aif-editor.js. */
+/** Client for screens/flashing/aif-editor.js. */
 const aifLog = {
   LOG_START: AIF_LOG_START,
   LOG_END: AIF_LOG_END,

@@ -1,48 +1,35 @@
 /**
- * @file The reusable tree/list/document browser ISTA uses for every
- * structure page, and which this build draws the repair manual with.
- *
- * FOUR OF ISTA'S PAGES ARE THE SAME PAGE. Product Structure, Fault pattern,
- * Function Structure and Component Structure all draw a tree on the left, a
- * Type/Title list of whatever is under the picked node on the right, and a
- * document over both when a row is opened. Only the DATA differs: the
- * repair manual's group tree, the fault-pattern tree, the function net, the
- * component structure.
- *
- * So nothing here knows about repair instructions. A caller hands in a
- * SOURCE -- a tree of nodes, a way to list the documents under one, and a
- * way to render a document body -- and gets the page. The repair manual is
- * the first source (screens/repair/screen.js); the others can be added by
- * writing a source, not by copying this file.
+ * @file Tree, document list and document viewer for structure pages such
+ * as the repair manual.
  *
  * @typedef {object} BrowserNode
- * @property {string} id - unique among its siblings
- * @property {string} label - what the row shows after the number
- * @property {string} [num] - the leading number, drawn in tabular figures
- * @property {number} [n] - how many documents are under it, all levels
- * @property {BrowserNode[]} [kids] - its children
+ * @property {string} id - unique among siblings
+ * @property {string} label
+ * @property {string} [num] - leading number
+ * @property {number} [n] - documents under it, all levels
+ * @property {BrowserNode[]} [kids]
  *
  * @typedef {object} BrowserSource
- * @property {BrowserNode[]} tree - the root nodes
+ * @property {BrowserNode[]} tree
  * @property {(path: string[]) => object[]|Promise<object[]>} list - every
- *   document under the node at this path of ids, parents included
- * @property {(doc: object) => string} rowType - the Type column's value
- * @property {(doc: object) => string} rowTitle - the Title column's value
- * @property {(doc: object) => string} docTitle - the viewer's title bar text
- * @property {(doc: object) => Promise<string>} docHtml - the document body
- * @property {(doc: object) => string} [docId] - a stable id, for deep links
+ *   document under the node at this path
+ * @property {(doc: object) => string} rowType
+ * @property {(doc: object) => string} rowTitle
+ * @property {(doc: object) => string} docTitle
+ * @property {(doc: object) => Promise<string>} docHtml
+ * @property {(doc: object) => string} [docId] - stable id for deep links
  */
 
 /* exported browserPaint browserNodeAt browserCrumb browserTreeHtml
    browserRowsHtml browserFlatten */
 
-/** Rows drawn in one go before the table stops. */
+/** Max rows drawn in the table. */
 const BROWSER_ROW_CAP = 800;
 
 /**
- * Every node of a tree, depth first, each with the path that reaches it.
- * @param {BrowserNode[]} nodes - the roots
- * @param {string[]} [prefix] - the path above them
+ * Every node of a tree, depth first, with its path.
+ * @param {BrowserNode[]} nodes
+ * @param {string[]} [prefix]
  * @returns {Array<{node: BrowserNode, path: string[], depth: number}>}
  */
 function browserFlatten(nodes, prefix) {
@@ -59,8 +46,8 @@ function browserFlatten(nodes, prefix) {
 
 /**
  * The node a path of ids reaches, or null.
- * @param {BrowserNode[]} tree - the roots
- * @param {string[]|null} path - the ids, outermost first
+ * @param {BrowserNode[]} tree
+ * @param {string[]|null} path
  * @returns {BrowserNode|null}
  */
 function browserNodeAt(tree, path) {
@@ -76,15 +63,11 @@ function browserNodeAt(tree, path) {
 }
 
 /**
- * The pane title: the selected node's breadcrumb, or the fallback.
- *
- * ISTA shows the whole path ("21 Clutch / 2100 Clutch, check") rather than
- * the leaf alone, because a subgroup number means nothing without the group
- * it sits in -- "2100" is only "Clutch, check" once you know it is clutch.
- * @param {BrowserNode[]} tree - the roots
- * @param {string[]|null} path - the selected path
- * @param {string} fallback - what to show when nothing is selected
- * @returns {string} the plain-text title
+ * The pane title: the selected node's path ("21 Clutch / 2100 Clutch, check").
+ * @param {BrowserNode[]} tree
+ * @param {string[]|null} path
+ * @param {string} fallback - when nothing is selected
+ * @returns {string} plain text
  */
 function browserCrumb(tree, path, fallback) {
   if (!path || !path.length) return fallback;
@@ -100,15 +83,10 @@ function browserCrumb(tree, path, fallback) {
 }
 
 /**
- * The tree, as rows.
- *
- * A node with children gets a +/- expander; a leaf gets neither, and its
- * label starts where the expanded ones' labels do so the column stays
- * straight. Depth is drawn by indent AND by fill -- top level white, deeper
- * rows grey -- which is what makes a long tree readable at a glance.
- * @param {BrowserNode[]} tree - the roots
- * @param {Set<string>} open - the expanded paths, joined by '/'
- * @param {string[]|null} sel - the selected path
+ * The tree as rows, with +/- expanders and indent by depth.
+ * @param {BrowserNode[]} tree
+ * @param {Set<string>} open - expanded paths, joined by '/'
+ * @param {string[]|null} sel
  * @returns {string} HTML
  */
 function browserTreeHtml(tree, open, sel) {
@@ -117,9 +95,9 @@ function browserTreeHtml(tree, open, sel) {
   const selKey = sel ? sel.join('/') : null;
 
   /**
-   * One level of nodes, and the levels their open children need.
-   * @param {BrowserNode[]} nodes - this level
-   * @param {string[]} prefix - the path above them
+   * One level of nodes, with their open children.
+   * @param {BrowserNode[]} nodes
+   * @param {string[]} prefix
    * @returns {string} HTML
    */
   const level = (nodes, prefix) =>
@@ -158,9 +136,9 @@ function browserTreeHtml(tree, open, sel) {
 
 /**
  * The Type / Title table.
- * @param {object[]} rows - the documents
- * @param {BrowserSource} src - for the two column accessors
- * @param {number} [selected] - the row index that is open
+ * @param {object[]} rows
+ * @param {BrowserSource} src
+ * @param {number} [selected] - open row index
  * @returns {string} HTML
  */
 function browserRowsHtml(rows, src, selected) {
@@ -189,14 +167,10 @@ function browserRowsHtml(rows, src, selected) {
 }
 
 /**
- * Draw and drive the browser inside a host element.
- *
- * Owns its own state object so two browsers (Product Structure and, later,
- * Component Structure) can be on screen in different tabs without sharing
- * a selection.
- * @param {HTMLElement} host - where to draw
- * @param {BrowserSource} src - the data
- * @param {object} state - {path, open, hits, doc, loading} kept by the caller
+ * Draw and run the browser in a host element.
+ * @param {HTMLElement} host
+ * @param {BrowserSource} src
+ * @param {object} state - {path, open, hits, doc, loading}, kept by the caller
  * @param {object} [opts] - {emptyTitle, onChange, panes}
  * @returns {void}
  */
@@ -210,9 +184,7 @@ function browserPaint(host, src, state, opts) {
   function paint() {
     stamp();
     if (state.doc) return paintDoc();
-    // a caller may draw the two panes itself (the workshop shell draws them
-    // from the tool's own layout) and leave the open document to this file;
-    // it answers false when it cannot, and the panes below are drawn
+    // A caller may draw the panes itself; false means draw them here.
     if (typeof options.panes === 'function') {
       Promise.resolve(options.panes({ host, src, state, paint })).then((ok) => {
         if (!ok && host.isConnected && !state.doc) paintPanes();
@@ -266,8 +238,7 @@ function browserPaint(host, src, state, opts) {
     const cancel = host.querySelector('.rp-cancel');
     if (cancel)
       cancel.onclick = () => {
-        // a cancelled load leaves the previous list standing rather than
-        // blanking the pane: the reader asked to stop, not to lose it
+        // A cancelled load leaves the previous list standing.
         state.loading = null;
         paint();
       };
@@ -275,12 +246,8 @@ function browserPaint(host, src, state, opts) {
   }
 
   /**
-   * Select a node: expand it, and list everything under it.
-   *
-   * Clicking the node already selected toggles it shut, so one click
-   * always changes something -- ISTA's own behaviour, and the reason the
-   * tree never feels stuck.
-   * @param {string[]} path - the node's path of ids
+   * Select a node, expand it and list its documents; a second click closes it.
+   * @param {string[]} path
    * @returns {void}
    */
   function pick(path) {
@@ -293,7 +260,7 @@ function browserPaint(host, src, state, opts) {
     state.loading = token;
     paint();
     Promise.resolve(src.list(path)).then((rows) => {
-      // a slower earlier load must not overwrite a faster later one
+      // Ignore a stale load.
       if (state.loading !== token) return;
       state.loading = null;
       state.hits = rows || [];
@@ -352,7 +319,7 @@ function browserPaint(host, src, state, opts) {
 
   /**
    * Make each drawn row open its document.
-   * @param {object[]} rows - what the table was drawn from
+   * @param {object[]} rows
    * @returns {void}
    */
   function wireRows(rows) {

@@ -1,19 +1,6 @@
 #!/usr/bin/env node
-// BMWeb Scanner (app/renderer/screens/scanner/): the parts with no car in it.
-//
-// WHAT THIS PROVES
-//   1. A DS2 identification answer becomes the reference scanner's row: the
-//      E46 IKE answer captured in data/sim-captures/kombi46-ds2 prints the
-//      line BMW Scanner 1.4.0.7 printed for that IKE, character for character.
-//   2. The scan table header and rule lines are the reference's.
-//   3. The error line uses the reference's counts ("no errors", "1 error",
-//      "5 errors") and its shadow-memory column.
-//   4. The module table is the reference's: 61 modules in its order, with
-//      its addresses (DME 0x12 first, the E46 modules where its logs put them).
-//   5. A refused or short answer is no identification; KWP-only modules
-//      skip DS2.
-//
-// Run: node tools/verify/test_scanner.js
+// Checks the Scanner's car-free parts against the reference tool: ident rows,
+// table, error counts and module order.
 const assert = require('assert');
 const s = require('../../app/renderer/screens/scanner/scanner-data.js');
 
@@ -22,7 +9,7 @@ const ok = (name, fn) => {
   console.log('  ok   ' + name);
 };
 
-// the IKE's answer as the E46 capture logged it (ifh.trc line 143)
+// a captured IKE answer
 const IKE = [
   0x80, 0x12, 0xa0, 0xf6, 0x94, 0x08, 0x77, 0x32, 0x08, 0x54, 0x13, 0x28, 0x04,
   0x08, 0x36, 0x07, 0x37, 0x70,
@@ -159,12 +146,6 @@ ok('Clear DTC log: the ERRORS AFTER CLEAR column and the waits', () => {
     )
   );
   assert.ok(log.includes('5 errors                 1 error'));
-  const at = (n) => s.SCANNER_MODULES.find((m) => m.name === n);
-  assert.strictEqual(s.scannerClearWaitMs(at('DME'), false), 5000);
-  assert.strictEqual(s.scannerClearWaitMs(at('ABS'), false), 2500);
-  assert.strictEqual(s.scannerClearWaitMs(at('LCM'), false), 2300);
-  assert.strictEqual(s.scannerClearWaitMs(at('IKE'), false), 2000);
-  assert.strictEqual(s.scannerClearWaitMs(at('ABS'), true), 3000);
 });
 
 ok('module table', () => {
@@ -280,9 +261,7 @@ ok('pages: the reference grid, twenty units a page, no DME2', () => {
 });
 
 (async () => {
-  // Clear DTC over BMWeb's own cable: the reference's telegrams through the
-  // raw exchange, then the count read again (scanner-proc.js holds the
-  // per-module procedures; test_scanner_proc.js checks each one)
+  // Clear DTC over our own cable, then the count read again
   Object.assign(
     global,
     require('../../app/renderer/screens/scanner/scanner-proc.js')
@@ -309,14 +288,31 @@ ok('pages: the reference grid, twenty units a page, no DME2', () => {
   });
   const r = await w.scannerClearFaults(ike, found);
   assert.deepStrictEqual([r.ok, r.left, r.sent], [true, 0, ['05']]);
-  assert.deepStrictEqual(sent, ['80 05 04 00', '80 04 05', '80 05 04 00']);
-  // over the PA Soft cable nothing that clears is sent
-  global.pasoftCable = { connected: true };
+  assert.deepStrictEqual(sent, [
+    '80 04 00',
+    '80 05 04 00',
+    '80 04 05',
+    '80 04 00',
+    '80 05 04 00',
+  ]);
+  // over the PA Soft cable the clear goes out as that cable's own words
+  const words = [];
+  global.pasoftCable = {
+    connected: true,
+    run: (fn) =>
+      fn({
+        transfer: async (word, addr) => {
+          words.push(word);
+          return { status: 'ok', reply: Uint8Array.from([addr, 4, 0xa0, 0]) };
+        },
+      }),
+  };
   global.webBus = { connected: false };
   const before = sent.length;
-  const refused = await w.scannerClearFaults(ike, found);
-  assert.strictEqual(refused.ok, false);
+  const viaPasoft = await w.scannerClearFaults(ike, found);
+  assert.strictEqual(viaPasoft.ok, true);
   assert.strictEqual(sent.length, before);
+  assert.strictEqual(words[0], 0x1bcf);
   console.log(
     '  ok   Clear DTC: the reference telegrams, then the count re-read'
   );

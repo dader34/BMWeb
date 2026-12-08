@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""The workshop-document extractor: the rule grammar, the body parsers, and
-the real databases when this machine has them.
-
-The pure half always runs. The database half needs the ISTA extracts and
-SKIPS without them, the way the rest of the suite skips what it cannot reach
--- so this is safe to run anywhere, and says which half it ran.
-
-    python3 tools/verify/test_techdata_extract.py
-"""
+"""Checks the technical-data extractor's rule grammar, body parsers and, when present, the real databases."""
 import os
 import struct
 import sqlite3
@@ -40,7 +32,6 @@ PASSED = 0
 
 
 def ok(what):
-    """Count a passing check."""
     global PASSED
     PASSED += 1
     if os.environ.get("V"):
@@ -48,24 +39,23 @@ def ok(what):
 
 
 def eq(a, b, what):
-    """Assert equality with a readable failure."""
     assert a == b, f"{what}: {a!r} != {b!r}"
     ok(what)
 
 
-# ---- the rule grammar, on blobs built by hand ------------------------------
+# ---- rule grammar ----
 def leaf(root, val):
-    """An EQ node's bytes."""
+    """EQ node bytes."""
     return b"\x11" + struct.pack("<q", root) + struct.pack("<q", val)
 
 
 def group(op, *kids):
-    """An AND/OR node's bytes."""
+    """AND/OR node bytes."""
     return bytes([op]) + struct.pack("<i", len(kids)) + b"".join(kids)
 
 
 def test_rules():
-    """The prefix encoding decodes to the tree it describes."""
+    """Rule blobs decode to their tree."""
     tree, pos = parse_rule(leaf(7, 9))
     eq(tree, {"op": "eq", "root": 7, "val": 9}, "a leaf decodes")
     eq(pos, 17, "a leaf is 1 + 8 + 8 bytes")
@@ -83,7 +73,7 @@ def test_rules():
     eq(tree["op"], "not", "0x03 is NOT")
     eq(len(tree["kids"]), 1, "NOT takes one operand")
 
-    # the dated and single-id leaves, ISTA's own payloads
+    # date and single-id leaves
     mfd = b"\x13\x03" + struct.pack("<q", 631820736000000000)
     tree, pos = parse_rule(mfd)
     eq(tree, {"op": "mfd", "cmp": "ge", "ticks": 631820736000000000}, "0x13 is a production-date compare")
@@ -95,26 +85,22 @@ def test_rules():
     eq(tree, {"op": "istufex", "cmp": "gt", "flag": True, "val": 5}, "0x14 is an I-level compare")
     eq(pos, 11, "an I-level leaf is 1 + 1 + 1 + 8 bytes")
 
-    # nesting round-trips
     nested = group(0x01, group(0x02, leaf(1, 10), leaf(1, 11)), b"\x03" + leaf(2, 20))
     tree, pos = parse_rule(nested)
     eq(pos, len(nested), "a nested rule consumes its blob")
     eq(tree["kids"][0]["op"], "or", "the nested OR survives")
     eq(tree["kids"][1]["op"], "not", "the nested NOT survives")
 
-    # an undecoded opcode is refused rather than guessed at
+    # unknown opcodes are refused
     try:
         parse_rule(b"\x05\x00\x00\x00\x00")
         raise AssertionError("0x05 (VALUE) should not parse")
     except RuleParseError:
         ok("a type the engine refuses raises")
 
-    # decode_rule turns that into the flag the app reads
     eq(decode_rule(b"\x05\x00"), (None, True), "an undecodable rule is unsure")
     eq(decode_rule(b""), (None, False), "no rule at all is not unsure")
     eq(decode_rule(None), (None, False), "a null rule is not unsure")
-    # decoded but with bytes left over is NOT trusted: a tree built from part
-    # of a blob would be a confident wrong answer
     eq(
         decode_rule(leaf(1, 2) + b"\xff\xff"),
         (None, True),
@@ -125,9 +111,9 @@ def test_rules():
     eq(tree["op"], "eq", "and decodes")
 
 
-# ---- the group numbering ---------------------------------------------------
+# ---- rule evaluation ----
 def test_facts():
-    """The evaluator's twin rules: unknown roots, composition, the SA bridge."""
+    """Rule evaluation, composition and the SA table."""
     ids = {900, 901}
     steer = {"op": "eq", "root": 7, "val": 700}
     eq(rule_eval(steer, ids, {"roots": {1}}), None, "a root the car has no fact for is undecided")
@@ -138,8 +124,7 @@ def test_facts():
     eq(rule_eval({"op": "salapa", "val": 6}, ids, {"salapa": {5}}), False, "an SA it has not")
     eq(rule_eval({"op": "salapa", "val": 6}, ids, {}), None, "no codes read: undecided")
 
-    # a fold of many builds: what every build has decides, what only some
-    # have is undecided, and NOT over it stays undecided
+    # ids every build shares decide; ids only some builds have stay undecided
     fold = ChassisFold({900}, {900, 901, 902})
     m54, m52, other = ({"op": "eq", "root": 2, "val": v} for v in (901, 902, 999))
     eq(rule_eval({"op": "eq", "root": 1, "val": 900}, fold), True, "every build has the chassis")
@@ -155,7 +140,7 @@ def test_facts():
     eq((set(got), got.may), ({900}, {900, 901, 902}), "the fold is intersection + union of the chassis's builds")
     eq(bool(chassis_char_ids(tks, names, "E90")), False, "no type key, empty")
 
-    # one vehicle answers the tool's way (the twin of techDataVehicleLeaf)
+    # one vehicle (same as techDataVehicleLeaf)
     aux = {"salapas": {"5001": ["403", "P"], "5002": ["403", "M"]},
            "countries": {"7001": "US"}, "istufen": {"8001": "E89X-21-03-500"},
            "equipment": {"9001": {"n": "x", "r": {"op": "eq", "root": 1, "val": 900}}},
@@ -211,7 +196,7 @@ def test_facts():
 
 
 def test_groups():
-    """The source's ragged group codes normalise to their number."""
+    """Group codes normalise to their number."""
     eq(group_number("11"), "11", "a plain number")
     eq(group_number("2"), "02", "a single digit pads")
     eq(group_number("67-1"), "67", "a suffixed group keeps its number")
@@ -224,17 +209,16 @@ def test_groups():
 
     eq(shard_key("torque", "11"), "torque-11", "a shard is class and group")
     eq(shard_key("techdata", "67-1"), "techdata-67", "normalised in the key too")
-    # the 9,785 special tools all declare group 1, so they are split further --
-    # one 5 MB file to show one spanner is not a shard, it is a download
+    # special tools all share group 1, so they split by id
     a = shard_key("tools", "1", 100)
     b = shard_key("tools", "1", 101)
     assert a != b, f"tools split by id: {a} == {b}"
     ok("the special tools split across shards")
 
 
-# ---- the body parsers, on the real shapes ----------------------------------
+# ---- body parsers ----
 def test_bodies():
-    """Each root element parses into the fields the app draws."""
+    """Each document type parses into the fields the app draws."""
     td = parse_body(
         """<TECHNICALDATA><SPLITTITLE><SUBGROUPTITLE>
         <MAINGROUPNUMBER>11</MAINGROUPNUMBER>
@@ -301,12 +285,12 @@ def test_bodies():
     ok("a bad body is refused, not guessed")
 
 
-# ---- the real databases, when this machine has them ------------------------
+# ---- real databases ----
 DB_DIR = os.path.expanduser("~/Development/code/BMWFILES/ista/databases")
 DIAGDOC = os.path.join(DB_DIR, "DiagDocDb.decrypted.sqlite")
 CONTENT = os.path.join(DB_DIR, "xmlvalueprimitive_ENGB.sqlite")
 
-# what the five classes hold, counted when this was written
+# document count per class
 EXPECTED = {
     46478722: 5915,
     46453506: 3634,
@@ -314,12 +298,12 @@ EXPECTED = {
     46451074: 7104,
     46460546: 2793,
 }
-# the type key of an E46 325i, and the floor its evaluation must clear
+# minimum documents for an E46 325i (type key ET37)
 ET37_FLOOR = {"techdata": 100, "torque": 100, "fluids": 100}
 
 
 def test_database():
-    """Counts, body coverage, the grammar's parse rate, and one real car."""
+    """Counts, body coverage, rule parse rate and one real car."""
     con = sqlite3.connect(f"file:{DIAGDOC}?mode=ro", uri=True)
     cur = con.cursor()
     ids = tuple(CLASSES)
@@ -331,7 +315,6 @@ def test_database():
         ).fetchone()[0]
         eq(got, want, f"class {node_class} holds {want} documents")
 
-    # the body join reaches every one of them
     with_body = dict(
         cur.execute(
             "SELECT i.NODECLASS, COUNT(*) FROM XEP_INFOOBJECTS i "
@@ -344,7 +327,6 @@ def test_database():
     for node_class, want in EXPECTED.items():
         eq(with_body.get(node_class), want, f"class {node_class} resolves a body")
 
-    # the grammar's parse rate over every rule these documents carry
     doc_ids = {
         r[0]
         for r in cur.execute(
@@ -365,7 +347,6 @@ def test_database():
     assert rate >= 95.0, f"the rule grammar parsed only {rate:.1f}%"
     ok(f"the rule grammar parses {rate:.1f}% of {total} rules")
 
-    # one real car: an E46 325i must find real numbers of documents
     car = {
         r[0]
         for r in cur.execute(
@@ -379,7 +360,7 @@ def test_database():
     ok(f"ET37 resolves to {len(car)} characteristics")
 
     def applies(tree):
-        """Evaluate a decoded rule against the car, as the app does."""
+        """Evaluate a decoded rule against the car."""
         if tree is None:
             return True
         op = tree["op"]
@@ -407,7 +388,7 @@ def test_database():
         assert got >= floor, f"ET37 saw only {got} {slug} documents (want {floor}+)"
         ok(f"ET37 sees {got} {slug} documents")
 
-    # and the bodies really parse, over a sample of each class
+    # sample bodies of each class parse
     if os.path.exists(CONTENT):
         content = sqlite3.connect(f"file:{CONTENT}?mode=ro", uri=True)
         for node_class in EXPECTED:
@@ -438,7 +419,7 @@ def test_database():
 
 
 def main():
-    """Run the pure checks, then the database ones when reachable."""
+    """Run the pure checks, then the database ones if present."""
     test_rules()
     test_facts()
     test_groups()

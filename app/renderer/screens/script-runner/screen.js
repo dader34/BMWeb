@@ -1,26 +1,17 @@
 /**
- * @file The Script runner app: drop an INPA script, read what it is, run it.
- *
- * The script the user supplies runs through the SAME path a shipped one does
- * -- it is decoded (or compiled) into the runtime's own exec shape, seeded
- * under the SGBD the script itself names, and opened by ipoProgramOpen. Every
- * confirmation and write gate the module view applies applies here unchanged,
- * because it is the module view: nothing about a file's origin relaxes what
- * the app will put on the wire.
+ * @file Script runner app: drop an INPA script, inspect it, run it.
+ * User scripts run through the same runtime, confirmations and write checks
+ * as shipped ones.
  */
 
-/** The script this screen currently holds, or null. */
+/** The loaded script, or null. */
 let _scriptRunnerLoaded = null;
 
-/**
- * Where the files the user gave are kept for this tab: sessionStorage, so a
- * reload (or the layout switch's redraw) brings the script back -- running,
- * if it was -- and closing the tab forgets it. Never sent anywhere.
- */
+/** sessionStorage key keeping the user's files for this tab. */
 const SR_KEEP = 'bmweb.scriptRunner';
 
 /**
- * Keep the given files for this tab (base64, with their names).
+ * Keep the files for this tab as base64.
  * @param {File[]} files
  * @returns {Promise<void>}
  */
@@ -39,7 +30,7 @@ async function scriptRunnerKeep(files) {
       JSON.stringify({ files: list, running: false })
     );
   } catch (e) {
-    // storage blocked or full: the script just will not survive a reload
+    // storage blocked or full: not kept
   }
 }
 
@@ -53,7 +44,7 @@ function scriptRunnerKept() {
 }
 
 /**
- * Note whether the kept script is running, so a reload starts it again.
+ * Record whether the kept script is running, to restart it on reload.
  * @param {boolean} on
  * @returns {void}
  */
@@ -64,13 +55,12 @@ function scriptRunnerKeepRunning(on) {
   try {
     sessionStorage.setItem(SR_KEEP, JSON.stringify(k));
   } catch (e) {
-    // as above
+    // not kept
   }
 }
 
 /**
- * After a reload: load the kept files again and, when the script was
- * running, start it again (as a shipped module's deep link does).
+ * Reload the kept files and restart the script if it was running.
  * @returns {Promise<void>}
  */
 async function scriptRunnerRestore() {
@@ -102,9 +92,7 @@ function showScriptRunner() {
   sbLeft.textContent = 'script runner';
   const input = `<input type="file" id="sr-input" multiple hidden
              accept=".ipo,.IPO,.ips,.IPS,.src,.SRC,.h,.H" />`;
-  // Two looks over one flow (the ids are the contract): the INPA-style layout
-  // draws a Windows tool -- a file field, group boxes, a status bar -- and the
-  // modern one a drop card over a summary and the Run card.
+  // INPA-style and modern layouts share element ids.
   view.innerHTML = inpaMode()
     ? `<div class="t32-win sr-win" id="sr-win">
       <div class="t32-titlebar">Script runner</div>
@@ -160,8 +148,8 @@ function showScriptRunner() {
 }
 
 /**
- * The F-key bar for the app's own screens.
- * @param {Array<Object>} [extra] Keys to offer before Back.
+ * Set the F-key bar.
+ * @param {Array<Object>} [extra] Keys before Back.
  * @returns {void}
  */
 function scriptRunnerActions(extra) {
@@ -189,8 +177,7 @@ function scriptRunnerActions(extra) {
  */
 function scriptRunnerWire() {
   const input = document.getElementById('sr-input');
-  // the file area opens the picker; a drop lands anywhere on the classic
-  // window, as on a Windows tool, or on the modern drop card
+  // Drop target: the whole classic window, or the modern drop card.
   const area = document.getElementById('sr-drop');
   const drop = document.getElementById('sr-win') || area;
   if (!area || !drop || !input) return;
@@ -229,9 +216,8 @@ function scriptRunnerWire() {
 
 /**
  * Read, decode or compile the dropped files and show what they are.
- * @param {FileList} files The dropped or picked files.
- * @param {boolean} [keep=true] Keep them for this tab (false: they came
- *   from what was kept).
+ * @param {FileList} files
+ * @param {boolean} [keep=true] Keep them for this tab.
  * @returns {Promise<void>}
  */
 async function scriptRunnerLoad(files, keep = true) {
@@ -271,7 +257,7 @@ async function scriptRunnerLoad(files, keep = true) {
 }
 
 /**
- * The classic window's status line; the modern layout has none.
+ * Set the classic window's status line.
  * @param {string} text
  * @returns {void}
  */
@@ -282,12 +268,11 @@ function scriptRunnerStatus(text) {
 
 /**
  * Draw the parse report and, when the script is runnable, the Run button.
- * @param {Object} loaded The loaded script and its build result.
+ * @param {Object} loaded
  * @returns {void}
  */
 function scriptRunnerRender(loaded) {
-  // the drop zone shrinks to one line once a script is in: the report and
-  // the Run card take the page, and a new drop or Choose still works on it
+  // Shrink the drop zone to one line.
   const drop = document.getElementById('sr-drop');
   const line = document.getElementById('sr-loaded');
   if (drop && line) {
@@ -391,8 +376,8 @@ function scriptRunnerRender(loaded) {
 }
 
 /**
- * Work out which module the script drives and offer to run it.
- * @param {Object} loaded The loaded script.
+ * Pick the module the script drives and offer to run it.
+ * @param {Object} loaded
  * @returns {Promise<void>}
  */
 async function scriptRunnerTarget(loaded) {
@@ -423,18 +408,11 @@ async function scriptRunnerTarget(loaded) {
 }
 
 /**
- * Hand the script to the live runtime.
- *
- * The exec is seeded under the SGBD the script named, then opened exactly as a
- * shipped module is: the runtime fetches it from the cache, applies its own
- * confirmations and write gates, and talks to the car through the same shim.
- *
- * @param {Object} loaded The loaded script.
+ * Run the script in the live runtime under its SGBD, like a shipped module.
+ * @param {Object} loaded
  * @returns {Promise<void>}
  */
 async function scriptRunnerRun(loaded) {
-  // the running script is the screen: the layout switch and a reload open
-  // it again instead of dropping back to the file page
   lastScreen = () => scriptRunnerRun(loaded);
   scriptRunnerKeepRunning(true);
   const target = loaded.target || { sgbd: loaded.stem.toLowerCase() };
@@ -453,8 +431,7 @@ async function scriptRunnerRun(loaded) {
     code: loaded.stem.toUpperCase(),
     label: `${loaded.name} (supplied script)`,
     _variant: sgbd.toUpperCase(),
-    // no chassis: this screen is not a car's module, and setting one would
-    // send the runtime's own routing to the vehicle view
+    // No chassis, or the runtime routes to the vehicle view.
   };
   view.innerHTML =
     '<div class="etk-idcard sr-card"><div class="results-panel" id="sr-host"></div></div>';

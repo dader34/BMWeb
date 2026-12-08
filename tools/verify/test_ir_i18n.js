@@ -1,10 +1,5 @@
 #!/usr/bin/env node
-// Guard: captions translate through EXACT dictionaries only (screens/module/ir.js
-// irLabel): the ECU's own map from data/inpa-i18n/<ECU>.json, then the shared
-// INPA chrome table. No word rules -- a caption with no entry shows as BMW
-// wrote it, and strings BMW shipped in English are never touched.
-//
-//   node tools/verify/test_ir_i18n.js
+// Captions translate through exact dictionaries only; anything else stays as written.
 const fs = require('fs');
 const path = require('path');
 
@@ -14,7 +9,7 @@ const load = (stem) =>
   JSON.parse(fs.readFileSync(path.join(IRDIR, `${stem}.json`), 'utf8'));
 
 let LANG = 'en';
-// read by the eval'd translate.js below, which eslint cannot see
+// used by the eval'd translate.js
 // eslint-disable-next-line no-unused-vars
 const lang = () => LANG;
 eval(fs.readFileSync(path.join(R, 'app/renderer/core/translate.js'), 'utf8'));
@@ -24,8 +19,7 @@ global.window = {
     fs.readFileSync(path.join(R, 'data/inpa-i18n/_shared.json'), 'utf8')
   ),
 };
-// `function` declarations inside eval() stay local to this scope, which is
-// where the assertions run -- no copies of the code under test
+// eval keeps the functions in this scope
 eval(
   fs.readFileSync(path.join(R, 'app/renderer/screens/module/ir.js'), 'utf8')
 );
@@ -35,10 +29,7 @@ const ok = (cond, msg) => {
   if (!cond) fails.push(msg);
 };
 
-// ---- the ECU's own map, resolved offline --------------------------------
-// INPA prints ONE heading over ten keys ("ABS primary signals [pulses/sec]"),
-// so each DWS row shows the SGBD's own description -- German. Those strings
-// never appear in the .IPO, so the per-ECU file carries them explicitly.
+// ---- the ECU's own map ----
 {
   const dws = load('DWS');
   irUseTranslations(dws);
@@ -63,8 +54,7 @@ const ok = (cond, msg) => {
         '< Shift > + < F6 >  Plant mode',
     `key legend: ${JSON.stringify(irLabel('< F4  >         Bandmode'))}`
   );
-  // a padded caption resolves through its collapsed form and keeps its
-  // indentation, so a translated cell stays on its column
+  // a padded caption keeps its indentation
   ok(
     irLabel('  Radgeschwindigkeit   vorne links :') ===
       '  Wheel speed front left :',
@@ -89,9 +79,7 @@ const ok = (cond, msg) => {
   irUseTranslations(null);
 }
 
-// ---- whole-phrase menu captions -------------------------------------------
-// "Fehlerspeicher lesen" is verb-last and no word table can reorder it -- so
-// each is an entry in the ECU's own file, or in the shared softkey table.
+// ---- whole-phrase menu captions ----
 {
   const ms = load('MS450');
   ok(
@@ -116,10 +104,7 @@ const ok = (cond, msg) => {
     ['Systemdiagnosen', 'System diagnostics'],
     ['Bildschirm drucken', 'Print screen'],
     ['Gesteuerte LuftFührung GLF', 'Controlled air guidance (GLF)'],
-    // monitor rows arrive at RUNTIME from the SGBD's result descriptions,
-    // exactly what a word table mangled ("Zaehler Ueberdrehzahl" ->
-    // "counter UeberRPM"), so the override ships whether or not the
-    // bytecode holds the string
+    // runtime-only SGBD text, still in the override
     ['Ansteuerung Einlass mit 50 %', 'Activate intake at 50%'],
     ['Ansteuerung zurück an DME', 'Return control to DME'],
     ['DMTL Heizung ein', 'DMTL heater on'],
@@ -134,7 +119,7 @@ const ok = (cond, msg) => {
       `MS450 irLabel(${JSON.stringify(de)}) = ${JSON.stringify(irLabel(de))}`
     );
   }
-  // every MS450 caption the script prints should be English by now
+  // every MS450 caption the script prints is English
   let german = 0;
   for (const [de, en] of Object.entries(ms.i18n)) {
     if (/[äöüßÄÖÜ]/.test(en)) german++;
@@ -144,7 +129,7 @@ const ok = (cond, msg) => {
   irUseTranslations(null);
 }
 
-// ---- the shared chrome table needs no ECU map ------------------------------
+// ---- the shared table needs no ECU map ----
 {
   irUseTranslations(null);
   const shared = global.window.BMW_I18N_SHARED;

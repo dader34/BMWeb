@@ -1,16 +1,10 @@
-/**
- * @file ISTA shell: fault picking, the diagnostic documents, the test plan and the ABL runner that steps through a plan's modules.
- */
+/** @file ISTA shell: fault clearing, diagnosis documents, the test plan and its test module runner. */
 
 /* exported istaClearPicked, istaBrowse, istaDiagLoad, istaDiagBody, istaPlanGroups, istaOpenPlanDoc, istaCalcPlan, istaOpenPlanRow, istaAblRunner */
 
 /**
- * Clear the fault memory of the module a picked fault came from.
- *
- * Routed through the app's own per-module clear, which asks first and then
- * RE-READS to prove the memory is empty. A clear that reports success
- * without re-reading hides a live fault that re-enters the moment the ECU
- * sees it again, so this must not grow a shortcut.
+ * Clear the picked fault's module through the app's confirming clear.
+ * Keep the re-read after clearing so a returning fault shows.
  * @param {object} row - the picked fault row
  * @param {() => void} after - redraw the table
  * @returns {Promise<void>}
@@ -29,14 +23,11 @@ async function istaClearPicked(row, after) {
 }
 
 /**
- * Draw a browser page (tree, list, document) into the content area.
- *
- * One call site for every structure page, so the deep-link slots and the
- * selection state are handled the same way whichever tree is showing.
- * @param {HTMLElement} host - where to draw
+ * Draw a structure browser page (tree, list, document).
+ * @param {HTMLElement} host
  * @param {object} src - a BrowserSource
- * @param {string} key - which browser's state this is
- * @param {object} [opts] - passed through to browserPaint
+ * @param {string} key - browser state key
+ * @param {object} [opts] - passed to browserPaint
  * @returns {void}
  */
 function istaBrowse(host, src, key, opts) {
@@ -46,10 +37,7 @@ function istaBrowse(host, src, key, opts) {
       `build.</div>`;
     return;
   }
-  // THE BROWSER'S OWN STYLES ARE SCOPED under .ista-repair, because the
-  // repair manual is where it was written. Every page that reuses it needs
-  // that class on an ancestor or the two panes collapse into unstyled boxes
-  // -- it names the widget's vocabulary, not the repair manual.
+  // The browser's styles are scoped under .ista-repair.
   host.classList.add('ista-repair');
   if (!istaState.browse) istaState.browse = {};
   if (!istaState.browse[key])
@@ -60,16 +48,14 @@ function istaBrowse(host, src, key, opts) {
       doc: null,
     };
   const options = { ...(opts || {}) };
-  // in the workshop shell the two panes come from the tool's own layout;
-  // the open document stays the browser's
   if (!options.panes && typeof istaBrowseShell === 'function')
     options.panes = istaBrowseShell(options.shell);
   browserPaint(host, src, istaState.browse[key], options);
 }
 
 /**
- * Load a diagnosis structure for a chassis.
- * @param {string} chassis - the chassis id
+ * Load a diagnosis structure, narrowed to the car when given.
+ * @param {string} chassis
  * @param {string} which - fault-pattern, function-structure, component-structure
  * @returns {Promise<object|null>}
  */
@@ -78,28 +64,17 @@ async function istaDiagLoad(chassis, which, car) {
   if (!code) return null;
   const res = await istaDiagFetch(`${code}/${which}.json.gz`);
   if (!res) return null;
-  // the structures ship gzipped, and a plain file server serves them as
-  // bytes rather than as content-encoding: gzip, so they are unpacked here
-  // with the same library the chassis archives use
   const buf = new Uint8Array(await res.arrayBuffer());
   if (typeof fflate === 'undefined') return null;
   const tree = JSON.parse(
     new TextDecoder('utf-8').decode(fflate.gunzipSync(buf))
   );
-  // THE EXTRACT IS CHASSIS-WIDE; this car is one of the chassis's builds.
-  // Narrowing here rather than at each page means the tree, the hits line
-  // and Text Search all count the same documents -- a search that found a
-  // document the tree does not list would be the worst of both.
+  // Narrow here so the tree, hit count and Text Search agree.
   if (!car || typeof istaDiagGate !== 'function') return tree;
   const keys = await istaProbe(() =>
     typeof techDataCarKeys === 'function' ? techDataCarKeys(car, chassis) : null
   );
   if (!keys || !keys.ids || !keys.ids.size) return tree;
-  // THE FACTS COME FROM THE ONE BUILDER EVERY GATE USES (techDataCarFacts):
-  // the build date as year*100+month, the way the evaluator compares a DATE
-  // leaf, and the order's SA codes the Garage keeps. A "YYYY-MM" string
-  // built here once made every dated clause a decided false, which pruned
-  // the branches it guarded instead of keeping them.
   const facts =
     typeof techDataVehicleFacts === 'function'
       ? await techDataVehicleFacts(car, chassis)
@@ -109,15 +84,12 @@ async function istaDiagLoad(chassis, which, car) {
 
 /**
  * A diagnosis document's body, rendered.
- * @param {string} chassis - the chassis id
+ * @param {string} chassis
  * @param {object} doc - the document row
  * @returns {Promise<string>} HTML
  */
 async function istaDiagBody(chassis, doc) {
   const code = String(chassis || '').toUpperCase();
-  // an ABL test module is a compiled procedure: its halves are documents but
-  // the procedure itself cannot run here, and the page says so rather than
-  // pretending a button will start it
   if (doc && doc.type === 'ABL')
     return (
       `<div class="irabl"><div class="irabl-pane">` +
@@ -134,29 +106,19 @@ async function istaDiagBody(chassis, doc) {
       new TextDecoder('utf-8').decode(fflate.gunzipSync(bytes))
     );
   });
-  // istaDiagBodyHtml handles a missing body itself, and it is the ONLY path
-  // from here: the old fallback tested for a repairBodyHtml that does not
-  // exist anywhere in the app, so every document fell through to a raw
-  // JSON dump.
   return istaDiagBodyHtml(body);
 }
 
 /**
- * The Service plan's groups, per list.
- *
- * The hit list groups the linked procedures UNDER THE FAULT that points at
- * them, because that is the question a technician is asking: this fault is
- * stored, what does BMW say to do about it. A fault with no linked procedure
- * keeps its heading and says so.
+ * A Service plan list's groups: by component for the test plan, by fault for
+ * the hit list.
  * @param {string} which - hit-list, test-plan or programming-plan
  * @param {object|null} car - the picked GarageCar
- * @returns {Promise<object[]>} the groups
+ * @returns {Promise<object[]>}
  */
 async function istaPlanGroups(which, car) {
   if (which === 'programming-plan') return [];
   if (which === 'test-plan') {
-    // the plan groups UNDER THE COMPONENT, which is what the frames show: a
-    // grey heading row carrying the group's priority, its ABL rows beneath
     const rows = istaTestPlan(car);
     return rows.length && typeof istaPlanGroupRows === 'function'
       ? istaPlanGroupRows(rows)
@@ -187,8 +149,8 @@ async function istaPlanGroups(which, car) {
 }
 
 /**
- * Open a Service plan row's document in the viewer.
- * @param {object} row - the picked row
+ * Open a Service plan row's document.
+ * @param {object} row
  * @returns {void}
  */
 function istaOpenPlanDoc(row) {
@@ -213,19 +175,12 @@ function istaOpenPlanDoc(row) {
 }
 
 /**
- * Calculate the test plan for one stored fault.
- *
- * TWO SOURCES, AND THE BETTER ONE WINS PER FAULT. The fault-to-procedure
- * links the Hit list already uses name the procedure in words; the
- * recovered modules' per-chassis index names it by identifier, which is
- * what the module window needs to open anything. So a fault the index
- * covers contributes a runnable row, a fault only the links cover
- * contributes a readable one, and a fault neither covers contributes
- * nothing rather than a row that dead-ends.
- * @param {object} fault - the picked fault row, from istaFaultRows
+ * Calculate the test plan rows for one stored fault: test modules from the
+ * index, else the linked document.
+ * @param {object} fault - from istaFaultRows
  * @param {object|null} car - the picked GarageCar
- * @param {string} chassis - the development code
- * @returns {Promise<object[]>} the rows to push into the plan
+ * @param {string} chassis - development code
+ * @returns {Promise<object[]>}
  */
 async function istaCalcPlan(fault, car, chassis, opts) {
   if (!fault) return [];
@@ -235,23 +190,9 @@ async function istaCalcPlan(fault, car, chassis, opts) {
   const idx = await istaProbe(() =>
     typeof istaAblIndex === 'function' ? istaAblIndex(chassis) : null
   );
-  // the index's fault links: {faults: {"0041AA": ["ABL-DIT-B1362_D6LDF"]}}
-  // and a per-module row of what to call it and where it belongs
   const byFault = (idx && idx.faults) || {};
   const modules = (idx && idx.modules) || {};
-  // THE INDEX KEYS FAULTS IN DECIMAL, AND THE SCREEN SHOWS HEX. ISTA's own
-  // database stores XEP_FAULTCODES.CODE as a decimal string -- the fault a
-  // workshop writes 0B32 is keyed "2866" -- so a hex code looked up as-is
-  // either misses or, far worse, hits a different fault that happens to
-  // share the digits. "0B" found decimal key 11 and returned its 46 modules:
-  // brake light switch, coolant temperature, oil level, heating flaps. A
-  // steering-angle fault produced a plan about the heater.
-  //
-  // THE TABLE ALSO SHOWS THE LOCATION BYTE, NOT THE WHOLE WORD. faultFields
-  // prefers the short form a workshop reads (0B), while the links are keyed
-  // on the full fault word (0B32). The raw answer is still on the row, so
-  // the full word is recovered from it and tried first -- it identifies one
-  // procedure where the location byte alone identifies dozens.
+  // The table may show only the location byte; recover the full fault word.
   const raw = fault.raw || {};
   const sgbd = String(fault.sgbd || '').toLowerCase();
   const full =
@@ -259,17 +200,8 @@ async function istaCalcPlan(fault, car, chassis, opts) {
       ? String(hexText(raw.F_HEX_CODE) || '').replace(/[^0-9a-fA-F]/g, '')
       : '';
 
-  // THE INDEX IS KEYED TWO WAYS, AND ONLY ONE OF THEM IS SAFE ALONE.
-  // BMW's links are written both bare ("B7") and scoped to the module that
-  // reports them ("dsc_e46:B7"). The bare key is a LOCATION BYTE shared
-  // across the whole car: "B" links 48 procedures spanning mirrors, seats,
-  // headlights and the K-bus, because dozens of modules number a fault at
-  // that location. Handing those to a technician who picked one row is
-  // worse than handing them nothing -- it buries the answer in noise and
-  // implies BMW linked them.
-  //
-  // So the scoped key is tried first, then the full fault word, and the
-  // bare location byte only when it is specific enough to mean something.
+  // Links are keyed scoped ("dsc_e46:B7") and bare ("B7"); try the most
+  // specific first.
   const spell = (h) => {
     const out = [];
     for (const k of [h, h.replace(/^0+/, ''), h.padStart(4, '0')])
@@ -277,9 +209,7 @@ async function istaCalcPlan(fault, car, chassis, opts) {
     return out;
   };
   const tiers = [];
-  // 0. THE TOOL'S OWN LOOKUP: the fault location the module reported, under
-  //    the module's variant. That number is what ISTA resolves a fault code
-  //    by, so it is tried before any spelling recovered from the display.
+  // 0. fault location number under the module's variant
   const ort = Number(raw.F_ORT_NR);
   if (
     sgbd &&
@@ -293,15 +223,11 @@ async function istaCalcPlan(fault, car, chassis, opts) {
     tiers.push(
       [...(full ? spell(full) : []), ...spell(code)].map((k) => `${sgbd}:${k}`)
     );
-  // AN EXACT CALCULATION STOPS HERE. The tool links a procedure to a fault
-  // code OF AN ECU VARIANT and to nothing looser; the unscoped tiers below
-  // are this build's guesses for a fault it cannot place, and a calculation
-  // that claims to be ISTA's must not mix them in.
+  // An exact calculation stops here; the tiers below are guesses.
   const exact = !!(opts && opts.exact);
-  // 2. the full fault word, which identifies one fault rather than a family
+  // 2. the full fault word
   if (!exact && full && full !== code) tiers.push(spell(full));
-  // 3. the bare code, but only when it is a whole word rather than the
-  //    location byte a hundred modules share
+  // 3. the bare code, unless it is just a location byte
   if (!exact && code.replace(/^0+/, '').length > 2) tiers.push(spell(code));
 
   const collect = (list) => {
@@ -328,8 +254,7 @@ async function istaCalcPlan(fault, car, chassis, opts) {
     });
   }
   if (out.length || exact) return out;
-  // no index, or no link for this fault: the linked document still tells a
-  // technician what BMW says to do, so the row is worth having
+  // No module link: fall back to the fault's document.
   await istaProbe(() =>
     typeof loadIstaTests === 'function' ? loadIstaTests() : null
   );
@@ -350,12 +275,11 @@ async function istaCalcPlan(fault, car, chassis, opts) {
 }
 
 /**
- * Open a test plan row: the module window when the module ships, the
- * document when only the link does, and a grey note when neither.
- * @param {object} row - the picked plan row
+ * Open a test plan row: its module, else its document, else a note.
+ * @param {object} row
  * @param {object|null} car - the picked GarageCar
- * @param {string} chassis - the development code
- * @param {Function} [after] - called when the window closes, to redraw
+ * @param {string} chassis - development code
+ * @param {Function} [after] - called when the window closes
  * @returns {Promise<void>}
  */
 async function istaOpenPlanRow(row, car, chassis, after) {
@@ -365,7 +289,6 @@ async function istaOpenPlanRow(row, car, chassis, after) {
       ? await istaProbe(() => istaAblLoad(row.id, chassis))
       : null;
   if (!graph) {
-    // a row whose module this build does not ship still has its document
     if (row.doc) return istaOpenPlanDoc(row);
     if (typeof istaPageGrey === 'function' && typeof showIsta === 'function')
       return istaOpenPlanNote(row);
@@ -378,39 +301,21 @@ async function istaOpenPlanRow(row, car, chassis, after) {
 }
 
 /**
- * What a test module needs from the app to run against this car.
- *
- * ONE RUNNER FOR EVERY MODULE RUN: the module window and the feature
- * detection the vehicle test performs (istaFfmResolve) drive the same
- * hooks, so an activation asks first in both, a group resolves to the
- * variant that answers in both, and the fault list comes off the stored
- * scan in both.
+ * The host hooks a test module needs to run against this car.
  * @param {object|null} car - the picked GarageCar
- * @param {string} chassis - the development code
- * @param {object|null} vehicleText - the vehicle_state names table
- * @returns {object} the engine's host hooks (job, module, native, vehicleText)
+ * @param {string} chassis - development code
+ * @param {object|null} vehicleText - vehicle state names
+ * @returns {object} {job, module, native, vehicleText}
  */
 function istaAblRunner(car, chassis, vehicleText) {
   return {
-    // the module addresses a GROUP; the app resolves it to the variant
-    // that answers on this car, exactly as every other screen does
     job: async (spec) => {
       let sgbd = spec.sgbd;
       if (!sgbd && spec.group && typeof webResolveVariant === 'function')
         sgbd = await istaProbe(() => webResolveVariant(spec.group));
       if (!sgbd) return null;
       const q = spec.argText ? `?arg=${encodeURIComponent(spec.argText)}` : '';
-      // AN ACTIVATION ASKS FIRST. A module's STEUERN_* job drives a
-      // component (the cluster self-test sweeps every gauge and lamp),
-      // and the app's contract is that a write is confirmed unless the
-      // user turned actuator confirmations off -- the same rule the ECU
-      // window and the raw job runner follow. The module's own words are
-      // the warning; this is the consent.
-      // DIAGNOSE_ENDE is classed a write (no read token, default-deny)
-      // but it ends the diagnostic session and drives nothing, and the
-      // library modules send it after every activation: a confirm for
-      // it would be noise on every run, teaching the hand to click
-      // through the confirm that matters.
+      // Confirm every activation (DIAGNOSE_ENDE drives nothing).
       const write =
         typeof isWriteJob === 'function' &&
         isWriteJob(spec.job) &&
@@ -430,14 +335,7 @@ function istaAblRunner(car, chassis, vehicleText) {
         });
         if (!okGo) return { refused: true, job: spec.job, sgbd };
       }
-      // A FAILED JOB IS REPORTED, NOT SWALLOWED. api() throws the
-      // router's real reason -- "no module answered on the wire", an
-      // IFH code, "no job code shipped" -- and turning that into null
-      // told the engine "no communication" and told the technician
-      // nothing: an activation they had just been warned about could
-      // simply not happen, silently. The reason travels back; an
-      // activation's failure is shown, a read's is the flow's own
-      // no-communication path.
+      // Return a failed job's reason, not null.
       try {
         return await api(
           `/api/ecu/${sgbd}/run/${encodeURIComponent(spec.job)}${q}`,
@@ -458,11 +356,7 @@ function istaAblRunner(car, chassis, vehicleText) {
         : null,
     vehicleText: vehicleText || null,
     native: {
-      // THE FAULT LIST IS ALREADY READ. The library module the engine
-      // would otherwise run asks the car for the fault memory of a
-      // group; the Garage scan holds that answer, so the stand-in
-      // filters the stored faults by the module's own fault locations
-      // rather than putting the car back on the bus for them.
+      // Fault lists come from the stored scan, not the car.
       submodule: async ({ seed }) => istaAblFaultList(seed, car),
       faultList: async ({ vars }) => istaAblFaultList(vars, car),
     },
@@ -470,17 +364,13 @@ function istaAblRunner(car, chassis, vehicleText) {
 }
 
 /**
- * Run a recovered test module in the shell's content area.
- *
- * This is the seam between the step player and the app: the engine asks for
- * a job, a library module, a fault list or a document, and each of those is
- * something the app already does. Nothing here re-implements any of them.
- * @param {object} graph - the recovered module
- * @param {object} row - the plan row it came from
+ * Run a test module in the shell's content area.
+ * @param {object} graph - the module
+ * @param {object} row - its plan row
  * @param {object|null} car - the picked GarageCar
- * @param {string} chassis - the development code
+ * @param {string} chassis - development code
  * @param {Function} [after] - called when the window closes
- * @returns {Promise<void>} resolves when the window is closed
+ * @returns {Promise<void>} resolves when the window closes
  */
 async function istaRunAblModule(graph, row, car, chassis, after) {
   const view = document.getElementById('view');
@@ -491,9 +381,7 @@ async function istaRunAblModule(graph, row, car, chassis, after) {
   view.appendChild(host);
   if (typeof setActions === 'function') setActions([]);
 
-  // A TEST HOOK, AND ONLY BEHIND A QUERY FLAG. Driving the window headless
-  // needs a car that answers; wiring one in without the flag would mean a
-  // build that can be fed fake readings from a link.
+  // Test hook; keep it behind the query flag.
   const fake =
     typeof location !== 'undefined' &&
     /[?&]abltest=1\b/.test(location.search) &&
@@ -502,7 +390,7 @@ async function istaRunAblModule(graph, row, car, chassis, after) {
       ? window.__ablRunner
       : null;
 
-  // the documents the module's diagnosis object links to, by identifier
+  // the module's linked documents
   const idx = await istaProbe(() =>
     typeof istaAblIndex === 'function' ? istaAblIndex(chassis) : null
   );
@@ -513,8 +401,7 @@ async function istaRunAblModule(graph, row, car, chassis, after) {
       idx.modules[(row && row.id) || (graph && graph.identifier)].documents) ||
     [];
 
-  // the names a vehicle_state step shows ("Ignition", "Switch on terminal
-  // R."), one small table for every module rather than a copy in each graph
+  // vehicle state names, shared by every module
   const vehicleText = await istaProbe(() =>
     typeof istaAblFetch === 'function'
       ? istaAblFetch('vehicle-states.json')
@@ -524,25 +411,14 @@ async function istaRunAblModule(graph, row, car, chassis, after) {
   return new Promise((resolve) => {
     istaAblWindow(host, {
       graph,
-      // A PLAN ROW IS A POINTER, NOT A COPY (see plan.js), so the row
-      // carries no documents to hand on: the module's own linked documents
-      // are read from the index when the window opens, the same place the
-      // graph itself comes from.
       docs: (doc, label) => istaAblDocHtml(doc, label, chassis, linked),
-      // clicking a component on a schematic is how the tool moves from
-      // "which wire" to "where is it": the anchor carries the designator,
-      // and these two hand the window the lookup without teaching it the
-      // shape of the wiring index
+      // schematic component clicks
       bindDesignators: (box, open) =>
         istaWiringBindDesignators(box, chassis, open),
       designatorDocs: (key) => istaWiringForDesignator(chassis, key),
       designatorHtml: (id) => istaWiringDocHtml(chassis, id),
       runner: fake || istaAblRunner(car, chassis, vehicleText),
-      // THE RUN IS WRITTEN BACK. A module that ends leaves its result on
-      // the plan row, so the State column's square carries the legend's
-      // colour and the technician can see at a glance what has been done
-      // and what is still open. The mapping from the six CollectiveResult
-      // values to the plan's five states lives in plan.js.
+      // Save the result as the plan row's state.
       onDone: (verdict) => {
         if (!row || !row.id || typeof istaPlanSetState !== 'function') return;
         const state =
@@ -562,13 +438,7 @@ async function istaRunAblModule(graph, row, car, chassis, after) {
 }
 
 /**
- * The fault-memory library module's contract, off the stored scan.
- *
- * The recovered library returns a wall of parallel arrays; what its callers
- * actually read out of them is the count of matching faults, the resolved
- * SGBD and the identification status. Those three come straight from the
- * scan the Garage already holds, filtered to the fault locations the
- * calling module named.
+ * The fault-memory library module's results, from the stored scan.
  * @param {object} vars - the caller's variables (SG_gruppe_v, Fehlerorte_v)
  * @param {object|null} car - the picked GarageCar
  * @returns {object} the variables the caller reads back
@@ -586,9 +456,7 @@ function istaAblFaultList(vars, car) {
     typeof istaFaultRows === 'function'
       ? istaFaultRows(scan && scan.report)
       : [];
-  // the module names an ECU GROUP; the scan names the variant that answered
-  // for it, so the match is on the module the fault came from rather than
-  // on a group name the scan never carried
+  // Match by fault location; the group is not compared.
   const mine = rows.filter((r) => {
     if (!places.length) return true;
     const code = String(r.code || '')

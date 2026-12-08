@@ -1,6 +1,5 @@
 /**
- * @file Wiring as its own section: the landing page where the car is picked
- * (or identified by VIN) rather than arriving via a chassis.
+ * @file Wiring landing page: pick a car or enter a VIN.
  */
 
 import {
@@ -24,21 +23,20 @@ import { showWiring, wiringOn } from './screen.mjs';
 import { wiringLoadingEl } from './tree.mjs';
 import { buildWiringVinBox } from './vin.mjs';
 
-/** How many chassis get a number key on the picker's F-key bar. */
+/** Chassis that get a number key. */
 export const WIRING_PICKER_HOTKEYS = 9;
 
 /**
- * One car on the picker: an F-key row in INPA mode, a card otherwise.
- * @param {string} id - chassis code
- * @param {number} i - position in the list (numbers the F-key row)
- * @param {boolean} classic - the INPA skin is on (WDS chrome)
+ * One car on the picker: an F-key row (classic) or a card.
+ * @param {string} id
+ * @param {number} i - List position.
+ * @param {boolean} classic
  * @returns {HTMLButtonElement}
  */
 export function wiringChassisCard(id, i, classic) {
   const tag = chassisTag(id) || 'BMW';
   const card = document.createElement('button');
   if (classic) {
-    // INPA idiom: an F-key list, not cards
     card.className = 'inpa-fn';
     card.innerHTML =
       `<span class="inpa-fn-key">&lt; F${i + 1} &gt;</span>` +
@@ -55,9 +53,7 @@ export function wiringChassisCard(id, i, classic) {
 }
 
 /**
- * The note shown when no car ships wiring. NOT an error (errorBlock's
- * cable/ignition advice would be irrelevant): the hosted site just can't
- * carry 1.1 GB over the GitHub Pages cap.
+ * Note shown when the build has no wiring data.
  * @returns {HTMLDivElement}
  */
 export function wiringAbsentNote() {
@@ -74,15 +70,14 @@ export function wiringAbsentNote() {
 }
 
 /**
- * Whether wiring wears WDS's own look: the classic layout (the top bar's
- * switch) or the INPA skin.
+ * Whether to use the classic WDS look.
  * @returns {boolean}
  */
 export function wiringClassic() {
   return inpaMode() || inpaTheme();
 }
 
-/** WDS's series names: the model line before the chassis code. */
+/** Series name per chassis. */
 export const WDS_SERIES = {
   E38: '7',
   E39: '5',
@@ -103,8 +98,7 @@ export const WDS_SERIES = {
 };
 
 /**
- * A side-on saloon in WDS's grey, standing in for the series photo when
- * there is none (WDS's pictures are not part of this build).
+ * Car silhouette used when there is no series photo.
  * @returns {string} SVG markup
  */
 export function wiringCarSilhouette() {
@@ -119,10 +113,8 @@ export function wiringCarSilhouette() {
 }
 
 /**
- * One series on WDS's selection page: the caption bar ("3  E46") over its
- * picture. A photo at img/wds-series/<chassis>.jpg is used when the build
- * carries one; otherwise the drawn car stands in.
- * @param {string} id - chassis code
+ * One series tile: caption over its photo, else the silhouette.
+ * @param {string} id
  * @returns {HTMLButtonElement}
  */
 export function wiringSeriesTile(id) {
@@ -146,9 +138,7 @@ export function wiringSeriesTile(id) {
 }
 
 /**
- * WDS's series-selection page: its toolbar and blue title bar (the same
- * chrome the diagram screen wears), the "Series selection" bar, and the
- * white page the tiles go on.
+ * Classic series-selection page frame.
  * @returns {string}
  */
 export function wiringSeriesFrameHtml() {
@@ -172,7 +162,7 @@ export function wiringSeriesFrameHtml() {
 }
 
 /**
- * The picker's Back key: out to the Apps hub.
+ * Back to the Apps hub.
  * @returns {{key: string, keyLabel: string, label: string, kind: string, fn: () => void}}
  */
 export function wiringPickerBackAction() {
@@ -186,7 +176,7 @@ export function wiringPickerBackAction() {
 }
 
 /**
- * The picker: a VIN entry card, then every car with diagrams.
+ * Show the picker: a VIN box, then every car with diagrams.
  * @returns {Promise<void>}
  */
 export async function showWiringChassis() {
@@ -196,16 +186,13 @@ export async function showWiringChassis() {
     { label: 'Apps', fn: showApps },
     { label: 'Wiring' },
   ]);
-  // the reader may leave while this screen loads (screenOwner)
+  // the user may leave while this loads
   const _mine = screenOwner();
   dom.sbLeft.textContent = 'wiring';
-  // no F-key bar on wiring, either layout (the diagram screen drops it too);
-  // Esc and the number keys still work. setCrumbs restores it.
+  // hide the F-key bar; keys still work
   document.body.classList.add('wds-nofkeys');
   setActions([wiringPickerBackAction()]);
 
-  // WDS's own look in the classic layout (or under the INPA skin): its
-  // series-selection page, picture tiles under WDS's toolbar and title bar
   const classic = wiringClassic();
   let host = dom.view;
   if (classic) {
@@ -221,15 +208,12 @@ export async function showWiringChassis() {
     );
   }
 
-  // VIN search: decode the VIN to a chassis (same index the Parts catalogue
-  // uses) and open its wiring. A saved VIN is remembered and pre-filled, so a
-  // returning user is one Enter away from their car.
   host.appendChild(buildWiringVinBox());
 
   const grid = document.createElement('div');
   grid.className = classic ? 'wds-series-grid' : 'chassis-grid stagger';
 
-  // fill the page while the 21 probes run (several seconds on a hosted site)
+  // loading state while the chassis are probed
   const wait = wiringLoadingEl('Looking for the vehicles with diagrams…');
   host.appendChild(wait);
   host.appendChild(grid);

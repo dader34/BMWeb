@@ -1,46 +1,40 @@
 /**
- * @file Whole-vehicle sweep: the printed reports -- the fault report (native
- * PDF via the Electron bridge, or the shared web print helper) and the
- * identification report.
- *
- * Last piece of screens/sweep/. Shared by the whole-car error sweep and the
- * single-ECU export (faults.js) so both reports look identical, via the
- * shared faultFields projection (faults.js) so codes/names/state match the
+ * @file Whole-vehicle fault report (native PDF or web print) and
+ * identification report. Values come from faultFields so they match the
  * on-screen rows.
  */
 
 /* exported printIdentReport */
 
 /**
- * One column of the fault table, the ONE definition both report paths
- * render from.
+ * A fault table column, shared by both report paths.
  * @typedef {object} FaultColumn
- * @property {'code'|'name'|'type'|'count'|'state'} key - Which value.
- * @property {string} label - Header text.
- * @property {string} width - CSS width for the <colgroup>, '' for elastic.
- * @property {string} cls - Cell class in the native table.
- * @property {string} prCls - Cell class in the web print table.
- * @property {boolean} [detailOnly] - Left blank on a module with no
- *   detailed read.
+ * @property {'code'|'name'|'type'|'count'|'state'} key
+ * @property {string} label - header
+ * @property {string} width - '' for elastic
+ * @property {string} cls - native table class
+ * @property {string} prCls - web print class
+ * @property {boolean} [detailOnly] - blank without a detailed read
  */
 
 /**
- * A fault projected for display (faults.js faultFields).
+ * A fault prepared for display.
  * @typedef {object} FaultFields
- * @property {string} code - The code shown (text code, P-code, location or
- *   hex).
- * @property {string} hex - The raw fault word when it differs from `code`.
- * @property {string} pcode - The SAE P-code when it differs from `code`.
- * @property {string} name - The English name.
- * @property {boolean} present - Present now, as opposed to stored.
- * @property {string} ftype - static / intermittent / the ECU's own text.
- * @property {string|number} count - Occurrence counter.
+ * @property {string} code
+ * @property {string} hex - raw fault word, if different
+ * @property {string} pcode - P-code, if different
+ * @property {string} name - English name
+ * @property {boolean} present - present now, not just stored
+ * @property {string} ftype
+ * @property {string|number} count
  */
 
-/** A [label, value] pair of the meta strip under the report title. */
-/** @typedef {[string, string|number]} ReportMetaPair */
+/**
+ * Meta strip [label, value].
+ * @typedef {[string, string|number]} ReportMetaPair
+ */
 
-/** The native PDF's stylesheet. */
+/** Native PDF stylesheet. */
 const FAULT_REPORT_CSS = `
     * { box-sizing: border-box; }
     body { font: 13px -apple-system, "Helvetica Neue", Arial, sans-serif; color: #14181d; margin: 0; padding: 0 4px; }
@@ -91,22 +85,8 @@ const FAULT_REPORT_CSS = `
     footer { margin-top: 18px; padding-top: 8px; border-top: 1px solid #ddd; font-size: 10px; color: #999; }`;
 
 /**
- * The ONE column definition both report paths render from -- the native
- * savePdf table (faultModuleBlock) and the web print table
- * (printFaultReport). Header labels, order, widths and alignment live here
- * once so the two paths cannot drift into a header that no longer sits over
- * its column.
- *
- * Every module renders the SAME five fixed-width columns, even a module with
- * no detail read (DS2): its Type/Count cells are simply left blank. That is
- * the point -- each faulty module is its own <table>, and if the compact
- * modules dropped Type/Count their STATE column would land at a different
- * x-position than the detailed tables above them, so scanning the report the
- * STATE column would wander. One shared <colgroup> of explicit widths
- * (table-layout:fixed) pins Code / Type / Count / State to the same x across
- * every module block and every printed page; DESCRIPTION takes the remaining
- * elastic width.
- * @returns {FaultColumn[]} The five columns, in order.
+ * The five fixed fault columns, identical in every module's table.
+ * @returns {FaultColumn[]}
  */
 function faultColumns() {
   return [
@@ -145,9 +125,9 @@ function faultColumns() {
 }
 
 /**
- * The <colgroup> for the shared columns.
- * @param {FaultColumn[]} columns - The columns.
- * @returns {string} The colgroup HTML.
+ * The <colgroup> for the columns.
+ * @param {FaultColumn[]} columns
+ * @returns {string} HTML
  */
 function faultColgroup(columns) {
   return `<colgroup>${columns
@@ -156,22 +136,19 @@ function faultColgroup(columns) {
 }
 
 /**
- * The freeze-frame pairs for one fault, or none.
- * @param {FaultEntry} c - The fault entry.
- * @returns {[string, string][]} Label/value pairs.
+ * A fault's freeze-frame label/value pairs.
+ * @param {FaultEntry} c
+ * @returns {[string, string][]}
  */
 const reportEnvPairs = (c) =>
   typeof envPairs === 'function' ? envPairs(c) : [];
 
 /**
- * One module -> a <section> block of its faults, for the native PDF.
- * Type/Count columns (fault type + occurrence counter from the fault entry's
- * detail byte) carry values only when this module's read has them, so DS2
- * modules without the fields keep their cells blank.
- * @param {string} label - The module's name.
- * @param {string} sgbd - Its SGBD.
- * @param {FaultEntry[]} codes - Its faults.
- * @returns {string} The section HTML.
+ * A module's fault section for the native PDF.
+ * @param {string} label
+ * @param {string} sgbd
+ * @param {FaultEntry[]} codes
+ * @returns {string} HTML
  */
 function faultModuleBlock(label, sgbd, codes) {
   const fields = codes.map((c) => faultFields(c, sgbd));
@@ -182,9 +159,7 @@ function faultModuleBlock(label, sgbd, codes) {
   const thead = `<thead><tr>${columns
     .map((c) => `<th class="${c.cls}">${esc(c.label)}</th>`)
     .join('')}</tr></thead>`;
-  // freeze-frame values ride in a full-width row under their own fault, so the
-  // snapshot stays attached to the code it belongs to. break-inside:avoid on
-  // both the fault row and this env row (in CSS) keeps the pair together.
+  // Freeze-frame in a full-width row under its fault.
   const envRow = (c) => {
     const pairs = reportEnvPairs(c);
     if (!pairs.length) return '';
@@ -197,16 +172,12 @@ function faultModuleBlock(label, sgbd, codes) {
       .join('');
     return `<tr class="envrow"><td colspan="${cols}"><div class="env">${items}</div></td></tr>`;
   };
-  // Each fault emits its cells from the shared column list, so a cell is never
-  // written for a header this table isn't showing (and vice versa).
   const cellFor = (f, key) => {
     if (key === 'code')
       return f.pcode
         ? `<div class="c-p">${esc(f.pcode)}</div><div class="c-hex">${esc(f.code)}</div>`
         : `<div class="c-p">${esc(f.code)}</div>`;
     if (key === 'name') return esc(f.name);
-    // Type/Count stay blank on a module with no detailed read, so the column is
-    // reserved (STATE keeps its x-position) without inventing a value.
     if (key === 'type') return hasDetail ? esc(f.ftype || '—') : '';
     if (key === 'count') return hasDetail ? esc(f.count || '—') : '';
     if (key === 'state') return f.present ? 'PRESENT' : 'stored';
@@ -232,11 +203,11 @@ function faultModuleBlock(label, sgbd, codes) {
 }
 
 /**
- * Assemble the full native report document.
- * @param {string} sub - The subtitle under the brand.
- * @param {ReportMetaPair[]} metaPairs - The meta strip.
- * @param {string} bodyHtml - The module blocks or the clean note.
- * @returns {string} The complete HTML document.
+ * Assemble the native report document.
+ * @param {string} sub - subtitle
+ * @param {ReportMetaPair[]} metaPairs
+ * @param {string} bodyHtml
+ * @returns {string} HTML
  */
 function faultReportHtml(sub, metaPairs, bodyHtml) {
   const meta = metaPairs
@@ -254,14 +225,10 @@ function faultReportHtml(sub, metaPairs, bodyHtml) {
 }
 
 /**
- * One faulty module's table for the web print path. Hand-built rather than
- * printTable(): a fault that carries a freeze-frame snapshot (detailed read,
- * F_UW*) gets a full-width row with the environment grid directly under its
- * own code, like the native savePdf report -- not a separate block after the
- * table.
- * @param {FaultyModule} f - The module.
- * @param {FaultColumn[]} columns - The shared columns.
- * @returns {string} The table HTML.
+ * A module's fault table for web print, freeze-frames under their faults.
+ * @param {FaultyModule} f
+ * @param {FaultColumn[]} columns
+ * @returns {string} HTML
  */
 function printFaultTable(f, columns) {
   const fields = f.codes.map((c) => faultFields(c, f.ecu.sgbd));
@@ -280,8 +247,7 @@ function printFaultTable(f, columns) {
   };
   const body = fields
     .map((x, i) => {
-      // pr-faultrow + break-inside:avoid keeps a fault row and its env row on
-      // the same page (rule added to core/print.js pr-table CSS).
+      // pr-faultrow keeps a fault and its env row on one page.
       let row = `<tr class="pr-faultrow">${columns
         .map((c) => `<td${cls(c)}>${esc(cellFor(x, c.key))}</td>`)
         .join('')}</tr>`;
@@ -306,16 +272,11 @@ function printFaultTable(f, columns) {
 }
 
 /**
- * Web build: the same whole-car report, printed via the shared
- * theme-agnostic helper (core/print.js) instead of the Electron savePdf
- * bridge. One section per faulty module; a clean bill if none. Same
- * faultFields projection as on screen.
- *
- * Every module renders the same fixed 5-column grid from faultColumns().
- * @param {string} chassisId - Chassis id.
- * @param {FaultyModule[]} faulty - The modules with faults.
- * @param {SweepStats} stats - The sweep's tallies.
- * @returns {Promise<void>} Resolves once the print document is handed off.
+ * Print the whole-car fault report through the web print helper.
+ * @param {string} chassisId
+ * @param {FaultyModule[]} faulty
+ * @param {SweepStats} stats
+ * @returns {Promise<void>}
  */
 async function printFaultReport(chassisId, faulty, stats) {
   if (typeof loadFaultMeta === 'function') await loadFaultMeta();
@@ -356,15 +317,10 @@ async function printFaultReport(chassisId, faulty, stats) {
 }
 
 /**
- * Identification report (Functional Jobs F2): every module the car answered
- * for, grouped by the chassis section it lives in, in sweep order. Printed
- * through the same shared helper as the fault report, so both sheets look
- * like one tool. Native gets the same document via the browser print dialog:
- * unlike the fault report there is no savePdf-only path worth splitting for,
- * because an ident list carries no freeze-frame blocks to lay out specially.
- * @param {string} chassisId - Chassis id.
- * @param {IdentFound[]} found - The identified modules.
- * @param {{ present: number, absent: number }} stats - The tallies.
+ * Print every identified module, grouped by section.
+ * @param {string} chassisId
+ * @param {IdentFound[]} found
+ * @param {{ present: number, absent: number }} stats
  * @returns {void}
  */
 function printIdentReport(chassisId, found, stats) {
@@ -377,8 +333,6 @@ function printIdentReport(chassisId, found, stats) {
       )
     );
   } else {
-    // section order is the order the sweep walked them, which is chassis-config
-    // order -- INPA's own menu order
     const bySection = new Map();
     for (const f of found) {
       const k = f.section || 'Modules';
@@ -413,9 +367,7 @@ function printIdentReport(chassisId, found, stats) {
   });
 }
 
-// Node-only: expose the pure report builders so tools/verify can assert the two
-// render paths agree on the column grid. The browser never hits this branch
-// (no module), so it doesn't affect the shipped script.
+// Node only, for tests.
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     faultColumns,

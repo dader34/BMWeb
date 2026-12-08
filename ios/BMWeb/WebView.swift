@@ -1,9 +1,7 @@
 import SwiftUI
 import WebKit
 
-/// The web app, from the bundle, with the TCP bridge installed and the
-/// adapter's address handed to the page as its `gateway` setting (the page
-/// persists it in its own storage; a changed address reloads the page).
+/// The bundled web app with the TCP bridge, given the adapter address as `gateway`.
 struct WebView: UIViewRepresentable {
     let gateway: String
     let reloadToken: Int
@@ -59,12 +57,8 @@ struct WebView: UIViewRepresentable {
         }
 
         // MARK: downloads
-        // The page saves a read (fbSaveBytes) the browser way: it clicks an
-        // <a download> on a blob URL. A WKWebView drops that unless the
-        // navigation is turned into a WKDownload here, so a read "saved" and
-        // went nowhere. The file lands in the app's Documents folder, which
-        // Info.plist shares with the Files app (On My iPhone › BMWeb), and the
-        // share sheet offers it on; the page's log says where it went.
+        // Turn the page's <a download> saves into WKDownloads into Documents
+        // (shown in the Files app), then offer the share sheet.
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      preferences: WKWebpagePreferences,
                      decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
@@ -89,7 +83,7 @@ struct WebView: UIViewRepresentable {
             let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             let name = suggestedFilename.isEmpty ? "download.bin" : suggestedFilename
             var url = dir.appendingPathComponent(name)
-            // an earlier read with the same name is kept, not overwritten
+            // never overwrite an earlier read
             let stem = url.deletingPathExtension().lastPathComponent
             let ext = url.pathExtension
             var n = 1
@@ -113,7 +107,7 @@ struct WebView: UIViewRepresentable {
             tellPage("Could not save the file: \(error.localizedDescription)")
         }
 
-        /// A line in the flashing screen's log, when that screen is up.
+        /// Log a line on the flashing screen, if shown.
         private func tellPage(_ text: String) {
             guard let webView, let json = try? JSONSerialization.data(withJSONObject: [text]),
                   let arg = String(data: json, encoding: .utf8) else { return }

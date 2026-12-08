@@ -1,25 +1,21 @@
 /**
  * @file Navigation: chassis select, INPA script picker, functional-jobs menu,
- * sections. Sweeps, the chassis auto-scan and the printed reports live in
- * screens/sweep/.
+ * sections. Sweeps and reports live in screens/sweep/.
  */
 
 /* exported backToModules, codingReady */
 
 /**
- * One control module as the chassis config lists it.
+ * One control module from the chassis config.
  * @typedef {Object} EcuRecord
- * @property {string} sgbd - The SGBD (.prg) that drives it.
- * @property {string} code - The module designation (DME, KOMBI, ...).
- * @property {string} label - Human name.
- * @property {string} [group] - Diagnostic-address group SGBD, when grouped.
+ * @property {string} sgbd
+ * @property {string} code - Designation (DME, KOMBI, ...).
+ * @property {string} label
+ * @property {string} [group] - Group SGBD, when grouped.
  */
 
-// Coding was hidden on the deployed site while it was being proven; it is
-// open everywhere now. The helper stays so callers (the Apps hub, ISTA's
-// dev-only tabs) keep one place to gate on should that change again.
 /**
- * Whether the Coding entries may be shown on this host.
+ * Whether Coding entries may be shown; the single gate callers use.
  * @returns {boolean}
  */
 function codingReady() {
@@ -27,21 +23,20 @@ function codingReady() {
 }
 
 /**
- * Screen 1: the vehicle picker (INPA vehicle-select or the modern card grid).
+ * The vehicle picker (INPA vehicle-select or the modern card grid).
  * @returns {Promise<void>}
  */
 async function showChassis() {
-  cancelSweep(); // leaving the chassis list stops any sweep (sweep.js)
+  cancelSweep();
   lastScreen = showChassis;
   setCrumbs([{ label: 'Vehicles' }]);
-  // the reader may leave while this screen loads (screenOwner)
   const _mine = screenOwner();
   sbLeft.textContent = 'select chassis';
   const ids = await tryApi('/api/chassis', null, view);
   if (!ids) return;
 
   if (inpaMode()) {
-    // INPA vehicle select: common chassis on F1-F8, rest under "Other models" (F9). Keep COMMON at 8 so F9 stays free.
+    // Common chassis on F1-F8, the rest under F9. Keep COMMON at 8.
     const COMMON = ['E46', 'E39', 'E60', 'E65', 'E83', 'E85', 'E90', 'E70'];
     const main = COMMON.filter((id) => ids.includes(id));
     const old = ids.filter((id) => !main.includes(id));
@@ -84,7 +79,6 @@ async function showChassis() {
         label: 'Other models',
         fn: () => showOtherModels(old),
       });
-    // INPA is an app now: out to Home, nothing else from here
     acts.push(chassisBackAction());
     setActions(acts);
     return;
@@ -99,7 +93,6 @@ async function showChassis() {
 
   const filterRow = document.createElement('div');
   filterRow.className = 'chassis-filter-row';
-  // CHASSIS_TAG is lower-case, so match case-insensitively: an earlier .includes('3-SERIES') never matched and left the tag clause dead
   const tag = (id) => (CHASSIS_TAG[id] || '').toLowerCase();
   const filters = [
     { label: 'All', match: () => true },
@@ -192,14 +185,13 @@ async function showChassis() {
     label: id,
     fn: () => showSections(id),
   }));
-  // INPA is an app now: out to Home, nothing else from here
   acts.push(chassisBackAction());
   if (!_mine()) return;
   setActions(acts);
 }
 
 /**
- * The vehicle picker's Esc: back out of INPA to the home screen.
+ * The vehicle picker's Esc: back to Home.
  * @returns {{key: string, keyLabel: string, label: string, kind: string, fn: () => void}}
  */
 function chassisBackAction() {
@@ -212,22 +204,16 @@ function chassisBackAction() {
   };
 }
 
-// INPA script-selection popup: left lists section categories, right shows the section's ECUs
 /**
- * The INPA script-selection popup for a chassis (falls back to the sections
- * screen when the config cannot load).
- * @param {string} chassisId - Chassis id (E46, ...).
- * @param {(() => void)|null} [onAbort] - where Esc or a click outside goes
- *   (INPA's vehicle-select screen unless the caller, the ISTA shell, says)
+ * The INPA script-selection popup: sections on the left, their ECUs on the
+ * right. Falls back to the sections screen when the config cannot load.
+ * @param {string} chassisId
+ * @param {(() => void)|null} [onAbort] - Where Esc goes; default vehicle select.
  * @returns {Promise<void>}
  */
 async function showScriptSelection(chassisId, onAbort) {
-  setStateSgbd(null); // reset the battery/ignition poll target now, re-aim below (screens/sweep/autoscan.js)
-  // THE CHASSIS IS A 20 MB ARCHIVE THE FIRST TIME. Nothing moved between the
-  // click and the popup, so a slow connection looked like a dead key. The
-  // app's own progress popup (the roundel turning) covers the wait; it only
-  // appears when the load takes longer than an eye can miss, so a cached
-  // chassis opens without a flash, and Esc leaves the vehicle screen alone.
+  setStateSgbd(null); // re-aimed below
+  // Show progress only for slow loads.
   let busy = null;
   let cancelled = false;
   const showBusy = setTimeout(() => {
@@ -252,12 +238,12 @@ async function showScriptSelection(chassisId, onAbort) {
   } finally {
     clearTimeout(showBusy);
     if (busy) busy.close();
-  } // fall back to the full screen
+  }
   if (cancelled) return;
-  setStateSgbd(ch); // retarget the battery/ignition poll at this chassis's DME (screens/sweep/autoscan.js)
-  autoScan(chassisId, ch).catch(() => {}); // background engine/trans scan; no-ops when the config has no grouped targets
+  setStateSgbd(ch); // poll battery/ignition via this chassis's DME
+  autoScan(chassisId, ch).catch(() => {}); // background engine/trans scan
 
-  // INPA semantics: <ESC> aborts to the vehicle-select screen (not whatever the popup covered); picking an ECU closes with no value so it doesn't navigate
+  // Esc aborts to vehicle select; picking an ECU closes without navigating.
   const modalOpts = {
     onKey: (e, c) => {
       if (e.key === 'Escape') {
@@ -293,12 +279,9 @@ async function showScriptSelection(chassisId, onAbort) {
   const jobsPane = overlay.querySelector('#ss-jobs');
   const headEl = overlay.querySelector('#ss-head');
   const items = overlay.querySelectorAll('.inpa-ss-item');
-  // Functional Jobs works on any chassis whose config lists modules: the sweep
-  // resolves each diagnostic-address group over the wire (sweep.js), so there
-  // is nothing per-chassis to know in advance.
   const allowFunc = (ch.sections || []).some((s) => (s.ecus || []).length > 0);
 
-  // chassis row selected: the "Functional jobs" header itself is the clickable entry
+  // Chassis row: the "Functional jobs" header is the entry.
   const showChassisJobs = () => {
     items.forEach((it) => it.classList.toggle('active', it.dataset.i === '-1'));
     headEl.hidden = false;
@@ -313,7 +296,7 @@ async function showScriptSelection(chassisId, onAbort) {
       : null;
   };
 
-  // section row selected: right pane is just that section's ECU modules, no header
+  // Section row: list its ECUs.
   const showSection = (i) => {
     items.forEach((it) =>
       it.classList.toggle('active', it.dataset.i === String(i))
@@ -325,11 +308,7 @@ async function showScriptSelection(chassisId, onAbort) {
     jobsPane.innerHTML = sec.ecus.length
       ? sec.ecus.map(() => '<button class="inpa-ss-job"></button>').join('')
       : '<div class="inpa-ss-empty">No modules</div>';
-    // Close over the FULL config row, not a {sgbd,code,label} rebuilt from
-    // data- attributes: that rebuild dropped `group`, so on this INPA-layout
-    // path irResolveGroupVariant saw an ungrouped ECU and never re-identified
-    // the variant (an E46 IHKA stayed ihka38 instead of resolving ihka46_3).
-    // The modern card already passes the whole object; match it.
+    // Pass the full config row: `group` is needed for variant resolution.
     jobsPane.querySelectorAll('.inpa-ss-job').forEach((b, i) => {
       const e = sec.ecus[i];
       b.textContent = e.label;
@@ -345,15 +324,13 @@ async function showScriptSelection(chassisId, onAbort) {
     it.onclick = () => (i === -1 ? showChassisJobs() : showSection(i));
   });
 
-  showChassisJobs(); // open on the chassis row: Functional Jobs only
+  showChassisJobs();
 }
 
-// INPA "Functional Jobs" menu: F2 Identification, F4 Fault Memory (sweeps in sweep.js)
 /**
- * Functional Jobs: INPA's own whole-vehicle script where one ships (E46.IPO
- * reads every module's fault memory and writes the protocol), else the
+ * Functional Jobs: INPA's whole-vehicle script where one ships, else the
  * identification sweep.
- * @param {string} chassisId - Chassis id.
+ * @param {string} chassisId
  * @returns {Promise<void>}
  */
 async function showFunctionalJobs(chassisId) {
@@ -364,7 +341,6 @@ async function showFunctionalJobs(chassisId) {
     { label: dispChassis(id) },
     { label: 'Functional Jobs' },
   ]);
-  // the reader may leave while this screen loads (screenOwner)
   const _mine = screenOwner();
   sbLeft.textContent = 'functional jobs';
   view.innerHTML = head(
@@ -399,13 +375,12 @@ async function showFunctionalJobs(chassisId) {
   ]);
 }
 
-/** the whole-vehicle scripts' fault-memory menu (E46.IPO: m_fs) */
+/** Fault-memory menu of the whole-vehicle scripts. */
 const IPO_VEHICLE_FAULT_MENU = 'm_fs';
 
 /**
- * Whether INPA's whole-vehicle script for a chassis ships (e46.prg-less
- * E46.IPO packed under the chassis stem by the export).
- * @param {string} chassisId - Chassis id.
+ * Whether INPA's whole-vehicle script ships for a chassis.
+ * @param {string} chassisId
  * @returns {Promise<boolean>}
  */
 async function vehicleScriptShipped(chassisId) {
@@ -420,13 +395,11 @@ async function vehicleScriptShipped(chassisId) {
 }
 
 /**
- * The whole-vehicle script as a module: INPA's E46.IPO opens like any
- * other script, its keys send to the groups and the run route resolves
- * each group to the module on the wire.
- * @param {string} chassisId - Chassis id.
- * @param {string|null} [openMenu] - a menu to open (a deep link)
- * @param {string|null} [openScreen] - the screen to show on it
- * @param {RegExp|string|null} [pressKey] - a read key to press on arrival, by caption
+ * Open the whole-vehicle script like any module script.
+ * @param {string} chassisId
+ * @param {string|null} [openMenu] - Menu to open.
+ * @param {string|null} [openScreen] - Screen to show on it.
+ * @param {RegExp|string|null} [pressKey] - Read key to press on arrival, by caption.
  * @returns {Promise<void>}
  */
 function showVehicleScript(chassisId, openMenu, openScreen, pressKey) {
@@ -447,10 +420,9 @@ function showVehicleScript(chassisId, openMenu, openScreen, pressKey) {
   );
 }
 
-// "Old models" popup (INPA Shift+F9): chassis hidden from the main list
 /**
- * The "Other models" popup listing the chassis not on the INPA main list.
- * @param {string[]} ids - Chassis ids to list.
+ * The "Other models" popup: chassis not on the main list.
+ * @param {string[]} ids
  * @returns {void}
  */
 function showOtherModels(ids) {
@@ -479,9 +451,7 @@ function showOtherModels(ids) {
 }
 
 /**
- * INPA's start screen shows Battery / Ignition lamps; paint them from the
- * cable's modem lines (/api/state, the same DSR read INPA makes). No-op when
- * that screen is not up; off with no cable.
+ * Paint the vehicle-select Battery / Ignition lamps from /api/state.
  * @returns {Promise<void>}
  */
 async function syncVselState() {
@@ -494,9 +464,9 @@ async function syncVselState() {
   try {
     st = await api('/api/state');
   } catch {
-    /* no engine: lamps off */
+    /* No engine: lamps off. */
   }
-  if (!document.getElementById('vsel-bat')) return; // screen changed meanwhile
+  if (!document.getElementById('vsel-bat')) return; // screen changed
   const batOn = st.battery != null;
   const ignOn = st.ignition === true;
   bs.className = 'inpa-kl-led' + (batOn ? ' on' : '');
@@ -505,11 +475,9 @@ async function syncVselState() {
   iv.textContent = ignOn ? 'on' : 'off';
 }
 
-// where "Back" from an ECU should land. in INPA mode the module list is the
-// Script selection popup, so return there; in modern mode, the sections screen.
 /**
- * Return from a module to its chassis's module list, per layout mode.
- * @param {string} chassisId - Chassis id.
+ * Return from a module to its chassis's module list.
+ * @param {string} chassisId
  * @returns {void}
  */
 function backToModules(chassisId) {
@@ -518,27 +486,25 @@ function backToModules(chassisId) {
   else showSections(chassisId);
 }
 
-// screen 2: sections sidebar + ECU list
 /**
- * Screen 2: the system rail and the selected section's module cards.
+ * The system rail and the selected section's module cards.
  * @param {string} id - Chassis id.
  * @param {number} [selectIndex=0] - Section to open first.
  * @returns {Promise<void>}
  */
 async function showSections(id, selectIndex = 0) {
-  let wiringKey = null; // the F-key, added only if WDS data is here
-  cancelSweep(); // entering the section list stops any sweep (sweep.js)
+  let wiringKey = null; // only with WDS data
+  cancelSweep();
   lastScreen = () => showSections(id, selectIndex);
-  setStateSgbd(null); // reset the battery/ignition poll target now, re-aim once the config is here (screens/sweep/autoscan.js)
+  setStateSgbd(null); // re-aimed once the config loads
   setCrumbs([
     { label: 'Vehicles', fn: showChassis },
     { label: dispChassis(id) },
   ]);
-  // the reader may leave while this screen loads (screenOwner)
   const _mine = screenOwner();
   if (typeof routeSetCarList === 'function') routeSetCarList(id);
   sbLeft.textContent = `loading ${dispChassis(id)}…`;
-  // name neither side: below 760px the system rail sits ABOVE its modules, not left
+  // No side names: on narrow screens the rail sits above the modules.
   view.innerHTML = head(
     'Control modules',
     dispChassis(id),
@@ -551,7 +517,7 @@ async function showSections(id, selectIndex = 0) {
                      <div class="split-content" id="split-content"></div>`;
   view.appendChild(split);
 
-  // placeholders while the chassis archive loads: on a phone that fetch is a real download, and a blank pane reads as broken
+  // Placeholders while the chassis loads.
   split.querySelector('#split-nav').innerHTML = skeletonList(6, false);
   split.querySelector('#split-content').innerHTML = skeletonList(7, true);
 
@@ -562,8 +528,8 @@ async function showSections(id, selectIndex = 0) {
     `failed to load ${dispChassis(id)}`
   );
   if (!ch) return;
-  setStateSgbd(ch); // retarget the battery/ignition poll at this chassis's DME (screens/sweep/autoscan.js)
-  autoScan(id, ch).catch(() => {}); // background engine/trans scan; no-ops when the config has no grouped targets
+  setStateSgbd(ch); // poll battery/ignition via this chassis's DME
+  autoScan(id, ch).catch(() => {}); // background engine/trans scan
   const nav = split.querySelector('#split-nav');
   const content = split.querySelector('#split-content');
 
@@ -577,7 +543,6 @@ async function showSections(id, selectIndex = 0) {
     const listWrap = document.createElement('div');
     listWrap.className = 'ecu-grid stagger';
     sec.ecus.forEach((ecu) => {
-      // module card laid out like the ECU housing label: designation, application name, part number
       const card = document.createElement('div');
       card.className = 'ecu-card';
       card.innerHTML = `
@@ -602,10 +567,7 @@ async function showSections(id, selectIndex = 0) {
     nav.appendChild(item);
   });
 
-  // Coding lives in its own app (Apps > Coding, screens/coding/app.js).
-
-  // INPA's whole-vehicle script (every module's fault memory as a report),
-  // reachable from the modern layout too, where one ships for this car
+  // Whole-vehicle fault scan, where a script ships for this car.
   const hasScript = await vehicleScriptShipped(id);
   if (hasScript) {
     const scan = document.createElement('button');
@@ -616,7 +578,6 @@ async function showSections(id, selectIndex = 0) {
     nav.appendChild(scan);
   }
 
-  // Wiring shortcut so an already-open car doesn't have to go back out to reach its diagrams
   if (typeof hasWiring === 'function' && (await hasWiring(id))) {
     const wire = document.createElement('button');
     wire.className = 'sys-item sys-wiring';

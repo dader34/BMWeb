@@ -1,26 +1,22 @@
 /**
- * @file Tuning screen: the hex view's data inspector -- decode the bytes at
- * the cursor as every common width and endianness, and paint the panel. The
- * decode is split from the DOM so it can be unit-checked against known
- * patterns.
+ * @file Tuning screen: the hex view's data inspector, decoding the bytes at
+ * the cursor in every common width and byte order.
  */
 
 /* exported tnInspectAt, tnPaintInspector */
 
-/** Bytes the inspector decodes at once (enough for a float64). */
 const TN_INSPECT_WIDTH = 8;
 
-// Scratch view over one 8-byte window, reused so the inspector never
-// allocates per keystroke.
+// Reused scratch buffer.
 const tnInspBuf = new ArrayBuffer(TN_INSPECT_WIDTH);
 const tnInspU8 = new Uint8Array(tnInspBuf);
 const tnInspDV = new DataView(tnInspBuf);
 
 /**
  * @typedef {Object} InspectResult
- * @property {number} avail - Bytes actually available at the offset.
+ * @property {number} avail - bytes available at the offset
  * @property {string} binary
- * @property {string|null} char - The printable ASCII character, or null.
+ * @property {string|null} char - printable ASCII only
  * @property {number} int8
  * @property {number} uint8
  * @property {number|null} int16le
@@ -38,8 +34,7 @@ const tnInspDV = new DataView(tnInspBuf);
  */
 
 /**
- * Pure decode of up to 8 bytes at `off`. Widths that run past the end of
- * the image read as null.
+ * Decode up to 8 bytes at `off`; widths past the end are null.
  * @param {Uint8Array} bytes
  * @param {number} off
  * @returns {InspectResult}
@@ -72,9 +67,7 @@ function tnInspectAt(bytes, off) {
 }
 
 /**
- * A float for the inspector. Floats in firmware are as often garbage as
- * not, so show enough digits to recognise a real constant without letting
- * 1e-40 noise blow the column out.
+ * Format a float for the inspector.
  * @param {number|null} v
  * @returns {string}
  */
@@ -89,7 +82,7 @@ function tnFmtFloat(v) {
 }
 
 /**
- * An integer for the inspector; a dash when the width did not fit.
+ * Format an integer for the inspector; a dash when missing.
  * @param {number|null} v
  * @returns {string}
  */
@@ -99,8 +92,8 @@ function tnFmtInt(v) {
 
 /**
  * Paint the inspector rows for the bytes at `off`.
- * @param {HTMLElement} rowsEl - The inspector's row container.
- * @param {Uint8Array|null} bytes - The image, or null to clear.
+ * @param {HTMLElement} rowsEl
+ * @param {Uint8Array|null} bytes - null clears
  * @param {number} off
  * @returns {void}
  */

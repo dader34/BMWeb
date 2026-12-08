@@ -1,12 +1,6 @@
 #!/usr/bin/env node
-// The deployed site loads the parts named in scripts/build/chunks.json only
-// when one of their entry functions is first called (bundle-renderer.mjs
-// --split). That is safe only while the rest of the app reaches a part
-// through those entries: a call to anything else in it, or any use of it
-// while the page loads, would be a ReferenceError on the live site and
-// nowhere else (the dev page loads every file). This holds the code to it.
-//
-// Run: node tools/verify/test_chunks.js
+// Lazy-loaded parts (scripts/build/chunks.json) are reached only through their
+// entry functions, never at page load.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -142,8 +136,7 @@ for (const [chunk, spec] of Object.entries(chunks)) {
   ok(`${chunk}: the rest of the app reaches it only through its entries`);
 }
 
-// a split build: the bundle lacks the parts, carries the stubs, and each
-// part is written beside it
+// split build: stubs in the bundle, parts written beside it
 {
   const os = require('os');
   const { execFileSync } = require('child_process');

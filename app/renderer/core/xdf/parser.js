@@ -1,20 +1,8 @@
 /**
- * @file XDF engine, piece 6 of 6: the .xdf structure parser and the
- * namespace's node export.
+ * @file Parses a TunerPro .xdf (which describes where each tunable lives in
+ * a BIN) into its header and items, and exports the XDF namespace for node.
  *
- * A .xdf is TunerPro's XML describing where each tunable lives in the BIN:
- *   - XDFCONSTANT : a scalar at mmedaddress, sized mmedelementsizebits,
- *                   displayed through a MATH equation ("0.75*X-48").
- *   - XDFFLAG     : a single bit (mask) inside one byte.
- *   - XDFTABLE    : an X/Y/Z grid; the Z axis holds the editable cells, X/Y
- *                   are the (often shared) axis scales.
- *   - XDFPATCH    : a set of byte blobs (patchdata) vs stock (basedata).
- *   - XDFCHECKSUM : a region whose 16-bit sum is stored back into the image.
- *
- * This is the last piece loaded: it reads parseXml / XdfParseError (xml.js),
- * toV150Xml / detectXdfFormat (legacy.js) and the MATH tally (math.js) from
- * the shared `window.XDF` namespace, and publishes the finished namespace as
- * the node module export for tools/verify.
+ * Load last: it needs xml.js, legacy.js and math.js on `window.XDF`.
  */
 
 (function (root) {
@@ -53,12 +41,11 @@
 
   /**
    * @typedef {Object} XdfItemCommon
-   * Fields every item carries.
-   * @property {number} uniqueid - TunerPro's optional id; often 0 for every item.
+   * @property {number} uniqueid - Optional; often 0 for every item.
    * @property {string} title
    * @property {string} description
-   * @property {number[]} categoryIndices - 0-based indices into header.categories.
-   * @property {string} key - Stable per-file key, "<index>:<uniqueid>" (set by parseXdf).
+   * @property {number[]} categoryIndices - 0-based.
+   * @property {string} key - "<index>:<uniqueid>".
    */
 
   /**
@@ -98,7 +85,7 @@
    * @property {number} datastart
    * @property {number} datasize
    * @property {number} storeaddress
-   * @property {number} calctype - 0 is the only method seen in the wild: a plain 16-bit sum.
+   * @property {number} calctype - 0 = plain 16-bit sum.
    * @property {number} regionflags
    */
 
@@ -123,8 +110,8 @@
    * @property {number|undefined} unittype
    * @property {number|undefined} decimalpl
    * @property {string|undefined} units
-   * @property {number|undefined} min - Raw-domain limit (XDFAXIS spelling).
-   * @property {number|undefined} max - Raw-domain limit (XDFAXIS spelling).
+   * @property {number|undefined} min - Raw-value limit.
+   * @property {number|undefined} max - Raw-value limit.
    * @property {XdfAxisLabel[]} labels
    * @property {{ type: number, linkObjId: number }|undefined} embedInfo
    * @property {string} mathEquation
@@ -140,24 +127,20 @@
    * @typedef {Object} XdfFile
    * @property {XdfHeader} header
    * @property {XdfItem[]} items - In document order.
-   * @property {{ equation: string, count: number }[]} mathFailures - MATH that
-   *   would not compile during the parse, most frequent first.
-   * @property {Map<string, number>} mathMisses - The live tally; decode-time
-   *   misses accumulate here too.
-   * @property {'flat'|'v050'|'xml'} format - The spelling the file arrived in.
+   * @property {{ equation: string, count: number }[]} mathFailures - Equations
+   *   that would not compile, most frequent first.
+   * @property {Map<string, number>} mathMisses - Live tally, decode misses too.
+   * @property {'flat'|'v050'|'xml'} format - Source spelling.
    */
 
-  // ==========================================================================
-  // Attribute / text helpers
-  // ==========================================================================
+  // ---- Attribute / text helpers ----
 
   /**
-   * Parse a TunerPro numeric attribute, which comes as decimal OR "0x.." hex,
-   * freely mixed.
-   * @param {*} raw - The attribute or text value.
-   * @param {number} [fallback] - Returned for a missing or unparseable value.
+   * Parse a decimal or "0x" hex number.
+   * @param {*} raw
+   * @param {number} [fallback] - For a missing or bad value.
    * @returns {number}
-   * @throws {XdfParseError} When the value is missing or unparseable and no fallback was given.
+   * @throws {XdfParseError} When bad and no fallback.
    */
   function parseNumber(raw, fallback) {
     if (raw === null || raw === undefined || raw === '') {
@@ -194,7 +177,7 @@
   }
 
   /**
-   * Decode a hex byte string ("DEADBEEF", whitespace allowed) into bytes.
+   * Decode a hex string (whitespace allowed) into bytes.
    * @param {*} raw
    * @returns {Uint8Array}
    * @throws {XdfParseError} On an odd length or a non-hex digit.
@@ -219,7 +202,7 @@
    * Text content of the first descendant with the given tag.
    * @param {XmlNode} parent
    * @param {string} tag
-   * @param {string} [fallback] - Returned when the tag is absent (default '').
+   * @param {string} [fallback] - Default ''.
    * @returns {string}
    */
   function getText(parent, tag, fallback) {
@@ -242,7 +225,7 @@
   const getAttr = (el, name) => el.getAttribute(name);
 
   /**
-   * Optional numeric child element: undefined when absent or empty.
+   * Optional numeric child; undefined when absent or empty.
    * @param {XmlNode} el
    * @param {string} tag
    * @returns {number|undefined}
@@ -253,9 +236,7 @@
   }
 
   /**
-   * Elements of `parent` matching `tag` whose parent is `parent` itself --
-   * getElementsByTagName is descendant-wide, and an axis' LABELs must not be
-   * confused with a sibling axis'.
+   * Direct children of `parent` with the given tag.
    * @param {XmlNode} parent
    * @param {string} tag
    * @returns {XmlNode[]}
@@ -270,14 +251,10 @@
     return out;
   }
 
-  // ==========================================================================
-  // Embedded-data descriptor
-  // ==========================================================================
+  // ---- Embedded-data descriptor ----
 
   /**
-   * Parse an <EMBEDDEDDATA> element. `el` is null for an axis with no
-   * EMBEDDEDDATA (label-only): everything reads zeroes, and `addressed:false`
-   * marks it as not living in the BIN.
+   * Parse an <EMBEDDEDDATA> element; null gives an unaddressed (label-only) one.
    * @param {XmlNode|null} el
    * @param {XdfDefaults} defaults
    * @returns {XdfEmbed}
@@ -310,13 +287,10 @@
     };
   }
 
-  // ==========================================================================
-  // .xdf structure parsing
-  // ==========================================================================
+  // ---- .xdf structure parsing ----
 
   /**
-   * The 0-based category indices an item belongs to (TunerPro writes them
-   * 1-based), de-duplicated, direct children only.
+   * An item's categories as 0-based, de-duplicated indices (the file is 1-based).
    * @param {XmlNode} el
    * @returns {number[]}
    */
@@ -335,7 +309,7 @@
   }
 
   /**
-   * The MATH equation of an item or axis, "X" when absent or blank.
+   * The MATH equation, "X" when absent or blank.
    * @param {XmlNode} parent
    * @returns {string}
    */
@@ -409,7 +383,7 @@
   }
 
   /**
-   * The fields every item shares.
+   * Fields every item shares.
    * @param {XmlNode} el
    * @returns {Omit<XdfItemCommon, 'key'>}
    */
@@ -490,9 +464,7 @@
   }
 
   /**
-   * Parse <XDFCHECKSUM> -- a region whose 16-bit sum is stored back into the
-   * image. Older DMEs refuse to run when it disagrees, so an edited BIN must
-   * have it recomputed before flashing (see checksum.js).
+   * Parse <XDFCHECKSUM>. Recompute it (checksum.js) before flashing an edited BIN.
    * @param {XmlNode} el
    * @returns {XdfChecksum}
    */
@@ -515,11 +487,7 @@
   }
 
   /**
-   * Parse one <XDFAXIS>. A label-only axis carries no EMBEDDEDDATA: its
-   * scale comes from <LABEL> elements, not from the BIN. TunerPro emits these
-   * routinely (in the v1.50 files we ship, only ~half the axes have an
-   * EMBEDDEDDATA at all), so a missing one is an unaddressed axis rather than
-   * a dead file.
+   * Parse one <XDFAXIS>; without EMBEDDEDDATA it is a label-only axis.
    * @param {XmlNode} el
    * @param {XdfDefaults} defaults
    * @returns {XdfAxis}
@@ -561,7 +529,7 @@
   }
 
   /**
-   * Parse <XDFTABLE>: its direct XDFAXIS children.
+   * Parse <XDFTABLE>.
    * @param {XmlNode} el
    * @param {XdfDefaults} defaults
    * @returns {XdfTable}
@@ -576,13 +544,12 @@
 
   /**
    * Parse a .xdf (any supported spelling) into its header and items.
-   * @param {string} xml - The file text.
+   * @param {string} xml
    * @returns {XdfFile}
-   * @throws {XdfParseError} On malformed XML, a non-XDFFORMAT root, a missing
-   *   header, or an encrypted file.
+   * @throws {XdfParseError} On bad XML, wrong root, no header, or encryption.
    */
   function parseXdf(xml) {
-    XDF.mathMisses.clear(); // per-parse: the tally belongs to THIS file
+    XDF.mathMisses.clear();
     const format = XDF.detectXdfFormat(xml);
     const doc = XDF.parseXml(XDF.toV150Xml(xml));
     const rootEl = doc.documentElement;
@@ -594,7 +561,7 @@
     const headerEl = rootEl.getElementsByTagName('XDFHEADER').item(0);
     if (!headerEl) throw new XdfParseError('missing <XDFHEADER>');
 
-    // Refuse encrypted files up front -- items below would be AES garbage.
+    // Refuse encrypted files.
     const openPw = getText(headerEl, 'openpassword', '');
     const modifyPw = getText(headerEl, 'modifypassword', '');
     if (openPw !== '' || modifyPw !== '') {
@@ -629,30 +596,20 @@
           items.push(parseTable(child, header.defaults));
           break;
         default:
-          break; // tolerate unknown children
+          break;
       }
     }
-    // A STABLE PER-ITEM KEY. TunerPro's `uniqueid` is optional and real files
-    // routinely ship every item as uniqueid="0x0" -- the MS45.1 457LO02S
-    // definition does exactly that for all 5,705 items. The UI keys row
-    // selection off it, so without a fallback, selecting one row selects them
-    // all. `key` is the item's index in document order: stable for a given
-    // file, and unique by construction. uniqueid is left untouched for anyone
-    // who needs the raw value.
+    // Key on document order: uniqueid is often 0 for every item.
     items.forEach((it, i) => {
       it.key = `${i}:${it.uniqueid}`;
     });
 
-    // What we could not compile. This counts equations seen DURING the parse;
-    // decode-time failures (a table's MATH is compiled lazily, when it is
-    // first decoded) accumulate in `mathMisses` too, so read that after
-    // decoding rather than treating the parse-time list as final.
+    // Table equations compile on first decode; read `mathMisses` after decoding.
     const mathFailures = XDF.mathMissReport();
     return { header, items, mathFailures, mathMisses: XDF.mathMisses, format };
   }
 
   Object.assign(XDF, { parseXdf, decodeHexBytes });
 
-  // The namespace is complete once this piece has run.
   if (typeof module !== 'undefined' && module.exports) module.exports = XDF;
 })(typeof window !== 'undefined' ? window : this);

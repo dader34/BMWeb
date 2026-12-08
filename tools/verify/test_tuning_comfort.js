@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// Tuning > Comfort: the hand-made list resolves against a definition by
-// symbol name, and the generated "Always live" group (the single values the
-// live-tune build keeps in RAM of their own) is appended to it -- every
-// entry a constant the definition carries, no symbol twice, a plain name on
-// each -- and left out when the generated file is absent.
-//
-// Run: node tools/verify/test_tuning_comfort.js
+// Checks the Tuning comfort list resolves by symbol name and appends the "Always live" group.
 const assert = require('assert');
 const path = require('path');
 
@@ -41,7 +35,7 @@ const ok = (m) => {
   console.log(`  ok    ${m}`);
 };
 
-// a definition that carries everything both lists name, plus noise
+// a definition holding every listed symbol, plus one extra
 const titles = new Set();
 for (const g of TN_COMFORT_MS45)
   for (const s of g.subjects) for (const [t] of s.items) titles.add(t);

@@ -1,13 +1,5 @@
 #!/usr/bin/env node
-// The wiring VIN filter evaluates ISTA's own rule trees.
-//
-// The index used to be a bag of ids scraped off each rule blob, so a rule
-// reading "NOT engine M54" shipped as engine {M54} and hid the diagram from
-// the one car it was for. The index now ships the decoded trees and the app
-// evaluates them three-valued against the decoded VIN: true shows, false
-// hides, a leaf the car has no fact for keeps the diagram.
-//
-//   node tools/verify/test_wiring_applicability.js
+// Checks the wiring filter shows, hides, or keeps diagrams by their rules against the car.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -27,7 +19,7 @@ const BODY = 53046411;
 const STEER = 53508235;
 const eq = (root, val) => ({ op: 'eq', root, val });
 
-// the car table: E46 with M54 or M52, saloon, left- or right-hand drive
+// E46 with M54 or M52, saloon, left- or right-hand drive
 const typekeys = {
   ET37: { [CHASSIS]: [900], [ENGINE]: [901], [BODY]: [910], [STEER]: [920] },
   ET47: { [CHASSIS]: [900], [ENGINE]: [902], [BODY]: [910], [STEER]: [921] },
@@ -67,8 +59,7 @@ const index = {
   },
 };
 
-// the module reads the shell through screens/wiring/shell.mjs, as globals;
-// the tech-data evaluator is a classic script, run in this context
+// shell globals and the tech-data evaluator
 Object.assign(globalThis, {
   window: {},
   WEB_BASE: '',
@@ -104,15 +95,13 @@ let A;
   await A.load(m54);
   assert.ok(A.ready());
 
-  // NOT is NOT: the M54 car is the one the diagram excludes
   assert.strictEqual(A.match('SP1', m54), 'off');
   assert.strictEqual(A.match('SP1', m52), 'match');
   ok(
     'a "not M54" rule hides the diagram from the M54 car and shows it to the M52'
   );
 
-  // a production number names chassis, engine and body: a steering leaf is
-  // undecided, and the diagram stays; a full VIN's type key decides it
+  // a steering leaf is undecided without a full VIN
   assert.strictEqual(A.match('SP2', m54), 'neutral');
   assert.strictEqual(
     A.match('SP2', { ...m54, vin: 'WBAET37010ABC1234' }),
@@ -124,7 +113,7 @@ let A;
   );
   ok('a leaf about a root the car has no fact for keeps the diagram');
 
-  // the paths that reach a document: own AND (path 3 OR path 4)
+  // own rule AND (path 3 OR path 4)
   assert.strictEqual(
     A.match('SP3', { ...m54, vin: 'WBAET37010ABC1234' }),
     'match'
@@ -141,14 +130,12 @@ let A;
   assert.strictEqual(A.match('SP4', m52), 'off', 'the only path needs M54');
   ok('a document is gated by its own rule and the tree path down to it');
 
-  // an undecoded rule and a generic document keep showing
   assert.strictEqual(A.match('SP5', m54), 'neutral');
   assert.strictEqual(A.match('SP6', m54), 'neutral');
   assert.strictEqual(A.match('SP-none', m54), 'neutral');
   ok('unsure and generic documents are neutral');
 
-  // an embedded document rule: the importer ships a tree now, and bundles
-  // built before it carry name lists that still score
+  // embedded rule: a tree or a name list
   assert.strictEqual(A.matchRule({ r: rules[1] }, m54), 'off');
   assert.strictEqual(A.matchRule({ r: rules[1] }, m52), 'match');
   assert.strictEqual(A.matchRule({ e: ['M54'] }, m54), 'match');
@@ -157,7 +144,7 @@ let A;
   assert.strictEqual(A.matchRule({}, m54), 'neutral');
   ok('embedded document rules score, tree or legacy list');
 
-  // the car's keys: names decide three roots, a VIN decides them all
+  // names decide three roots, a VIN all of them
   const byName = A.keys(m54);
   assert.deepStrictEqual(
     [...byName.facts.roots].sort(),

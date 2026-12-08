@@ -1,21 +1,14 @@
 /**
- * @file INPA's Print screen (the script's printscreen, the F9 key, Cmd/Ctrl+P
- * on a module view) as a clean sheet: the module and menu named at the top,
- * the screen as the car answered it, the keys the script offers, and no app
- * chrome. In INPA mode the sheet is the 80-column text grid, lamps and bars
- * spelled out; in modern mode it is the same rows as a caption / value /
- * unit table. Built on core/print.js, so it paginates and prints
- * black-on-white whatever theme the app wears.
+ * @file Prints a module view as a clean sheet (printscreen, F9, Cmd/Ctrl+P):
+ * the text grid in INPA mode, a caption/value/unit table in modern mode.
  */
 
-/** Columns of INPA's virtual screen the printed grid keeps. */
+/** Width of INPA's text screen. */
 const IPO_PRINT_COLS = 80;
 
 /**
- * One grid row as plain text: cells placed at their columns, a lamp as
- * "[x] word" / "[ ] word", a bar as its reading followed by the declared
- * scale.
- * @param {Array<{col: number, text: string, kind: string, meta: IpoCellMeta|null}>} cells - the row's cells, column order
+ * One grid row as plain text, lamps as "[x] word" and bars with their scale.
+ * @param {Array<{col: number, text: string, kind: string, meta: IpoCellMeta|null}>} cells - in column order
  * @returns {string}
  */
 function ipoPrintRowText(cells) {
@@ -35,7 +28,7 @@ function ipoPrintRowText(cells) {
 }
 
 /**
- * A bar's declared scale for the sheet: " (min..max)" when it has one.
+ * A bar's scale as " (min..max)", or ''.
  * @param {IpoCellMeta|null} m - the cell's declaration
  * @returns {string}
  */
@@ -52,8 +45,7 @@ function ipoPrintScale(m) {
 }
 
 /**
- * The INPA grid as text lines, top row to the last printed one, blank rows
- * kept so the layout INPA chose survives on paper.
+ * The INPA grid as text lines, blank rows kept.
  * @param {IpoProgram} p - the program
  * @returns {string[]}
  */
@@ -67,7 +59,6 @@ function ipoPrintGridText(p) {
     const cells = (byRow.get(r) || []).sort((a, b) => a.col - b.col);
     out.push(cells.length ? ipoPrintRowText(cells) : '');
   }
-  // trailing blank rows only lengthen the sheet
   while (out.length && !out[out.length - 1]) out.pop();
   return out;
 }
@@ -85,9 +76,8 @@ function ipoPrintCellText(c) {
 }
 
 /**
- * The modern rows as a caption / value / unit table, notes spanning the
- * width, a logical line's first row separated from the one before.
- * @param {IpoRow[]} rows - the rows (see ipoLineRows)
+ * The modern rows as a caption/value/unit table.
+ * @param {IpoRow[]} rows - from ipoLineRows
  * @returns {string} HTML
  */
 function ipoPrintRowsHtml(rows) {
@@ -113,11 +103,7 @@ function ipoPrintRowsHtml(rows) {
 }
 
 /**
- * The keys the script offers on this menu, drawn as the F-key bar the app
- * shows under the screen: ten slots F1..F10 with the short caption, a
- * second row for the Shift keys when the menu has any, and the menu's own
- * legend text under a caption where it says more. Empty slots stay as
- * blank boxes, as on the bar.
+ * The menu's keys as an F1..F10 bar, plus a Shift row if needed.
  * @param {IpoProgram} p - the program
  * @returns {string} HTML, empty when the menu has no keys
  */
@@ -159,17 +145,7 @@ function ipoPrintKeysHtml(p, inpa) {
 }
 
 /**
- * The print document for the module view as it stands: what printDoc()
- * takes. Pure, so the harness can pin it without a printer.
- * @param {IpoProgram} p - the program
- * @param {EcuRecord} ecu - the module
- * @param {boolean} inpa - INPA layout (the text grid) rather than the modern rows
- * @returns {PrintDocOptions}
- */
-/**
- * The key bar the way the INPA layout draws it on screen: a row of key
- * numbers over a row of flat boxes with the caption centred, and a Shift
- * row below when the menu has shifted keys.
+ * The key bar in INPA's layout.
  * @param {object} p - the running program
  * @param {object[]} items - the menu's keys (Shift+F10 excluded)
  * @returns {string} HTML
@@ -200,6 +176,13 @@ function ipoPrintInpaKeysHtml(p, items) {
   return `<div class="pr-keys">${plain}${shifted}</div>`;
 }
 
+/**
+ * Build the print document for the module view.
+ * @param {IpoProgram} p - the program
+ * @param {EcuRecord} ecu - the module
+ * @param {boolean} inpa - INPA layout rather than modern rows
+ * @returns {PrintDocOptions}
+ */
 function ipoPrintDocument(p, ecu, inpa) {
   const title = ipoText(p.title || '') || p.menu || '';
   const sections = [];
@@ -208,10 +191,10 @@ function ipoPrintDocument(p, ecu, inpa) {
     p.view.report &&
     typeof ipoProtocolPrintSections === 'function'
   ) {
-    // viewopen over a fault read: the scan report's tables, then INPA's text
+    // Fault report tables, then INPA's text.
     sections.push(...ipoProtocolPrintSections(p.view));
   } else if (p.view) {
-    // viewopen: the file the script wrote
+    // The file the script opened in the viewer.
     sections.push({
       html: `<pre class="pr-screen">${esc((p.view.lines || []).join('\n'))}</pre>`,
     });
@@ -253,8 +236,7 @@ function ipoPrintDocument(p, ecu, inpa) {
 }
 
 /**
- * INPA's printscreen for the module view: the clean sheet when the print
- * builder is loaded, the browser's own print otherwise.
+ * Print the module view, falling back to the browser's print.
  * @param {IpoProgram} p - the program
  * @param {EcuRecord} ecu - the module
  * @param {boolean} inpa - INPA layout
@@ -270,9 +252,7 @@ function ipoPrintScreen(p, ecu, inpa) {
 }
 
 /**
- * Whether a printfile names the file the viewer is showing: the same path,
- * or the same text (the API's fault read and a save-as can leave the
- * script holding a different name for the same protocol).
+ * Whether a printfile names the file the viewer shows, by path or by text.
  * @param {IpoProgram} p - the program
  * @param {string} name - the file name printfile passed
  * @param {string[]} lines - the file's lines
@@ -291,10 +271,7 @@ function ipoPrintFileIsView(p, name, lines) {
 }
 
 /**
- * The print document for INPA's printfile: the fault protocol as the
- * report's tables plus INPA's text when the file is the one the viewer
- * shows (what printscreen prints over that view), else the file's lines
- * as a monospace sheet. Pure, so the harness can pin it.
+ * Build the print document for INPA's printfile.
  * @param {IpoProgram} p - the program
  * @param {EcuRecord} ecu - the module
  * @param {string} name - the file's name
@@ -331,9 +308,7 @@ function ipoPrintFileDocument(p, ecu, name, lines) {
 }
 
 /**
- * INPA's printfile for the module view: the clean sheet when the print
- * builder is loaded, nothing otherwise (the browser's own print would show
- * the screen, not the file).
+ * Print a file for INPA's printfile; does nothing without the print builder.
  * @param {IpoProgram} p - the program
  * @param {EcuRecord} ecu - the module
  * @param {string} name - the file's name

@@ -1,34 +1,20 @@
 /**
- * @file The Job search app: one screen under the Apps hub that searches every
- * INPA key and screen the build ships, and opens the module at the exact menu
- * and screen a result names.
- *
- * WHY AN APP, NOT A HOME-SCREEN BAR. The home screen is INPA's own vehicle
- * select -- a fixed F1..F10 key list -- and an input box wedged into it fought
- * that layout. The Apps hub is where the reference tools that answer a
- * question before a car is picked already live, so this sits beside the fault
- * lookup and borrows its controls: same search box, same count line, same
- * Esc-to-hub key.
- *
- * THE QUERY IS IN THE ROUTE (#apps/job-search/<query>), so a search is a link
- * someone can send. The input writes it back as the user types, replaceState,
- * so typing does not stack a history entry per keystroke.
+ * @file Job search app: finds any INPA key or screen and opens the module
+ * there. The query lives in the route (#apps/job-search/<query>).
  */
 
 /* exported showJobSearch, jobSearchState, jobSearchChassisOptions */
 
-/** Search input debounce, in ms. Matches the fault lookup's feel. */
 const JOB_SEARCH_DEBOUNCE_MS = 140;
 
-/** Delay before the box takes focus, so the screen has painted. */
+/** Delay before focusing the box, after paint. */
 const JOB_SEARCH_FOCUS_MS = 30;
 
-/** The screen's query, kept across re-entries within a visit. */
+/** Query and filter, kept across visits. */
 const jobSearchState = { q: '', chassis: '' };
 
 /**
- * The search box, built from the fault lookup's own controls so the two
- * reference apps look and behave alike.
+ * Build the search box with the fault lookup's controls.
  * @returns {{el: HTMLDivElement, input: HTMLInputElement, clearBtn: HTMLButtonElement}}
  */
 function jobSearchControls() {
@@ -58,10 +44,8 @@ function jobSearchControls() {
 }
 
 /**
- * The chassis filter's rows: "All chassis" with the whole index's count,
- * then every chassis a module in the index belongs to, with its tag and how
- * many keys and screens its modules carry.
- * @param {SearchIndex} index - the loaded index
+ * Chassis filter rows with entry counts, "All chassis" first.
+ * @param {SearchIndex} index
  * @returns {Array<{val: string, label: string, meta?: string, count: number}>}
  */
 function jobSearchChassisOptions(index) {
@@ -86,8 +70,8 @@ function jobSearchChassisOptions(index) {
 }
 
 /**
- * The count line over the results.
- * @param {SearchResult} res - the finished search
+ * The count line.
+ * @param {SearchResult} res
  * @returns {string}
  */
 function jobSearchCountText(res) {
@@ -98,12 +82,12 @@ function jobSearchCountText(res) {
 }
 
 /**
- * The Job search screen.
- * @param {string|null} [query] - a query from the route (#apps/job-search/<q>)
+ * Show the Job search screen.
+ * @param {string|null} [query] - from the route
  * @returns {Promise<void>}
  */
 async function showJobSearch(query) {
-  document.body.classList.add('apps-section'); // the desktop Back arrow
+  document.body.classList.add('apps-section');
   cancelSweep();
   if (typeof query === 'string') jobSearchState.q = query;
   lastScreen = () => showJobSearch();
@@ -112,16 +96,11 @@ async function showJobSearch(query) {
     { label: 'Apps', fn: showApps },
     { label: 'Job search' },
   ]);
-  // the reader may leave while this screen loads (screenOwner)
   const _mine = screenOwner();
   sbLeft.textContent = 'job search';
-  // no F-key bar here, either layout (as on Diagnostics); Esc still goes
-  // back. setCrumbs restores it on the next screen.
+  // No F-key bar; Esc still goes back.
   document.body.classList.add('wds-nofkeys');
 
-  // The INPA-style layout draws a Windows tool in Web32's grey: the search
-  // field and filter, the results as a list view, the count on the status
-  // line. The modern one is a page under its heading. Same parts either way.
   const classic = inpaMode();
   let host = view;
   let statusHost = null;
@@ -156,9 +135,7 @@ async function showJobSearch(query) {
   results.className = 'job-search-results';
   host.appendChild(results);
 
-  // The index is ~2 MB and the screen is useful the moment it lands, so it is
-  // fetched here rather than on the first keystroke: by the time a query is
-  // typed it is usually already in hand.
+  // Load the index on open, before the first keystroke.
   let index = searchIndexPeek();
   if (!index) {
     countLine.textContent = '';
@@ -185,7 +162,7 @@ async function showJobSearch(query) {
     }
   }
 
-  // the chassis filter: the fault lookup's dropdown, the same rows shape
+  // chassis filter
   if (typeof lookupDropdown === 'function') {
     const dd = lookupDropdown(
       'All chassis',
@@ -200,7 +177,7 @@ async function showJobSearch(query) {
   }
 
   /**
-   * Run the current query and draw it.
+   * Run and draw the current query.
    * @returns {void}
    */
   function render() {
@@ -238,8 +215,7 @@ async function showJobSearch(query) {
   };
   input.onkeydown = (ev) => {
     if (ev.key === 'Enter') {
-      // Enter before the debounce fired means "search now"; once the results
-      // on screen belong to what is typed, it opens the first of them.
+      // Search now if the query changed, else open the first result.
       ev.preventDefault();
       clearTimeout(debounce);
       const before = jobSearchState.q;
@@ -285,8 +261,7 @@ async function showJobSearch(query) {
 }
 
 /**
- * What the screen shows before anything is typed: what it searches, and the
- * shapes of query that work.
+ * The empty-query help.
  * @returns {string} HTML
  */
 function jobSearchEmptyHtml() {

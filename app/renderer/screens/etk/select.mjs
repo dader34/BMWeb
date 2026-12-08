@@ -1,19 +1,11 @@
 /**
- * @file A styled dropdown that mimics the <select> interface the attribute
- * cascade uses: exposes .value (option index as string, '' for none),
- * .selectedIndex, .disabled, an .options-like list via setOptions(), and fires
- * 'change'. Keeps the cascade code unchanged while ditching the unstyleable
- * native list. The shared ui/dropdown.js deliberately does not cover this
- * contract (index-string .value, .selectedIndex, .onchange dual-fire, the
- * `_vals` sidecar the cascade hangs on it).
+ * @file A styled dropdown with a <select>-like interface, for the attribute
+ * selector.
  */
 
 /**
- * The <select>-ish surface makeSelect() returns. Values are 0-based item
- * indices as strings ('' = none). selectedIndex mirrors native semantics
- * (0 = the placeholder, 1..N = items) so `sel.selectedIndex = 1` auto-picks
- * the first real item. The cascade hangs its own sidecars (`_vals`, `_vs`,
- * `_byYear`) on the element.
+ * `value` is the item index as a string ('' = none); `selectedIndex` 0 is
+ * the placeholder, 1..N the items.
  * @typedef {HTMLDivElement & {
  *   value: string,
  *   disabled: boolean,
@@ -29,12 +21,11 @@
  * }} EtkSelect
  */
 
-/** Placeholder shown when a select has no explicit one. */
 const ETK_SELECT_PLACEHOLDER = 'Select…';
 
 /**
- * Build a styled single-choice dropdown with a <select>-like API.
- * @param {string} [placeholder] - text shown while nothing is picked
+ * Build the dropdown.
+ * @param {string} [placeholder]
  * @returns {EtkSelect}
  */
 export function makeSelect(placeholder) {
@@ -51,22 +42,20 @@ export function makeSelect(placeholder) {
   root.appendChild(menu);
   const cur = btn.querySelector('.etk-sel-cur');
 
-  let items = []; // display strings
-  let value = ''; // '' (placeholder) or a 0-based index string of an item
+  let items = [];
+  let value = '';
   let ph = placeholder || ETK_SELECT_PLACEHOLDER;
   let disabled = false;
   let outside = null;
 
-  /** @returns {string} the caption for the current value */
+  /** @returns {string} */
   function label() {
     return value === '' ? ph : items[+value];
   }
-  /** Repaint the button caption. */
   function paint() {
     cur.textContent = label();
     cur.classList.toggle('etk-sel-ph', value === '');
   }
-  /** Rebuild the option rows. */
   function renderMenu() {
     menu.innerHTML = '';
     items.forEach((t, i) => {
@@ -84,7 +73,7 @@ export function makeSelect(placeholder) {
       menu.appendChild(b);
     });
   }
-  /** Open the menu (no-op when disabled or empty) and arm outside-click close. */
+  /** Open the menu; an outside click closes it. */
   function open() {
     if (disabled || !items.length) return;
     renderMenu();
@@ -97,7 +86,6 @@ export function makeSelect(placeholder) {
       document.addEventListener('click', outside);
     }, 0);
   }
-  /** Close the menu and disarm outside-click close. */
   function close() {
     menu.hidden = true;
     root.classList.remove('etk-sel-open');
@@ -106,9 +94,7 @@ export function makeSelect(placeholder) {
       outside = null;
     }
   }
-  // fire both the event (for addEventListener) and the .onchange property the
-  // cascade sets, since a div's onchange isn't auto-wired like a <select>'s.
-  /** Notify listeners of a selection. */
+  /** Fire the change event and call .onchange (a div does not do it). */
   function fire() {
     root.dispatchEvent(new Event('change'));
     if (typeof root.onchange === 'function') root.onchange(new Event('change'));
@@ -149,7 +135,6 @@ export function makeSelect(placeholder) {
       ],
     },
   });
-  // setOptions replaces the innerHTML-style population a native <select> gets
   root.setOptions = (arr, placeholderText) => {
     if (placeholderText != null) ph = placeholderText;
     items = arr.slice();

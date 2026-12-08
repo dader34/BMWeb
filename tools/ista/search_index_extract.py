@@ -1,36 +1,16 @@
 #!/usr/bin/env python3
 """Extract what ISTA's Text Search searches, per chassis.
 
-The tool's text search (FulltextSearchTabItemViewModel ->
-JobPerformFullTextSearch -> DatabaseProviderSQLite.GetOccurrences) does not
-search a tree. It searches EVERY document in the database:
+ISTA's Text Search (DatabaseProviderSQLite.GetOccurrences) searches every
+document: by title (UPPER(TITLE) LIKE '%TERM%'), by number (IDENTIFIKATOR or
+SWZNUMMER), by structure (matching diagnosis objects and everything under
+them, from info_tree_extract.py's trees), and by content (an FTS index, not
+shipped). A hit is kept when valid for the vehicle, of a listed type, and
+under no hidden diagnosis object.
 
-    title     UPPER(TITLE) LIKE '%TERM%', over documents with VERSTECKT = 0
-              and GENERELL = 0 whose type is one the search admits
-              (OccurencesValidInfoTypes)
-    number    IDENTIFIKATOR or SWZNUMMER LIKE '%TERM%', the same documents
-    structure diagnosis objects whose title matches, and every document
-              under them (the app answers this from the trees
-              info_tree_extract.py ships)
-    content   a full-text index over the bodies (not shipped; see below)
-
-and then keeps a hit only when it is valid for the vehicle, is not of a
-type the tool never lists (IsDocumentTypeHidden), and has no hidden
-diagnosis object above it (IsAnyParentObjectHidden).
-
-This ships the documents the title and number searches run over, for one
-chassis: everything those three checks leave, with the rule the chassis
-alone could not decide still attached, to be asked of the one car.
-
-EACH TERM ALSO MATCHES ITS SYNONYMS. A typed word is looked up in ISOTERM
-and every preferred or permitted term of the same concept is searched
-beside it (GetPreferedTermForSearchTerm), so "battery" also finds what BMW
-files under its preferred word for it. terms.json.gz ships that lookup for
-English: {"<TERM, upper case>": ["<term>", ...]}.
-
-THE CONTENT SEARCH IS NOT HERE. It runs over an FTS index of every body,
-which is gigabytes; the app offers the box and says the index is not in
-the build.
+This ships, per chassis, the documents the title and number searches run
+over, with any rule the chassis alone could not decide attached. Each term
+also matches its ISOTERM synonyms (terms.json.gz: {"<TERM>": ["<term>", ...]}).
 
     python3 tools/ista/search_index_extract.py              # every mapped chassis
     python3 tools/ista/search_index_extract.py --chassis E46
@@ -77,11 +57,7 @@ HIDDEN_TYPES = {"VUL", "GPI", "FKB", "ANL", "STG", "NEU", "BNT"}
 
 
 def hidden_controls(con):
-    """Control ids of every diagnosis object that is hidden or under one.
-
-    IsAnyParentObjectHidden walks UP from each object a document hangs on;
-    walking DOWN once from every hidden object marks the same set.
-    """
+    """Control ids of every diagnosis object that is hidden or under one."""
     hidden = set()
     for oid, control in con.execute(
             "SELECT ID, CONTROLID FROM XEP_DIAGNOSISOBJECTS WHERE VERSTECKT <> 0"):

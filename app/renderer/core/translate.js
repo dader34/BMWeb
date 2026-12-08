@@ -1,22 +1,13 @@
 /* exported phraseText, envLabel, ortNrCode, bmwCode, bmwTextCode, ortNrFull, loadPcodes, loadFaultMeta, loadFaultInfo, loadCodingMap, loadDatenMap, loadSget, loadCvt, loadTables, loadSaNames, variantsForHex, faultInfoFor, pcodeForHex, hexForPcode */
 
-// Exact-match English lookups for text the SGBD sends at runtime, plus the
-// fault-code helpers. Pure lookup, no DOM, no word-level rewriting: a string
-// is translated when a dictionary carries it whole, else it shows as BMW
-// wrote it. Gated on Settings language (lang()==='orig' keeps German for
-// EDIABAS-faithful mode). Captions from the .IPO scripts are NOT handled here
-// -- each ECU carries its own map (data/inpa-i18n, irLabel in screens/module/ir.js).
+// Exact-match English for text the ECU sends at runtime, plus fault-code
+// helpers. Untranslated text shows as sent; script captions are not handled here.
 /**
- * Exact German -> English pairs for the fault texts the SGBD sends at runtime
- * (symptom, fault-type, presence, warning lamp, readiness). Order matters
- * where one phrase leads another.
+ * Exact German to English pairs for runtime fault texts.
  * @type {Array<[string, string]>}
  */
 const FAULT_PHRASES = [
-  // the empty fault memory, as the module reports it. INPA prints this line
-  // verbatim into the protocol a module's Error memory key writes, so it is
-  // runtime text (no script carries the literal) and belongs here rather
-  // than in a caption dictionary.
+  // empty fault memory
   ['Kein Fehler im Fehlerspeicher', 'No fault in the fault memory'],
   ['Keine Fehler im Fehlerspeicher', 'No faults in the fault memory'],
   ['Kein Fehler gefunden', 'No fault found'],
@@ -24,8 +15,7 @@ const FAULT_PHRASES = [
   ['Fehler im Fehlerspeicher', 'Faults in the fault memory'],
   // symptom (F_SYMPTOM_TEXT)
   ['kein Signal oder Wert', 'No signal or value'],
-  // fault-type (FA) texts as BMW composes them into F_PCODE_TEXT
-  // ("P1128 Motoroelniveausensor - kein Signal"): the part after " - "
+  // fault type (the part of F_PCODE_TEXT after " - ")
   ['kein Signal', 'no signal'],
   ['System zu fett', 'system too rich'],
   ['System zu mager', 'system too lean'],
@@ -72,15 +62,11 @@ const FAULT_PHRASES = [
     'Would trigger MIL',
   ],
   ['Fehler verursacht das Aufleuchten der Warnlampe (MIL)', 'Triggers MIL'],
-  // readiness (F_READY_TEXT). The "noch nicht" variant must precede the
-  // plain "nicht" one: whichever is a leading match wins, and this phrase is
-  // "not YET met", not "not met".
+  // readiness (F_READY_TEXT)
   ['Testbedingungen noch nicht erfüllt', 'Test conditions not yet met'],
   ['Testbedingungen erfüllt', 'Test conditions met'],
   ['Testbedingungen nicht erfüllt', 'Test conditions not met'],
 ];
-// Exact full-sentence translations for job-argument comments. Keyed on
-// trimmed text.
 /** Job-argument comment -> English, keyed on the trimmed German. @type {Object<string, string>} */
 const ARG_PHRASES = {
   'Als Argument wird ein vorgefuellter Binaerbuffer uebergeben':
@@ -129,26 +115,19 @@ const ARG_PHRASES = {
     'value of the target delivery quantity to set',
 };
 
-// Exact-match phrase lookup for text that arrives at RUNTIME from the SGBD
-// (fault symptom/location text, job-argument comments): the tables above,
-// then the generated fault-location dictionary (faultdb.js). Text without an
-// entry is returned as BMW wrote it -- there is no word-level rewriting.
-// Captions the .IPO prints are translated by the per-ECU i18n map instead
-// (irLabel, built from data/inpa-i18n/<ECU>.json).
 /**
- * Exact-match English for runtime SGBD text; the input unchanged when no
- * dictionary carries it whole, or in Original mode.
+ * Exact-match English for runtime ECU text; unchanged when unknown or in Original mode.
  * @param {string|number|null|undefined} text - Text from the ECU.
- * @returns {string|number|null|undefined} The translation, or `text` as given.
+ * @returns {string|number|null|undefined}
  */
 function phraseText(text) {
   if (!text) return text;
   if (typeof lang === 'function' && lang() === 'orig') return text;
-  // web VM results can be numbers (see bmwCode); only strings have .trim()
+  // Results can be numbers.
   const trimmed = String(text).trim();
   if (Object.prototype.hasOwnProperty.call(ARG_PHRASES, trimmed))
     return ARG_PHRASES[trimmed];
-  // per-ECU fault-location text (SGBD FORTTEXTE tables, faultdb.js), variant-agnostic
+  // Fault-location texts from every ECU.
   if (typeof window !== 'undefined' && window.BMW_FAULT_PHRASES) {
     const hit = window.BMW_FAULT_PHRASES[trimmed];
     if (hit) return hit;
@@ -157,17 +136,8 @@ function phraseText(text) {
   return text;
 }
 
-// Freeze-frame (Umwelt) field labels and enum values -- a pure lookup over the
-// MAINTAINED dictionary window.BMW_ENV_TEXT (app/renderer/data/envmap.js,
-// generated from tools/decompile/env_i18n_de.json). No word-munging: an entry
-// is present with a curated English translation, or the German passes through
-// unchanged. Keyed on the EXACT string, including any leading state code an
-// enum value carries ("2 IS - Motor im Leerlauf"). Skipped in Original mode.
-// Deliberately does NOT call phraseText -- that heuristic path never touches
-// environment text.
 /**
- * English for a freeze-frame (Umwelt) field label or enum value, from the
- * maintained dictionary; the German unchanged when absent or in Original mode.
+ * English for a freeze-frame field label or value; unchanged when unknown or in Original mode.
  * @param {string|null|undefined} text - The exact German string.
  * @returns {string|null|undefined}
  */
@@ -179,9 +149,7 @@ function envLabel(text) {
   return text;
 }
 
-// BMW hex fault number (e.g. 27DA) -> OBD-II P-code. only real mappings; no
-// fabricated codes.
-/** Fallback BMW hex code -> SAE P-code, the few pinned by hand. @type {Object<string, string>} */
+/** Fallback BMW hex code to SAE P-code. @type {Object<string, string>} */
 const PCODE_MAP = {
   2761: 'P0410', // secondary air system
   '27C3': 'P2563', // oil level sensor (thermal)
@@ -189,24 +157,15 @@ const PCODE_MAP = {
   '27C2': 'P2562',
   '27C4': 'P2564',
 };
-// Flatten an EDIABAS result value to the text EDIABAS itself would print:
-// byte arrays become dashed hex ("27-DA"), everything else its plain string.
-// The web VM returns live typed values --
-// `ergy` (binary) emits a byte Array, `ergi`/`ergb`/... emit numbers -- so
-// screens that only ever saw the native path's strings funnel through here.
-// An empty binary result ([]) is truthy but must read as "no code", which the
-// join handles by yielding ''.
 /**
- * Flatten an EDIABAS result value to the native bridge's text form: byte
- * arrays as dashed hex ("27-DA"), numbers as 4-digit hex, else the string.
- * @param {any} v - A result value (string, number, byte array, or empty).
- * @returns {string} The text, '' for empty/zero.
+ * A result value as text: bytes as dashed hex ("27-DA"), numbers as 4-digit hex.
+ * @param {any} v - string, number or byte array
+ * @returns {string} '' for empty or zero
  */
 function hexText(v) {
   if (v == null || v === '') return '';
   if (typeof v === 'string') return v;
-  // duck-typed, not `instanceof`: a typed array from another realm (worker,
-  // iframe) fails the instanceof check and would stringify as "39,218".
+  // Not instanceof: typed arrays from another realm fail it.
   if (Array.isArray(v) || ArrayBuffer.isView(v))
     return Array.from(v, (b) =>
       (b & 0xff).toString(16).toUpperCase().padStart(2, '0')
@@ -219,10 +178,9 @@ function hexText(v) {
 }
 
 /**
- * F_ORT_NR (BMW "Fehlerort") as a number. EDIABAS gives it decimal ("2879");
- * hex ("0x0B3F", or digits with a letter among them: "1F") is accepted too.
- * @param {string|number|null|undefined} nr - F_ORT_NR.
- * @returns {number|null} The value, or null when there is none or it is not a number.
+ * F_ORT_NR (fault location) as a number, from decimal or hex text.
+ * @param {string|number|null|undefined} nr
+ * @returns {number|null}
  */
 function ortNrValue(nr) {
   if (nr == null) return null;
@@ -235,32 +193,13 @@ function ortNrValue(nr) {
   return Number.isNaN(val) ? null : val;
 }
 
-// THE CODE A FAULT'S TEXT LEADS WITH IS ITS CODE ONLY WHEN IT IS ITS NUMBER.
-// A DME's fault text carries the number in front ("27DA BSD-Generator"): the
-// row of the SGBD's text table the fault's own number (F_ORT_NR) found. But a
-// text may begin with something that merely LOOKS like one, and the first
-// version of this took any leading 3-5 hex characters:
-//   * a fault the SGBD has no row for gets the table's default row, "FFFF
-//     unbekannter Fehlerort" -- every unknown fault was shown as code FFFF,
-//     and looked up as FFFF, while the module had said 1F27;
-//   * a word made of the letters A-F ("ACC-relevanter Fehler DSC", "DDE-
-//     Hauptrelais", "ADC Spannungsteiler", "ADF") became the code;
-//   * BMW words several faults alike under one of their numbers ("4214
-//     Freigabeleitung zum CAS" is the text of 4219, 421E and 421F too).
-// Over the fault tables of every shipped SGBD (773 tables, 2026-11) the
-// leading token IS the row's own number 33,516 times and is not 85 times, so
-// the number decides: the token is the code when it equals F_ORT_NR, or the
-// first two bytes of the fault word where a reader gives no number.
-//
-// GOTCHA: F_HEX_CODE is declared `binary` in every SGBD that has it, and the
-// VM hands us the raw bytes, which have no .replace -- hexText flattens them.
 /**
- * The BMW fault number for a fault: the hex token its text leads with when
- * that is the fault's own number, else the first two bytes of F_HEX_CODE.
+ * The BMW fault number: the hex token the text leads with when it is the
+ * fault's own number, else the first two bytes of F_HEX_CODE.
  * @param {string|null|undefined} loc - F_ORT_TEXT.
  * @param {any} hex - F_HEX_CODE (string, number, or bytes).
  * @param {string|number|null} [nr] - F_ORT_NR.
- * @returns {string|null} The uppercase code, or null when neither yields one.
+ * @returns {string|null} uppercase code
  */
 function bmwCode(loc, hex, nr) {
   const h = hexText(hex);
@@ -269,8 +208,8 @@ function bmwCode(loc, hex, nr) {
 }
 
 /**
- * The code a fault's text leads with, when it is the fault's own number
- * (see above); null when the text leads with none, or with another's.
+ * The hex code a fault's text leads with, only when it matches F_ORT_NR or
+ * the fault word (texts can start with look-alikes such as "FFFF" or "ADC").
  * @param {string|null|undefined} loc - F_ORT_TEXT.
  * @param {any} hex - F_HEX_CODE.
  * @param {string|number|null} [nr] - F_ORT_NR.
@@ -282,36 +221,29 @@ function bmwTextCode(loc, hex, nr) {
   const lead = m[1].toUpperCase();
   const own = ortNrValue(nr);
   const word = hexText(hex).replace(/-/g, '').slice(0, 4);
-  // nothing to hold it to (an entry with neither number nor fault word is
-  // not one a module's fault read produces): the text is all there is
+  // Nothing to check against: trust the text.
   if (own == null && !word) return lead;
   const n = parseInt(lead, 16);
   return n === own || (word && n === parseInt(word, 16)) ? lead : null;
 }
 
-// F_ORT_NR -> the LOCATION BYTE the SGBD FORTTEXTE table keys on (IHKA 0x1F,
-// LWS 0x0B). For a 16-bit value (LWS 0x0B3F) the location is the HIGH byte;
-// the low byte is symptom detail. Returns two hex digits.
 /**
- * The FORTTEXTE location byte for an F_ORT_NR value, as two hex digits.
- * @param {string|number|null|undefined} nr - F_ORT_NR (decimal or hex text).
- * @returns {string|null} Two hex digits, the input as-is when unparseable, or null when empty.
+ * The fault-location byte of F_ORT_NR as two hex digits (the high byte of a 16-bit value).
+ * @param {string|number|null|undefined} nr - F_ORT_NR
+ * @returns {string|null} the input as-is when unparseable
  */
 function ortNrCode(nr) {
   if (nr == null) return null;
   const s = String(nr).trim();
   if (!s) return null;
   const val = ortNrValue(nr);
-  if (val == null) return s; // unknown format: show as-is
-  const loc = val > 0xff ? (val >> 8) & 0xff : val; // high byte if 16-bit
+  if (val == null) return s;
+  const loc = val > 0xff ? (val >> 8) & 0xff : val;
   return loc.toString(16).toUpperCase().padStart(2, '0');
 }
-// full 16-bit F_ORT_NR as 4-hex ("24002" -> "5DC2"), or null for single bytes.
-// Lets the caller tell a real 2-byte DTC (DSC 5DC2, in the DB) from a text-scheme
-// location+detail word (LWS 0B3F, not in the DB -> show the location byte).
 /**
  * The full 16-bit F_ORT_NR as four hex digits, or null for a single byte.
- * @param {string|number|null|undefined} nr - F_ORT_NR (decimal or hex text).
+ * @param {string|number|null|undefined} nr
  * @returns {string|null}
  */
 function ortNrFull(nr) {
@@ -320,9 +252,7 @@ function ortNrFull(nr) {
   return val.toString(16).toUpperCase().padStart(4, '0');
 }
 
-// P-code lookup backed by window.BMW_PCODES (BMW hex -> [SAE P-codes], primary
-// first); PCODE_MAP is the fallback. Lazy-injected; fault screens warm it.
-/** The in-flight pcodes.js load, so concurrent callers share one tag. @type {Promise<void>|null} */
+/** The in-flight pcodes.js load. @type {Promise<void>|null} */
 let _pcodesPromise = null;
 /**
  * Load data/pcodes.js (sets window.BMW_PCODES) once; resolves even on failure.
@@ -345,26 +275,13 @@ function loadPcodes() {
   return _pcodesPromise;
 }
 
-// rich ISTA fault metadata + service-info documents (decrypted DiagDocDb).
-// Lazy-loaded: meta (14MB) warms with the fault screens; info (60MB) only on a
-// fault detail panel.
-//
-// The large BMW-derived fault data (faultinfo/faultmeta/faultdb/faultindex) is
-// NOT shipped in the repo -- it is BMW's copyrighted ISTA/EDIABAS text. It is
-// hosted on the same Hugging Face dataset as the ETK data and loaded from there
-// at runtime, with a local `data/` copy taking precedence when a build ships
-// one (offline/desktop). Loading is a plain <script src> that sets a window
-// global; cross-origin classic scripts load fine from HF.
-/** Where the BMW-derived fault tables are hosted when a build ships none. */
+// Fault data scripts load lazily, a local data/ copy first. The data
+// is not in the repo (BMW's copyrighted text); it is hosted on the Hugging
+// Face dataset.
 
 /**
- * Whether a same-origin data file exists, asked without a console error: a
- * <script src> that 404s is logged by the browser as an error ("GET
- * .../data/faultmeta.js 404"), and on the hosted site the local copy is
- * ABSENT BY DESIGN (the BMW-derived tables live on the dataset), so every
- * fault screen there opened with a red line in the console that testers
- * reported as a bug. A HEAD request that 404s is not logged.
- * @param {string} url - a same-origin URL
+ * Whether a same-origin data file exists, via HEAD so a 404 logs no error.
+ * @param {string} url
  * @returns {Promise<boolean>}
  */
 function webDataFileExists(url) {
@@ -375,13 +292,9 @@ function webDataFileExists(url) {
 }
 
 /**
- * Inject the first of `urls` that loads, as a classic <script>, and say
- * whether any did. A same-origin candidate is probed first so a build that
- * ships no local copy falls through to the hosted one silently; a hosted
- * candidate that fails is left to the browser to report, since that IS a
- * problem.
- * @param {string[]} urls - candidates in order of preference
- * @returns {Promise<boolean>} true once a script has loaded, false when all failed
+ * Inject the first of `urls` that loads as a <script>; local ones are probed first.
+ * @param {string[]} urls - in order of preference
+ * @returns {Promise<boolean>} false when all failed
  */
 async function webInjectFirst(urls) {
   for (const url of urls) {
@@ -411,24 +324,22 @@ async function webInjectFirst(urls) {
  */
 
 /**
- * Make a loader for a data script that sets a window global: local `src`
- * first, then the hosted copy; resolves once either loads (or both fail).
+ * Make a loader for a data script that sets a window global.
  * @param {string} src - Relative path (e.g. 'data/faultmeta.js').
  * @param {string} ready - The window global the script sets.
- * @param {LazyScriptHolder} holder - Where the in-flight promise is kept.
- * @returns {() => Promise<void>} The loader.
+ * @param {LazyScriptHolder} holder
+ * @returns {() => Promise<void>}
  */
 function _lazyScript(src, ready, holder) {
   return function () {
     if (typeof window === 'undefined') return Promise.resolve();
     if (window[ready]) return Promise.resolve();
     if (holder.p) return holder.p;
-    // basename for the HF fallback (src is like 'data/faultinfo.js')
-    // the fault DBs sit at the dataset root under faults/, not data/
+    // The hosted copy sits under faults/.
     const file = src.split('/').pop();
     const urls = hfUrls(`faults/${file}`, src);
     holder.p = webInjectFirst(urls).then((loaded) => {
-      if (!loaded) holder.p = null; // every source failed: allow a retry
+      if (!loaded) holder.p = null; // allow a retry
     });
     return holder.p;
   };
@@ -450,36 +361,36 @@ const loadFaultInfo = _lazyScript(
   'BMW_FAULT_INFO',
   _infoHolder
 );
-// what an ECU's coding values MEAN, for the SGBDs that name their own
-/** Load the SGBD coding-value meanings (window.BMW_CODING_MAP). @type {() => Promise<void>} */
+/**
+ * Load the coding-value meanings (window.BMW_CODING_MAP).
+ * @type {() => Promise<void>}
+ */
 const loadCodingMap = _lazyScript(
   'data/codingmap.js',
   'BMW_CODING_MAP',
   _codingHolder
 );
-// ...and from BMW's DATEN, for ECUs whose SGBD says nothing
-/** Load BMW's DATEN coding map (window.BMW_DATEN_MAP). @type {() => Promise<void>} */
+/**
+ * Load the DATEN coding map (window.BMW_DATEN_MAP).
+ * @type {() => Promise<void>}
+ */
 const loadDatenMap = _lazyScript(
   'data/datenmap.js',
   'BMW_DATEN_MAP',
   _datenHolder
 );
-// which ECUs a car actually has: SGET rows + their AUFTRAGSAUSDRUCK predicate
 /** @type {LazyScriptHolder} */
 const _sgetHolder = {};
-/** Load the SGET fitment rows (window.BMW_SGET). @type {() => Promise<void>} */
+/** Load which ECUs each car has (window.BMW_SGET). @type {() => Promise<void>} */
 const loadSget = _lazyScript('data/sget.js', 'BMW_SGET', _sgetHolder);
 /** @type {LazyScriptHolder} */
 const _cvtHolder = {};
 /** Load the CVT, each coding function's value per car (window.BMW_CVT). @type {() => Promise<void>} */
 const loadCvt = _lazyScript('data/cvt.js', 'BMW_CVT', _cvtHolder);
-// SGFAM (which ECU holds the vehicle order / the central coding key), AT
-// (SA number -> equipment keywords) and ZST (ZCS key bits -> keywords)
 /** @type {LazyScriptHolder} */
 const _tablesHolder = {};
 /** Load the SGFAM / AT / ZST tables (window.BMW_TABLES). @type {() => Promise<void>} */
 const loadTables = _lazyScript('data/tables.js', 'BMW_TABLES', _tablesHolder);
-// SA option numbers -> English names, dated (BMW reused the numbers)
 /** @type {LazyScriptHolder} */
 const _saNamesHolder = {};
 /** Load the dated SA option names (window.BMW_SA_NAMES). @type {() => Promise<void>} */
@@ -489,12 +400,10 @@ const loadSaNames = _lazyScript(
   _saNamesHolder
 );
 
-// per-ECU-variant records for a hex code: [{sgbd, name, info?}], or []. `info`
-// indexes into BMW_FAULT_INFO[hex].
 /**
- * The per-ECU-variant records ISTA carries for a BMW hex code.
- * @param {string|null|undefined} code - The hex code (with or without 0x).
- * @returns {Array<{sgbd: string, name: string, info?: number}>} Empty when unknown or not loaded.
+ * The per-ECU-variant records for a BMW hex code.
+ * @param {string|null|undefined} code - with or without 0x
+ * @returns {Array<{sgbd: string, name: string, info?: number}>} `info` indexes BMW_FAULT_INFO[hex]
  */
 function variantsForHex(code) {
   if (!code) return [];
@@ -503,12 +412,11 @@ function variantsForHex(code) {
   return (m && m[c] && m[c].variants) || [];
 }
 
-// the service-info document for a hex code + variant info-index, or null.
 /**
  * The service-info document for a hex code and a variant's info index.
- * @param {string|null|undefined} code - The hex code.
- * @param {number|string|null|undefined} infoIdx - The variant's `info` index.
- * @returns {any|null} The document, or null when absent or not loaded.
+ * @param {string|null|undefined} code
+ * @param {number|string|null|undefined} infoIdx
+ * @returns {any|null}
  */
 function faultInfoFor(code, infoIdx) {
   if (code == null || infoIdx == null) return null;
@@ -518,12 +426,10 @@ function faultInfoFor(code, infoIdx) {
   return (bucket && bucket[String(infoIdx)]) || null;
 }
 
-// all SAE P-codes for a BMW hex code ("27C3" -> ["P0456"], primary first), or [].
-// Prefers ISTA meta, then the pcodes map, then the fallback.
 /**
  * Every SAE P-code for a BMW hex code, primary first.
- * @param {string|null|undefined} code - The hex code.
- * @returns {string[]} Empty when none is known.
+ * @param {string|null|undefined} code
+ * @returns {string[]}
  */
 function pcodesForHex(code) {
   if (!code) return [];
@@ -536,14 +442,9 @@ function pcodesForHex(code) {
   return [];
 }
 
-// UNAMBIGUOUS offline P-code for a hex code, or null. Many BMW codes map to
-// SEVERAL SAE P-codes gated by ECU variant; guessing the first misleads, so
-// offline we return one ONLY when the code has exactly one. A live read's own
-// F_PCODE_STRING is exact and always preferred.
-// primary P-code for a bare BMW hex code ("27C3" -> "P0456"), or null.
 /**
  * The primary P-code for a BMW hex code.
- * @param {string|null|undefined} code - The hex code.
+ * @param {string|null|undefined} code
  * @returns {string|null}
  */
 function pcodeForHex(code) {
@@ -551,15 +452,13 @@ function pcodeForHex(code) {
   return list.length ? list[0] : null;
 }
 
-// reverse lookup for search: "P0456" -> "27C3", null if unknown. Built once from
-// the richest source available (BMW_FAULT_META, then BMW_PCODES, then fallback).
 /** P-code -> hex reverse map, and the source object it was built from. */
 let _PCODE_REV = null,
   _PCODE_REV_SRC = null;
 /**
- * Reverse lookup for search: an SAE P-code to the BMW hex code that carries it.
- * @param {string} p - The P-code (any case).
- * @returns {string|null} The hex code, or null when unknown.
+ * The BMW hex code that carries an SAE P-code.
+ * @param {string} p - any case
+ * @returns {string|null}
  */
 function hexForPcode(p) {
   const meta = (typeof window !== 'undefined' && window.BMW_FAULT_META) || null;

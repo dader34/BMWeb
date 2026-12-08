@@ -1,26 +1,21 @@
 /**
- * @file Whole-vehicle sweep, F2 -- Identification (INPA IDQUICK): name every
- * module on the car and its build, read-only end to end.
- *
- * Sixth piece of screens/sweep/.
+ * @file Whole-vehicle identification sweep: names every module on the car
+ * and its build. Reads only.
  */
 
 /* exported quickIdentSweep */
 
 /**
- * One identified module, for the printable report.
+ * An identified module, for the report.
  * @typedef {object} IdentFound
- * @property {string} label - The name printed for the module.
- * @property {string} section - The config section it lives in.
- * @property {string} sgbd - The SGBD it resolved to.
- * @property {string} variant - The variant name the car gave.
- * @property {string|null} build - Its software/build number, if read.
+ * @property {string} label
+ * @property {string} section
+ * @property {string} sgbd
+ * @property {string} variant
+ * @property {string|null} build
  */
 
-/**
- * Identification fields, in the order INPA prints them. Every one of these
- * is a real EDIABAS result name; the first present wins.
- */
+/** Variant result names, first present wins. */
 const IDENT_FIELDS = [
   'SG_VARIANTE',
   'VARIANTE',
@@ -31,7 +26,7 @@ const IDENT_FIELDS = [
   'HARDWARE_NUMMER',
   'ID_HW_NR',
 ];
-/** Build/version fields shown after the variant name, same rule. */
+/** Build number result names, first present wins. */
 const IDENT_BUILD = [
   'AIF_SW_NR',
   'ID_SW_NR',
@@ -43,15 +38,14 @@ const IDENT_BUILD = [
   'BMW_NUMMER',
 ];
 
-/** Characters of the status cell an identification is cut to. */
+/** Max status cell length. */
 const IDENT_STATUS_MAX = 40;
 
 /**
- * The first present value among preferred result names, across the data
- * sets.
- * @param {object[]|null|undefined} sets - The job's result sets.
- * @param {string[]} keys - Result names in preference order.
- * @returns {string|null} The trimmed value, or null.
+ * The first present value among `keys` across the data sets.
+ * @param {object[]|null|undefined} sets
+ * @param {string[]} keys - in preference order
+ * @returns {string|null} trimmed
  */
 const identValue = (sets, keys) => {
   for (const s of dataSets(sets)) {
@@ -64,46 +58,25 @@ const identValue = (sets, keys) => {
   return null;
 };
 
-/**
- * An identification job by name. IDENT is the usual name and 84% of the
- * shipped corpus has it, but 16% do not -- the F-series modules use
- * IDENT_FUNKTIONAL, and others name it differently again. Asking the module
- * what it declares is the formula; assuming IDENT is what made a present
- * F01 module report "no response".
- *
- * INITIALISIERUNG is deliberately NOT a candidate even though every one of
- * those modules declares it: bestvm's classifier reads it as a WRITE (it
- * starts a session and can change module state), and an identification sweep
- * must stay read-only end to end.
- */
+/** Identification job names. */
 const IDENT_JOB_RE = /^(IDENT|IDENTIFIKATION)(_|$)/i;
 /**
- * The write verbs an ident-shaped name may carry. The corpus really does
- * ship IDENT_SCHREIBEN, IDENT_VIN_SCHREIBEN, IDENT_PRODUCTION_DATA_SCHREIBEN
- * and friends -- jobs that WRITE the module's identity. bestvm's isWriteJob()
- * clears all of them, and correctly so for its own contract: a read token
- * anywhere wins, and IDENT is a strong read token (that rule is what stops
- * FS_LESEN_DETAIL being guarded). It is the wrong gate HERE, where the name
- * is already known to start with IDENT, so the write verb has to be excluded
- * explicitly. Getting this backwards would let an identification sweep write
- * identity data to every module on the car.
+ * Write verbs in ident-shaped names, which isWriteJob lets through.
+ * The identification sweep must never write.
  */
 const IDENT_WRITE_RE = /(SCHREIBEN|_SETZEN|_WRITE|PROGRAMMIER)/i;
 /**
- * Is a job name an identification READ?
- * @param {string} n - The job name.
- * @returns {boolean} True for an ident-shaped name with no write verb that
- *   the classifier also clears.
+ * Whether a job name is an identification read.
+ * @param {string} n
+ * @returns {boolean}
  */
 const isIdentReadJob = (n) =>
   IDENT_JOB_RE.test(n) && !IDENT_WRITE_RE.test(n) && !isWriteJob(n);
 
 /**
- * The ident job this SGBD actually declares: exact IDENT first, then the
- * narrowest prefixed variant -- shortest name wins, so IDENT_FUNKTIONAL is
- * preferred over IDENT_READ_CURRENT_UIF_TABLE.
- * @param {string} sgbd - The SGBD.
- * @returns {Promise<string|null>} The job name, or null when none is a read.
+ * The SGBD's ident job: IDENT, else the shortest ident read job.
+ * @param {string} sgbd
+ * @returns {Promise<string|null>}
  */
 async function identJobFor(sgbd) {
   const names = await jobNamesFor(sgbd);
@@ -117,10 +90,9 @@ async function identJobFor(sgbd) {
 }
 
 /**
- * Identification sweep: resolve every target, then read its variant and
- * build.
- * @param {string|null|undefined} chassisId - Chassis id (E46 when absent).
- * @returns {Promise<void>} Resolves when the sweep finishes or is left.
+ * Resolve every module, then read its variant and build.
+ * @param {string|null|undefined} chassisId - E46 when absent
+ * @returns {Promise<void>}
  */
 async function quickIdentSweep(chassisId) {
   const id = chassisId || 'E46';
@@ -146,14 +118,14 @@ async function quickIdentSweep(chassisId) {
     unbuilt = 0,
     dupes = 0;
   /** @type {IdentFound[]} */
-  const found = []; // for the printable report
-  const seenSgbds = new Map(); // resolved sgbd -> row that claimed it (see error sweep)
+  const found = [];
+  const seenSgbds = new Map(); // resolved sgbd -> row name
   const progress = () => {
     headEl.textContent = `${present} present · ${absent} absent`;
   };
 
   for (const t of targets) {
-    if (!alive()) return; // user left the sweep; stop reading the bus
+    if (!alive()) return;
     const row = addSweepRow(rows, targetLabel(t));
     const status = row.querySelector('.quick-status');
     const r = await resolveTargetSafe(t, resolve);
@@ -165,9 +137,7 @@ async function quickIdentSweep(chassisId) {
       continue;
     }
     if (r.state === 'unbuilt') {
-      // Present and named, just not readable here. That IS an identification
-      // -- the group told us the variant -- so count it as present and show
-      // the name the car gave.
+      // Present but not in this build: still identified.
       unbuilt++;
       present++;
       row.classList.add('clean');
@@ -195,10 +165,7 @@ async function quickIdentSweep(chassisId) {
     seenSgbds.set(key, await nameFor(t, r));
     setRowLabel(row, await nameFor(t, r), r.strict ? null : 'direct read');
 
-    // A strict resolution has ALREADY identified this module -- the group ran
-    // IDENTIFIKATION and named the variant. Running a second ident job over
-    // the wire to learn the same thing is pure traffic, so the job below only
-    // fills in the build/version detail, and its absence is not a failure.
+    // After a strict resolve the ident job only adds build detail.
     let variant = r.strict ? r.sgbd.toUpperCase() : null;
     let build = null;
     try {
@@ -210,22 +177,19 @@ async function quickIdentSweep(chassisId) {
         variant = identValue(d.sets, IDENT_FIELDS) || variant;
         build = identValue(d.sets, IDENT_BUILD);
       } else if (!r.strict) {
-        // Ungrouped and no ident job to run: nothing here has spoken to the
-        // car, so claiming it is present would be a guess. Report the gap.
+        // Nothing was asked, so presence is unknown.
         setRowNoResponse(row, 'no ident job');
         progress();
         continue;
       }
     } catch (e) {
       if (!r.strict) {
-        // Direct read, and the wire refused: the module is not answering.
         absent++;
         setRowNoResponse(row, isMissingJob(e) ? 'no ident job' : 'no response');
         progress();
         continue;
       }
-      // Strict path: the group already proved presence. A failed detail read
-      // downgrades the row's detail, never its presence.
+      // Strict: presence is proven; only the detail is lost.
     }
 
     present++;

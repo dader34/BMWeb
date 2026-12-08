@@ -1,8 +1,4 @@
-// The terminal UI end to end, against the app's own runtime and a fake
-// car: keys on the number row, the screen painted, a write asked first and
-// abandoned on n, sent on y, an actuator released on quit through the
-// app's own release-on-leave (the leaving menu's Back job, then inpaexit),
-// and the home script picking a chassis and a module by number and filter.
+// The terminal UI end to end: writes ask first, actuators are released on quit, the home picks a module.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -117,8 +113,7 @@ test('cellText: a lamp is a dot and its word, a gauge a bar and its number', () 
 test('a module in the terminal: paint, a declined write, an accepted one, release on quit', async () => {
   const exec = compile(MODULE_SOURCE, 'probe');
   const c = car();
-  // prompts, in the order the run asks them: F3 declined, F3 accepted,
-  // F4's actuator accepted
+  // F3 declined, F3 accepted, F4 accepted
   const term = fakeTerminal(['n', 'y', 'y']);
   const run = tuiCommand('E46', 'probe', {
     noBus: true,
@@ -140,13 +135,13 @@ test('a module in the terminal: paint, a declined write, an accepted one, releas
     'opening the module sent nothing (the script has no INITIALISIERUNG)'
   );
 
-  // F1: a read key, no question, the screen's own job runs and paints
+  // F1: a read, no question
   term.press('1');
   await waitFor(() => c.sent.some((s) => s.job === 'IDENT'), 'IDENT sent');
   await waitFor(() => /Software:/.test(term.out), 'the ident screen painted');
   assert.equal(term.prompts.length, 0, 'a read asks nothing');
 
-  // F3: a clear; the confirm is declined, nothing goes to the car
+  // F3: a clear, declined
   term.press('3');
   await waitFor(() => term.prompts.length === 1, 'the confirm prompt');
   assert.match(
@@ -164,8 +159,7 @@ test('a module in the terminal: paint, a declined write, an accepted one, releas
   );
   assert.equal(c.sent.filter((s) => s.job === 'FS_LOESCHEN').length, 1);
 
-  // F4: the actuator menu; its prologue energises STEUERN_X 1 after the
-  // key's own confirm, and the menu's Back (STEUERN_X 0) is registered
+  // F4: the actuator menu energises STEUERN_X 1
   term.press('4');
   await waitFor(
     () => c.sent.some((s) => s.job === 'STEUERN_X' && s.arg === '1'),
@@ -177,12 +171,9 @@ test('a module in the terminal: paint, a declined write, an accepted one, releas
   );
   assert.equal(term.prompts.length, 3, 'the actuator key asked once');
 
-  // q: leave with the actuator held. The app's release-on-leave sends the
-  // leaving menu's Back job, then inpaexit's DIAGNOSE_ENDE.
+  // q with the actuator held: the menu's Back job, then inpaexit
   term.press('q');
   const r = await run;
-  // the app's release-on-leave: the leaving menu's Back job (the actuator
-  // released while the session is open), then inpaexit's DIAGNOSE_ENDE
   const tail = c.sent.slice(-2).map((s) => `${s.job} ${s.arg || ''}`.trim());
   assert.deepEqual(
     tail,
@@ -195,8 +186,7 @@ test('a module in the terminal: paint, a declined write, an accepted one, releas
 test("Esc is the script's own Back, and a cancelled prompt abandons the key", async () => {
   const exec = compile(MODULE_SOURCE, 'probe');
   const c = car();
-  // F4 accepted (y); the Back key writes too (STEUERN_X 0) so the app asks
-  // for it as well (y); then F3 with a cancelled prompt (null)
+  // F4 yes, its writing Back yes, then F3 cancelled
   const term = fakeTerminal(['y', 'y', null]);
   const run = tuiCommand('E46', 'probe', {
     noBus: true,
@@ -250,17 +240,16 @@ test('the home: pick a chassis, filter and pick a module, land in its script; a 
       '/data/groups/index.json': { groups: [] },
     }
   );
-  // the runtime's own api: irLiveExec and ipoHomeEcuFor call it by name
+  // irLiveExec and ipoHomeEcuFor call the runtime's api
   setApiImpl(c.api);
   try {
-    // F1: the chassis picker, Down + Enter = E46; the module picker typed
-    // down to "probe", Enter
+    // pick E46 with Down + Enter, then filter to "probe"
     const term = fakeTerminal([]);
     const key = (name: string): void => term.press('', { name });
     const type = (text: string): void => {
       for (const ch of text) term.press(ch, { name: ch });
     };
-    /** the frame on screen: what the last clear-and-home drew */
+    /** output since the last screen clear */
     const screen = (t: { out: string }): string =>
       t.out.split('\x1b[2J\x1b[H').pop() as string;
     const run = tuiCommand(undefined, undefined, {
@@ -332,7 +321,7 @@ test('the home: pick a chassis, filter and pick a module, land in its script; a 
       "the module's inpaexit ran on quit"
     );
 
-    // a cancelled pick leaves the home where it was
+    // a cancelled pick stays home
     const term2 = fakeTerminal([]);
     const run2 = tuiCommand(undefined, undefined, { noBus: true, term: term2 });
     await waitFor(() => /F1 Vehicle/.test(term2.out), 'home again');
@@ -463,14 +452,14 @@ test('pickList: arrows, typing, Space marks and Enter, Esc cancels', async () =>
 
 test('a long viewer scrolls: arrows, pages, Home/End, and a new view starts at the top', () => {
   const R = loadRuntime();
-  const term = fakeTerminal([]); // 80x24: 16 body rows, 15 under a scroll line
+  const term = fakeTerminal([]); // 80x24: 15 rows above the scroll line
   const ui = new TuiUi(term, R, null);
   const p = stubProgram();
   const lines = Array.from({ length: 60 }, (_, i) => `fault line ${i + 1}`);
   (p as { view: unknown }).view = { lines, report: null };
   ui.attach(p);
   let mark = 0;
-  /** what the last paint wrote (an in-place repaint writes changed lines only) */
+  /** output since the last call */
   const wrote = (): string => {
     const d = term.out.slice(mark);
     mark = term.out.length;

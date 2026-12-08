@@ -1,54 +1,13 @@
-// The Fast flasher page's GS20 relay section: the whole emu-proven relay
-// chain (gs20-emu tools/dme_relay_p1.py, ALL PASS 2026-11-07) as one
-// button, with no CAN hardware on this side. The flow reads the DME's own
-// program, adds the relay payload (core/flash/relay.js: a stub in the free
-// window at 0xDCC00 plus one hook word in the MPC, refused unless the MPC
-// carries the program the payload was built against) and flashes it back
-// through the one-click. On the reboot the DME ALONE services the
-// transmission over the car's PT-CAN -- staging its RAM monitor word by
-// word, redirecting its stack pointer, then write, read, a DPP window, a
-// flash read, the echo, and LAST a stock readback of the payload's own
-// first word -- while its own diagnostics stay alive. BMWeb sends no CAN
-// frame at any point; the only wire is the K-line the flash used.
-//
-// PROBE MODE (relayBlob.mode === 'probe', stamped by relay_blob_js.py
-// --probe): the same staging, then ONLY stock-answered reads -- no pair,
-// no STKOV, no SP write, no monitor commands. The redirect is the one
-// step that can derail the transmission, so the probe build physically
-// cannot: three car builds staged hundreds of writes with the box alive,
-// and the clicking always began at the redirect. It answers ONE question
-// the v10 runs died before answering: does the payload survive staging
-// at 0xCAD4 on the REAL box (the clean-span bitmap was measured on the
-// emulator's GS20 model). Word 0 read back cc 00 = the span held and the
-// killer is the redirect; anything else = the span is shadow on this
-// transmission. Every frame is stock-answered, so expectReplies equals
-// expectGood equals steps in this mode.
-//
-// The verdict block at 0x3F9E74 (the livetune RAM tier: car-proven quiet,
-// far below the heap) is read back with the stock read-by-address (no
-// login) and judged: every answering step answered, all but two acked
-// (the redirect answers nothing; the readback's 0x9F tag is not an ack),
-// and the last answer is a four-way verdict -- the monitor's own [20 9F]
-// reply (alive: stock never sends that tag), the pad word pristine
-// (died before or at the first instruction -- v8 spends word 0 on a NOP
-// the car's one-byte clobber can eat harmlessly, entering at word 1), a
-// marker value (the monitor RAN and died in that named block -- the
-// ladder rewrites word 0 at every boundary), or zeros/junk (payload
-// never survived / span dirty).  Car run 3 read word 0 back one byte
-// corrupted: the payload survived, the code didn't. The service itself is seconds, but a real
-// transmission can sit minutes on one answer (car 2026-11-07: a stall at
-// 127/240 that self-healed), so the poll waits up to five minutes.
-//
-// WHAT STAYS BEHIND: the transmission's monitor is RAM-only -- ignition
-// off clears it by itself. The DME keeps the relay program until "Restore
-// stock program" runs; the stock pair as read is kept in memory for that
-// and saved to files (fbDmeSaveRead) in case the page is closed first.
+// The Fast flasher page's GS20 relay section: adds the relay payload to the
+// DME's program so the DME services the transmission over PT-CAN, then
+// reads the verdict over the K-line. Probe mode only stages and reads back.
+// The DME keeps the relay program until "Restore stock program".
 /* exported fbRelayHtml, fbRelayRefresh */
 
-// {flash, mpc} the stock pair read during a run -- the restore source
+// {flash, mpc}: the stock pair read during a run, the restore source.
 let fbRelaySaved = null;
 
-/** The section. Buttons are wired in fbRelayRefresh (the page's pattern). */
+/** The section's markup. */
 function fbRelayHtml() {
   return `
       <div class="fb-section" id="fb-relay-section">
@@ -66,7 +25,7 @@ function fbRelayHtml() {
       </div>`;
 }
 
-/** Wire once, then gate from the state (called by fbFastPaint). */
+/** Wires the buttons once and enables them from the state. */
 function fbRelayRefresh() {
   if (!fbEls['relay-section']) return;
   if (!fbEls['relay-run'].dataset.wired) {
@@ -109,7 +68,7 @@ function fbRelayGateWhy() {
   return null;
 }
 
-/** The whole chain: one-click in, read, patch, flash, reboot, verdict. */
+/** Reads the program, adds the payload, flashes it and reads the verdict. */
 async function fbRelayRun() {
   const d = fbState.dme;
   const why = fbRelayGateWhy();
@@ -130,9 +89,7 @@ async function fbRelayRun() {
   }
   fbRelayLastText('');
   let flashed = false;
-  // the pair as the DME held it, read ONCE: the push is run again when it
-  // stops part-way (fbDmeFastPushWithResume), and a second read would take
-  // the half-written relay program for the stock pair -- the restore source
+  // Read the stock pair only once; a rerun would read the half-written one.
   let stock = null;
   await fbDmeFastFlash({
     title: 'GS20 relay',
@@ -141,17 +98,7 @@ async function fbRelayRun() {
     confirmed: true,
     note: `DME ${d.ident.hwRef} / prog ${d.ident.progRef} / GS20 relay ${probeMode ? 'safe probe' : 'service'} (no CAN from this side)`,
     prepare: async () => {
-      // A DME that identify found in its fast flasher answers no stock
-      // KWP, so the selector-5 ladder cannot even ask for a seed. The
-      // gate is installed in this DME (the relay push writes the whole
-      // flash back, gate included) and it listens first at every key-on
-      // -- well over twenty seconds on the car -- before the program
-      // boots and the stub runs its service. The car's run 5 pressed
-      // inside that window: identify's HELLO probe answered, the ladder
-      // got 4-byte garbage, IFH-0019, twice. The runner's own entry
-      // reaches the body by HELLO without the one-click -- and taking it
-      // during the window is ideal: the program never boots, so the old
-      // payload's service never runs at all this key cycle.
+      // A DME already in its fast flasher is entered by HELLO.
       if (fbState.dme.ident && fbState.dme.ident.inFlasher) {
         flashLog.note(
           'GS20 relay: the DME is in its fast flasher; entering it by HELLO, no one-click'
@@ -174,7 +121,6 @@ async function fbRelayRun() {
           MS45_MPC_LENGTH,
           (n) => cb.progress(40 + Math.floor((n * 15) / MS45_MPC_LENGTH))
         );
-        // the stock pair is the restore source: in memory and on disk
         stock = { flash: ext, mpc: internal };
         fbRelaySaved = stock;
         fbDmeSaveRead(ext, internal);
@@ -191,9 +137,6 @@ async function fbRelayRun() {
           ...cb,
           progress: (p) => cb.progress(55 + Math.floor((p * 45) / 100)),
         },
-        // block 0 follows the app's own rule (dme-fast.js fbDmeBlock0InSets:
-        // alone and last where the resident hook sits at MPC 0x8, in the
-        // sets on a one-click DME -- ~16 s faster and just as safe there)
         {
           mpc: patched.mpc,
           pagesets: true,
@@ -208,12 +151,12 @@ async function fbRelayRun() {
     },
     after: async () => {},
   });
-  if (!flashed) return; // the failure is already on the status line and log
+  if (!flashed) return;
   fbRelayRefresh();
   await fbRelayShowVerdict('GS20 relay');
 }
 
-/** Re-read the verdict block on demand (also the post-flash read's core). */
+/** Reads the verdict again. */
 async function fbRelayAgain() {
   const d = fbState.dme;
   if (!d || !d.identified || !webBus.port) return;
@@ -221,16 +164,7 @@ async function fbRelayAgain() {
 }
 
 /**
- * Read the verdict block over the K-line and show it. The DME was just
- * rebooted onto the relay program, so it may still be booting or running
- * the service: poll until the block says done (or a blank block settles
- * the question) -- patiently, a real transmission can sit minutes on one
- * answer -- then decode and judge.
- *
- * NO bus claim around the poll: the livetune sender's telegrams queue
- * through the bus lock, which refuses everyone while a claim stands -- our
- * own claim included. The car's first two runs died exactly there (every
- * read refused as "the cable is busy" before a byte left the machine).
+ * Polls the verdict block over the K-line and shows it. Do not claim the bus here.
  * @param {string} title
  */
 async function fbRelayShowVerdict(title) {
@@ -264,7 +198,7 @@ async function fbRelayShowVerdict(title) {
   );
 }
 
-/** The verdict block as lines, judged against the blob's expectations. */
+/** The verdict block as text, with pass or fail. */
 function fbRelayVerdictText(s) {
   if (s.magic !== relayBlob.magic)
     return (
@@ -287,7 +221,6 @@ function fbRelayVerdictText(s) {
   );
 }
 
-/** Show/hide the result line. */
 function fbRelayLastText(text) {
   const el = fbEls['relay-result'];
   if (!el) return;
@@ -295,11 +228,7 @@ function fbRelayLastText(text) {
   el.textContent = text;
 }
 
-/**
- * Take the relay payload back out: the stock pair as read during the run,
- * through the same one-click entry. The push is the same diff push, so
- * only the payload region and the hook word revert -- a few seconds.
- */
+/** Flashes back the stock pair read during the run. */
 async function fbRelayRestore() {
   const saved = fbRelaySaved;
   if (!saved) return;
@@ -324,8 +253,6 @@ async function fbRelayRestore() {
     confirmed: true,
     note: `DME ${fbState.dme.ident.hwRef} / restore the stock program after the relay test`,
     prepare: async () => {
-      // same as the run: inside the gate's listen window there is no
-      // stock KWP for the ladder -- the runner's HELLO entry takes over
       if (fbState.dme.ident && fbState.dme.ident.inFlasher) {
         flashLog.note(
           'GS20 relay restore: the DME is in its fast flasher; entering it by HELLO, no one-click'

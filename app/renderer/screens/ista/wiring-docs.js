@@ -1,26 +1,19 @@
-/**
- * @file ISTA shell: the tool's own wiring documents (index, bodies, picks, designators) as a plan opens them.
- */
+/** @file ISTA shell: ISTA's wiring documents (index, bodies, designators) for test modules. */
 
 /* exported istaAblDocHtml, istaWiringDocHtml, istaWiringForDesignator, istaOrderWords, istaWiringBindDesignators, istaOpenPlanNote */
 
-/** Hosted copy of the tool's own wiring documents. */
-
-/** @type {Map<string, object|null>} chassis -> its wiring index, once. */
+/** @type {Map<string, object|null>} chassis -> wiring index */
 const istaWiringIndexes = new Map();
 
-/** @type {Map<string, object|null>} chassis + shard -> its bodies, once. */
+/** @type {Map<string, object|null>} chassis + shard -> bodies */
 const istaWiringBodies = new Map();
 
 /**
- * Fetch one wiring file, local first then the dataset.
- * @param {string} rel - the path under data/ista/wiring/
+ * Fetch one wiring file: the car's bundle, then local, then the dataset.
+ * @param {string} rel - path under data/ista/wiring/
  * @returns {Promise<Response|null>}
  */
 async function istaWiringFetch(rel) {
-  // the car's bundle first: one archive holds every schematic and document
-  // for this chassis, so a technician pays one download instead of one
-  // request per drawing (see istaBundle)
   const cut = String(rel || '').indexOf('/');
   if (cut > 0 && typeof istaBundleFile === 'function') {
     const hit = await istaBundleFile(
@@ -49,8 +42,8 @@ async function istaWiringFetch(rel) {
 }
 
 /**
- * The tool's own wiring documents for a chassis, once per session.
- * @param {string} chassis - the development code
+ * A chassis's wiring index, cached for the session.
+ * @param {string} chassis - development code
  * @returns {Promise<object|null>}
  */
 async function istaWiringIndex(chassis) {
@@ -66,19 +59,10 @@ async function istaWiringIndex(chassis) {
 }
 
 /**
- * Every document of the pane's kind the module links, in the order it links
- * them.
- *
- * THE FIRST LINK IS NOT ALWAYS THE ONE THAT RESOLVES. A module links the
- * documents ISTA associates with it, and this build ships the tool's own
- * wiring set -- which does not carry every id those links name. The AUC
- * module links three diagrams: the first two are absent from the wiring
- * index, the third ("AUC sensor") is there with its drawing. Taking only the
- * first meant a pane that said nothing matched while the drawing sat on
- * disk.
+ * Every linked document of the pane's kind, in link order.
  * @param {object[]} documents - the row's linked documents
  * @param {string} label - the pane's label
- * @returns {object[]} the candidates, best-effort order
+ * @returns {object[]}
  */
 function istaWiringPicks(documents, label) {
   if (documents && !Array.isArray(documents)) return [];
@@ -87,21 +71,16 @@ function istaWiringPicks(documents, label) {
 }
 
 /**
- * A document pane's HTML, from the document the module's own link names.
- *
- * The lookup is by identifier end to end: the module's index entry lists
- * the documents its diagnosis object links to, and the wiring extract
- * stores those under the tool's own ids. Nothing is matched by title, so a
- * pane is either the document the step means or it is empty.
- * @param {object} doc - the document request the module made
- * @param {string} label - which pane it is filling
- * @param {string} chassis - the development code
+ * A document pane's HTML from the module's own links, by id, never by title.
+ * @param {object} doc - the module's document request
+ * @param {string} label - the pane
+ * @param {string} chassis - development code
  * @param {object[]} documents - the module's linked documents
  * @returns {Promise<string|null>}
  */
 async function istaAblDocHtml(doc, label, chassis, documents) {
   if (!doc) return null;
-  // the first link that this build can actually draw, not just the first
+  // the first link that can be drawn
   for (const hit of istaWiringPicks(documents, label)) {
     const html = await istaWiringDocHtml(chassis, hit.id);
     if (html) return html;
@@ -110,12 +89,9 @@ async function istaAblDocHtml(doc, label, chassis, documents) {
 }
 
 /**
- * One wiring document's HTML, by the tool's own document id.
- *
- * Split out of the pane so a designator clicked on a diagram can draw its
- * installation location beside that diagram through the same path.
- * @param {string} chassis - the development code
- * @param {number|string} id - the document id
+ * One wiring document's HTML by document id.
+ * @param {string} chassis - development code
+ * @param {number|string} id
  * @returns {Promise<string|null>}
  */
 async function istaWiringDocHtml(chassis, id) {
@@ -155,23 +131,13 @@ async function istaWiringDocHtml(chassis, id) {
   );
 }
 
-/** Roughly how long a joined run may grow before it is split at a sentence. */
+/** Length past which a joined paragraph is split at a sentence end. */
 const ISTA_DOC_PARA = 400;
 
 /**
- * Consecutive text blocks joined back into paragraphs.
- *
- * A SENTENCE IS NOT ONE BLOCK. ISTA marks emphasis inline and the extract
- * keeps every run as its own node, so "The air quality is sensed by the AUC
- * sensor in the engine compartment." arrives as seven text blocks. Drawn one
- * <p> each, a paragraph became a column of fragments one or two words wide.
- *
- * Runs are joined until something that is genuinely its own block -- a
- * heading, a picture, a table -- interrupts them. Spacing follows the text:
- * a fragment opening with punctuation closes up against the one before it,
- * the way it reads in the tool.
+ * Join consecutive text blocks into paragraphs.
  * @param {object[]} blocks - the stored body
- * @returns {object[]} the same blocks with text runs merged
+ * @returns {object[]} with text runs merged
  */
 function istaWiringRuns(blocks) {
   const out = [];
@@ -190,13 +156,10 @@ function istaWiringRuns(blocks) {
       out.push(run);
       continue;
     }
-    // no space before punctuation that closes the previous fragment, and
-    // none after an opening bracket -- otherwise the join reads as typed
+    // No space before closing punctuation or after an opening bracket.
     const tight = /^[.,;:!?)\]]/.test(t) || /[([]$/.test(run.text);
     run.text += (tight ? '' : ' ') + t;
-    // the extract keeps no paragraph marks, so a run that has grown past a
-    // readable length is closed at its last sentence end rather than left to
-    // run on; the remainder starts the next one
+    // Split a long run at its last sentence end.
     if (run.text.length > ISTA_DOC_PARA) {
       const cut = run.text.lastIndexOf('. ');
       if (cut > 40) {
@@ -211,13 +174,7 @@ function istaWiringRuns(blocks) {
 }
 
 /**
- * A document's blocks as the tool draws them.
- *
- * THE STRUCTURE IS THE DOCUMENT. An installation location is a PICTURE of
- * the part in the car with a legend naming what the arrows point at, and a
- * pin assignment is a real table of pins; both used to come out as a column
- * of undifferentiated lines. A picture whose file this build does not have
- * is skipped rather than drawn as a broken image.
+ * A document's blocks as HTML; missing pictures are skipped.
  * @param {object[]} blocks - the stored body
  * @returns {string} HTML
  */
@@ -256,19 +213,10 @@ function istaWiringBlocks(blocks) {
 }
 
 /**
- * The documents a component designator on a diagram opens.
- *
- * A designator is a structured field, not a name: the extract indexes each
- * location, connector and pin-assignment document under the designator its
- * own identifier declares (EBO-EBO-E46_EB6217B is designator B6217) and the
- * ones its title lists, which for an installation location IS its designator
- * list. So this is a lookup in the tool's own index, never a word match.
- * Several revisions of the same document can carry one designator; they are
- * offered in the order the extract stored them, newest identifier last, and
- * the first is what a click opens.
- * @param {string} chassis - the development code
- * @param {string} designator - what the clicked anchor carried
- * @returns {Promise<object[]>} the documents, installation location first
+ * The documents a diagram designator opens, from the designator index.
+ * @param {string} chassis - development code
+ * @param {string} designator - e.g. B6217
+ * @returns {Promise<object[]>} installation location first
  */
 async function istaWiringForDesignator(chassis, designator) {
   const key = String(designator || '')
@@ -285,25 +233,9 @@ async function istaWiringForDesignator(chassis, designator) {
 }
 
 /**
- * The car's facts, in the shape the rule evaluator wants.
- *
- * Two are enough for the component documents: the build date, and which
- * cliques the car's modules answered as. A fact that cannot be established
- * is left out rather than guessed -- the evaluator is three-valued, so a
- * missing fact makes a leaf undecidable and the document is KEPT. Narrowing
- * on a guess would hide the right document; keeping one document too many
- * only shows an extra tab.
- * @param {string} chassis - the development code
- * @returns {Promise<object>} facts for techDataRuleApplies
- */
-/**
- * Every word of the order a validity rule's SA leaf may name.
- *
- * The tool's hasSA searches the order's SA codes, its E words and its HO
- * words alike, so all three are kept on the car; a coding-key car has only
- * the codes.
+ * The order's SA codes, E words and HO words, as a rule's SA leaf tests them.
  * @param {object|null} got - readIdentityCodes output
- * @returns {string[]} the words, upper-cased, without duplicates
+ * @returns {string[]} upper case, unique
  */
 function istaOrderWords(got) {
   const fa = (got && got.fa) || null;
@@ -321,11 +253,12 @@ function istaOrderWords(got) {
   return words;
 }
 
+/**
+ * The car's facts for the rule evaluator.
+ * @param {string} chassis - development code
+ * @returns {Promise<object>} facts for techDataRuleApplies
+ */
 async function istaWiringFacts(chassis) {
-  // the one description of the car every gate evaluates against: its
-  // identification level, build date, order codes, product type and the
-  // modules it answered as (the ECU-clique leaves read those through the
-  // rule tables, the way the tool's own evaluator does)
   const car = istaState.car || null;
   return typeof techDataVehicleFacts === 'function'
     ? await techDataVehicleFacts(car, chassis)
@@ -333,20 +266,10 @@ async function istaWiringFacts(chassis) {
 }
 
 /**
- * The documents whose validity rule holds for this car.
- *
- * THE CHASSIS TEST IS NOT THE WHOLE RULE, and this is where that shows. The
- * extract already dropped documents that belong to another series, but a
- * component that changed across the model run keeps one document per
- * variant: A11's pin assignment has three, split by build date and by
- * whether the car carries automatic climate control (ihka46*) or the basic
- * heating control (ihkr46). All three are valid E46 documents, so all three
- * arrived, and the user saw three identically-titled tabs with no way to
- * tell which described the car in front of them.
- * @param {string} chassis - the development code
+ * The document revisions whose validity rule holds for this car.
+ * @param {string} chassis - development code
  * @param {object[]} docs - candidates from the designator index
- * @returns {Promise<object[]>} those that apply, or all of them when the
- *   facts cannot decide
+ * @returns {Promise<object[]>} those that apply, else all
  */
 async function istaWiringValid(chassis, docs) {
   const list = docs || [];
@@ -357,29 +280,21 @@ async function istaWiringValid(chassis, docs) {
   )
     return list;
   const facts = await istaWiringFacts(chassis);
-  // the chassis characteristics the rule's `eq` leaves test. techdata builds
-  // these from the VIN's type key, and without them every rule is false --
-  // an empty set is not "unknown", it is "the car has no characteristics"
+  // Without characteristics every rule is false, so do not filter.
   const keys = await istaProbe(() => techDataCarKeys(istaState.car, chassis));
   const ids = (keys && keys.ids) || null;
   if (!ids || !ids.size) return list;
   const kept = list.filter((d) => techDataRuleApplies(d && d.rule, ids, facts));
-  // never narrow to nothing: a car whose facts contradict every revision is
-  // better served by the whole set than by an empty pane
+  // Never narrow to nothing.
   return kept.length ? kept : list;
 }
 
 /**
- * Bind the designator anchors a diagram carries.
- *
- * The tool's own schematics name the component in the anchor itself
- * (href="X6254"), so the designator is read off the link rather than parsed
- * out of prose. An anchor whose designator has no document in this chassis
- * is left inert instead of being drawn as a dead link.
+ * Make a diagram's designator links (href "X6254") open their documents.
  * @param {HTMLElement} box - the pane holding the drawing
- * @param {string} chassis - the development code
- * @param {Function} open - (designator, docs) => void, on a click
- * @returns {Promise<number>} how many anchors were bound
+ * @param {string} chassis - development code
+ * @param {Function} open - (designator) => void, on a click
+ * @returns {Promise<number>} anchors bound
  */
 async function istaWiringBindDesignators(box, chassis, open) {
   const svg = box && box.querySelector('.irabl-svg svg');
@@ -409,7 +324,7 @@ async function istaWiringBindDesignators(box, chassis, open) {
 }
 
 /**
- * Say, in the tool's own page, that a plan row's module does not ship.
+ * Tell the user a plan row's module is not shipped.
  * @param {object} row - the picked plan row
  * @returns {void}
  */

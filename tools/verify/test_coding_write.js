@@ -1,21 +1,6 @@
 #!/usr/bin/env node
-// The coding WRITE dispatcher (Track B): does the per-family strategy run the
-// right job sequence, prove itself by re-read, and stay behind the write gate?
-//
-//   node tools/verify/test_coding_write.js
-//
-// This is a SAFETY test. The interesting assertions are not "it writes" but:
-//   - a write refuses without opts.confirmed (the UI's actuation gate),
-//   - a write proves itself by re-reading the block and comparing (ERROR_VERIFY
-//     when the module did NOT take the bytes),
-//   - the write permission reaches the VM ONLY on the confirmed write steps and
-//     NEVER on the read/re-read steps -- so it cannot leak into a normal job.
-//
-// No real hardware, no real SGBD bytecode: we inject a STUB Best2Vm that
-// simulates a coding-capable module (a mutable netto store + JOB_STATUS OKAY)
-// and RECORDS the allowWrites flag it was constructed with on every job. That
-// lets us assert the gate flow directly, which a captured-telegram fixture
-// could not.
+// Coding write strategies against a stub VM: refuse without confirmation,
+// verify by re-reading, and allow writes only on the confirmed write steps.
 
 const path = require('path');
 const cw = require(
@@ -33,14 +18,8 @@ const ok = (cond, msg) => {
 
 const toHex = cw._toHex;
 
-// ---------------------------------------------------------------------------
-// A stub module. It models a coding-capable ECU as a hex netto string, and a
-// stub Best2Vm whose .run(job, arg) mutates/reads it. Every constructed VM
-// pushes its allowWrites flag into `seen` keyed by the job it ran, so the test
-// can prove which steps got the write permission.
-//
-// opts.acceptWrite=false makes CODIERDATEN_SCHREIBEN a no-op (the module
-// "rejects" the bytes silently) -- the negative re-read case.
+// A stub module and VM recording each job's allowWrites; acceptWrite=false
+// silently ignores writes.
 function makeStub(cfg) {
   const state = { netto: cfg.initialNetto }; // hex string
   const seen = []; // [{job, allowWrites}]
@@ -48,7 +27,7 @@ function makeStub(cfg) {
 
   function StubVm(code, opts) {
     this.opts = opts;
-    // Best2Vm exposes .comm; keep the contract so the runner can carry it.
+    // Best2Vm exposes .comm
     this.comm = (opts && opts.comm) || null;
   }
   StubVm.prototype.run = function (job, argText) {
@@ -60,9 +39,7 @@ function makeStub(cfg) {
     if (J === 'CODIERDATEN_LESEN' || J === 'CODIERUNG_LESEN') {
       return [{ JOB_STATUS: 'OKAY', CODIERDATEN: state.netto }];
     }
-    // writes -- these MUST have been constructed with allowWrites:true, or the
-    // real VM's gate would have thrown at run(). Model that here so a leak of
-    // the flag onto a read, or a missing flag on a write, is visible.
+    // writes need allowWrites:true, as in the real VM
     if (!this.opts.allowWrites) {
       const e = new Error(`refusing to run write job ${J}`);
       throw e;
@@ -95,14 +72,12 @@ function makeStub(cfg) {
   return { StubVm, state, seen, args };
 }
 
-// A no-op exchange: the stub VM never calls send(), so the wire is never
-// touched. Present because writeCoding requires an exchange function.
+// a no-op exchange: the stub VM never calls send(); writeCoding requires one
 const noExchange = () => {
   throw new Error('stub VM should not hit the wire');
 };
 
 async function run() {
-  // -------------------------------------------------------------------------
   console.log('1. codingWriteStrategy picks per family');
   ok(
     cw.codingWriteStrategy('kombi46', [
@@ -163,7 +138,6 @@ async function run() {
     `codierdaten step order: ${steps.join(' -> ')}`
   );
 
-  // -------------------------------------------------------------------------
   console.log('2. codierdaten write: re-read matches -> ok');
   {
     const jobs = [
@@ -195,8 +169,7 @@ async function run() {
       'sequence ends on the prove-by-re-read'
     );
 
-    // THE GATE FLOW: the write permission reached the writes and ONLY the
-    // writes. Every read/re-read was constructed allowWrites:false.
+    // only writes ran with allowWrites
     const writes = stub.seen.filter((s) =>
       /_SCHREIBEN$|^AUTHENTIS|^NORMALER|^SG_RESET/.test(s.job.toUpperCase())
     );
@@ -211,7 +184,6 @@ async function run() {
     );
   }
 
-  // -------------------------------------------------------------------------
   console.log('3. NEGATIVE: module keeps old bytes -> ERROR_VERIFY');
   {
     const jobs = [
@@ -221,8 +193,7 @@ async function run() {
       'CODIERDATEN_SCHREIBEN',
       'SG_RESET',
     ];
-    // acceptWrite:false -> CODIERDATEN_SCHREIBEN is a silent no-op; the
-    // re-read returns the OLD netto, which must NOT satisfy the proof.
+    // the re-read returns the old bytes, which must fail verification
     const stub = makeStub({ initialNetto: '0011223344', acceptWrite: false });
     let threw = null;
     try {
@@ -243,7 +214,6 @@ async function run() {
     );
   }
 
-  // -------------------------------------------------------------------------
   console.log('4. write refuses without opts.confirmed');
   {
     const jobs = ['CODIERDATEN_LESEN', 'CODIERDATEN_SCHREIBEN'];
@@ -268,14 +238,9 @@ async function run() {
     ok(stub.seen.length === 0, 'NOTHING ran before the confirmation refusal');
   }
 
-  // -------------------------------------------------------------------------
   console.log('5. a C_S_AUFTRAG module is not handed a bare image');
   {
-    // C_S_AUFTRAG's argument is BMW's request buffer (21 header bytes, a run
-    // of words, a closing 0x03), which only the module's dispatcher builds.
-    // The bare image used to be passed instead; the job would have read its
-    // first 21 bytes as a header. tools/verify/test_coding_dispatch.js runs
-    // the real path, binary arguments included, end to end.
+    // C_S_AUFTRAG takes a request buffer only the module's dispatcher builds
     const jobs = ['CODIERDATEN_LESEN', 'C_S_AUFTRAG', 'C_CHECKSUM'];
     const stub = makeStub({ initialNetto: 'DEADBEEF', acceptWrite: true });
     let threw = null;
@@ -306,7 +271,6 @@ async function run() {
     );
   }
 
-  // -------------------------------------------------------------------------
   console.log('6. a non-coding module cannot reach the write path');
   {
     let threw = null;
@@ -328,7 +292,6 @@ async function run() {
     );
   }
 
-  // -------------------------------------------------------------------------
   console.log('7. no-op when netto already matches (gate stays shut)');
   {
     const jobs = [

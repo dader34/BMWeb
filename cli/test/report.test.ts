@@ -1,6 +1,4 @@
-// The report commands against links built with the app's own encoder
-// (garageShareEncode), so a change to the payload format on the app side
-// shows up here as a decode failure rather than in a user's terminal.
+// The report commands decode links made by the app's encoder (garageShareEncode).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CliError } from '../src/args.ts';
@@ -62,7 +60,7 @@ const SCAN_B: GarageScan = {
         via: 'd_motor',
         label: 'DME MS45',
         codes: [
-          // the status byte moved (22 -> 62) and the counter climbed: same fault
+          // same fault, new status byte and count
           {
             F_HEX_CODE: '27-C3-62',
             F_ORT_NR: 39,
@@ -109,11 +107,7 @@ const SCAN_ID: GarageScan = {
   },
 };
 
-/**
- * A link for a scan, exactly as the Garage's Share button makes one. The
- * Garage stamps a summary on every scan it stores and the payload copies
- * it, so the scan is completed the same way before encoding.
- */
+/** A share link for a scan, as the Garage makes it. */
 async function link(scan: GarageScan): Promise<string> {
   const R = loadRuntime();
   const stored = { ...scan, summary: R.garageScanSummary(scan.report) };

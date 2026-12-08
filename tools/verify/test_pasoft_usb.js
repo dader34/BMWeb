@@ -1,16 +1,6 @@
 #!/usr/bin/env node
-// PA Soft "BMW Scanner V14x" cable over WebUSB: framing, scramble, readers,
-// retries, against a mock USBDevice that plays the adapter.
-//
-// The fixtures are REAL BYTES from this cable (live run 2026-11-09, IKE and
-// MS45 on the bus) and from the BMW Scanner process dump:
-//   hello (27 raw)    9b cd aa af af d9 f5 a2 9b 17 28 fe 72 d1 17 4c 5e ...
-//   A77A plain        22 a7 7a 56 31 34 34 42 6e 39 <25 key bytes> <sum>
-//   A77A on the wire  b9 41 4b 2a f6 26 69 ea 9d 07 14 ea b0 44 1c 45 ...
-//   adapter OK        77 07 77 07 77 07 70
-//   83F0 plain/wire   09 83 f0 80 e5 50 47 66 28 14 1a / 2e f1 4d 88 ...
-//   46F1 -> IKE       echo 80 04 00 84, answer 80 12 a0 f6 94 08 77 ...
-//   06F3 -> DME       echo b8 12 f1 02 1a 80 c3, answer b8 f1 12 1f 5a 80 ...
+// Checks the PA Soft cable over WebUSB (framing, scramble, readers, retries)
+// against a mock adapter and captured bytes.
 const {
   pasoftCable,
   pasoftBusRefusal,
@@ -46,9 +36,7 @@ const eq = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 const HELLO = hex(
   '9b cd aa af af d9 f5 a2 9b 17 28 fe 72 d1 17 4c 5e 80 38 09 ed 2e b5 cf aa 07 2b'
 );
-// a made-up 25-byte cable key: the real one is the user's own and is never
-// in the repo. The frame's first ten bytes do not depend on it, and those
-// are held to the capture.
+// a made-up cable key; never commit a real one
 const TEST_KEY = Uint8Array.from({ length: 25 }, (_, i) => i + 1);
 const A77A_PLAIN = pasoftFrame(0xa77a, 0x56, [
   ...hex('31 34 34 42 6e 39'),
@@ -186,10 +174,7 @@ console.log('FTDI status bytes and line setup');
 
 // ---- mock adapter --------------------------------------------------------------
 
-/**
- * A USBDevice that plays the PA Soft adapter: descrambles what it gets,
- * answers from a script, wraps everything in 64-byte FTDI packets.
- */
+/** A mock PA Soft adapter answering from a script in 64-byte FTDI packets. */
 class MockAdapter {
   constructor(script) {
     this.script = script; // (plainFrame, adapter) => [Uint8Array chunks]
@@ -507,7 +492,11 @@ const fastSleep = (ms) => {
 
   console.log('BMWeb Scanner over the PA Soft cable');
   {
-    const ALLOWED = new Set([0xa77a, 0x83f0, 0x46f1, 0x06f3, 0xc731, 0xc358]);
+    // Captured words, and the ones the 1.4.0.9 count and clear routines add.
+    const ALLOWED = new Set([
+      0xa77a, 0x83f0, 0x46f1, 0x06f3, 0xc731, 0xc358, 0x209c, 0x1bcf, 0x8dc7,
+      0x46b3, 0xc6a3,
+    ]);
     const IKE_FAULTS = hex('80 05 a0 05 20'); // capture: C731 [00] -> 5 faults
     const DME_FAULTS = hex('b8 f1 12 08 58 02 29 9a e8 27 c3 41 f7'); // C358
     const dev = new MockAdapter(
@@ -579,8 +568,8 @@ const fastSleep = (ms) => {
       "clear goes out as the adapter's own word for DS2 05 (1BCF)"
     );
     ok(
-      sent.every((c) => ALLOWED.has(c) || c === 0x1bcf),
-      'only captured words went out: ' +
+      sent.every((c) => ALLOWED.has(c)),
+      "only the reference program's words went out: " +
         [...new Set(sent)].map((c) => c.toString(16)).join(' ')
     );
     const dme12 = dev.plain.find((f) => cmdOf(f) === 0x83f0);

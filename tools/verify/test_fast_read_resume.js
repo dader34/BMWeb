@@ -1,12 +1,5 @@
 #!/usr/bin/env node
-// Fast Read's resume (fastFlashWire.readImage / readArea with `resume`):
-// a READ the connection drops part-way, then the same read run again with
-// the same resume object -- as fbDmeFastPushWithResume does -- must carry on
-// at the block that failed, not at 0x0, and the bytes must come out whole.
-// On the car (2026-11-02) a full read dropped at READ 0xDF000 and started
-// over, ~60 s lost. The mock stands in for the client: READ only.
-//
-//   node tools/verify/test_fast_read_resume.js
+// Checks a dropped fast read, run again with the same resume object, continues at the failed block.
 if (typeof global.window === 'undefined') global.window = {};
 const assert = require('assert');
 const {
@@ -17,13 +10,13 @@ const EXT = 0x100000;
 const MPC = 0x70000;
 const W = fastFlashWire.MPC_WINDOW;
 
-/** What the DME holds at a wire offset: a pattern that differs per byte. */
+/** Mock DME contents at a wire offset. */
 function byteAt(off) {
   const o = off & 0x7fffffff;
   return ((o * 7) ^ (o >>> 8) ^ (off & W ? 0x5a : 0)) & 0xff;
 }
 
-/** A client whose READ fails once at `dropAt` (the connection dropping). */
+/** A client whose READ fails once at `dropAt`. */
 function mockClient(dropAt) {
   const c = {
     reads: [],
@@ -42,7 +35,7 @@ function mockClient(dropAt) {
   return c;
 }
 
-/** The push and its one resume, as fbDmeFastPushWithResume runs them. */
+/** Run once, and once more on failure. */
 async function withResume(push) {
   try {
     return await push();
@@ -67,7 +60,7 @@ function ok(note) {
   const MAX = fastFlashWire.READ_MAX;
   const blocks = (EXT + MPC) / MAX;
 
-  // a drop in the external flash, where the car's was
+  // a drop in the external flash
   {
     const c = mockClient(0xdf000);
     const resume = { ext: {}, mpc: {} };
@@ -99,7 +92,7 @@ function ok(note) {
     );
   }
 
-  // a drop in the MPC: the external flash is not read again
+  // a drop in the MPC
   {
     const at = (W | 0x30000) >>> 0;
     const c = mockClient(at);
@@ -122,7 +115,7 @@ function ok(note) {
     );
   }
 
-  // the tune read (readArea on its own)
+  // the tune read (readArea)
   {
     const base = fastFlashWire.CAL_SECTOR;
     const len = fastFlashWire.CAL_LENGTH;
@@ -140,7 +133,7 @@ function ok(note) {
     ok('the tune read carries on at the block that failed');
   }
 
-  // without a resume object nothing changes: a second run starts at 0
+  // without a resume object a second run starts over
   {
     const c = mockClient(0x2000);
     await withResume(() => fastFlashWire.readArea(c, 0, 0x8000));

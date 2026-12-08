@@ -1,21 +1,16 @@
 /**
- * @file The modern skin: the same cycle's emissions grouped the way the
- * script wrote them -- one row per LINE block -- and a menu's backdrop
- * legend shown as the function-group tiles the app has always used. Nothing
- * here decides what a line means: a row exists because the program painted
- * it this cycle, keyed by the result the script bound.
+ * @file Modern skin: one row per LINE block the script painted, and a
+ * menu's key legend shown as tiles.
  */
 
 /**
- * INPA's key-legend notation as a menu's backdrop prints it: "< F4 >
- * Fehlerspeicher lesen", "< Shift > + < F6 >  EWS". Group 1 = the Shift
- * prefix, 2 = the key number, 3 = the caption.
+ * A key legend line, "< Shift > + < F6 >  caption": groups shift, number, caption.
  * @type {RegExp}
  */
 const IPO_KEY_LEGEND =
   /^\s*(<\s*Shift\s*>\s*\+\s*)?<\s*F\s*(\d+)\s*>\s*(\S.*)$/i;
 
-/** How many tiles enter with a stagger before the animation is skipped. */
+/** Tiles animated in with a stagger. */
 const IPO_TILE_STAGGER = 20;
 
 /**
@@ -24,16 +19,16 @@ const IPO_TILE_STAGGER = 20;
  * @property {string} caption - the caption pieces joined
  * @property {string[]} parts - the caption pieces as printed
  * @property {IpoRowCell[]} cells - the value/lamp/gauge cells
- * @property {string} trailer - text printed after the values (a unit)
+ * @property {string} trailer - text after the values (a unit)
  * @property {boolean} band - first row of its logical line
  */
 
 /**
  * A cell of a modern row.
  * @typedef {object} IpoRowCell
- * @property {'text'|'value'|'lamp'|'gauge'} kind - what drew it
+ * @property {'text'|'value'|'lamp'|'gauge'} kind
  * @property {string|null} key - the result key
- * @property {string} text - the text
+ * @property {string} text
  * @property {string} [on] - a lamp's TrueText
  * @property {string} [off] - a lamp's FalseText
  * @property {IpoCellMeta|null} meta - the instrument's declaration
@@ -43,21 +38,12 @@ const IPO_TILE_STAGGER = 20;
  * A menu shown as tiles.
  * @typedef {object} IpoMenuTiles
  * @property {Array<{nr: number, shift: boolean, label: string, legend: string, cat: string}>} tiles - one per key
- * @property {IpoRow[]} rest - the rows that were not legend lines
+ * @property {IpoRow[]} rest - rows that are not legend lines
  */
 
 /**
- * The rows of the last cycle, one per LINE block (a LINE that prints several
- * screen rows is several rows here too: INPA laid them out one under the
- * other). Within a row the text elements before the first value are its
- * caption, the value/lamp/gauge elements are its cells, text after a value
- * is a unit or trailer. A row with only text is a note -- unless it was
- * printed in two or more pieces at different columns, which is a caption
- * and its value (ZKE5's info screen: "Rework program" at column 0, ":" at
- * 33, the name at 35 -- copied into strings at startup and printed with
- * ftextout). The first piece is the caption, a lone ":" is dropped, the
- * rest are the value.
- * @param {IpoProgram} p - the program (its lines and cells)
+ * The last cycle's rows, one per LINE screen row: caption, cells, then unit.
+ * @param {IpoProgram} p - the program
  * @returns {IpoRow[]}
  */
 function ipoLineRows(p) {
@@ -77,19 +63,14 @@ function ipoLineRows(p) {
     const groups = [...byRow.values()];
     for (let gi = 0; gi < groups.length; gi++) {
       const group = groups[gi];
-      // INPA's status idiom: captions on one screen row, the lamps or bars
-      // under them on the next, column by column ("Klemme 15" at col 1 over
-      // its lamp at col 1, "Motor steht" at col 30 over its own). Read as
-      // rows those were a caption row with the second caption taken for a
-      // value, then an anonymous row of lamps. Pair each cell with the
-      // caption standing over it and emit one row per pair.
+      // Captions on one row with their lamps or bars below: pair them by column.
       const paired = ipoPairCaptionRow(group, groups[gi + 1], cellOf);
       if (paired) {
         for (const r of paired) {
           rows.push({ ...r, band: first });
           first = false;
         }
-        gi += 1; // the cell row is consumed
+        gi += 1;
         continue;
       }
       const caption = [];
@@ -118,6 +99,7 @@ function ipoLineRows(p) {
         caption.length >= 2 &&
         !IPO_KEY_LEGEND.test(caption[0])
       ) {
+        // Text printed in pieces: first is the caption, the rest the value.
         const rest = caption.slice(1).filter((t) => t !== ':');
         if (rest.length) {
           for (const t of rest)
@@ -130,7 +112,7 @@ function ipoLineRows(p) {
         parts: caption,
         cells,
         trailer: trailer.join(' '),
-        band: first, // first row of its logical line
+        band: first,
       });
       first = false;
     }
@@ -139,28 +121,22 @@ function ipoLineRows(p) {
 }
 
 /**
- * A caption row over a cell row, paired by column: each lamp/bar takes the
- * nearest caption at or left of its column. Null when the two rows are not
- * that shape (the top row has a non-text element, the bottom row has text,
- * or two cells would share a caption -- a heading over several lamps stays
- * a heading).
- * @param {IpoElement[]} top - the elements of one screen row
- * @param {IpoElement[]|undefined} bottom - the elements of the next row
- * @param {(el: IpoElement) => IpoCell|undefined} cellOf - the painted cell for an element
+ * Pair a caption row with the lamp or bar row below it, by column; null if not that shape.
+ * @param {IpoElement[]} top - one screen row
+ * @param {IpoElement[]|undefined} bottom - the next row
+ * @param {(el: IpoElement) => IpoCell|undefined} cellOf - painted cell for an element
  * @returns {Array<{caption: string, parts: string[], cells: IpoRowCell[], trailer: string}>|null}
  */
 function ipoPairCaptionRow(top, bottom, cellOf) {
   if (!bottom || !bottom.length) return null;
   const textOf = (el) => ((cellOf(el) || {}).text || '').trim();
-  // a caption is printed text, or a result printed as text that reads as a
-  // label (a measurement block prints STAT_MESSWERTn_TEXT over each bar)
+  // A caption is text, or a result that reads as a label.
   const isLabel = (el) =>
     el.t === 'text' ||
     (el.t === 'value' &&
       /[A-Za-z]/.test(textOf(el)) &&
       !/^-?\d/.test(textOf(el)));
   if (!top.every(isLabel)) return null;
-  // the row under it holds lamps or bars, plus printed units after them
   if (!bottom.some((el) => el.t === 'lamp' || el.t === 'gauge')) return null;
   if (
     bottom.some((el) => el.t !== 'lamp' && el.t !== 'gauge' && el.t !== 'text')
@@ -175,7 +151,7 @@ function ipoPairCaptionRow(top, bottom, cellOf) {
   const out = [];
   for (const el of sorted) {
     if (el.t === 'text') {
-      // a unit or note printed after a cell belongs to that cell
+      // Text after a cell belongs to that cell.
       const t = textOf(el);
       if (!out.length) return null;
       if (t) {
@@ -210,8 +186,7 @@ function ipoPairCaptionRow(top, bottom, cellOf) {
 }
 
 /**
- * A tile's category class from the SGBD job the key's body sends (a fixed
- * vocabulary), never from the caption.
+ * A tile's category class from the job its key sends.
  * @param {string|null|undefined} job - job name
  * @returns {string}
  */
@@ -226,9 +201,9 @@ function ipoJobCategory(job) {
 }
 
 /**
- * nr -> the caption the current screen printed for that key in its legend.
+ * Key number to the caption the screen's legend printed for it.
  * @param {IpoProgram} p - the program
- * @param {string[]|null} [notes] - collects the caption pieces that are not legend lines
+ * @param {string[]|null} [notes] - collects pieces that are not legend lines
  * @returns {Map<number, string>}
  */
 function ipoLegendMap(p, notes) {
@@ -248,12 +223,7 @@ function ipoLegendMap(p, notes) {
 }
 
 /**
- * A menu's backdrop as tiles: one per ITEM the script declared, captioned
- * by the ITEM's own short label, described by the legend line the screen
- * printed for that key. A screen that prints no legend is a readout, drawn
- * as rows (null). ZKE5's main screen prints BOTH -- the part number and
- * build date above the legend -- so those rows stay rows (`rest`) and the
- * legend becomes the tiles.
+ * A menu as tiles, one per declared key; null for a screen with no legend.
  * @param {IpoProgram} p - the program
  * @returns {IpoMenuTiles|null}
  */
@@ -288,13 +258,10 @@ function ipoMenuTiles(p) {
 }
 
 /**
- * Paint a menu's tiles. A backdrop screen can be frequent: the cycle
- * repaints every tick. The tiles are rebuilt (and their entrance animation
- * replayed) only when what they show changed, else the grid is left exactly
- * as it is.
+ * Paint a menu's tiles, rebuilding only when they changed.
  * @param {HTMLElement} gridEl - the screen container
  * @param {IpoProgram} p - the program
- * @param {IpoMenuTiles} menu - the tiles to draw
+ * @param {IpoMenuTiles} menu
  * @returns {void}
  */
 function ipoPaintTiles(gridEl, p, menu) {
@@ -325,9 +292,7 @@ function ipoPaintTiles(gridEl, p, menu) {
 }
 
 /**
- * Paint the modern skin: a menu's tiles when the screen printed a legend,
- * else the LINE rows; a screen func that printed without LINE blocks (a
- * userbox, a banner) falls back to its rows of text in order.
+ * Paint the modern skin: tiles, LINE rows, or plain text rows.
  * @param {HTMLElement} gridEl - the screen container
  * @param {IpoProgram} p - the program
  * @returns {void}
@@ -366,10 +331,8 @@ function ipoPaintLines(gridEl, p) {
 }
 
 /**
- * The modern rows' HTML (see ipoLineRows). A logical line's first row gets
- * air above it (one LINE per fault); a row with no caption is the value
- * itself (a fault's own header row).
- * @param {IpoRow[]} rows - the rows
+ * The modern rows' HTML.
+ * @param {IpoRow[]} rows
  * @returns {string} HTML
  */
 function ipoRowsHtml(rows) {

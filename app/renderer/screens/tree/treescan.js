@@ -1,27 +1,11 @@
-// Control unit tree: the tree-driven scan. Where scan.js drives INPA's
-// whole-car .IPO headless, this walks ISTA's own control unit tree instead:
-// every module the series can carry, addressed by the group SGBDs the tree
-// names, one job at a time.
-//
-// Why both exist. INPA ships a whole-car script for 10 chassis; ISTA ships a
-// tree for 52, so this is the only scan most chassis can have. Where both
-// exist the tree is the wider read -- 94 groups against 41 on E46, reaching
-// EGS, EML, CCM, EHPS and DSP, none of which the script sweeps -- but it is
-// not a strict superset, so the target list unions in the handful of groups
-// only the script names (see ecuTreeScanExtras).
-//
-// Read-only by construction: the only jobs sent are the fault read and the
-// identification read, both chosen from what the SGBD itself declares, and
-// the ident picker excludes every write verb. Nothing here can change a car.
+// Control unit tree walk: reads every module the series's tree can carry,
+// group by group, plus groups only the INPA script reaches.
+// Reads only: sends nothing but the declared fault read.
 
-/** How often the boxes are repainted while a scan runs. */
+/** Repaint interval while scanning, ms. */
 const ECU_TREE_WALK_TICK_MS = 250;
 
-/**
- * Buses whose modules ISTA lists but never draws. An entry on one of these
- * is a placeholder (a virtual aggregate, an internal sub-address), not a
- * module that answers on the wire, so the walk skips them.
- */
+/** Buses that are placeholders, not modules on the wire. */
 const ECU_TREE_WALK_SKIP_BUSES = new Set([
   'UNKNOWN',
   'VIRTUAL',
@@ -32,24 +16,17 @@ const ECU_TREE_WALK_SKIP_BUSES = new Set([
 
 /**
  * @typedef {object} EcuTreeWalkTarget
- * @property {string} group - the group SGBD to address
- * @property {string} label - the module's name, for the report and the log
- * @property {number} addr - the diagnostic address (-1 when the tree omits it)
- * @property {string} bus - the bus the tree draws it on ('' for a script extra)
+ * @property {string} group - group SGBD
+ * @property {string} label
+ * @property {number} addr - -1 when unknown
+ * @property {string} bus - '' for a script extra
  */
 
 /**
- * The scan list for a chassis: every drawn tree entry, then the groups only
- * the INPA script reaches.
- *
- * One module can appear under several groups (the tree lists both d_0000 and
- * d_zke_gm for E46's ZKE, which is the same alias pair the chassis configs
- * disagree about) and one group can be shared by several entries. Each group
- * is addressed once, keeping the first entry's label and address, because a
- * second read of the same group would be the same module answering twice.
- * @param {string} chassis - the chassis id
- * @param {object} [deps] - the runtime pieces (tests hand in fakes)
- * @returns {Promise<EcuTreeWalkTarget[]>} in tree order, extras last
+ * A chassis's scan list, one target per group: tree entries, then extras.
+ * @param {string} chassis
+ * @param {object} [deps] - runtime pieces, faked in tests
+ * @returns {Promise<EcuTreeWalkTarget[]>}
  */
 async function ecuTreeWalkTargets(chassis, deps) {
   const D = {
@@ -88,39 +65,24 @@ async function ecuTreeWalkTargets(chassis, deps) {
 }
 
 /**
- * The fault-read job an SGBD declares, and the argument to send with it.
- *
- * FS_LESEN is near-universal, but neither the name nor the ARGUMENT is
- * uniform, so both come from what the module declares.
- *
- * The argument is why this returns a pair. E46's light switch centre (lsz_2)
- * stores faults in EIGHT blocks and declares `FS_LESEN(ALL_BLOCKS)`; called
- * bare it answers F_ZAHL 0 -- documented as "Gesamtfehler der Bloecke 1 bis 3
- * (schwere Fehler)" -- so a real fault sitting in block 5 reads as a clean
- * module. A current "Fernlicht rechts defekt" on a real car was invisible
- * exactly this way. INPA's own script has the same hole: it sends FS_LESEN
- * with an empty argument to every module.
- *
- * A declared argument's NAME is the keyword to pass (ALL_BLOCKS is both), so
- * a single-argument read is sent with its own name. A read wanting more than
- * one argument is not a sweep job -- nothing can supply those values here --
- * and is passed over for one that needs none.
- * @param {string} sgbd - the SGBD that answered
- * @param {(s: string) => Promise<string[]>} names - job-name lookup
- * @param {(s: string) => Promise<object[]>} [decls] - job declarations, for
- *   the arguments; without it every job is called bare, as before
- * @returns {Promise<{job: string, arg: string}|null>} the job and its
- *   argument (''), or null when the module declares no fault read
+ * An SGBD's fault-read job and argument. A single declared argument is sent
+ * by its own name (some reads return only part of the memory without it);
+ * reads needing more are skipped.
+ * @param {string} sgbd
+ * @param {(s: string) => Promise<string[]>} names - job names
+ * @param {(sgbd: string, job: string) => Promise<object[]>} [argsOf] - job
+ *   arguments; without it jobs are called bare
+ * @returns {Promise<{job: string, arg: string}|null>} null when none
  */
 async function ecuTreeFaultJobFor(sgbd, names, argsOf) {
   const all = await names(sgbd);
   const reads = all.filter((n) => /^FS_LESEN(_|$)/i.test(n));
   if (!reads.length) return null;
-  // the detail read needs a fault code as an argument: never a sweep on its own
+  // The detail read needs a fault code.
   const plain = reads.filter((n) => !/DETAIL/i.test(n));
   if (!plain.length) return null;
 
-  // exact FS_LESEN first, then the narrowest prefixed read
+  // FS_LESEN first, then shortest name.
   const order = [
     ...plain.filter((n) => /^FS_LESEN$/i.test(n)),
     ...plain
@@ -131,35 +93,23 @@ async function ecuTreeFaultJobFor(sgbd, names, argsOf) {
   for (const job of order) {
     const args = (await argsOf(sgbd, job)) || [];
     if (!args.length) return { job, arg: '' };
-    // a declared argument's NAME is the keyword to pass (ALL_BLOCKS is both)
     if (args.length === 1) {
       const a = args[0];
       const name = String((a && (a.ARG || a.name)) || '');
       if (name) return { job, arg: name };
     }
-    // more than one argument, or an unnamed one: nothing here can supply
-    // those values, so try the next read rather than half-asking this one
+    // Can't supply these arguments: try the next read.
   }
   return null;
 }
 
 /**
- * Walk a chassis's control unit tree, reading every module it can carry.
- *
- * Each target is resolved from its group to the variant the car actually
- * answers as (webResolveVariant drives the group's own IDENTIFIKATION over
- * the bus), then read. A group nothing answers on is recorded as silent,
- * which is how an option a car does not have is told from a module that
- * failed -- the same distinction the script path makes.
- *
- * The wire log is the same IpoWireRead[] the .IPO path produces, so the
- * result folds through ipoProtocolReport and every consumer of a scan
- * report -- the tree's boxes, the Garage store, the ISTA slots -- reads it
- * without knowing which scanner ran.
- * @param {string} chassis - the chassis id
- * @param {EcuTreeScanHooks} hooks - progress sinks (scan.js's shape)
- * @param {object} [deps] - the runtime pieces (tests hand in fakes)
- * @returns {EcuTreeScanHandle} done/cancel, as ecuTreeScanStart returns
+ * Walk the tree: resolve each group's variant and read its faults, logging
+ * silent groups. The log has the script path's shape.
+ * @param {string} chassis
+ * @param {EcuTreeScanHooks} hooks
+ * @param {object} [deps] - runtime pieces, faked in tests
+ * @returns {EcuTreeScanHandle}
  */
 function ecuTreeWalkStart(chassis, hooks, deps) {
   const D = {
@@ -173,14 +123,7 @@ function ecuTreeWalkStart(chassis, hooks, deps) {
           (arg ? `?arg=${encodeURIComponent(arg)}` : ''),
         { method: 'POST' }
       ),
-    /**
-     * A job's declared arguments (/api/ecu/<s>/arguments/<JOB>).
-     *
-     * NOT the /jobs route: that answers a plain list of NAMES, with no
-     * arguments on it at all. The arguments live on their own route, and a
-     * job that declares none 404s there -- which is the common case, so a
-     * failure here means "no arguments", not an error.
-     */
+    /** A job's declared arguments; a failure means none. */
     jobArgs: async (sgbd, job) => {
       try {
         const j = await api(`/api/ecu/${sgbd}/arguments/${job}`);
@@ -196,8 +139,7 @@ function ecuTreeWalkStart(chassis, hooks, deps) {
   const h = hooks || {};
   let cancelled = false;
   const done = (async () => {
-    // the target list first: "no tree for this chassis" is the answer the
-    // caller acts on, and it must not be masked by a runtime-wiring check
+    // Targets first: "no tree" is the error callers act on.
     const targets = await D.targets(chassis, deps);
     if (!targets.length)
       throw new Error(`ISTA ships no control unit tree for ${chassis}`);
@@ -205,16 +147,11 @@ function ecuTreeWalkStart(chassis, hooks, deps) {
       throw new Error('the scan runtime is not loaded');
     if (D.cableReady) await D.cableReady.catch(() => {});
 
-    /** @type {object[]} the wire log, in ipoProtocolReport's shape */
+    /** @type {object[]} wire log */
     const reads = [];
     /**
-     * Variants already read. The tree lists ALIASES -- E46's ZKE is both
-     * d_0000 and d_zke_gm -- and both resolve to the same module, so
-     * reading the second is the same module answering twice. It would also
-     * be lost: ipoProtocolReport keys a module by the variant that answered,
-     * so a second read folds into the first and the extra group's own entry
-     * disappears. Skipping here keeps the log honest and the scan shorter.
-     * @type {Map<string, string>} variant -> the group that reached it
+     * Variants already read, so alias groups are read once.
+     * @type {Map<string, string>} variant -> group
      */
     const seen = new Map();
     let answered = 0;
@@ -233,8 +170,6 @@ function ecuTreeWalkStart(chassis, hooks, deps) {
         sgbd = null;
       }
       if (!sgbd) {
-        // nothing answered this group: the option is not fitted, or the
-        // module is dead. Recorded, never guessed at.
         reads.push({
           target: t.group,
           job: 'FS_LESEN',
@@ -244,7 +179,6 @@ function ecuTreeWalkStart(chassis, hooks, deps) {
         continue;
       }
       if (seen.has(sgbd)) {
-        // an alias of a module already read: not silent, not read again
         continue;
       }
       seen.set(sgbd, t.group);
@@ -281,7 +215,7 @@ function ecuTreeWalkStart(chassis, hooks, deps) {
       }
       tick('');
     }
-    // every address failing is a missing cable, not a car of silent modules
+    // All failing means no cable, not a car of silent modules.
     if (!answered && reads.length && reads.every((r) => r.error))
       throw new Error('No adapter connected');
     return { report: D.report(reads, []), lines: [], cancelled };

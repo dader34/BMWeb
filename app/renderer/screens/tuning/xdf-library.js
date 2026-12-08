@@ -1,30 +1,9 @@
 /**
- * @file Tuning screen: the shared definition library -- fetching its index
- * from the mirrors, matching a loaded BIN against it, offering (never
- * silently loading) the match, and the browser that lists the whole library
- * grouped by ECU.
+ * @file Tuning screen: the shared XDF definition library, matching a loaded
+ * BIN against it, and a browser by ECU.
  *
- * MATCHING IS TWO-STAGE, and both stages matter:
- *   1. SIZE picks the layout. The MS45.1 pair are otherwise identical
- *      definitions; only the BIN length distinguishes the 116 KB
- *      calibration-only read from the 1 MB full flash.
- *   2. The IDENTITY STRING proves the software version. Every MS45 image
- *      carries an ASCII block at the definition's own baseOffset
- *      ("LO00SJ2R457O0L..."); the definition's `software` field must appear
- *      in it. Size alone would happily match a same-length image built from
- *      different DME software.
- *
- * SIZE ALONE IS NOT A MATCH, and we do not offer one. Stage 1 is a filter,
- * never evidence: a BIN length says nothing about which ECU wrote it. The
- * library has 13 definitions at 65,536 bytes spanning five unrelated ECU
- * families, so a 64 KB GS20 *gearbox* calibration used to be offered an
- * MS43 *engine* definition purely because both are 64 KB -- and loading it
- * would address garbage, with the user editing and flashing on those
- * addresses. Stage 2 is the whole match. Only a hit the image itself
- * corroborates (software string, known chip number, or a well-formed part
- * number at the definition's own offset) is offered; an unconfirmed hit is
- * dropped silently, and the user reaches the same definitions by hand via
- * "Browse XDFs…" if they know better than we do.
+ * - A match needs evidence from the image; BIN size alone is never a match.
+ * - Never load a definition without the user confirming.
  */
 
 /* exported tnOfferDefinitionFor, tnOpenXdfBrowser, tnApplyDefinition */
@@ -35,45 +14,33 @@
  * @property {string} file - File name on the mirror.
  * @property {string} [title]
  * @property {string} [ecu]
- * @property {string} [software] - A fixed version string that must appear in the image.
- * @property {number} [binSize] - The image length this definition fits.
- * @property {number} [bytes] - The .xdf file size.
+ * @property {string} [software] - Version string that must appear in the image.
+ * @property {number} [binSize] - Image length it fits.
+ * @property {number} [bytes] - .xdf file size.
  * @property {number} [items]
  * @property {string} [author]
  * @property {number} [baseOffset]
- * @property {number} [identityOffset] - Where the identity block sits (else baseOffset).
+ * @property {number} [identityOffset] - Identity block offset (else baseOffset).
  * @property {number} [identityLength]
- * @property {boolean} [identityReversed] - The block is reversed ASCII digits.
- * @property {string[]} [knownParts] - Chip numbers seen for this DME.
- * @property {string} [identityPattern] - A regex a well-formed part number matches.
+ * @property {boolean} [identityReversed] - Reversed ASCII digits.
+ * @property {string[]} [knownParts] - Known chip numbers.
+ * @property {string} [identityPattern] - Part number regex.
  * @property {number} [regionSize]
  */
 
 /**
  * @typedef {Object} XdfMatch
  * @property {XdfIndexEntry} def
- * @property {string} ident - The trimmed identity string read from the image.
- * @property {boolean} confirmed - Always true; unconfirmed hits are dropped.
+ * @property {string} ident - Trimmed identity string from the image.
+ * @property {boolean} confirmed - Always true.
  * @property {'software'|'part'|'pattern'} via - What confirmed it.
  */
 
-/** Default identity block length, in bytes. */
 const TN_IDENTITY_LEN = 24;
-/** Default length of a reversed chip-number block. */
 const TN_IDENTITY_REVERSED_LEN = 10;
 
 /**
- * The library index: the local copy an offline build ships, else the first
- * mirror that answers.
- *
- * THE LOCAL COPY HAS TO COME FIRST, and it has to be cached normally. Going
- * straight to the mirrors is what made the definition library the one dataset
- * that could not work offline: every other screen probes
- * `${WEB_BASE}/data/...` before its fallback, and `cache: 'no-store'` told the
- * service worker not to keep the answer either, so an unplugged machine got
- * nothing even after a successful online visit. The mirrors keep no-store --
- * they are the live copy and should not go stale -- while the local read is an
- * ordinary fetch the worker can serve.
+ * Fetch the library index: the local copy, else the first mirror that answers.
  * @returns {Promise<{ base: string, index: { definitions: XdfIndexEntry[] } }|null>}
  */
 async function tnFetchXdfIndex() {
@@ -86,7 +53,7 @@ async function tnFetchXdfIndex() {
       if (j && Array.isArray(j.definitions)) return { base: local, index: j };
     }
   } catch (e) {
-    /* no local copy in this build: the mirrors below */
+    /* no local copy */
   }
   for (const base of XDF_MIRRORS) {
     try {
@@ -102,8 +69,7 @@ async function tnFetchXdfIndex() {
 }
 
 /**
- * Read the ASCII identity block a definition expects at an offset;
- * non-printable bytes read as spaces.
+ * Read an ASCII identity block; non-printable bytes become spaces.
  * @param {Uint8Array} bin
  * @param {number} offset
  * @param {number} [len]
@@ -121,11 +87,7 @@ function tnIdentityAt(bin, offset, len = TN_IDENTITY_LEN) {
 }
 
 /**
- * Some definitions carry no ASCII header block at all. The pre-1996 DME
- * images instead store the BMW chip number as REVERSED ASCII digits (the
- * definitions label it "read hex backwards"): 0xFE4F reads "3267537621",
- * which reversed is the real part number 1267357623. An index entry opts
- * into this with identityReversed:true.
+ * Read a chip number stored as reversed ASCII digits (older DME images).
  * @param {Uint8Array} bin
  * @param {number} offset
  * @param {number} [len]
@@ -137,40 +99,23 @@ function tnIdentityAtReversed(bin, offset, len = TN_IDENTITY_REVERSED_LEN) {
 }
 
 /**
- * Every index entry the image CORROBORATES, stronger evidence first: an
- * exact known chip number beats "a part number reads here".
- *
- * Entries whose only claim is a matching byte length are dropped, not
- * ranked last -- see the file header. Callers get a list they can offer
- * without further vetting; an empty list means "we do not know what this
- * image is", which is the honest answer far more often than the old
- * size-only ranking implied.
+ * Index entries the image confirms, strongest evidence first.
  * @param {Uint8Array} bin
  * @param {XdfIndexEntry[]} defs
- * @returns {XdfMatch[]} Confirmed matches only; possibly empty.
+ * @returns {XdfMatch[]}
  */
 function tnMatchDefinitions(bin, defs) {
   const out = [];
   for (const d of defs) {
     if (!d || typeof d.binSize !== 'number') continue;
-    if (d.binSize !== bin.length) continue; // stage 1: layout
-    // The marker is NOT always at baseOffset: MS45 happens to put them in
-    // the same place, MS43 keeps its identity block at 0x8 (64 KB layout)
-    // or 0x70008 (512 KB), while its maps start at 0. So the index names
-    // the offset explicitly and we fall back to baseOffset only for older
-    // entries that predate the field.
+    if (d.binSize !== bin.length) continue;
     const at = d.identityOffset != null ? d.identityOffset : d.baseOffset || 0;
     const identLen =
       typeof d.identityLength === 'number' ? d.identityLength : TN_IDENTITY_LEN;
     const ident = d.identityReversed
       ? tnIdentityAtReversed(bin, at, identLen)
       : tnIdentityAt(bin, at, identLen);
-    // Three ways an entry can prove itself, strongest first:
-    //   software       a fixed version string that must appear (MS43/MS45)
-    //   knownParts     this exact chip is one we have seen for this DME
-    //   identityPattern a well-formed BMW part number reads here at all --
-    //                  weaker, but it still rules out the wrong DME family,
-    //                  because the wrong offset yields obvious garbage.
+    // Evidence, strongest first: software string, known chip, part number shape.
     const trimmed = ident.trim();
     let confirmed = false;
     let via = '';
@@ -187,7 +132,6 @@ function tnMatchDefinitions(bin, defs) {
       confirmed = true;
       via = 'pattern';
     }
-    // Size matched but nothing in the image agrees. That is not a match.
     if (!confirmed) continue;
     out.push({ def: d, ident: trimmed, confirmed, via });
   }
@@ -197,9 +141,7 @@ function tnMatchDefinitions(bin, defs) {
 }
 
 /**
- * The body of the "Definition found" prompt for the best match. Only ever
- * called with a CONFIRMED match -- tnMatchDefinitions drops the rest -- so
- * every branch here describes evidence actually read out of the image.
+ * Body of the "Definition found" prompt.
  * @param {XdfMatch} best
  * @returns {string} HTML.
  */
@@ -208,9 +150,6 @@ function tnMatchPromptHtml(best) {
   const sizeKb = tnDefSizeLabel(d.bytes);
   const chip = esc(best.ident.slice(0, 20));
   let evidence;
-  // Name the software only when the software string is what confirmed it.
-  // Printing a definition's claimed `software` on a chip- or pattern-proven
-  // hit would credit the image with agreeing to something it never said.
   if (best.via === 'software')
     evidence = `software <code>${esc(d.software)}</code>`;
   else if (best.ident) evidence = `chip <code>${chip}</code>`;
@@ -240,10 +179,7 @@ function tnMatchPromptHtml(best) {
 }
 
 /**
- * On loading a BIN with no definition open, look for one that fits and
- * OFFER it. Never load silently: a definition decides how every byte is
- * interpreted, and a wrong one produces plausible-looking numbers at
- * plausible-looking addresses -- the worst kind of wrong. The user confirms.
+ * Offer a matching definition for a loaded BIN; never load it silently.
  * @param {TuningEditor} ed
  * @param {Uint8Array} bin
  * @returns {Promise<void>}
@@ -257,13 +193,10 @@ async function tnOfferDefinitionFor(ed, bin) {
   } catch (e) {
     return;
   }
-  if (!found) return; // offline / mirrors down: silent
+  if (!found) return;
   const hits = tnMatchDefinitions(bin, found.index.definitions);
-  // Nothing the image corroborates: say nothing. A same-size definition from
-  // some other ECU is not a lead worth raising -- the user has "Browse XDFs…"
-  // for the cases where they know what the image is and we cannot tell.
   if (!hits.length) return;
-  if (tuningState.def) return; // they loaded one while we fetched
+  if (tuningState.def) return; // user loaded one meanwhile
 
   const best = hits[0];
   const ok = await confirmDialog({
@@ -271,8 +204,7 @@ async function tnOfferDefinitionFor(ed, bin) {
     body: tnMatchPromptHtml(best),
     confirmLabel: 'Load definition',
     cancelLabel: 'Not now',
-    // A pattern-only hit proves the DME family, not this exact chip -- keep
-    // the destructive styling so it reads as "probably right", not "confirmed".
+    // pattern-only match proves the family, not the chip
     danger: best.via === 'pattern',
   });
   if (!ok) return;
@@ -301,10 +233,7 @@ function tnXdfBrowserRow(d) {
 }
 
 /**
- * XDF browser: the whole shared library, grouped by ECU. Lists every
- * definition the mirrors carry so a user can pick one by hand (e.g. before
- * loading a BIN, or when auto-match could not confirm one). Clicking a row
- * downloads and opens it via the same path as auto-suggest.
+ * Open the library browser, grouped by ECU.
  * @param {TuningEditor} ed
  * @returns {Promise<void>}
  */
@@ -381,9 +310,7 @@ async function tnOpenXdfBrowser(ed) {
 }
 
 /**
- * After a definition was adopted (from a file or a mirror): rebuild the
- * coverage map, persist, redraw the tree, repaint the hex view (the map
- * only exists once a definition is open) and the status line.
+ * Refresh the editor after a definition is adopted.
  * @param {TuningEditor} ed
  * @returns {void}
  */
@@ -396,11 +323,10 @@ function tnApplyDefinition(ed) {
 }
 
 /**
- * Fetch a .xdf from a mirror and make it the open definition. Shared by the
- * auto-suggest flow and the XDF browser so both apply it identically.
+ * Fetch a .xdf from a mirror and open it.
  * @param {TuningEditor} ed
  * @param {string} base - Mirror base URL.
- * @param {string} file - File name on the mirror.
+ * @param {string} file
  * @returns {Promise<boolean>} Whether it loaded.
  */
 async function tnDownloadDefinition(ed, base, file) {

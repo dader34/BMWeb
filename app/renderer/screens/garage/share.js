@@ -1,10 +1,6 @@
 /**
- * @file Sharing a stored scan as a link that carries the report itself.
- *
- * Nothing is stored on a server: the compact report is deflated, base64url
- * encoded and put in the URL fragment (#report/<payload>), so the link opens
- * on any copy of the app, hosted or offline, with no car and no account. The
- * VIN is left out of the payload; the car is named by its label and chassis.
+ * @file Shares a stored scan as a link carrying the compressed report in the
+ * URL fragment (#report/<payload>). Leave the VIN out.
  */
 
 /* exported garageSharePayload, garageShareEncode, garageShareDecode,
@@ -13,14 +9,13 @@
 /** How long the Share button shows its "Copied" confirmation, ms. */
 const GARAGE_COPY_FLASH_MS = 1600;
 
-/** The payload format version, so a later reader can tell an older link. */
+/** The payload format version. */
 const GARAGE_SHARE_V = 1;
 
 /**
- * What a shared link carries: the report and enough to caption it. The VIN
- * is deliberately absent, as it is in the beta reports.
- * @param {GarageScan} scan - the stored scan
- * @param {GarageCar} [car] - the car it belongs to, for its label
+ * What a shared link carries: the report and its caption, without the VIN.
+ * @param {GarageScan} scan
+ * @param {GarageCar} [car]
  * @returns {{v: number, kind: string, at: string, chassis: string, label: string, report: object, summary: object}}
  */
 function garageSharePayload(scan, car) {
@@ -40,8 +35,8 @@ function garageSharePayload(scan, car) {
 }
 
 /**
- * Base64url of bytes (no padding, URL-safe alphabet).
- * @param {Uint8Array} bytes - the bytes
+ * Base64url of bytes, without padding.
+ * @param {Uint8Array} bytes
  * @returns {string}
  */
 function garageB64urlEncode(bytes) {
@@ -53,7 +48,7 @@ function garageB64urlEncode(bytes) {
 
 /**
  * Bytes of a base64url string.
- * @param {string} s - the text
+ * @param {string} s
  * @returns {Uint8Array}
  */
 function garageB64urlDecode(s) {
@@ -65,9 +60,9 @@ function garageB64urlDecode(s) {
 }
 
 /**
- * Run bytes through a CompressionStream / DecompressionStream.
- * @param {Uint8Array} bytes - the input
- * @param {CompressionStream|DecompressionStream} stream - the transform
+ * Runs bytes through a compression or decompression stream.
+ * @param {Uint8Array} bytes
+ * @param {CompressionStream|DecompressionStream} stream
  * @returns {Promise<Uint8Array>}
  */
 async function garagePipe(bytes, stream) {
@@ -76,12 +71,10 @@ async function garagePipe(bytes, stream) {
 }
 
 /**
- * Encode a scan as the link payload: JSON, deflate-raw, base64url. A
- * whole-car read compresses to a few KB, well inside what a browser and a
- * forum post carry in a URL.
- * @param {GarageScan} scan - the stored scan
- * @param {GarageCar} [car] - the car it belongs to
- * @returns {Promise<string>} the payload
+ * Encodes a scan as the link payload: JSON, deflate-raw, base64url.
+ * @param {GarageScan} scan
+ * @param {GarageCar} [car]
+ * @returns {Promise<string>}
  */
 async function garageShareEncode(scan, car) {
   const json = JSON.stringify(garageSharePayload(scan, car));
@@ -91,9 +84,9 @@ async function garageShareEncode(scan, car) {
 }
 
 /**
- * Decode a link payload back into what garageSharePayload built.
- * @param {string} payload - the base64url text from the URL
- * @returns {Promise<object|null>} the payload object, or null when unreadable
+ * Decodes a link payload.
+ * @param {string} payload - Base64url text from the URL.
+ * @returns {Promise<object|null>} null when unreadable.
  */
 async function garageShareDecode(payload) {
   try {
@@ -111,11 +104,10 @@ async function garageShareDecode(payload) {
 }
 
 /**
- * The shareable URL for a scan: this app's own address with the payload in
- * the fragment, so it opens on the hosted site or an offline copy alike.
- * @param {GarageScan} scan - the stored scan
- * @param {GarageCar} [car] - the car it belongs to
- * @param {string} [base] - the page address without a fragment (defaults to this page)
+ * The shareable URL for a scan: this page's address plus the payload fragment.
+ * @param {GarageScan} scan
+ * @param {GarageCar} [car]
+ * @param {string} [base] - Page address without a fragment; defaults to this page.
  * @returns {Promise<string>}
  */
 async function garageShareUrl(scan, car, base) {
@@ -130,9 +122,8 @@ async function garageShareUrl(scan, car, base) {
 }
 
 /**
- * Copy text to the clipboard, through the wiring app's helper when it is
- * loaded (async clipboard with a textarea fallback for file://).
- * @param {string} text - what to copy
+ * Copies text to the clipboard, through the wiring app's helper when loaded.
+ * @param {string} text
  * @returns {Promise<boolean>}
  */
 async function garageCopyText(text) {
@@ -146,10 +137,9 @@ async function garageCopyText(text) {
 }
 
 /**
- * A Share button for a stored scan: copies the report link and flashes
- * "Copied", exactly like the wiring app's Share.
- * @param {GarageScan} scan - the stored scan
- * @param {GarageCar} [car] - the car it belongs to
+ * A Share button that copies the scan's link.
+ * @param {GarageScan} scan
+ * @param {GarageCar} [car]
  * @returns {HTMLButtonElement}
  */
 function garageShareButton(scan, car) {
@@ -174,9 +164,8 @@ function garageShareButton(scan, car) {
 }
 
 /**
- * A report someone sent as a link: drawn by the live view's own renderer,
- * with Save to garage so the recipient can keep it against a car of theirs.
- * @param {string} payload - the base64url payload from #report/<payload>
+ * Shows a report opened from a shared link, with Save to garage.
+ * @param {string} payload - From #report/<payload>.
  * @returns {Promise<void>}
  */
 async function showGarageSharedReport(payload) {
@@ -187,7 +176,7 @@ async function showGarageSharedReport(payload) {
     { label: 'Garage', fn: showGarage },
     { label: 'Shared report' },
   ]);
-  // the reader may leave while this screen loads (screenOwner)
+  // The user may leave while this loads.
   const _mine = screenOwner();
   document.body.classList.add('apps-section');
   sbLeft.textContent = 'shared report';
@@ -228,7 +217,6 @@ async function showGarageSharedReport(payload) {
       screensFor:
         typeof garageScreensFor === 'function' ? garageScreensFor : null,
     });
-  // keep it: the report goes into the Garage against a car the recipient picks
   const keep = async () => {
     if (typeof garagePickCar !== 'function') return;
     const car = await garagePickCar({ vin: '', chassis: p.chassis });
@@ -268,7 +256,6 @@ async function showGarageSharedReport(payload) {
   ]);
 }
 
-// node loads these pieces as modules; the browser gives them one shared scope
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     garageSharePayload,

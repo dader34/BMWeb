@@ -1,33 +1,21 @@
 /**
- * @file Whole-vehicle sweep: resolving one target to the SGBD to talk to --
- * the group probe as presence test, and what a silent or unreadable
- * address is allowed to be reported as.
- *
- * Second piece of screens/sweep/.
+ * @file Whole-vehicle sweep: resolves a target to the SGBD to talk to, with
+ * the group probe as the presence test.
  */
 
 /* exported variantResolver, absentLabel, resolveTargetSafe */
 
 /**
- * The shipped-groups index (data/groups/index.json).
  * @typedef {object} GroupIndex
- * @property {string[]} groups - Lower-case group SGBD names this build ships.
+ * @property {string[]} groups - lower-case group SGBDs this build ships
  */
 
-/**
- * The shipped-groups index, fetched once per session.
- * @type {Promise<GroupIndex|null>|null}
- */
+/** @type {Promise<GroupIndex|null>|null} */
 let _groupIndexP = null;
 
 /**
- * The shipped-groups index gates the strict path: a group whose bytecode this
- * build ships can be run, and running it IS the presence test. One fetch per
- * session, shared by both sweeps and the background scan (ecu.js keeps its
- * own for the same reason -- it is a small static file and the browser
- * caches it).
- * @returns {Promise<GroupIndex|null>} The index, or null when it cannot be
- *   fetched.
+ * The shipped-groups index, fetched once.
+ * @returns {Promise<GroupIndex|null>}
  */
 const groupIndex = () =>
   (_groupIndexP ??= fetch('data/groups/index.json')
@@ -35,10 +23,9 @@ const groupIndex = () =>
     .catch(() => null));
 
 /**
- * Can this build run a group's probe?
- * @param {string|null|undefined} g - Lower-case group name.
- * @returns {Promise<boolean>} True when the resolver exists and the group is
- *   shipped.
+ * Whether this build can run a group's probe.
+ * @param {string|null|undefined} g - lower-case
+ * @returns {Promise<boolean>}
  */
 async function groupRunnable(g) {
   if (!g || typeof webResolveVariant !== 'function') return false;
@@ -47,11 +34,8 @@ async function groupRunnable(g) {
 }
 
 /**
- * A group -> variant resolver for one sweep run. webResolveVariant caches
- * successful resolutions per session underneath (and drops them on
- * disconnect), so this layer only stops a single run from re-probing when
- * two sections list the same group.
- * @returns {(g: string) => Promise<string|null>} The resolver.
+ * A group-to-variant resolver caching for one sweep run.
+ * @returns {(g: string) => Promise<string|null>}
  */
 function variantResolver() {
   const cache = new Map();
@@ -70,26 +54,15 @@ function variantResolver() {
 }
 
 /**
- * Cache of job-name lists by lower-case SGBD, for the session.
+ * Job-name lists by lower-case SGBD.
  * @type {Map<string, Promise<string[]>>}
  */
 const _jobNames = new Map();
 
 /**
- * The job names one SGBD declares.
- *
- * /api/ecu/<s>/jobs has TWO shapes, because two exporters write it:
- * web_export.py writes `sorted(jobs.keys())` (a string array) and
- * sgbd_export.py writes the lifted spec object `{jobs:[{name,...}]}`. Reading
- * only one of them silently sees zero jobs on every module the other exported
- * -- which here would report a present module as "not in build". This is the
- * same normalisation viJobs (screens/vehicle-identity/discovery.js) and
- * tool32.js already do.
- *
- * Cached per SGBD for the session: this is a fact about the BUILD (which job
- * code was exported), not about the car, so it cannot go stale on reconnect.
- * @param {string} sgbd - The SGBD.
- * @returns {Promise<string[]>} Its job names; empty on any failure.
+ * The job names an SGBD declares; reads both list shapes, cached.
+ * @param {string} sgbd
+ * @returns {Promise<string[]>} empty on failure
  */
 function jobNamesFor(sgbd) {
   const key = String(sgbd).toLowerCase();
@@ -110,26 +83,16 @@ function jobNamesFor(sgbd) {
 }
 
 /**
- * Can this build actually run jobs on this SGBD? The ident can name a variant
- * whose job code was never exported ('xyz' is BMW's own catch-all, and exotic
- * variants exist that no chassis config lists). Asking first is what lets the
- * row say "identified but not in this build" instead of "no response", which
- * are completely different facts about the car. Same test ecu.js uses before
- * it retargets a screen.
- * @param {string} sgbd - The SGBD.
- * @returns {Promise<boolean>} True when at least one job shipped.
+ * Whether this build ships any job for the SGBD.
+ * @param {string} sgbd
+ * @returns {Promise<boolean>}
  */
 const buildHasVariant = async (sgbd) => (await jobNamesFor(sgbd)).length > 0;
 
 /**
- * What to print for a target the resolver could not place. The group probe
- * records WHY it gave up (webResolveVariantLast): silence on the bus is the
- * only case that means "not installed"; a module that answered but matched
- * no variant, or a probe that failed, must not be reported as absent -- the
- * steering-angle sensor on a real E46 was, for a transport bug, and the row
- * read as a missing part.
- * @param {SweepTarget} t - The target.
- * @returns {string} The status text.
+ * Status for an unresolved target; only bus silence reads "not installed".
+ * @param {SweepTarget} t
+ * @returns {string}
  */
 function absentLabel(t) {
   if (!t.group) return 'no response';
@@ -145,18 +108,11 @@ function absentLabel(t) {
 }
 
 /**
- * Resolve one target to the SGBD to talk to.
- *
- * STRICT MEANS STRICT: when a group is runnable and stays silent, the module
- * is absent and we do NOT fall back to reading a configured sibling. That
- * fallback is the exact trap this design exists to close -- the E46 config
- * maps Airbag to `zae` while many cars carry an MRS, and `zae` will happily
- * answer an MRS and decode its reply as a confident "0 faults". A diagnostic
- * tool reporting a clean airbag module that it never actually spoke to is the
- * worst failure available to it, so silence is reported as silence.
- * @param {SweepTarget} t - The target.
- * @param {(g: string) => Promise<string|null>} resolve - This run's resolver.
- * @returns {Promise<SweepResolution>} ok / absent / unbuilt.
+ * Resolve one target to the SGBD to talk to. A silent runnable group means
+ * absent; never fall back to a sibling variant, which can falsely read clean.
+ * @param {SweepTarget} t
+ * @param {(g: string) => Promise<string|null>} resolve
+ * @returns {Promise<SweepResolution>}
  */
 async function resolveTarget(t, resolve) {
   if (await groupRunnable(t.group)) {
@@ -165,19 +121,17 @@ async function resolveTarget(t, resolve) {
     if (!(await buildHasVariant(via))) return { state: 'unbuilt', via };
     return { state: 'ok', sgbd: via, ecu: rowForVariant(t, via), strict: true };
   }
-  // No runnable group: the only thing left is the configured SGBD, read
-  // directly. This is a weaker statement and the UI says so.
+  // No runnable group: read the configured SGBD directly.
   const ecu = t.ecus[0];
   if (!ecu || !ecu.sgbd) return { state: 'absent' };
   return { state: 'ok', sgbd: ecu.sgbd, ecu, strict: false };
 }
 
 /**
- * resolveTarget, with a thrown probe reported as absence rather than a
- * crashed sweep.
- * @param {SweepTarget} t - The target.
- * @param {(g: string) => Promise<string|null>} resolve - This run's resolver.
- * @returns {Promise<SweepResolution>} The resolution.
+ * resolveTarget, treating a thrown probe as absent.
+ * @param {SweepTarget} t
+ * @param {(g: string) => Promise<string|null>} resolve
+ * @returns {Promise<SweepResolution>}
  */
 async function resolveTargetSafe(t, resolve) {
   try {

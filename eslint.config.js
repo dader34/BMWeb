@@ -1,11 +1,4 @@
-// Flat ESLint config. The renderer currently ships as plain <script> globals
-// (no module system yet -- see the code-quality roadmap), so files share one
-// ambient scope at runtime but ESLint sees each as its own script file. That
-// makes cross-file `no-undef` impractical (every cross-file call reads as
-// undefined), so it is off for the renderer; the value here is the correctness
-// rules that catch real, in-file bugs (dead code, duplicate keys, accidental
-// redeclare, unused vars). When the ESM migration lands, turn `no-undef` back
-// on and drop the ambient-globals allowances.
+// Flat ESLint config. Renderer scripts share one global scope, so `no-undef` is off there.
 
 const js = require('@eslint/js');
 const globals = require('globals');
@@ -18,13 +11,9 @@ module.exports = [
       'data/**',
       'vendor/**',
       'app/renderer/vendor/**',
-      // the built renderer bundle (scripts/build/bundle-renderer): generated
+      // Generated.
       'app/renderer/bundle.js',
       'app/renderer/core/generated/**',
-      // generated data (fetched or built, never in git, never hand-edited):
-      // the whole folder, not a list of its files -- a list is one a new
-      // blob is forgotten in (cvt.js and i18n-shared.js were linted for
-      // months on any machine that had them)
       'app/renderer/data/**',
     ],
   },
@@ -37,7 +26,7 @@ module.exports = [
       sourceType: 'script',
       globals: {
         ...globals.browser,
-        // build-time / host globals the renderer legitimately reads
+        // Build-time and host globals.
         fflate: 'readonly',
         fzstd: 'readonly',
         bmwebPacks: 'readonly',
@@ -47,18 +36,12 @@ module.exports = [
     },
     rules: {
       ...js.configs.recommended.rules,
-      // pre-ESM: cross-file references are "undefined" to a per-file linter
       'no-undef': 'off',
-      // unused vars: an error (the tree is clean); _-prefixed names and
-      // signature-position args stay allowed
       'no-unused-vars': [
         'error',
         { args: 'none', varsIgnorePattern: '^_', caughtErrors: 'none' },
       ],
-      // empty catch is a deliberate pattern here (best-effort teardown); allow
-      // it only when the block has a comment
       'no-empty': ['error', { allowEmptyCatch: true }],
-      // real correctness bugs -> error
       'no-dupe-keys': 'error',
       'no-dupe-args': 'error',
       'no-unreachable': 'error',
@@ -69,15 +52,12 @@ module.exports = [
       'no-redeclare': 'error',
       'valid-typeof': 'error',
       'use-isnan': 'error',
-      // dead stores are bugs in waiting; multi-space regexes are just odd
       'no-useless-assignment': 'error',
       'no-regex-spaces': 'warn',
     },
   },
 
-  // The renderer's ES module directories (scripts/build/modules.json): each
-  // is built into a classic script, but the source is a real module -- it
-  // imports what it uses, so an undefined name is a bug here.
+  // Renderer ES modules: real imports, so `no-undef` stays on.
   {
     files: ['app/renderer/**/*.mjs'],
     languageOptions: {
@@ -88,7 +68,7 @@ module.exports = [
     rules: { ...js.configs.recommended.rules },
   },
 
-  // Node tooling: generators and build scripts.
+  // Node tooling.
   {
     files: ['tools/**/*.js', 'scripts/**/*.js'],
     languageOptions: {
@@ -108,8 +88,7 @@ module.exports = [
     },
   },
 
-  // Verify harnesses load renderer source into a VM context, so they reference
-  // browser + renderer globals as well as Node's -- no-undef would be noise.
+  // Verify harnesses run renderer code in a VM, mixing globals.
   {
     files: ['tools/verify/**/*.js'],
     languageOptions: {
@@ -118,14 +97,12 @@ module.exports = [
     rules: { 'no-undef': 'off' },
   },
 
-  // The .mjs build scripts are ES modules.
   {
     files: ['scripts/**/*.mjs'],
     languageOptions: { sourceType: 'module' },
   },
 
-  // bmweb-cli's build scripts: Node ES modules. Its TypeScript is gated by
-  // tsc (cli/tsconfig.json), which this config has no parser for.
+  // bmweb-cli build scripts; its TypeScript is checked by tsc.
   {
     files: ['cli/scripts/**/*.mjs'],
     languageOptions: { sourceType: 'module', globals: { ...globals.node } },
@@ -138,7 +115,7 @@ module.exports = [
     },
   },
 
-  // The beta collector is a Cloudflare Worker (ES module, service-worker env).
+  // The beta collector (a Cloudflare Worker).
   {
     files: ['tools/beta/**/*.js'],
     languageOptions: {

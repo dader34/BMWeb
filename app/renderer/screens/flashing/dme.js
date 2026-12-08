@@ -1,10 +1,5 @@
-// Flashing/Tuning: the DME (MS45) side -- its panel, its state, Identify and
-// what Identify reads off the car, Read DME. The rest of the DME's screen is
-// beside this file, one concern each: dme-files.js (loading files and the
-// immobilizer checks around every load), dme-flash.js (Flash Tune, Flash
-// Program, Finish Programming) and dme-fast.js (the resident fast flasher).
-// They share one scope; every write asks before it starts and logs
-// everything it does to a session (History).
+// DME (MS45) side of Flashing/Tuning: panel, state, Identify and Read DME.
+// Every write asks before it starts and logs to a session.
 /* exported fbDmeFreshState, fbDmePanelHtml, fbDmeWire, fbDmeReset, fbDmeRefresh, fbDmeIdentify, fbDmeIsMs45, fbDmeIsMs451,fbDmeReadProtocol, fbDmeGuard, fbDmeReadCarCalibration, fbDmeFlashProgramRoute */
 
 /** @returns {Object} A fresh DME state. */
@@ -26,24 +21,24 @@ function fbDmeFreshState() {
     mpc: null,
     flashName: '',
     mpcName: '',
-    /** '0PA' | '0DA' | null when the loaded files are raw binaries. */
+    /** '0PA' | '0DA' | null for raw binaries. */
     exchangeKind: null,
     exchangeTuneLoaded: false,
     ews: false,
-    /** The spark cut and engine protection to flash: undefined = as loaded, null = none, else the config. */
+    /** Engine protection to flash: undefined = as loaded, null = none. */
     protect: undefined,
     carProgramEwsDeleted: null,
     carTuneEwsDeleted: null,
     carMapSwitch: null,
-    /** 'blocks' (several maps as blocks) or 'copy' (an earlier build's full copy of map 2). */
+    /** 'blocks' or 'copy' (older layout). */
     carMapLayout: null,
-    /** Maps stored on the car, map 1 included; null when none besides map 1. */
+    /** Maps on the car including map 1; null when only map 1. */
     carMapCount: null,
-    /** The rev limit the car's own limiter works to, rpm, or null when not read. */
+    /** The car's rev limit in rpm, or null. */
     carRevLimit: null,
-    /** What else the MPC's free area was recognised as when it is not the map switch: 'livetune', or null. */
+    /** 'livetune' when the MPC free area holds the live-tune program, else null. */
     carProgramKind: null,
-    /** The resident fast flasher's detection (core/flash/fast-flasher.js), or null when its stamp is absent. */
+    /** The installed fast flasher's detection, or null. */
     fastFlasher: null,
   };
 }
@@ -67,9 +62,6 @@ function fbDmePanelHtml() {
 }
 
 function fbDmeWire() {
-  // with the fast flasher wanted and one on the DME that reads, Read DME
-  // reads through it (the same files, at the line's rate); with the flasher
-  // wanted but NOT on the DME, the one-click starts it (dme-oneclick.js)
   fbEls['dme-read'].onclick = () =>
     fbDmeGuard('Read DME', () =>
       fbDmeUseFastFlasher() && fbState.dme.fastFlasher.reads
@@ -91,11 +83,7 @@ function fbDmeWire() {
     fbOptionsRefreshEwsGate();
     fbSetStatus('Removed the tune. The tune on the car will be left as it is.');
   };
-  // with "Use the fast flasher" on and a ready flasher on the DME, the two
-  // write buttons go through it; with it on and NO flasher on the DME, the
-  // one-click starts one (selector-5 grant, nothing installed); otherwise
-  // through the stock loader -- which first restarts a DME that identify
-  // found sitting in its flasher (fbDmeViaStockLoader)
+  // Installed fast flasher, else one started in RAM, else the stock loader.
   fbEls['dme-flash-tune'].onclick = () =>
     fbDmeGuard('Flash Tune', () =>
       fbDmeUseFastFlasher()
@@ -110,11 +98,8 @@ function fbDmeWire() {
 }
 
 /**
- * Flash Program by whichever way reaches this DME (see fbDmeWire): the
- * button's action, and the recovery's once it has loaded the pair.
- * @param {{confirmed?: boolean}} [opts] - confirmed: the caller has asked
- *   the flash's question itself (the recovery, which names the files it
- *   chose in its own), so it is not asked a second time.
+ * Flash Program by whichever route reaches this DME.
+ * @param {{confirmed?: boolean}} [opts] - confirmed: the caller already asked.
  * @returns {Promise<*>}
  */
 function fbDmeFlashProgramRoute(opts = {}) {
@@ -129,11 +114,7 @@ function fbDmeFlashProgramRoute(opts = {}) {
 }
 
 /**
- * Whether Read DME, Flash Tune and Flash Program go through the fast
- * flasher: the setting is on, identify found a ready one and the cable can
- * hold the break the entry needs. With the setting on and no flasher on
- * the DME they take the one-click route instead (fbDmeOneClickDue); with
- * it off, the stock loader.
+ * Whether to use the installed fast flasher: wanted, ready, and the cable can hold a break.
  * @returns {boolean}
  */
 function fbDmeUseFastFlasher() {
@@ -155,7 +136,7 @@ function fbDmeReset() {
   if (fbEls['dme-fullbin']) fbEls['dme-fullbin'].checked = false;
 }
 
-/** Every DME control's visibility and enabled state, from the state. */
+/** Updates the DME controls from the state. */
 function fbDmeRefresh() {
   const d = fbState.dme;
   if (!d || !fbEls['dme-panel']) return;
@@ -168,8 +149,7 @@ function fbDmeRefresh() {
   );
   fbEls['dme-fullbin'].disabled = !canLoad;
   fbEls['dme-load1'].disabled = !canLoad || d.exchangeKind != null;
-  // with full reads kept as one file (Settings), the one file is the whole
-  // program: no separate MPC to load (a .0pa still takes its .0da there)
+  // One-file full reads need no separate MPC.
   const oneFile = full && fbDmeFullOneFile() && d.exchangeKind !== '0PA';
   fbEls['dme-load1'].textContent = !full
     ? 'Load File / .0da'
@@ -217,40 +197,16 @@ function fbDmeRefresh() {
 }
 
 /**
- * Run a DME action with the cable checked, the screen busy and errors shown.
- * @param {string} title - The dialog title.
- * @param {() => Promise<void>} fn - The action.
+ * Runs a DME action with the cable checked and errors shown.
+ * @param {string} title
+ * @param {() => Promise<void>} fn
  */
 async function fbDmeGuard(title, fn, opts = {}) {
   if (fbState.running) return;
   if (!(await fbEnsureCable())) return;
   fbBusy(true);
   try {
-    // Opt-in auto-entry to the fast flasher: the AIF/ISN tabs pass
-    // {autoEnter: true} so a tab action on a DME with no installed body
-    // transparently triggers the one-click first, then runs the action.
-    //
-    // "Live" detection, three cases - any of them skips the one-click:
-    //   * BL ring in the boot region: d.bootLoader.version && !triggered
-    //     (populated by fbAifEdReadLoader reading the ring stamp around
-    //     ext 0x17080); survives resets, always ready via reset+break.
-    //   * Resident fast-flasher body at ext 0xFD26C: d.fastFlasher.ready
-    //     and NOT triggered (populated by fbDmeReadCarFastFlasher from the
-    //     MS45QF stamp + hook word at MPC 0x8). Also reachable via
-    //     reset+break at 9600 - this is what the regular Fast Flash
-    //     Program button uses, and the one Fast Flash Program leaves
-    //     behind by default (withFlasher splices the body into every
-    //     program write). Missing this case made the autoEnter run the
-    //     one-click right after Identify said "Fast flasher present",
-    //     which was contradictory.
-    //   * Triggered body kept alive since a previous one-click this
-    //     session: d.bootLoader.triggered AND fbDmeFastLive(). The flag
-    //     flips to false after each push's client.reset() (via
-    //     fbDmeFastPushWithResume), which clears the stale d.bootLoader
-    //     in fbDmeSetFastLive - so this pair is authoritative.
-    //
-    // All three skip the one-click: fbDmeFastFlash (-> fbDmeEnterFastFlasher
-    // in dme-fast.js) does the reset+break HELLO itself.
+    // Start the fast flasher in RAM unless the DME already has one.
     if (opts.autoEnter) {
       const d = fbState.dme;
       const hasRing =
@@ -264,10 +220,6 @@ async function fbDmeGuard(title, fn, opts = {}) {
         typeof fbDmeFastLive === 'function' &&
         fbDmeFastLive();
       if (!hasRing && !hasResidentBody && !bodyLive) {
-        // fbDmeOneClickTrigger is the sel-5 + fire + HELLO chain from
-        // dme-oneclick.js (returns a synthetic det). NOT the name-close
-        // fbDmeEnterFastFlasher in dme-fast.js, which is reset + break
-        // on an already-installed ring/body (returns {claim, link}).
         if (typeof fbDmeOneClickTrigger !== 'function')
           throw new Error('the one-click trigger chain is not loaded');
         await fbDmeOneClickTrigger(title);
@@ -285,18 +237,14 @@ async function fbDmeGuard(title, fn, opts = {}) {
   }
 }
 
-// ---- identify ------------------------------------------------------------------------------------------
+// ---- identify ----
 /**
- * Read the DME's identity, its AIF entry, its immobilizer state and whether
- * it carries the map switch.
- * @param {boolean} [afterFlash] - True right after a flash: the status line is left to the flash.
+ * Reads the DME's identity and what is installed on it.
+ * @param {boolean} [afterFlash] - Keep the flash's result on the status line.
  * @returns {Promise<void>}
  */
 async function fbDmeIdentify(afterFlash = false) {
   if (!afterFlash) return fbDmeIdentifyRun(false);
-  // after a flash the flash's result owns the status line, so the identify
-  // that follows is shown there only while it runs (the bar sweeping), then
-  // the result comes back -- without this the screen looked hung
   const result = fbEls.status ? fbEls.status.textContent : '';
   if (fbEls.status)
     fbEls.status.textContent = `${result ? `${result} -- ` : ''}identifying the DME…`;
@@ -316,20 +264,12 @@ async function fbDmeIdentify(afterFlash = false) {
 /** @param {boolean} afterFlash */
 async function fbDmeIdentifyRun(afterFlash) {
   const d = fbState.dme;
-  // the line rate goes up once the DME answers and stays up through the
-  // car reads below (fbDmeReadCar lowers it); a DME that never answered
-  // was never raised
-  // a DME silent on KWP may be sitting in a flasher: it is asked right
-  // after the first unanswered read, not after every retry has timed out
   let inFlasher = false;
-  // a fast flash was cut short on this browser and the body may still be
-  // waiting: it is asked first (under a second when it is there), since a
-  // KWP read into it only times out -- twice, six seconds -- first
+  // A flasher left live by a cut-short flash answers no KWP; ask it first.
   if (fbDmeFastLive() && (await fbDmeIdentifyThroughFlasher())) return;
   const ident = await ms45Identify({
     raise: true,
-    // right after a flash the flasher was just told to restart the DME:
-    // a first unanswered question is the DME still booting, not a flasher
+    // A silent DME may be in a flasher, unless it is just rebooting after a flash.
     onSilent: afterFlash
       ? null
       : async () => (inFlasher = await fbDmeIdentifyThroughFlasher()),
@@ -338,8 +278,6 @@ async function fbDmeIdentifyRun(afterFlash) {
   if (inFlasher) return;
   d.ident = ident;
   d.aif = ident.aif || {};
-  // after a flash the coding data has just been printed and the flash's own
-  // result owns the status line: the re-identify says what changed, once
   if (!afterFlash) {
     fbDmeLogAif(d.aif);
     if (ident.programmingStatus)
@@ -349,11 +287,7 @@ async function fbDmeIdentifyRun(afterFlash) {
   }
   if (!ident.answered) {
     if (ident.baud > 9600) await ms45DefaultBaud();
-    // a fast flash cut short leaves the flasher running in the DME's RAM,
-    // where it answers HELLO and nothing of KWP: that is an identified DME
-    // whose push can be resumed, not a silent one
-    // (not gated on the live flag: an incognito window closed in between
-    // loses it, the flasher in the DME does not)
+    // A flasher may still be running from a cut-short flash.
     if (await fbDmeIdentifyThroughFlasher()) return;
     d.identified = false;
     fbSetStatus('No response from the DME');
@@ -370,8 +304,7 @@ async function fbDmeIdentifyRun(afterFlash) {
       `Diagnostic protocol not read (${ident.diagProblem || 'no answer'}); a read will unlock the DME as for KWP2000`
     );
   await fbDmeReadCar();
-  // the wire parameters identify ended on (back at 9600), kept for the raw
-  // telegrams the fast flasher's entry sends after the session is gone
+  // Keep the wire parameters for the fast flasher's raw telegrams.
   if (typeof sessionFor === 'function')
     d.wire = sessionFor(MS45_SGBD).comm || d.wire || null;
   if (afterFlash)
@@ -386,8 +319,6 @@ async function fbDmeIdentifyRun(afterFlash) {
   fbLtInstallRefresh();
   const summary = fbDmeImmobilizerSummary() + fbDmeMapSwitchSummary();
   const carRead = d.carProgramEwsDeleted !== null || d.carMapSwitch !== null;
-  // after a flash the flash's own result stays up; a bare "Identified"
-  // (nothing installed to report) is not said at all
   if (!afterFlash && carRead && summary !== 'Identified') fbSetStatus(summary);
   if (!d.identified)
     await fbMessage(
@@ -397,16 +328,7 @@ async function fbDmeIdentifyRun(afterFlash) {
 }
 
 /**
- * Identify a DME whose fast flasher is running (a push cut short): ask it
- * for HELLO at every rate it could be holding and take its stamp as the
- * detection. The KWP identity is not readable there, so the last one this
- * screen saw stands in, marked as such; Fast Flash Program then reconnects
- * and finishes the push.
- *
- * The bootloader installer a long-way install leaves in the program is
- * reached the same way: it listens after every reset (the first, counted
- * build for 20 s and more on the car) and Identify's own first bytes land
- * in it. Flash Program reconnects to it and writes the program without it.
+ * Identifies a DME whose fast flasher is running, by its HELLO stamp.
  * @returns {Promise<boolean>} Whether the flasher answered.
  */
 async function fbDmeIdentifyThroughFlasher() {
@@ -415,21 +337,11 @@ async function fbDmeIdentifyThroughFlasher() {
   let link = null;
   try {
     claim = await webClaimBus('Identify');
-    // each HELLO ask at each rate goes to the session log, not the screen
     link = fastFlashWire.webLink(webBus, { onStep: (s) => flashLog.note(s) });
-    // identify: the quick pass only (one ask per rate). A flasher that is
-    // running answers it; there is usually none here, and the patient pass
-    // would wait out ~28 s of silence to say so (the car, 2026-11-08).
+    // One ask per rate; usually no flasher is running.
     const stamp = await link.resume({ quick: true });
     const magic = String.fromCharCode(...stamp.subarray(0, 6));
-    // A HELLO whose stamp is all 0xFF is still the body: it reads its
-    // stamp from ext 0xFD26C, and that sits in the top sector a program
-    // push erases FIRST (the marks unit, so an interruption leaves the
-    // loader in charge after a key cycle). A push cut short between that
-    // erase and the sector's rewrite leaves the body running with a blank
-    // stamp -- the car, 2026-11-08. Nothing but the body answers a HELLO
-    // with a 16-byte payload at these rates, so it is taken as this
-    // build's body (the one the app pushed with), stamp erased.
+    // A blank stamp is still our flasher (a cut-short push erased it).
     const blank = stamp.subarray(0, 16).every((b) => b === 0xff);
     if (magic !== 'MS45QF' && !blank) return false;
     if (blank) {
@@ -472,16 +384,11 @@ async function fbDmeIdentifyThroughFlasher() {
       progRef: d.ident.progRef || '',
       inFlasher: true,
     };
-    // the next fast operation must reconnect: a reset request goes unheard
-    // here (sent anyway, its session seed gets the body's noise back)
     fbDmeSetFastLive(true);
-    // the bootloader installer a program flash put in: it took the line
-    // during its window at boot, and it is there to write the bootloader
     const installer = bl.isLateInstaller(d.fastFlasher);
     fbSetEcuBox(
       `MS45.1  ${d.ident.hwRef}  ·  ${installer ? 'in the bootloader installer' : 'in the fast flasher'}`
     );
-    // the status line below logs itself; nothing to add
     fbSetStatus(
       installer
         ? 'The DME is in the bootloader installer'
@@ -490,8 +397,7 @@ async function fbDmeIdentifyThroughFlasher() {
     fbRefreshAll();
     return true;
   } catch (e) {
-    // the raw bytes the probe heard are for the bench (localhost); the
-    // site says only what it means
+    // Error detail on localhost only.
     fbLog(
       typeof fbRelayAllowed === 'function' && fbRelayAllowed()
         ? `No fast flasher answered either (${e.message})`
@@ -510,14 +416,11 @@ async function fbDmeIdentifyThroughFlasher() {
   }
 }
 
-/** The MS45 family's hardware references: MS45.1 (0044570) and MS45.0 (0044560). */
+/** MS45.1 and MS45.0 hardware references. */
 const FB_MS45_HWREFS = ['0044570', '0044560'];
 
 /**
- * Whether the identified DME is an MS45 (either MS45.1 or MS45.0). The two
- * carry byte-identical build-A loaders, so the fast flasher, its one-click
- * entry (the staged descriptor's part number follows the DME, see
- * core/flash/trigger.js) and the tools that ride on it serve both.
+ * Whether the identified DME is an MS45.0 or MS45.1.
  * @returns {boolean}
  */
 function fbDmeIsMs45() {
@@ -525,13 +428,13 @@ function fbDmeIsMs45() {
   return !!(d && d.ident && FB_MS45_HWREFS.includes(d.ident.hwRef));
 }
 
-/** Whether the identified DME is the MS45.1 (hardware reference 0044570), the one every patch here is built for. */
+/** Whether the identified DME is an MS45.1, which the patches are built for. */
 function fbDmeIsMs451() {
   const d = fbState.dme;
   return !!(d && d.ident && d.ident.hwRef === '0044570');
 }
 
-/** The DME's programming status texts (the SGBD's own are German). */
+/** German programming status texts in English. */
 const FB_DME_PROGRAMMING_STATUS = {
   Anlieferzustand: 'As delivered',
   Normalbetrieb: 'Normal operation',
@@ -557,8 +460,7 @@ const FB_DME_PROGRAMMING_STATUS = {
 };
 
 /**
- * A programming status in English; one the list does not know is shown as
- * the DME's SGBD gave it.
+ * A programming status in English, or as given when unknown.
  * @param {string} text - FLASH_PROGRAMMIER_STATUS_TEXT.
  * @returns {string}
  */
@@ -570,9 +472,7 @@ function fbDmeProgrammingStatus(text) {
 let fbDmeFastReads = false;
 
 /**
- * The protocol identify's memory reads go by. At the raised rate a short
- * read must not go on to ask for security access (that has a rate change of
- * its own), so the reads are told the protocol that never asks.
+ * The protocol for identify's memory reads; never security access at the raised rate.
  * @returns {string}
  */
 function fbDmeReadProtocol() {
@@ -580,11 +480,7 @@ function fbDmeReadProtocol() {
 }
 
 /**
- * What identify reads out of the car's memory: the immobilizer state, the
- * map switch, the rev limit. Recognising the map switch alone is 3 KB of
- * the MPC, most of identify's time at 9600 baud, so on the program these
- * reads apply to the line rate goes up for them (ms45RaiseBaud) and back
- * down after. If the fast pass could not read, they run again the slow way.
+ * Reads what is installed on the car, at a raised line rate when possible.
  * @returns {Promise<void>}
  */
 async function fbDmeReadCar() {
@@ -598,7 +494,6 @@ async function fbDmeReadCar() {
     await fbAifEdReadLoader();
     await fbBlHealthRead();
   };
-  // identify may have left the session at the cable's rate already
   let baud = d.ident.baud || 9600;
   const worthIt =
     baud === 9600 &&
@@ -620,21 +515,17 @@ async function fbDmeReadCar() {
     fbDmeFastReads = false;
     await ms45DefaultBaud();
   }
-  // nothing came back at speed: as it was always done
+  // Nothing came back at speed: read at the normal rate.
   if (d.carMapSwitch === null && d.carProgramEwsDeleted === null) await reads();
 }
 
 /**
- * The resident fast flasher's KWP-visible trace, read on identify's session:
- * the reset word at MPC 0x8 and the stamp at ext 0xFD26C. Testing-only like
- * the rest of the flasher work: off localhost nothing is read and nothing
- * downstream can send to it (fastFlasher.assertReady refuses a null).
+ * Reads the installed fast flasher's hook word and stamp.
  * @returns {Promise<void>}
  */
 async function fbDmeReadCarFastFlasher() {
   const d = fbState.dme;
   d.fastFlasher = null;
-  // identify got answers from the DME's own program: no flasher is running
   if (d.identified) fbDmeSetFastLive(false);
   if (!fbDmeIsMs451()) return;
   try {
@@ -644,7 +535,6 @@ async function fbDmeReadCarFastFlasher() {
       'ROMX',
       fbDmeReadProtocol()
     );
-    // no stamp, no second read: a stock DME costs identify one telegram
     if (!stamp || stamp[0] === 0xff) return;
     const hook = await ms45ReadCarBytes(
       fastFlasher.HOOK_AT,
@@ -653,9 +543,7 @@ async function fbDmeReadCarFastFlasher() {
       fbDmeReadProtocol()
     );
     d.fastFlasher = fastFlasher.parseDetection(hook, stamp);
-    // a late installer switched off once the bootloader went on: its gate
-    // lets every boot by, so nothing gets into it (the next program flash
-    // takes it out, and the long way puts a fresh one in)
+    // A late installer switched off cannot be entered.
     if (bl.hasLateOff(d.fastFlasher)) {
       try {
         const off = await ms45ReadCarBytes(
@@ -669,13 +557,10 @@ async function fbDmeReadCarFastFlasher() {
           d.fastFlasher.ready = false;
         }
       } catch (e) {
-        // unread: taken as armed, the way it went in
+        // Unread: taken as armed.
       }
     }
-    // the gate only runs once the loader accepts the program and jumps
-    // through MPC 0x8: a DME left in its loader (an interrupted flash) has
-    // the stamp and the hook but no way into the flasher until a full flash
-    // completes -- and that full flash must stay possible from here
+    // A DME not in normal operation cannot reach its flasher.
     const status = d.ident.programmingStatus;
     if (d.fastFlasher && status && status !== 'Normalbetrieb') {
       d.fastFlasher.ready = false;
@@ -711,13 +596,9 @@ function fbDmeLogAif(aif) {
 }
 
 /**
- * The live-tune program's overlay lives in the same MPC tail the map-switch
- * detector reads (its code from 0x6E904, inside the free area that starts at
- * 0x6E550), and its scan subroutine opens with the magic gate
- * `cmplwi r0, 0x6c69` ("li"). That word in that window is what tells a
- * live-tune build from a modification nobody here knows.
- * @param {Uint8Array} free - The free area as read so far.
- * @param {number} read - How many bytes of it are valid.
+ * Whether the MPC's free area holds the live-tune program.
+ * @param {Uint8Array} free
+ * @param {number} read - Valid bytes.
  * @returns {boolean}
  */
 function fbDmeLooksLikeLiveTune(free, read) {
@@ -735,7 +616,7 @@ function fbDmeLooksLikeLiveTune(free, read) {
   return false;
 }
 
-/** The program's and the tune's immobilizer halves on the car, read on identify's session. */
+/** Reads the immobilizer state of the car's program and tune. */
 async function fbDmeReadCarImmobilizer() {
   const d = fbState.dme;
   d.carProgramEwsDeleted = null;
@@ -775,7 +656,7 @@ async function fbDmeReadCarImmobilizer() {
   }
 }
 
-/** The MPC's free area, and how many maps are stored when the map switch is there. */
+/** Reads the map switch state and map count. */
 async function fbDmeReadCarMapSwitch() {
   const d = fbState.dme;
   d.carMapSwitch = null;
@@ -790,10 +671,8 @@ async function fbDmeReadCarMapSwitch() {
   )
     return;
   try {
-    // the free area in pieces, stopping as soon as what has been read
-    // settles what is installed: all of it is 3 KB, and a build that is not
-    // one of the known ones shows itself in the first few hundred bytes
-    const piece = 254; // one memory read
+    // Read in pieces until the state is known.
+    const piece = 254;
     const free = new Uint8Array(mapSwitch.CAR_CHECK_LENGTH);
     let s = null;
     let read = 0;
@@ -850,18 +729,12 @@ function fbDmeImmobilizerSummary() {
       ? 'Identified, DME already EWS deleted, but its tune still has the immobilizer on'
       : 'Identified, DME already EWS deleted';
   }
-  // only what the DME HAS is said: a stock immobilizer (or one not read)
-  // is the plain "Identified"
   if (d.carProgramEwsDeleted === false && d.carTuneEwsDeleted === true)
     return 'Identified, the tune has the immobilizer off';
   return 'Identified';
 }
 
-/**
- * The rev limit the car's own limiter works to, from the limit tables of the
- * tune it is running, read on identify's session. These reads do not unlock
- * the DME: when one comes back short the limit is simply not known.
- */
+/** Reads the car's rev limit from the running tune. */
 async function fbDmeReadCarRevLimit() {
   const d = fbState.dme;
   d.carRevLimit = null;
@@ -874,7 +747,7 @@ async function fbDmeReadCarRevLimit() {
         const b = await ms45ReadMemory(address, address, 'LAR');
         return b.length === 1 ? b[0] : null;
       };
-      // with the map switch the limiter follows whichever map is selected
+      // Use the selected map.
       let index = 0;
       if (d.carMapSwitch === 'current' || d.carMapSwitch === 'earlier')
         index = mapSwitch.selectedIndex(
@@ -898,12 +771,7 @@ async function fbDmeReadCarRevLimit() {
   fbOptionsCarRevLimitRead();
 }
 
-/**
- * A DME that fails one of its own checks resets itself and stores no fault,
- * but keeps a count and the cause in RAM (core/ms45/ms45.js, ms45ReadResetRecord).
- * Read on identify's session; a reset ordered from outside (the monitoring
- * module's hardware line) leaves no record here.
- */
+/** Reads the DME's own reset count and cause from RAM. */
 async function fbDmeReadCarResetRecord() {
   const d = fbState.dme;
   d.carResetRecord = null;
@@ -918,9 +786,7 @@ async function fbDmeReadCarResetRecord() {
 }
 
 /**
- * Calibration bytes [calStart, calEnd] of the map at `index` (0 = map 1) as
- * the car holds them: from map 1, from an earlier build's full copy, or
- * block by block through the map's table. Null when a read comes back short.
+ * Calibration bytes [calStart, calEnd] of map `index` (0 = map 1), or null on a short read.
  * @returns {Promise<Uint8Array|null>}
  */
 async function fbDmeReadCarCalibration(index, calStart, calEnd) {
@@ -953,8 +819,7 @@ async function fbDmeReadCarCalibration(index, calStart, calEnd) {
     out.set(piece, at - calStart);
     at = pieceEnd + 1;
   }
-  // the current layout keeps the single values a map changes beside their
-  // load sites, not in the chunks
+  // Single values sit next to their load sites, not in the chunks.
   const sites = mapSwitch.siteRangeFrom(area);
   if (sites) {
     const siteArea = await readRange(sites.start, sites.end - 1);
@@ -972,7 +837,7 @@ function fbDmeMapSwitchSummary() {
   const d = fbState.dme;
   switch (d.carMapSwitch) {
     case 'notInstalled':
-      return ''; // only an installed one is mentioned
+      return '';
     case 'current':
     case 'earlier':
       return (
@@ -989,7 +854,7 @@ function fbDmeMapSwitchSummary() {
   }
 }
 
-// ---- read ---------------------------------------------------------------------------------------------
+// ---- read ----
 async function fbDmeRead() {
   const d = fbState.dme;
   if (!d.identified) return;

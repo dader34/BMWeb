@@ -1,8 +1,7 @@
-// Control unit tree: the pure half. Which boxes are drawn, where, which bus
-// line each hangs on, and what colour a box gets from a stored scan. No DOM
-// here, so the harness can pin the geometry and the status join.
+// Control unit tree layout: which boxes are drawn, where, which bus line
+// each hangs on, and each box's state from a stored scan. No DOM.
 
-/** Grid geometry: ISTA's cells, in CSS pixels. */
+/** Grid geometry in CSS pixels. */
 const ECU_TREE_GEOM = {
   colW: 112,
   rowH: 38,
@@ -13,9 +12,7 @@ const ECU_TREE_GEOM = {
 };
 
 /**
- * How each bus is named and coloured. ISTA's legend names K-CAN, MOST,
- * F-CAN and PT-CAN; its trees spell the powertrain bus FACAN and the E46's
- * body bus KBUS. Anything unlisted draws grey with its own name.
+ * Bus labels and colours; unlisted buses draw grey.
  * @type {Object<string, {label: string, color: string}>}
  */
 const ECU_TREE_BUS_STYLE = {
@@ -45,8 +42,8 @@ const ECU_TREE_BUS_STYLE = {
 };
 
 /**
- * A bus's legend entry.
- * @param {string} bus - the bus name
+ * A bus's label and colour.
+ * @param {string} bus
  * @returns {{label: string, color: string}}
  */
 function ecuTreeBusStyle(bus) {
@@ -54,17 +51,9 @@ function ecuTreeBusStyle(bus) {
 }
 
 /**
- * The modules a tree draws: those on a drawn bus, ONE BOX PER CELL.
- *
- * ISTA's tree is a picture of slots, and it lists every module that can
- * fill a slot on the same cell: E46 has DME at 0x10, 0x12 and 0x13 all on
- * (7,1), EGS at 0x18 and 0x32 on one cell, and so on across 40 trees.
- * Drawn one over the other, the topmost hides the one that answered (the
- * scan reads the 0x12 DME through D_MOTOR; the 0x13 box lay on top and
- * stayed grey). So the cell is the box: its addresses and groups are the
- * union, its name the first's, and `slots` keeps each member so the box
- * can be labelled with the one that answered (ABS / DSC / DXC is one slot).
- * @param {EcuTree} tree - the tree
+ * The drawn modules, merged one box per grid cell; `slots` keeps each
+ * module that can fill the cell.
+ * @param {EcuTree} tree
  * @returns {EcuTreeEcu[]}
  */
 function ecuTreeDrawn(tree) {
@@ -102,10 +91,9 @@ function ecuTreeDrawn(tree) {
 }
 
 /**
- * The name a box shows: the slot that answered when a read says which, else
- * the cell's first. Every slot's name is in `names` for the hover and sheet.
- * @param {EcuTreeEcu} ecu - the box (ecuTreeDrawn output)
- * @param {EcuTreeStatus|null|undefined} st - what a read said about it
+ * A box's label (the slot that answered, else the first) and all slot names.
+ * @param {EcuTreeEcu} ecu
+ * @param {EcuTreeStatus|null|undefined} st
  * @returns {{label: string, names: string}}
  */
 function ecuTreeBoxName(ecu, st) {
@@ -121,9 +109,8 @@ function ecuTreeBoxName(ecu, st) {
 }
 
 /**
- * A box's key: the same module can appear twice (two DME slots), so the
- * address tells them apart.
- * @param {EcuTreeEcu} ecu - the module
+ * A box key, name plus address.
+ * @param {EcuTreeEcu} ecu
  * @returns {string}
  */
 function ecuTreeKey(ecu) {
@@ -133,18 +120,14 @@ function ecuTreeKey(ecu) {
 /**
  * @typedef {object} EcuTreeStatus
  * @property {'faults'|'ok'|'silent'|'unread'} state
- * @property {number} faults - stored faults, when read
- * @property {object|null} module - the report module that answered, if any
+ * @property {number} faults
+ * @property {object|null} module - report module that answered
  */
 
 /**
- * What a stored scan says about each box. ISTA's legend: a module with
- * fault memory, one without, one not responding. A whole-car report names
- * every module by the group it was reached through (`via`) and every
- * address that stayed silent by its group (`target`); a tree box lists the
- * groups it stands for, so the join is by group name.
- * @param {EcuTree} tree - the tree
- * @param {object|null} report - an IpoProtocolReport (kind 'faults'), or null
+ * Each box's state from a stored fault scan, matched by group.
+ * @param {EcuTree} tree
+ * @param {object|null} report - IpoProtocolReport (kind 'faults')
  * @returns {Map<string, EcuTreeStatus>} box key -> status
  */
 function ecuTreeStatus(tree, report) {
@@ -206,20 +189,17 @@ function ecuTreeStatus(tree, report) {
  * @property {number} width
  * @property {number} height
  * @property {EcuTreeBox[]} boxes
- * @property {EcuTreeLine[]} lines - the vertical bus lines
- * @property {EcuTreeStub[]} stubs - box-to-line and line-to-root connectors
+ * @property {EcuTreeLine[]} lines - vertical bus lines
+ * @property {EcuTreeStub[]} stubs - horizontal connectors
  * @property {EcuTreeBox|null} root
- * @property {string[]} buses - the buses drawn, for the legend
+ * @property {string[]} buses - drawn buses
  */
 
 /**
- * Lay the tree out the way ISTA paints it: a bus line runs down the gap to
- * the left of its column; a module hangs on the line of its bus that is
- * immediately left of it, or immediately right of it when that line takes
- * modules from both sides; every line that paints to the root turns at the
- * root row and joins the gateway box.
- * @param {EcuTree} tree - the tree
- * @param {Partial<typeof ECU_TREE_GEOM>} [geom] - geometry overrides
+ * Lay out the tree: each bus line runs in the gap left of its column, boxes
+ * hang on the line beside them, and root lines turn into the gateway box.
+ * @param {EcuTree} tree
+ * @param {Partial<typeof ECU_TREE_GEOM>} [geom] - overrides
  * @returns {EcuTreeLayout}
  */
 function ecuTreeLayout(tree, geom) {
@@ -245,7 +225,7 @@ function ecuTreeLayout(tree, geom) {
   const yOf = (row) => G.padY + (row - rowMin) * G.rowH;
   const lineX = (col) => xOf(col) - (G.colW - G.boxW) / 2;
 
-  /** the line a module hangs on: same bus, left of it, or right when open */
+  /** The module's line: same bus, its column or the next. */
   const lineFor = (e) => {
     const same = buses.filter((b) => b.bus === e.bus);
     return (
@@ -254,8 +234,7 @@ function ecuTreeLayout(tree, geom) {
       null
     );
   };
-  // a module on a bus the tree draws no line for (the E46's SI-Bus
-  // satellites) would float unconnected; ISTA lists it, the picture skips it
+  // Skip modules with no bus line to hang on.
   const boxes = ecus
     .filter((e) => e.bus === 'ROOT' || lineFor(e))
     .map((e) => ({
@@ -294,7 +273,7 @@ function ecuTreeLayout(tree, geom) {
     let top = y1;
     if (line.paintToRoot && root) {
       top = Math.min(top, rootY);
-      // the turn at the root row: to the gateway's nearest edge
+      // Join the gateway's nearest edge.
       const rootLeft = lx < root.x;
       stubs.push({
         bus: line.bus,
@@ -320,12 +299,11 @@ function ecuTreeLayout(tree, geom) {
 }
 
 /**
- * The module row in the chassis config a box opens: the first row whose
- * group is one the box stands for, preferring the one the scan says
- * answered (an engine slot lists every DME the chassis ever had).
- * @param {EcuTreeEcu} ecu - the box's module
- * @param {object} config - the chassis config ({sections:[{name, ecus:[{sgbd, group}]}]})
- * @param {object|null} [answered] - the report module that answered, if any
+ * The config row a box opens: the one that answered, else the first in its
+ * groups.
+ * @param {EcuTreeEcu} ecu
+ * @param {object} config - chassis config
+ * @param {object|null} [answered] - report module that answered
  * @returns {{section: string, row: object}|null}
  */
 function ecuTreeModuleRow(ecu, config, answered) {

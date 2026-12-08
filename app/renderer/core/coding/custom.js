@@ -1,82 +1,56 @@
 /**
- * @file User-defined coding parameters, overlaid on BMW's DATEN. Published as
- * the `CodingCustom` global.
+ * @file User-defined coding parameters, stored in localStorage and merged
+ * onto BMW's field list (same field shape). Published as the `CodingCustom`
+ * global.
  *
- * BMW's DATEN describes a lot of a coding block, but not all of it -- every
- * module has bytes no PARZUWEISUNG_FSW row claims. Community coding knowledge
- * lives exactly there ("byte 5 bit 2 is the welcome-light delay"), and today
- * that knowledge has nowhere to go: the app renders BMW's description and
- * nothing else.
- *
- * A custom parameter is a row the USER adds: a name, an address (block, byte
- * offset, mask) and a value list. Once added it renders, filters, stages and
- * writes exactly like a BMW-described field, because it IS one -- the same
- * {name, block, word, byte, mask, shift, values} shape datenmap.js emits, so
- * the codec's splice and the write path need no special case.
- *
- * TWO RULES, both load-bearing:
- *
- *   1. VENDOR DATA IS READ-ONLY. Nothing here mutates BMW_DATEN_MAP. The
- *      overlay lives in localStorage and is merged into a COPY at read time.
- *      Re-generating datenmap.js never destroys a user's parameters, and a
- *      user's parameter never corrupts the shipped description.
- *
- *   2. SYNTHETIC IDS START AT 0xF000. BMW's FSW ids are well below that, so a
- *      custom row can never collide with a real one, and `isCustom()` is a
- *      cheap numeric test rather than a lookup.
- *
- * The address is the dangerous part -- a wrong mask writes the wrong bits --
- * so addCustom() validates hard and refuses anything it cannot place.
+ * - Never change BMW_DATEN_MAP; merge into a copy.
+ * - Custom ids start at 0xF000, above BMW's.
+ * - A wrong mask writes the wrong bits: validate strictly.
  */
 
 /**
- * A custom row as the user submits it, before validation.
+ * A custom row as the user submits it.
  * @typedef {Object} CustomRowInput
- * @property {string} name - parameter name.
- * @property {number|string} word - byte offset into the netto.
- * @property {number|string} [byte] - width in bytes (default 1).
- * @property {number|string} [mask] - first-byte mask (default 0xFF).
- * @property {number|string} [block] - coding block (default 0).
+ * @property {string} name
+ * @property {number|string} word - Byte offset.
+ * @property {number|string} [byte] - Width in bytes (default 1).
+ * @property {number|string} [mask] - First-byte mask (default 0xFF).
+ * @property {number|string} [block] - Coding block (default 0).
  * @property {Array<[string, string]>} [values] - `[label, hex]` pairs.
- * @property {string} [note] - free text (kept to 200 chars).
+ * @property {string} [note]
  */
 
 /**
- * The result of addCustom.
  * @typedef {{ok: true, field: DatenField} | {ok: false, err: string}} AddCustomResult
  */
 
 (function (root) {
   'use strict';
 
-  /** localStorage key holding every module's overlay. */
   const STORE_KEY = 'bmweb.coding.custom';
-  /** Synthetic ids start here, above every FSW id BMW ships. */
+  /** First custom id, above BMW's. */
   const ID_BASE = 0xf000;
-  /** Highest synthetic id. */
   const ID_MAX = 0xffff;
-  /** Longest note kept on a row. */
   const NOTE_MAX = 200;
   /** Widest custom field, in bytes. */
   const WIDTH_MAX = 64;
 
   /**
-   * The storage backend, or null when unavailable (private mode, disabled).
-   * @returns {Storage|null} localStorage or null.
+   * localStorage, or null when unavailable.
+   * @returns {Storage|null}
    */
   function store() {
     try {
       if (typeof localStorage !== 'undefined') return localStorage;
     } catch (e) {
-      /* private mode: fall through */
+      /* unavailable */
     }
     return null;
   }
 
   /**
-   * Every overlay, keyed by module key.
-   * @returns {Record<string, DatenField[]>} the stored overlays (empty when
-   *   storage is missing or corrupt).
+   * Every stored overlay, by module key.
+   * @returns {Record<string, DatenField[]>}
    */
   function readAll() {
     const s = store();
@@ -90,9 +64,9 @@
   }
 
   /**
-   * Persist every overlay.
-   * @param {Record<string, DatenField[]>} all - the overlays.
-   * @returns {boolean} false when storage is missing or full (never throws).
+   * Save every overlay.
+   * @param {Record<string, DatenField[]>} all
+   * @returns {boolean} false when storage is missing or full.
    */
   function writeAll(all) {
     const s = store();
@@ -101,19 +75,16 @@
       s.setItem(STORE_KEY, JSON.stringify(all));
       return true;
     } catch (e) {
-      return false; // quota: caller reports, never throws
+      return false;
     }
   }
 
-  // key: one module's overlay is scoped to (sgbd, chassis, variant). The same
-  // byte means different things across variants -- that is the whole reason
-  // BMW ships one file per coding index -- so a custom row must not leak
-  // between them.
   /**
-   * The overlay key for one module on one chassis and coding variant.
-   * @param {string} sgbd - module name.
-   * @param {string} chassis - chassis id.
-   * @param {string} variant - coding variant key (e.g. `C05+C06`).
+   * Overlay key per module, chassis and coding variant (bytes differ
+   * between variants).
+   * @param {string} sgbd
+   * @param {string} chassis
+   * @param {string} variant - e.g. `C05+C06`
    * @returns {string} `sgbd|CHASSIS|variant`.
    */
   function keyOf(sgbd, chassis, variant) {
@@ -126,22 +97,20 @@
 
   /**
    * Is this field a user-defined row?
-   * @param {DatenField|null|undefined} field - the field.
-   * @returns {boolean} true for a custom row.
+   * @param {DatenField|null|undefined} field
+   * @returns {boolean}
    */
   function isCustom(field) {
     return !!(field && field.custom);
   }
 
-  // ---- validation ----------------------------------------------------------
+  // ---- validation ----
 
   /**
-   * Everything that must hold before a row can address real bytes.
-   * @param {CustomRowInput} row - the candidate row.
-   * @param {DatenField[]} [existing] - the module's current fields (BMW's plus
-   *   any custom), for the name-collision check.
-   * @returns {string|null} an error STRING (so the UI can show it) or null
-   *   when the row is placeable.
+   * Check a row before it can address real bytes.
+   * @param {CustomRowInput} row
+   * @param {DatenField[]} [existing] - Module's fields, for name clashes.
+   * @returns {string|null} An error message, or null when valid.
    */
   function validate(row, existing) {
     if (!row || typeof row !== 'object') return 'no parameter given';
@@ -171,9 +140,7 @@
     }
     if (mask === 0) return 'mask 0x00 selects no bits';
 
-    // A multi-byte field must take whole bytes: the codec masks only byte 0
-    // and reads the rest raw, so a partial mask on a wide field would write
-    // bits the user did not ask for.
+    // Wide fields must use whole bytes, or unrequested bits get written.
     if (width > 1 && mask !== 0xff) {
       return 'a field wider than one byte must use mask 0xFF';
     }
@@ -188,14 +155,12 @@
         return `value "${v[0]}" must be hex`;
       }
     }
-    // Duplicate labels make the picker ambiguous.
     const labels = values.map((v) => String(v[0]).toLowerCase());
     if (new Set(labels).size !== labels.length) {
       return 'two values share a label';
     }
 
-    // Name collision inside the same module/variant -- including against
-    // BMW's own rows, which the caller passes in.
+    // name clash with any existing field, BMW's included
     const lower = name.toLowerCase();
     for (const f of existing || []) {
       if (String(f.name || '').toLowerCase() === lower) {
@@ -206,12 +171,10 @@
   }
 
   /**
-   * Which BMW-described fields at the same address does this row's mask
-   * overlap? Not fatal -- overlapping a known field is sometimes exactly the
-   * point -- but the UI should say so before the user writes it.
-   * @param {CustomRowInput} row - the candidate row.
-   * @param {DatenField[]} [fields] - the module's fields.
-   * @returns {string[]} the names of overlapping fields.
+   * Names of fields whose bits this row overlaps (a warning, not an error).
+   * @param {CustomRowInput} row
+   * @param {DatenField[]} [fields]
+   * @returns {string[]}
    */
   function overlaps(row, fields) {
     const hits = [];
@@ -225,14 +188,14 @@
     return hits;
   }
 
-  // ---- CRUD ----------------------------------------------------------------
+  // ---- CRUD ----
 
   /**
    * The custom rows for one module/chassis/variant.
-   * @param {string} sgbd - module name.
-   * @param {string} chassis - chassis id.
-   * @param {string} variant - coding variant key.
-   * @returns {DatenField[]} the rows (empty when none).
+   * @param {string} sgbd
+   * @param {string} chassis
+   * @param {string} variant
+   * @returns {DatenField[]}
    */
   function list(sgbd, chassis, variant) {
     const all = readAll();
@@ -241,9 +204,9 @@
   }
 
   /**
-   * The lowest unused synthetic id.
-   * @param {DatenField[]} rows - existing custom rows.
-   * @returns {number} an id in 0xF000..0xFFFF.
+   * Lowest unused custom id.
+   * @param {DatenField[]} rows
+   * @returns {number}
    */
   function nextId(rows) {
     let id = ID_BASE;
@@ -254,13 +217,12 @@
 
   /**
    * Validate and store a custom row.
-   * @param {string} sgbd - module name.
-   * @param {string} chassis - chassis id.
-   * @param {string} variant - coding variant key.
-   * @param {CustomRowInput} row - the row to add.
-   * @param {DatenField[]} [existing] - the module's current field list (BMW's
-   *   + any custom), used for the name-collision and overlap checks.
-   * @returns {AddCustomResult} the stored field, or the reason it was refused.
+   * @param {string} sgbd
+   * @param {string} chassis
+   * @param {string} variant
+   * @param {CustomRowInput} row
+   * @param {DatenField[]} [existing] - Module's fields, for name clashes.
+   * @returns {AddCustomResult}
    */
   function addCustom(sgbd, chassis, variant, row, existing) {
     const err = validate(row, existing);
@@ -269,8 +231,7 @@
     const rows = list(sgbd, chassis, variant);
     const width = Number(row.byte == null ? 1 : row.byte);
     const mask = Number(row.mask == null ? 0xff : row.mask);
-    // shift = trailing-zero count of the mask, the same geometry the codec
-    // uses to place a value inside its byte
+    // shift = trailing zeros of the mask
     let shift = 0;
     while (shift < 8 && !((mask >> shift) & 1)) shift++;
 
@@ -305,11 +266,11 @@
 
   /**
    * Remove a custom row by id.
-   * @param {string} sgbd - module name.
-   * @param {string} chassis - chassis id.
-   * @param {string} variant - coding variant key.
-   * @param {number} id - the row's synthetic id.
-   * @returns {boolean} true when a row was removed and the store saved.
+   * @param {string} sgbd
+   * @param {string} chassis
+   * @param {string} variant
+   * @param {number} id
+   * @returns {boolean} true when removed and saved.
    */
   function removeCustom(sgbd, chassis, variant, id) {
     const all = readAll();
@@ -322,25 +283,21 @@
     return writeAll(all);
   }
 
-  // ---- the overlay ---------------------------------------------------------
+  // ---- the overlay ----
 
   /**
-   * Merge a module's custom rows onto BMW's field list. Returns a NEW array;
-   * the input (which is BMW_DATEN_MAP's own array) is never touched. Custom
-   * rows sort into their block so they appear under the right group header.
-   * @param {DatenField[]} fields - BMW's fields.
-   * @param {string} sgbd - module name.
-   * @param {string} chassis - chassis id.
-   * @param {string} variant - coding variant key.
-   * @returns {DatenField[]} the merged list (the input itself when there is
-   *   no overlay).
+   * Merge custom rows into a copy of BMW's fields, each after its block.
+   * @param {DatenField[]} fields
+   * @param {string} sgbd
+   * @param {string} chassis
+   * @param {string} variant
+   * @returns {DatenField[]} The input itself when there are no custom rows.
    */
   function mergeCustom(fields, sgbd, chassis, variant) {
     const rows = list(sgbd, chassis, variant);
     if (!rows.length) return fields;
     const out = (fields || []).slice();
     for (const r of rows) {
-      // place after the last field of the same block, else at the end
       let at = -1;
       for (let i = out.length - 1; i >= 0; i--) {
         if (Number(out[i].block) === Number(r.block)) {
@@ -355,16 +312,16 @@
   }
 
   /**
-   * Everything the user has defined, for an export / manage view.
-   * @returns {Record<string, DatenField[]>} overlays keyed by module key.
+   * Every custom row, for export.
+   * @returns {Record<string, DatenField[]>}
    */
   function exportAll() {
     return readAll();
   }
 
   /**
-   * Import overlays, merging onto (or replacing) what is stored.
-   * @param {Record<string, DatenField[]>} obj - overlays keyed by module key.
+   * Import overlays, merging or replacing.
+   * @param {Record<string, DatenField[]>} obj
    * @param {{merge?: boolean}} [opts] - `merge: false` replaces the store.
    * @returns {boolean} true when saved.
    */

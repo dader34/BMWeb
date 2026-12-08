@@ -1,40 +1,25 @@
-// Flashing/Tuning: the DME-side identity vault reader. BENCH ONLY
-// (localhost), like the rest of the flash lane.
-//
-// The per-car identity -- the stored-data blocks the boot's task10
-// restores with 3-copy/2-of-3 voting, and with them the DME's copy of
-// the ISN -- lives in the 4 KB serial EEPROM on QSPI PCS1, which no
-// diagnostic service and no flash read reaches (docs/EWS-ISN.md). The
-// v14 body's READ gained offset bit 30 for exactly this: a pure-03
-// staged read of the part. v15 adds svc 0x0B: a write served by the
-// ee_write module the gate parks in ext at 0xFF000 -- one QSMCM queue
-// pass of WREN, WRITE(addr+data), WRDI, so write-enable lives exactly
-// one WRITE and the client rules below mirror the module's refusals
-// (no window bit, past the end, over the cap, across a 32-byte page).
+// Reads and writes the DME's 4 KB serial EEPROM (identity blocks and the
+// DME's ISN copy) through the fast flasher. Bench only. Reading needs
+// flasher v14+, writing v15+.
+// - Writes must stay inside the part, within one queue, and not cross a 32-byte page.
 
-/** The v14 body's EEPROM address space (docs/EWS-ISN.md). */
+/** EEPROM address space in the flasher's READ offsets. */
 const EE_WINDOW = 0x40000000;
-/**
- * The part is 4 KB, 16-bit addressed: a 64 KB read of the car's (2026-10-28)
- * was the same 4 KB sixteen times, its address wrapping -- so a write past
- * 0xFFF would land on real data. The v18 body refuses both past it too.
- */
+/** Part size; addresses wrap, so never write past it. */
 const EE_SIZE = 0x1000;
-/** The body stages a page at DSTBUF: reads are capped at 4 KB. */
+/** Largest single read. */
 const EE_PAGE = 0x1000;
-/** The v15 write service (ee_write module in ext at 0xFF000). */
+/** Flasher EEPROM write service. */
 const S_EEWRITE = 0x0b;
-/** One write = one QSMCM queue (WREN + WRITE + WRDI = len+5 entries, 30 at the cap). */
+/** Most bytes in one write (one SPI queue). */
 const EE_WMAX = 25;
-/** The EEPROM's 32-byte write page: a write may not straddle it. */
+/** Write page; a write may not cross it. */
 const EE_WPAGE = 32;
-/** One queue pass, then the readback read: generous next to both. */
 const EE_WRITE_MS = 3000;
 
 /**
- * The whole serial EEPROM, a page a READ. Read-only: the only bytes that
- * ever move are from the part to us.
- * @param {object} client - fastFlashWire.Client on an open link (v14+ body).
+ * Read the whole serial EEPROM.
+ * @param {object} client - fastFlashWire.Client (v14+ body).
  * @param {{progress?: (done: number) => void}} [opts]
  * @returns {Promise<Uint8Array>} 4 KB
  */
@@ -48,15 +33,11 @@ async function dumpEeprom(client, opts = {}) {
 }
 
 /**
- * The v15 write service: bytes into the part, then the same bytes read
- * back before the promise resolves -- a write the part did not take is
- * an error, not a hope. The rules the module enforces are enforced here
- * too (one queue's worth, inside the 4 KB, no page straddle) so a
- * refusal is a bug report, not a round trip.
- * @param {object} client - fastFlashWire.Client on an open link (v15+ body).
- * @param {number} at - address inside the part (0..0xFFF)
+ * Write bytes to the EEPROM and verify by reading back.
+ * @param {object} client - fastFlashWire.Client (v15+ body).
+ * @param {number} at - 0..0xFFF
  * @param {number[]|Uint8Array} bytes - 1..25
- * @returns {Promise<void>} resolves only on a verified readback
+ * @returns {Promise<void>}
  */
 async function writeEeprom(client, at, bytes) {
   const n = bytes ? bytes.length : 0;
@@ -88,9 +69,7 @@ async function writeEeprom(client, at, bytes) {
 }
 
 /**
- * Every offset where a value occurs (the ISN is 2 bytes; a stored-three-
- * times field shows as three hits, which is how the block format will
- * confirm itself against two cars' dumps).
+ * Every offset where a 16-bit big-endian value occurs.
  * @param {Uint8Array} img
  * @param {number} val - 16-bit
  * @returns {number[]}
@@ -105,16 +84,13 @@ function scan16(img, val) {
 }
 
 /**
- * The complement of a value, the way the stored-data blocks vote: a
- * field kept three times with two decoded through inversion shows as a
- * run of value/inverted/value (protections.md's block-3 description).
+ * 16-bit complement, as stored in a 3-copy field's middle copy.
  * @param {number} val @returns {number}
  */
 const inv16 = (val) => (val ^ 0xffff) & 0xffff;
 
 /**
- * The complement of a byte string, a 16-bit word at a time -- the coding
- * the middle copy of a 3-copy field carries (inv16, per word).
+ * Complement of a byte string, word by word.
  * @param {number[]|Uint8Array} bytes - even length
  * @returns {Uint8Array}
  */
@@ -128,8 +104,7 @@ function invBytes(bytes) {
 }
 
 /**
- * Every offset where a byte string occurs (the multi-byte general case
- * of scan16 -- what the ISN search uses).
+ * Every offset where a byte string occurs.
  * @param {Uint8Array} img @param {number[]|Uint8Array} pat
  * @returns {number[]}
  */
@@ -147,14 +122,9 @@ function findRuns(img, pat) {
 }
 
 /**
- * The writes that retarget the DME's ISN copies in a dump: every
- * straight occurrence of the old ISN becomes the new one, every inverted
- * copy the inverted new one, votes preserved. The ISN's real offsets are
- * bench RE still pending (the donor dump cross-checked against the EWS
- * read); this works from whatever the dump holds, so it survives the
- * offsets moving. Empty ops = the dump has no such ISN, which the caller
- * should show as "not found" rather than write blind.
- * @param {Uint8Array} img - the dump (unchanged; the writes go to the part)
+ * Writes that replace every straight and inverted copy of the old ISN.
+ * Empty when not found; never write blind.
+ * @param {Uint8Array} img - The dump.
  * @param {number[]|Uint8Array} oldIsn @param {number[]|Uint8Array} newIsn
  * @returns {{at: number, bytes: Uint8Array, vote: 'straight'|'inverted'}[]}
  */
@@ -170,9 +140,7 @@ function isnWrites(img, oldIsn, newIsn) {
 }
 
 /**
- * Run write ops one at a time, each verified by its own readback before
- * the next begins (writeEeprom's contract). Returns the count applied --
- * the caller re-dumps to show the part, not this list.
+ * Apply write ops in order, each verified; returns the count applied.
  * @param {object} client
  * @param {{at: number, bytes: number[]|Uint8Array}[]} ops
  * @param {{progress?: (done: number, total: number) => void}} [opts]
@@ -189,10 +157,9 @@ async function applyWrites(client, ops, opts = {}) {
 }
 
 /**
- * A first-cut block map for the format RE: spans of non-blank bytes with
- * their head bytes, so two cars' dumps can be compared block by block.
+ * Spans of non-blank bytes with their first bytes, to compare dumps.
  * @param {Uint8Array} img
- * @param {number} [gap=32] - blank bytes that end a block
+ * @param {number} [gap=32] - Blank bytes that end a block.
  * @returns {{at: number, end: number, head: number[]}[]}
  */
 function blockMap(img, gap = 32) {

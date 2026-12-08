@@ -1,31 +1,6 @@
 #!/usr/bin/env node
-// How the coding screens know what a module is set to: from the module's
-// coding image, by address -- and nothing else.
-//
-// The screens' own code runs here (screens/coding/*.js, loaded the way the
-// page loads them), on BMW's own tables, with the car replaced by the
-// simulated cluster of test_coding_dispatch.js behind the late cluster's real
-// coding SGBD (KOMBI46R) and BMW's coding scripts for it.
-//
-// WHAT THIS PROVES
-//   1. A function's value is its bytes in address order, each under its own
-//      mask (the form BMW's files write an option in), and writing a value in
-//      that form is the exact inverse -- for every function of the cluster.
-//   2. An unread function is unknown: no value, no marked option, nothing to
-//      pick. Nothing is matched by name and nothing is made up.
-//   3. Where a module is read from comes from BMW's tables: the coding file
-//      by the module's index (its digits are the file: 34 is LSZ.C34), the coding SGBD
-//      and script from the selection table's row, the script's file from the
-//      script index. The late E46 cluster is KOMBI46R, coded by A_KMB46 or
-//      A_AKMB46 depending on how the car is coded.
-//   4. The scan reads the image through the script, the tree shows it, a
-//      staged option is written back the same way and proved, and a module
-//      that cannot be written that way says why instead.
-//
-//   node tools/verify/test_coding_image.js
-//
-// Needs the generated data (data/ecu-src, app/renderer/data); says so and
-// skips when it is not on disk.
+// The coding screens read a module's settings from its image by address, never
+// by name; runs scan, stage and write against a simulated E46 cluster.
 
 const fs = require('fs');
 const path = require('path');
@@ -62,7 +37,7 @@ if (missing.length) {
   process.exit(0);
 }
 
-// ---- the page, without a browser ----------------------------------------------
+// ---- the page, without a browser ----
 const E = require(R('core/coding/encode.js'));
 require(R('core/coding/dispatch.js'));
 const W = require(R('core/coding/write.js'));
@@ -95,8 +70,7 @@ page.loadTables = async () => {};
 page.BMW_CODING_MAP = {
   kombi46: { read: 'CODIERDATEN_LESEN', fields: [], sgbd: 'kombi46' },
 };
-// a file the page fetches: beside the renderer where a dev tree keeps a
-// copy, else the repository's own data/, which a build lays beside the page
+// a file the page fetches: beside the renderer in a dev tree, else data/
 page.webFetchJson = async (rel) => {
   const p =
     [R(rel), path.join(ROOT, rel)].find((f) => fs.existsSync(f)) || R(rel);
@@ -116,11 +90,10 @@ for (const f of [
 const DATEN46 = JSON.parse(
   fs.readFileSync(R('data/daten/E46.json'), 'utf8')
 ).modules;
-// the cluster's coding file, registered the way the scan registers a module
-// it found (sections 1-2 work on it directly)
+// the cluster's coding file, registered as the scan would
 page.codingRegisterFile('kombi46', DATEN46.KMB_E46);
 
-// ---- the car: a simulated late cluster ------------------------------------------
+// ---- the car: a simulated late cluster ----
 function cluster(mem, o = {}) {
   const log = [];
   const ds2 = (body) => {
@@ -182,19 +155,13 @@ const freshMem = () => {
   const mem = new Uint8Array(1024);
   for (let i = 0; i < mem.length; i++) mem[i] = (i * 37 + 11) & 0xff;
   if (haveReal) mem.set(fs.readFileSync(realPath).subarray(0, 1024));
-  // A REAL CLUSTER HOLDS ITS CAR'S CENTRAL CODING KEY (the ZCS group, 20
-  // bytes at 368 on KMB_E46.C08), and a coding write must give it back as
-  // it found it. Laid over whatever the memory came from: the real read on
-  // the author's machine holds the BLANK key, which is exactly what BMW's
-  // script writes when the host hands it no key -- so a write that blanked
-  // a car's key passed there, and failed only on a machine without that
-  // file (2026-11-23).
+  // a non-blank central coding key, which a write must keep
   E.buildZcsRegion('61630000', '0000004000080011', '0000000102', 368, mem);
   return mem;
 };
 
 (async () => {
-  // ---- 1. the byte-domain view of a function --------------------------------------
+  // ---- 1. the byte-domain view of a function ----
   console.log("\na function's value, as its options are written");
   {
     const fns = await page.moduleFunctions('E46', 'kombi46', 8);
@@ -261,7 +228,7 @@ const freshMem = () => {
     } else console.log('  skip  the real cluster read is not on disk');
   }
 
-  // ---- 2. unread is unknown -----------------------------------------------------------
+  // ---- 2. unread is unknown ----
   console.log('\nwhat was not read');
   {
     const fns = await page.moduleFunctions('E46', 'kombi46', 8);
@@ -327,9 +294,8 @@ const freshMem = () => {
     );
   }
 
-  // ---- 3. where a module is read from ---------------------------------------------------
-  // NCS's procedure (scanCoding over ncs-slots.js): only the cluster answers
-  // here, through its coding SGBD C_KMB46, with the index the case sets.
+  // ---- 3. where a module is read from ----
+  // only the cluster answers, via C_KMB46
   console.log('\nwhere a module is read from');
   const S = page.CodingSelect;
   const stamps = [3, 4, 5, 6, 7, 8].map((n) => `KMBI_CI_0${n}`);
@@ -346,8 +312,7 @@ const freshMem = () => {
     page.codingReadImage = async () => null;
     const codes = [];
     if (equipment) {
-      // what the car's equipment is read from: an order (here only its time
-      // criterion) and/or keywords given by hand
+      // equipment from a vehicle order and/or hand-given keywords
       Object.defineProperty(codes, 'car', {
         value: {
           fa: equipment.time ? { date: equipment.time } : null,
@@ -399,8 +364,7 @@ const freshMem = () => {
         `${key}.json holds the script the index says it does (${d && d.ecu})`
       );
     }
-    // a car coded by its vehicle order carries no stamps of its own: they
-    // come from the order table's row for the order's time criterion
+    // stamps come from the order table row for the time criterion
     const at = page.BMW_TABLES.E46.at;
     ok(
       at.time['0904'].includes('PU01') &&
@@ -437,9 +401,7 @@ const freshMem = () => {
         !page.variantHasCI('C34', 34),
       'coding index 52 is LSZ.C34'
     );
-    // BMW's coding scripts use the result's digits as the file extension
-    // (CILesen: ID_COD_INDEX padded to two characters -> CODIERINDEX), so a
-    // module answering 34 is on LSZ.C34 -- index 0x34
+    // index 34 -> LSZ.C34, index 0x34
     const scan = new Map([['lsz', new Map([['ID_COD_INDEX', '34']])]]);
     ok(
       page.codingIndexFromScan(scan, 'lsz') === 52,
@@ -455,11 +417,9 @@ const freshMem = () => {
       page.codingIndexFromScan(scan, 'lsz') === 52,
       'text that says it is hex is hex'
     );
-    // (which file, SGBD and script each slot and index resolves to, the
-    // light module's numbered blocks included: tools/verify/test_ncs_slots.js)
   }
 
-  // ---- 4. scan, show, stage, write ----------------------------------------------------------
+  // ---- 4. scan, show, stage, write ----
   console.log('\nscan, show, stage, write');
   {
     const mem = freshMem();
@@ -609,17 +569,9 @@ const freshMem = () => {
     );
     const diff = [];
     for (let i = 0; i < mem.length; i++) if (mem[i] !== before[i]) diff.push(i);
-    // THE CHECKSUM ITSELF NEEDS A REAL READ. BMW's
-    // script computes the cluster's checksum from coding data that is
-    // consistent with itself; the made-up memory is not (its checksum and
-    // the flag beside it are noise), and there the job writes the byte back
-    // as it was. So on every machine: nothing changes but the edit and the
-    // checksum byte. Where a real read is on disk: the checksum moves.
+    // the checksum only changes on a real read
     const allowed = new Set([f.word, 0x16e]);
-    // ...and the unused bits the write codes to the description's factory
-    // fill, as NCS does: a real cluster holds them already, so they do not
-    // move; in the made-up memory they are noise, and each such byte must
-    // come out holding exactly the fill
+    // unused bits may move only to the factory fill
     const cover = W.factoryCoverage(source.cabd, mem.length);
     const filled = (a) =>
       !!cover &&
@@ -703,10 +655,7 @@ const freshMem = () => {
       );
     }
 
-    // WHICH MODULE IS FITTED. The bus names the late cluster kombi46r while
-    // its map is filed under kombi46 ("unbuilt"). That used to refuse every
-    // write. When the selection table's coding SGBD is that same variant,
-    // the two agree and the write goes ahead; otherwise it is still refused.
+    // write only when the coding SGBD matches the variant on the bus
     {
       const back = [{ rule: f, hex: cur }];
       const viaBus = {

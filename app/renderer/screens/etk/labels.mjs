@@ -1,10 +1,8 @@
 /**
- * @file Human-readable labels for the catalogue's coded attributes: body and
- * steering codes, gearboxes, introduction dates, the one-line variant caption,
- * and BMW's grouped 11-digit part-number layout.
+ * @file Readable labels for the parts catalogue's codes, variant captions
+ * and part numbers.
  */
 
-/** Body code -> readable (Lim = Sedan, Tou = Touring, Cou = Coupé, Cab = Convertible...). */
 const ETK_BODY_LABELS = {
   Lim: 'Sedan',
   Tou: 'Touring',
@@ -14,26 +12,21 @@ const ETK_BODY_LABELS = {
   Cabrio: 'Convertible',
 };
 
-/** Steering code -> the short form used in captions. */
 const ETK_STEER_ABBREV = { L: 'LHD', R: 'RHD' };
 
-/** Steering code -> the long form used in the attribute selector. */
 const ETK_STEER_LABELS = { L: 'Left-hand drive', R: 'Right-hand drive' };
 
-// ETK stores gearbox N = "Neutral" on chassis whose catalogue isn't split by
-// transmission (the terminal shows "Neutral" there too, not a blank).
-/** Gearbox code -> the long form used in the attribute selector. */
+// N: the catalogue is not split by transmission.
 const ETK_GEAR_LABELS = { A: 'Automatic', M: 'Manual', N: 'Neutral' };
 
-/** Gearbox code -> the short form used in the variant caption ('' = omit). */
+/** '' = omit. */
 const ETK_GEAR_ABBREV = { A: 'auto', M: 'man.', N: '' };
 
-/** Length of a full YYYYMMDD date in the variant records. */
 const ETK_DATE_LEN = 8;
 
 /**
- * Readable body style for a body code; unknown codes pass through.
- * @param {string|undefined} b - body code (Lim, Tou, Cou, Cab, com, Cabrio...)
+ * Readable body style; unknown codes pass through.
+ * @param {string|undefined} b
  * @returns {string}
  */
 export function bodyLabel(b) {
@@ -41,8 +34,8 @@ export function bodyLabel(b) {
 }
 
 /**
- * Short steering caption: LHD / RHD, '' for anything else.
- * @param {string|undefined} steer - 'L' or 'R'
+ * LHD / RHD, else ''.
+ * @param {string|undefined} steer
  * @returns {string}
  */
 export function etkSteerAbbrev(steer) {
@@ -50,8 +43,8 @@ export function etkSteerAbbrev(steer) {
 }
 
 /**
- * Long steering caption; unknown codes pass through.
- * @param {string} steer - 'L' or 'R'
+ * Long steering caption.
+ * @param {string} steer
  * @returns {string}
  */
 export function etkSteerLabel(steer) {
@@ -59,8 +52,8 @@ export function etkSteerLabel(steer) {
 }
 
 /**
- * Long gearbox caption; unknown codes pass through, a blank reads "Neutral".
- * @param {string|undefined} gear - 'A', 'M' or 'N'
+ * Long gearbox caption; blank reads "Neutral".
+ * @param {string|undefined} gear
  * @returns {string}
  */
 export function etkGearLabel(gear) {
@@ -68,18 +61,17 @@ export function etkGearLabel(gear) {
 }
 
 /**
- * "MM/YYYY" from the front of a YYYYMMDD (or longer) date string.
- * @param {string} d - date digits
+ * "MM/YYYY" from a YYYYMMDD date.
+ * @param {string} d
  * @returns {string}
  */
 export function etkYearMonth(d) {
-  // month/year, not year-month: "2004-09" was read as a 2004 to 2009 range
   return `${d.slice(4, 6)}/${d.slice(0, 4)}`;
 }
 
 /**
- * One-line caption for a catalogue variant: "325i · Lim · M54 · LHD · man. · 09/2001".
- * @param {EtkVariant} v - the variant record
+ * Variant caption, e.g. "325i · Lim · M54 · LHD · man. · 09/2001".
+ * @param {EtkVariant} v
  * @returns {string}
  */
 export function etkVariantLabel(v) {
@@ -100,13 +92,9 @@ export function etkVariantLabel(v) {
 }
 
 /**
- * The caption for the CAR the catalogue is filtered to, when a VIN said
- * when it was built: the variant's model, body, engine, side and gearbox,
- * then "built 09/2004" -- the car's own month, not the month its type key
- * was introduced. The variant label's date is the introduction ("10/2001"
- * for an ET37), and printed beside a 2004 car it read as the car's year.
- * @param {EtkVariant} v - the matched variant
- * @param {{prod?: string|number}|null} [hit] - the decoded VIN
+ * Variant caption ending in the car's build month, when known.
+ * @param {EtkVariant} v
+ * @param {{prod?: string|number}|null} [hit] - decoded VIN
  * @returns {string}
  */
 export function etkCarLabel(v, hit) {
@@ -126,12 +114,10 @@ export function etkCarLabel(v, hit) {
 }
 
 /**
- * BMW part numbers print as the full 11-digit number when we have the group
- * prefix: main-group + subgroup + 7-digit sachnr, grouped "11 13 7 791 531".
- * Without a prefix, fall back to grouping the 7-digit number alone.
- * @param {string|number} s - the 7-digit part number
- * @param {string|number} [prefix] - the 4-digit main-group + subgroup prefix
- * @returns {string|number} the grouped number, or the input untouched when it isn't 7 digits
+ * Grouped part number, e.g. "11 13 7 791 531".
+ * @param {string|number} s - 7-digit number
+ * @param {string|number} [prefix] - 4-digit group prefix
+ * @returns {string|number} input unchanged when not 7 digits
  */
 export function fmtSachnr(s, prefix) {
   const d = String(s).replace(/\D/g, '');

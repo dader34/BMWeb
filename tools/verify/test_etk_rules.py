@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""The ETK line filter port (tools/etk_rules.py) against the catalogue's
-known answers for the one car with ground truth: E46 ET37, built 09/2004
-(VIN ...NJ87379), diagram 51_3267 callout 03 -- see docs/etk-filter-rules.md.
-
-Needs the dump: ~/Development/code/BMWFILES/etk/etk.sqlite (zstd -d the .zst
-next to it). Skips when it is not there, so check.sh passes on a machine
-without the 7 GB file."""
+"""Checks tools/etk_rules.py against known catalogue answers. Skips without etk.sqlite."""
 import os
 import sys
 
@@ -52,8 +46,7 @@ def main():
     got, car = rows(con, '51_3267', '03')
     check('car identified by VIN', [str(car.mosp), car.typ, car.prod, car.steer or '-'],
           ['47720', 'ET37', '20040900', 'L'])
-    # the pre-09/2001 rows go by date; both the rule-D rows and the untagged
-    # fallback stay while the headlight-washer question is open
+    # unanswered headlight-washer question keeps both sets
     check('callout 03, headlight washers unknown', got,
           sorted(['0030404', '0030405', '0030406', '0030407',
                   '7043407', '7043408', '7043409', '7043410']))
@@ -63,7 +56,6 @@ def main():
     got, _ = rows(con, '51_3267', '03', text=['35172=2'])
     check('callout 03, without headlight washers', got,
           sorted(['0030406', '0030407', '7043409', '7043410']))
-    # the evaluator's building blocks
     check('three-valued and/or', [etk_rules.und('T', '?'), etk_rules.und('F', '?'),
                                   etk_rules.oder('T', '?'), etk_rules.oder('F', '?')],
           ['?', 'F', 'T', '?'])

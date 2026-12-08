@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""ipo_source.py: .IPO -> INPA source, pinned against the shipped source.
-
-MUST_EXX.IPO is compiled from MUST_EXX.SRC + BMW_STD.H, both in SGDAT, so
-what comes back can be read against what went in: the library functions
-(instr, space) statement for statement with their real names, the menu
-keys, the screens, the globals with their initialisers. E46.IPO pins the
-save-as import naming, the loops and the header-named globals; ABGAS the
-state machine shape. Then a slice of the corpus must decompile without an
-exception and without a jump left unstructured outside state machines.
+"""ipo_source.py decompiles .IPO files to match BMW's shipped source.
 
     python3 tools/verify/test_ipo_source.py
 """
@@ -41,7 +33,7 @@ def check(cond, what):
 
 
 def section(text, head):
-    """The lines of one top-level definition, from its header to `}`."""
+    """One top-level definition, header to `}`."""
     m = re.search(r"^" + re.escape(head) + r".*?\n\}\n", text, re.S | re.M)
     return m.group(0) if m else ""
 
@@ -50,7 +42,7 @@ def gotos(text):
     return text.count("// goto ") + text.count("not in this block")
 
 
-# ---- MUST_EXX: the template, source in hand ---------------------------
+# ---- MUST_EXX ----
 must = S.decompile("MUST_EXX").emit()
 instr = section(must, "instr(")
 check("instr(out: int pos, in: int ab, in: string Text, in: string Suchtext)"

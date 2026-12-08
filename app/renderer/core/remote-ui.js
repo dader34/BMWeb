@@ -1,33 +1,15 @@
 /* exported showRemoteBar */
 
-// Remote diagnostics -- the UI and the helper-side fetch shim. Split out of
-// remote.js, which keeps the core Remote engine (signaling, WebRTC, session
-// state and the owner-side security gate). This file is everything the user
-// sees and the transparent fetch redirection on the helper's side:
-//   - installRemoteHelperShim / uninstallRemoteHelperShim: route the helper's
-//     car-touching fetches to the owner over the data channel
-//   - showRemoteDialog: start/join a session
-//   - remoteOverlay / showHelperWaiting / showOwnerConsole / showRemoteBar:
-//     the full-screen session overlays and the persistent REMOTE badge
-//   - resumeRemoteShare: re-arm a share that survived a reload
-// It talks to the engine only through the global `Remote` (defined in
-// remote.js, loaded first), and the engine calls back into these by name at
-// session time -- both resolve through the shared global scope.
+// Remote diagnostics UI and the helper's fetch shim. The engine is remote.js
+// (global `Remote`, loaded first), which calls these by name.
 
-// ---- the helper's fetch interception ---------------------------------------
-//
-// Sits IN FRONT of the webshim fetch. Car routes (REMOTE_CAR_ROUTE, defined in
-// remote.js since the owner-side gate uses it too) go to the owner over the
-// data channel; every static route (screens, IR, tables, fault data) is
-// answered locally by the shim exactly as always. So the helper's app is fully
-// itself, and only the car reaches across.
+// ---- helper fetch shim ----
 
-/** The real window.fetch, saved while the helper shim is installed. @type {typeof fetch|null} */
+/** @type {typeof fetch|null} */
 let _remoteBaseFetch = null;
 
 /**
- * Install the helper's fetch interception: car routes go to the owner over the
- * data channel, everything else is answered locally. Idempotent.
+ * Send the helper's car routes to the owner; everything else stays local. Idempotent.
  * @returns {void}
  */
 function installRemoteHelperShim() {
@@ -36,9 +18,7 @@ function installRemoteHelperShim() {
   window.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : (input && input.url) || '';
     const rel = url.replace(/^https?:\/\/[^/]+/, '');
-    // role alone decides: while we are a helper, a car route goes to the
-    // owner or fails, it never falls through to this machine's own shim
-    // (which has no cable and would say so, misleadingly)
+    // never fall through to the local shim for a car route
     if (Remote.role === 'helper' && REMOTE_CAR_ROUTE.test(rel)) {
       return Remote.request(rel, init);
     }
@@ -49,7 +29,7 @@ function installRemoteHelperShim() {
   }
 }
 /**
- * Restore the real window.fetch, undoing {@link installRemoteHelperShim}.
+ * Restore the real window.fetch.
  * @returns {void}
  */
 function uninstallRemoteHelperShim() {
@@ -59,17 +39,14 @@ function uninstallRemoteHelperShim() {
 }
 
 if (typeof window !== 'undefined') {
-  // Remote itself is exported by remote.js (the engine); this file exports the
-  // shim + UI it owns.
   window.installRemoteHelperShim = installRemoteHelperShim;
   window.uninstallRemoteHelperShim = uninstallRemoteHelperShim;
 }
 
-// ---- UI ---------------------------------------------------------------------
+// ---- UI ----
 
 /**
- * Open the Remote session dialog: start a share (with an access level and a
- * confirm setting) or join one by code.
+ * Open the Remote session dialog: share this car or join one by code.
  * @returns {void}
  */
 function showRemoteDialog() {
@@ -151,8 +128,7 @@ function showRemoteDialog() {
     joinRow.style.display = 'block';
     overlay.querySelector('#rm-code').focus();
   };
-  // Share is now a two-step flow: pick the access level + confirm setting,
-  // THEN get a code. The owner decides the session's ceiling up front.
+  // Share: set the limits first, then get a code.
   overlay.querySelector('#rm-host').onclick = () => {
     joinRow.style.display = 'none';
     choose.style.display = 'none';
@@ -187,8 +163,7 @@ function showRemoteDialog() {
     try {
       await Remote.join(code);
       close();
-      // The channel is up but we are NOT in yet: show a blocking full-screen
-      // wait until the owner admits. showRemoteBar/app come after admit.
+      // connected but not yet admitted
       showHelperWaiting();
       if (typeof sbLeft !== 'undefined') {
         sbLeft.textContent = 'waiting for the owner to let you in…';
@@ -206,19 +181,14 @@ function showRemoteDialog() {
   });
 }
 
-// ---- full-screen remote overlays -------------------------------------------
-// A single centred, blocking overlay used for the moments that need the user's
-// whole attention on BOTH sides: the helper waiting to be admitted, and the
-// owner admitting a helper or approving a write. Returns { close }.
+// ---- full-screen overlays ----
 /**
- * One centred, blocking full-screen overlay for the moments that need the
- * user's whole attention (helper waiting to be admitted; owner admitting or
- * approving a write).
+ * A blocking full-screen overlay (waiting, admitting, approving).
  * @param {Object} opts
- * @param {'wait'|'admit'|'approve'} [opts.kind] - Visual variant.
- * @param {string} opts.title - Overlay title.
- * @param {string} [opts.body] - Trusted HTML body.
- * @param {Array<{label: string, cls?: string, fn?: () => void, keepOpen?: boolean}>} [opts.actions] - Buttons.
+ * @param {'wait'|'admit'|'approve'} [opts.kind]
+ * @param {string} opts.title
+ * @param {string} [opts.body] - Trusted HTML.
+ * @param {Array<{label: string, cls?: string, fn?: () => void, keepOpen?: boolean}>} [opts.actions]
  * @returns {{el: HTMLElement, close: () => void}}
  */
 function remoteOverlay({ kind, title, body, actions }) {
@@ -254,11 +224,8 @@ function remoteOverlay({ kind, title, body, actions }) {
   return { el, close };
 }
 
-// HELPER: the full-screen "waiting to be admitted" screen, shown from the
-// moment the channel connects until the owner admits (or declines / cancel).
 /**
- * HELPER: the full-screen "waiting to be admitted" screen, up from the moment
- * the channel connects until the owner admits (or declines / cancel).
+ * Helper: the "waiting to be admitted" screen.
  * @returns {() => void} A closer.
  */
 function showHelperWaiting() {
@@ -278,15 +245,11 @@ function showHelperWaiting() {
   return close;
 }
 
-// OWNER: a persistent console -- the code to share, a live log of what the
-// helper runs on the car, and a big end button. This is the owner's window
-// onto their own car while someone else drives it.
 /**
- * OWNER: a persistent console -- the code to share, a live log of what the
- * helper runs, and an end button -- and the admit/approve hooks the engine
- * calls. Collapses to a pill.
- * @param {string} code - The session code to display.
- * @param {{access?: 'rw'|'ro', confirmActions?: boolean}} [opts] - The session policy (display only).
+ * Owner: the session console (code, log of helper jobs, end button) and the
+ * admit/approve hooks. Collapses to a pill.
+ * @param {string} code
+ * @param {{access?: 'rw'|'ro', confirmActions?: boolean}} [opts] - Display only.
  * @returns {void}
  */
 function showOwnerConsole(code, opts = {}) {
@@ -314,9 +277,7 @@ function showOwnerConsole(code, opts = {}) {
     </div>`;
   document.body.appendChild(el);
 
-  // ADMIT a connecting helper -- a full-screen prompt so the owner can't miss
-  // it. Nothing runs until they decide. Shows the best-effort details of who is
-  // asking. The promise the accept flow awaits resolves on the click.
+  // Admit prompt; nothing runs until the owner decides.
   Remote.onAccept = (info) =>
     new Promise((resolve) => {
       const when = new Date(info.at || Date.now()).toLocaleTimeString();
@@ -336,10 +297,7 @@ function showOwnerConsole(code, opts = {}) {
       });
     });
 
-  // A FLASHING OPERATION the helper runs on this cable, as it happens: a
-  // full-screen card with the stage and a bar, up until it finishes, with
-  // the one thing the owner must not do while it runs. A write that is
-  // interrupted leaves the module without a program.
+  // Progress card for a flash operation the helper runs on this car.
   let opCard = null;
   Remote.onOperation = (ev) => {
     const warning = ev.write
@@ -381,8 +339,7 @@ function showOwnerConsole(code, opts = {}) {
     }
   };
 
-  // APPROVE a single write/actuator -- also full-screen. Only fires when the
-  // session allows writes and confirm is on; reads never reach here.
+  // Approve one write or activation (only when confirm is on).
   Remote.onGate = (j) =>
     new Promise((resolve) => {
       const act = j.action || null;
@@ -408,8 +365,7 @@ function showOwnerConsole(code, opts = {}) {
         ],
       });
     });
-  // the console sits over the bottom-right of the screen -- exactly where a
-  // module's F-keys and readouts live. Collapse it to a pill and back.
+  // Collapse to a pill so it doesn't cover the F-keys.
   const setMin = (min) => {
     el.classList.toggle('oc-min', min);
     try {
@@ -455,12 +411,8 @@ function showOwnerConsole(code, opts = {}) {
   };
 }
 
-// HELPER: the red border + badge, so it is never ambiguous that these jobs
-// touch someone else's car.
 /**
- * HELPER: the red border + REMOTE badge (so it is never ambiguous that these
- * jobs touch someone else's car), plus the "waiting for the owner's Allow"
- * card and the disconnect button.
+ * Helper: the red border and REMOTE badge, the await-approval card and disconnect.
  * @returns {void}
  */
 function showRemoteBar() {
@@ -472,10 +424,7 @@ function showRemoteBar() {
   b.innerHTML = `<span class="rb-dot"></span>REMOTE
     <button class="rb-end" id="rb-end">disconnect</button>`;
   document.body.appendChild(b);
-  // A write or activation waits on the owner's Allow, not on the car: the
-  // same full-screen card the admit wait uses, up until the owner answers.
-  // No buttons: the request is already with the owner, and their answer
-  // (allow or deny) is what closes it.
+  // Shown while a write waits for the owner's answer, which closes it.
   let awaitCard = null;
   Remote.onAwait = (waiting, path) => {
     if (waiting) {
@@ -520,13 +469,8 @@ function showRemoteBar() {
   };
 }
 
-// Auto-resume a share across a page reload. If the last load left an active
-// share (owner, not yet expired), re-host it under the SAME code and bring the
-// console back, so a refresh does not drop a session the owner set up and does
-// not force them to re-share a new code. Called once at boot.
 /**
- * Auto-resume an owner's share across a page reload: re-host under the same
- * code and bring the console back. No-op when there was no active share.
+ * Resume the owner's share after a reload, under the same code.
  * @returns {Promise<boolean>} Whether a share was resumed.
  */
 async function resumeRemoteShare() {
@@ -543,7 +487,7 @@ async function resumeRemoteShare() {
     }
     return true;
   } catch (e) {
-    // a dead endpoint or a rejected re-offer: drop the stored share quietly
+    // drop the stored share quietly
     Remote._clearPersist && Remote._clearPersist();
     return false;
   }

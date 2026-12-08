@@ -1,34 +1,31 @@
 /**
- * @file IpoProgram: the driver that runs a module's script the way INPA
- * does. Entry (startup + inpainit, following scriptchange), the root menu
- * the script sets, key presses in the same persistent VM, screen cycles with
- * their own jobs, the script's own Back as the release, inpaexit on leave.
- * Every suspension the VM raises (a wire job, a wait, a prompt, a message, a
- * picker, a %STATE park, an exit) is answered here through the UI adapter.
+ * @file IpoProgram: runs a module's INPA script as INPA does (entry, menus,
+ * keys, screen cycles, Back, inpaexit) in one VM, answering each VM
+ * suspension through the UI adapter.
  */
 
-/** A frequent screen's cycle period, and a parked machine's tick. */
+/** Cycle period of a frequent screen and a parked state machine. */
 const IPO_TICK_MS = 600;
 
-/** scriptchange chain bound: how many hand-offs runEntry follows. */
+/** How many scriptchange hand-offs runEntry follows. */
 const IPO_MAX_HOPS = 4;
 
-/** Suspensions per drive, a runaway guard. */
+/** Suspensions per drive before a script counts as runaway. */
 const IPO_MAX_STEPS = 4000;
 
-/** The VM's step budget per run in the live runtime. */
+/** VM step budget per run. */
 const IPO_VM_BUDGET = 800000;
 
-/** How many suspensions the startup proc may raise while its defaults run. */
+/** Suspensions allowed in the startup proc. */
 const IPO_STARTUP_STEPS = 200;
 
-/** The longest a scripted wait (wartezeit) is honoured, in ms. */
+/** Longest scripted wait honoured, in ms. */
 const IPO_WAIT_MAX_MS = 30000;
 
-/** How many sent jobs the program's log keeps. */
+/** Sent jobs kept in the log. */
 const IPO_LOG_MAX = 200;
 
-/** How many job names an action record carries for the remote owner. */
+/** Job names an action record carries. */
 const IPO_ACTION_JOBS_MAX = 30;
 
 /** INPA's Back key: F10 when the menu declares one. */
@@ -38,8 +35,7 @@ const IPO_BACK_KEY = 10;
 const IPO_STATUS_NO_ANSWER = 'ERROR_NO_ANSWER';
 
 /**
- * How a remote owner's refusal reads in the script's own JOB_STATUS box, so
- * the reason shows in plain words rather than as a wire timeout it was not.
+ * Plain-word JOB_STATUS for a remote owner's refusals.
  * @type {Array<[RegExp, string]>}
  */
 const IPO_REMOTE_STATUS = [
@@ -48,33 +44,19 @@ const IPO_REMOTE_STATUS = [
   [/remote: .*not admitted/i, 'The host has not admitted you yet'],
 ];
 
-/** A job that energises something (STEUERN_ or START prefixed)... */
+/** A job that energises something... */
 const IPO_ENERGISE_RE = /^(STEUERN|START)/i;
-/** ...unless it is the release half of the pair (an _AUS, _ENDE, _OFF, _STOP). */
+/** ...unless it is the release half of the pair. */
 const IPO_RELEASE_SUFFIX_RE = /(_AUS|_ENDE|_OFF|_STOP)$/i;
 
-/** The job that identifies the module; its answer names the variant. */
+/** The job whose answer names the module's variant. */
 const IPO_INIT_JOB_RE = /^INITIALISIERUNG$/i;
 
-/** The wire errors that mean the module did not answer at all. */
+/** Wire errors meaning the module did not answer. */
 const IPO_SILENT_RE = /IFH-0009|IFH-0019|no answer/i;
 
 /**
- * The titles of the standard inpainit prologue's two advisory boxes, as the
- * scripts' own literals in both build languages. The prologue compares the
- * script's baked-in version and language against the SGBD's INFO job
- * (REVISION / SPRACHE) and, on a difference, shows "Versions do not match"
- * (or "Program under development" when either side is 0.x) and "Language
- * variants do not match", each ending "Malfunction possible!". They fire on
- * nearly every module when the scripts and SGBDs come from different
- * packages, INPA itself included; nothing is wrong and the script carries on
- * regardless. Testers read them as errors, so the entry run demotes them to
- * the status line and the session journal instead of a blocking box. Every
- * other box (variant not found, "Program will be stopped!") still shows.
- *
- *   "Checking versions"           593 scripts   "Versionskontrolle"          504
- *   "Checking language variants"  376 scripts   "Sprachvariantenkontrolle"   273
- *
+ * Harmless inpainit advisory boxes, shown on the status line instead of blocking.
  * @type {Set<string>}
  */
 const IPO_PROLOGUE_ADVISORY_TITLES = new Set([
@@ -85,10 +67,7 @@ const IPO_PROLOGUE_ADVISORY_TITLES = new Set([
 ]);
 
 /**
- * The labels of the fault protocol INPAapiFsLesen writes. INPA wrote them in
- * German; the file is BMWeb's, so they follow the language setting and stay
- * German only in Original mode (github #260: an MSS54 read showed
- * "Fehlerart:" beside an English fault name).
+ * Labels for the fault protocol INPAapiFsLesen writes, German only in Original mode.
  * @returns {{readFailed: string, none: string, count: (n: number) => string,
  *   type: string, frequency: string, counter: string}}
  */
@@ -113,9 +92,7 @@ function ipoFaultFileLabels() {
 }
 
 /**
- * One freeze-frame value of that protocol, formatted as the fault screen
- * formats it (envValueText): a real rounded to two places, so the SGBD's
- * 0.1 h steps do not print as "1.7000000000000002 h".
+ * One freeze-frame value, reals rounded to two places.
  * @param {*} v - F_UWn_WERT
  * @param {*} u - F_UWn_EINH
  * @returns {string}
@@ -131,13 +108,12 @@ function ipoEnvValueText(v, u) {
 }
 
 /**
- * The context a run is driven in: what it is, for confirm dialogs and the
- * confirm cache, and whether the user already confirmed it.
+ * What a run is, for confirm dialogs and the confirm cache.
  * @typedef {object} IpoRunContext
- * @property {string} label - what is running (a key caption, a proc name)
+ * @property {string} label - a key caption or proc name
  * @property {string} scope - entry | exit | menu:<name> | screen:<name> |
  *   key:<menu>:<nr> | machine:<name>
- * @property {boolean} [preConfirmed] - the key's confirm already covered its writes
+ * @property {boolean} [preConfirmed] - writes already confirmed
  */
 
 /**
@@ -146,21 +122,19 @@ function ipoEnvValueText(v, u) {
  * @property {boolean} done - the run finished
  * @property {boolean} [exit] - the script ended itself
  * @property {boolean} [cancelled] - the user declined a prompt, or the view closed
- * @property {boolean} [noCable] - the entry run stopped because no adapter is connected
+ * @property {boolean} [noCable] - entry stopped for lack of an adapter
  */
 
 /**
- * The USER ACTION a job belongs to: the key press (or the machine it
- * started, or the screen it set) that caused it. Sent with every job so a
- * remote owner approves the ACTION once, not each job it sends.
+ * The user action a job belongs to, so a remote owner approves it once.
  * @typedef {object} IpoAction
  * @property {string} id - unique per press
  * @property {string} label - the key's caption
- * @property {string[]} jobs - the job names the body can send
+ * @property {string[]} jobs - jobs the body can send
  */
 
 /**
- * The UI adapter the program drives (see ipoMakeUi for the app's).
+ * The UI adapter the program drives (see ipoMakeUi).
  * @typedef {object} IpoUi
  * @property {(ms: number) => Promise<void>} sleep - a scripted wait
  * @property {(sgbd: string) => Promise<object|null>} loadExec - another script's exec (scriptchange)
@@ -174,10 +148,8 @@ function ipoEnvValueText(v, u) {
  * @property {(p: IpoProgram, step: IpoStep) => Promise<IpoPick|null>} pickComponent - the togglelist picker
  * @property {(p: IpoProgram, names: string[], multiple: boolean, current: Set<string>|null, hints?: Array<{key: string, label: string, lines: number}>) => Promise<string[]|null>} pickLines - INPA's Select
  * @property {(p: IpoProgram) => void} printScreen - INPA's printscreen
- * @property {(p: IpoProgram, name: string, lines: string[]) => void} [printFile] -
- *   INPA's printfile: a file the script wrote, by name, as its lines
- * @property {(ecu: EcuRecord, script: string, exec: IpoExec) => Promise<EcuRecord|null>} [resolveScriptEcu] -
- *   the module a scriptchange target addresses, identified by the car
+ * @property {(p: IpoProgram, name: string, lines: string[]) => void} [printFile] - INPA's printfile
+ * @property {(ecu: EcuRecord, script: string, exec: IpoExec) => Promise<EcuRecord|null>} [resolveScriptEcu] - module a scriptchange addresses
  * @property {(p: IpoProgram, step: IpoStep, guards: Set<number>) => Promise<'tick'|'press'|'stop'>} machineTick - a %STATE park
  * @property {(p: IpoProgram) => void} renderKeys - the F-key bar
  * @property {(p: IpoProgram) => void} paint - the screen
@@ -187,7 +159,7 @@ function ipoEnvValueText(v, u) {
 /** One module's script, running. */
 class IpoProgram {
   /**
-   * @param {object} ecu - the module (sgbd, label, chassis, group, _variant, ...)
+   * @param {object} ecu - the module
    * @param {object} exec - the decoded script ({procs, byid})
    * @param {IpoUi} ui - the UI adapter
    */
@@ -211,22 +183,22 @@ class IpoProgram {
     /** @type {IpoLine[]} last painted lines (modern mode) */
     this.lines = [];
     this.cycleTimer = null;
-    this.busy = false; // a key body or a cycle is on the wire
-    /** @type {Map<number, number>} absolute row a logical line begins at -> its height */
+    this.busy = false; // a key body or cycle is on the wire
+    /** @type {Map<number, number>} first row of a logical line -> its height */
     this.bandTops = new Map();
     /** @type {Set<string>|null} Select's choice of logical lines, null = all */
     this.lineFilter = null;
     /** @type {IpoAction|null} */
     this.action = null;
     this.actionSeq = 0;
-    this.cycleToken = 0; // bumps on every (re)schedule so a stale tick is dropped
+    this.cycleToken = 0; // drops stale ticks
     this.filterChanged = false;
-    this.running = false; // a key press, from body to settled menu/screen
+    this.running = false; // a key press is in progress
     /** @type {number|'back'|null} the key pressed meanwhile */
     this.queued = null;
-    this.gen = 0; // bumped on every navigation; stale cycles stop
+    this.gen = 0; // bumped on navigation; stops stale cycles
     this.closed = false;
-    this.leaving = false; // leaveModule is running inpaexit
+    this.leaving = false; // inpaexit is running
     /** @type {Set<string>} "scope:job" confirmed in this menu */
     this.confirmedWrites = new Set();
     /** @type {Array<{target: string, job: string, arg: string|null, status: string}>} sent jobs, newest last */
@@ -234,32 +206,30 @@ class IpoProgram {
     /** @type {IpoWireRead[]} the current body's answers (protocol.js) */
     this.wireReads = [];
     /**
-     * Files the save-as dialog named this body, by name: the picker's
-     * handle (or null for a download) until the body's end writes them.
+     * Files the save-as dialog named, written when the key body ends.
      * @type {Map<string, {name: string, handle?: object}>}
      */
     this.pendingSaves = new Map();
     /** @type {IpoMessage[]} messageboxes shown, in order */
     this.messages = [];
-    /** @type {IpoMessage[]} the prologue's advisories noted instead, in order */
+    /** @type {IpoMessage[]} prologue advisories, in order */
     this.advisories = [];
     this.hops = 0;
     /** @type {string|null} the script scriptchange handed control to */
     this.script = null;
-    /** @type {string|null} the menu the entry set (the route's root) */
+    /** @type {string|null} the entry's root menu */
     this.rootMenu = null;
     /** @type {string|null} the screen the entry set on the root menu */
     this.rootScreen = null;
     this.answered = false; // INITIALISIERUNG returned any result
     this.silent = false; // INITIALISIERUNG got no answer at all
-    this.noCable = false; // no adapter: the script cannot ask the car
+    this.noCable = false; // no adapter connected
   }
 
-  // ---- VM -----------------------------------------------------------------
+  // ---- VM ----
 
   /**
-   * A fresh VM for a script, its compiled-in defaults already run. Startup
-   * touches no wire, but a stray job must not park the machine.
+   * A fresh VM for a script, with its startup defaults already run.
    * @param {object} exec - the decoded script
    * @returns {IpoVm}
    */
@@ -269,8 +239,7 @@ class IpoProgram {
       wireJobs: true,
       host: new FeedHost(),
     });
-    // INPA's progress window (userboxopen / userboxftextout): shown as the
-    // script fills it, so a 38-module read says which module it is on
+    // INPA's progress window.
     vm.onUserbox = (box) => {
       if (typeof this.ui.userbox === 'function') this.ui.userbox(this, box);
     };
@@ -301,13 +270,10 @@ class IpoProgram {
     return this.vm.out;
   }
 
-  // ---- the suspension loop --------------------------------------------------
+  // ---- suspension loop ----
 
   /**
-   * Drive a started run to completion, honouring every suspension: a wire
-   * job is sent and its results fed back, a wait sleeps, a prompt asks, a
-   * message blocks, a picker picks, a state machine ticks, an exit ends the
-   * module.
+   * Drive a started run to completion, answering every suspension.
    * @param {IpoStep} step - the first pending action
    * @param {IpoRunContext} ctx - what is running
    * @returns {Promise<IpoDriveResult>}
@@ -326,9 +292,7 @@ class IpoProgram {
       if (step.kind === 'job') {
         const fed = await this.runJob(step.sgbd, step.job, step.arg, ctx);
         if (fed == null) return { done: false, cancelled: true };
-        // no adapter while identifying the module: stop here rather than let
-        // the script raise its own "Program will be stopped" box over a car
-        // it never reached -- the opener shows the no-cable notice instead
+        // No adapter during entry: stop; the opener shows the notice.
         if (this.noCable && ctx && ctx.scope === 'entry')
           return { done: false, cancelled: true, noCable: true };
         step = vm.resume(fed);
@@ -340,8 +304,7 @@ class IpoProgram {
         if (got == null) return { done: false, cancelled: true };
         step = vm.resume(got);
       } else if (step.kind === 'file') {
-        // INPA's save-as dialog: the platform's picker names the file; the
-        // script writes it in the VM and the body's end hands it over
+        // Save-as dialog; the file is written when the body ends.
         const picked =
           typeof this.ui.saveFile === 'function'
             ? await this.ui.saveFile(this, step)
@@ -354,7 +317,6 @@ class IpoProgram {
           ctx.scope === 'entry' &&
           IPO_PROLOGUE_ADVISORY_TITLES.has(String(step.title || '').trim())
         ) {
-          // the prologue's version / language advisory: noted, not shown
           this.advise(step.title, step.body);
           step = vm.resume();
           continue;
@@ -364,28 +326,24 @@ class IpoProgram {
         await this.ui.message(step.title, step.body);
         step = vm.resume();
       } else if (step.kind === 'fsread') {
-        // INPA's API fault read: FS_LESEN and every entry's detail on the
-        // wire, then the protocol file the script goes on to viewopen
+        // INPA's API fault read, written as a protocol file.
         const lines = await this.apiFaultRead(step.sgbd, step.file, ctx);
         if (lines == null) return { done: false, cancelled: true };
         vm.files.set(step.file, lines);
         vm.lastWritten = step.file;
         step = vm.resume();
       } else if (step.kind === 'pick') {
-        // BMWeb's own picker (the home script): the host lists chassis,
-        // modules or the whole-vehicle script; a cancel leaves the body
+        // The home script's picker.
         this.reflect(vm.out);
         const choice =
           typeof this.ui.pickHome === 'function'
             ? await this.ui.pickHome(this, step)
             : null;
         if (choice == null) return { done: false, cancelled: true };
-        // the chassis chosen is the car every later screen belongs to
         if (step.what === 'chassis' && this.ecu) this.ecu.chassis = choice;
         step = vm.resume(String(choice));
       } else if (step.kind === 'toggle') {
-        // the picker lists the screen the machine just set (its prologue's
-        // setscreen names the component list)
+        // The picker lists the screen the machine just set.
         this.reflect(vm.out);
         const pick = await this.ui.pickComponent(this, step);
         if (pick == null) return { done: false, cancelled: true };
@@ -397,12 +355,9 @@ class IpoProgram {
         this.printFile(step.file);
         step = vm.resume();
       } else if (step.kind === 'select') {
-        // INPA's Select: which of the screen's named logical lines to show.
-        // A screen with none still opens the box (INPA shows an empty
-        // list), so the key visibly does something and says why.
+        // INPA's Select: which named logical lines to show.
         const names = ipoScreenLineNames(this.exec, this.screen);
-        // ...and, when there is nothing here, which keys lead to a screen
-        // that has lines to choose from
+        // With none here, hint at keys leading to screens that have some.
         const hints = names.length
           ? []
           : ipoSelectableKeys(this.exec, this.menu, this.items).map((h) => {
@@ -426,7 +381,7 @@ class IpoProgram {
         return { done: true, exit: true };
       } else if (step.kind === 'yield') {
         this.reflect(vm.out);
-        // a %STATE park: tick the machine, offering its own Continue key
+        // A parked state machine: tick it.
         const guards = vm.pendingGuards();
         const go = await this.ui.machineTick(this, step, guards);
         if (go === 'stop') return { done: false, cancelled: true };
@@ -440,10 +395,7 @@ class IpoProgram {
   }
 
   /**
-   * INPA's printfile: the named file's lines go to the UI's printer. The
-   * name is what the script computed; when the VM holds no file by it the
-   * last one written stands in, as viewopen's does (the API's fault read
-   * names its file for the script, and a save-as may have renamed it).
+   * INPA's printfile; falls back to the last file written, as viewopen does.
    * @param {string} name - the file name the script passed
    * @returns {void}
    */
@@ -457,9 +409,7 @@ class IpoProgram {
   }
 
   /**
-   * Select's choice: the names of the logical lines to show, or null for
-   * all. The current screen is repainted through it; a screen change keeps
-   * it (INPA keeps the selection until Deselect).
+   * Set which logical lines to show (null for all); kept until Deselect.
    * @param {string[]|null} names - the lines to keep
    * @returns {void}
    */
@@ -471,9 +421,7 @@ class IpoProgram {
   }
 
   /**
-   * Note one of the prologue's advisories (IPO_PROLOGUE_ADVISORY_TITLES)
-   * without blocking: kept on the program, put on the status line, and
-   * logged to the session journal so a beta report still carries it.
+   * Note a prologue advisory on the status line and in the session journal.
    * @param {string} title - the box's title
    * @param {string|null} body - its text
    * @returns {void}
@@ -490,9 +438,7 @@ class IpoProgram {
   }
 
   /**
-   * A run that is still parked (a machine at its picker or a %STATE) may
-   * already have set a title and a screen; show them without cycling the
-   * screen (a cycle would clobber the suspension).
+   * Show what a suspended run has set so far, without cycling the screen.
    * @param {Emissions} out - the run's emissions so far
    * @returns {void}
    */
@@ -514,8 +460,7 @@ class IpoProgram {
   }
 
   /**
-   * The JOB_STATUS a failed send reads as: a remote owner's refusal in plain
-   * words, else ERROR_NO_ANSWER.
+   * JOB_STATUS for a failed send.
    * @param {string} message - the error's message
    * @returns {string}
    */
@@ -526,27 +471,7 @@ class IpoProgram {
   }
 
   /**
-   * One job on the wire. Confirms a write the first time it appears in this
-   * context, feeds the answer (plus the engine's system set, where inpainit
-   * reads VARIANTE) back to the VM.
-   *
-   * Only what the USER activates asks. inpainit is the script identifying
-   * the module -- INPA sends its jobs without a word, and a default-deny
-   * classifier reading LWR_VORHANDEN ("is headlight levelling fitted?") as
-   * a write turned opening the LSZ into a dialog.
-   * @param {string|null} sgbd - the SGBD the script named
-   * @param {string} job - job name
-   * @param {string|null} arg - job argument
-   * @param {IpoRunContext} ctx - what is running
-   * @returns {Promise<IpoFeed|null>} the feed, or null when the user declined
-   */
-  /**
-   * What INPAapiFsLesen does inside INPA: read the module's fault memory
-   * (FS_LESEN), then the detail of every stored fault (FS_LESEN_DETAIL by
-   * its location number), and write the protocol file. The reads go through
-   * runJob, so wireReads carries them and the viewopen that follows draws
-   * the report joined with the fault lookup, as the whole-vehicle protocol
-   * does; the lines are INPA's own layout for the plain-text view.
+   * INPAapiFsLesen: read faults and their details, and write INPA's protocol file.
    * @param {string} sgbd - the module the script names
    * @param {string} file - the file the script will viewopen
    * @param {object} ctx - the body's context (scope, label)
@@ -561,8 +486,6 @@ class IpoProgram {
     );
     const name = String(sgbd || this.ecu.sgbd || '').toUpperCase();
     const lines = [name, ''];
-    // the file's labels are ours, not the script's: German only in Original
-    // mode, so the protocol does not read German beside its translated texts
     const L = ipoFaultFileLabels();
     if (String(fed.get('JOB_STATUS') || 'OKAY') !== 'OKAY') {
       lines.push(`${L.readFailed}: ${fed.get('JOB_STATUS')}`);
@@ -573,22 +496,16 @@ class IpoProgram {
       return lines;
     }
     lines.push(L.count(faults.length), '');
-    let hasDetail = true; // until a module proves it has no FS_LESEN_DETAIL
+    let hasDetail = true;
     for (const f of faults) {
       const nr = f.F_ORT_NR != null ? String(f.F_ORT_NR) : '';
       let det = f;
       if (nr && hasDetail) {
-        // the detail pass, as INPA's API makes it. A module without the job
-        // (the E46 M3 mss54ds0 has FS_LESEN / FS_LESEN_TEXT only) answers with
-        // an error -- the memory's own fields stand, and we stop asking so one
-        // missing job does not abort the whole read (github, MSS54 faults).
-        // runJob never throws: a failure comes back as its JOB_STATUS
+        // A module without the detail job errors: keep the basic fields and stop asking.
         const d = await this.runJob(sgbd, 'FS_LESEN_DETAIL', nr, ctx);
-        if (d == null) return null; // a genuine cancel from runJob
+        if (d == null) return null;
         if (String(d.get('JOB_STATUS') || 'OKAY') !== 'OKAY') {
           hasDetail = false;
-          // the read itself succeeded; the status line says so rather than
-          // ending on the detail's failure
           this.ui.status(this, `FS_LESEN · ${fed.get('JOB_STATUS') || 'OKAY'}`);
         } else {
           const ds = (d.sets || [])
@@ -623,6 +540,14 @@ class IpoProgram {
     return lines;
   }
 
+  /**
+   * Send one job and build the VM's feed; a write asks to confirm once per context.
+   * @param {string|null} sgbd - the SGBD the script named
+   * @param {string} job - job name
+   * @param {string|null} arg - job argument
+   * @param {IpoRunContext} ctx - what is running
+   * @returns {Promise<IpoFeed|null>} the feed, or null when the user declined
+   */
   async runJob(sgbd, job, arg, ctx) {
     const target = ipoWireTarget(this.ecu, sgbd);
     const entry = !!(ctx && (ctx.scope === 'entry' || ctx.scope === 'exit'));
@@ -654,14 +579,11 @@ class IpoProgram {
         arg != null && arg !== '' ? `?arg=${encodeURIComponent(arg)}` : '';
       const d = await api(`/api/ecu/${target}/run/${job}${q}`, {
         method: 'POST',
-        // the action this job serves; a remote owner gates on it
         action: this.action || undefined,
       });
       for (const [k, v] of Object.entries(d.system || {}))
         fed.set(k, String(v));
-      // the *_TEXT results in English where the language setting asks and a
-      // dictionary carries them (see ipoTranslateSet): the script formats
-      // these itself, so the VM must see the English
+      // Translate *_TEXT results when the language setting asks.
       const sets = ipoTranslating()
         ? dataSets(d.sets).map((s) => ipoTranslateSet(s, target))
         : dataSets(d.sets);
@@ -670,11 +592,9 @@ class IpoProgram {
           if (!k.startsWith('_')) fed.set(k, v);
         }
       }
-      // numbered as EDIABAS numbers them: 0 = system record, 1..n = the
-      // job's sets, so INPAapiResultInt(->x, "F_ORT_NR", i) reads fault i
+      // As EDIABAS numbers them: 0 is the system record.
       fed.sets = [d.system || {}, ...sets];
-      // what the body put on the wire, kept so a protocol it writes can be
-      // shown as data too (protocol.js)
+      // Kept so a written protocol can be shown as data.
       this.wireReads.push({
         target,
         variant: d.system && d.system.VARIANTE ? String(d.system.VARIANTE) : '',
@@ -684,7 +604,7 @@ class IpoProgram {
       });
       if (!fed.has('JOB_STATUS')) fed.set('JOB_STATUS', 'OKAY');
       status = String(fed.get('JOB_STATUS'));
-      // the group probe's variant outranks the engine's synthetic one
+      // The group probe's variant beats the engine's synthetic one.
       if (IPO_INIT_JOB_RE.test(job) && this.ecu._variant) {
         fed.set('VARIANTE', String(this.ecu._variant));
       }
@@ -699,15 +619,13 @@ class IpoProgram {
       const m = String((e && e.message) || '');
       status = IpoProgram.failStatus(m);
       fed.set('JOB_STATUS', status);
-      fed.sets = [{}]; // no sets came back
+      fed.sets = [{}];
       this.wireReads.push({
         target,
         job,
         arg: arg == null ? null : String(arg),
         error: status,
       });
-      // no adapter at all: the script cannot ask the car anything, and the
-      // module view says so instead of running inpainit's error branch
       if (/no cable/i.test(m)) this.noCable = true;
       if (IPO_INIT_JOB_RE.test(job) && IPO_SILENT_RE.test(e.message || ''))
         this.silent = true;
@@ -722,7 +640,7 @@ class IpoProgram {
     return fed;
   }
 
-  // ---- entry --------------------------------------------------------------
+  // ---- entry ----
 
   /**
    * Run the script from its entry proc to its root menu.
@@ -738,8 +656,7 @@ class IpoProgram {
   }
 
   /**
-   * inpainit (or SgbdInpaCheck) live, following a scriptchange chain. Leaves
-   * this.menu / this.screen as the script set them.
+   * Run inpainit (or SgbdInpaCheck), following scriptchange.
    * @returns {Promise<{ok: boolean, reason?: string, messages?: IpoMessage[]}>}
    */
   async runEntry() {
@@ -757,8 +674,6 @@ class IpoProgram {
       const r = await this.drive(step, { label: proc, scope: 'entry' });
       if (r.cancelled) return { ok: false, reason: 'cancelled' };
       if (r.exit) {
-        // inpainit ended the script (variant mismatch, "Program will be
-        // stopped"): the messages say why
         return { ok: false, reason: 'stopped', messages: this.messages };
       }
     } catch (e) {
@@ -778,8 +693,6 @@ class IpoProgram {
     this.menu = out.menu || null;
     this.screen = out.screen || null;
     this.frequent = !!out.screenFrequent;
-    // the script's own front: the menu and screen its entry set. Esc on
-    // that menu first returns to that screen (see back()).
     this.rootMenu = this.menu;
     this.rootScreen = this.screen;
     this.title = out.title || null;
@@ -787,17 +700,10 @@ class IpoProgram {
   }
 
   /**
-   * Follow a key's scriptchange: load the named script, let the car name the
-   * module it addresses (the script's inpainit lists the variants it
-   * accepts; the group that can identify one of them is asked live), then
-   * run the new script's entry and open the menu it names. The original
-   * module record stays on the UI adapter (title, route); the program
-   * itself talks to the new one from here on. A script this build does not
-   * carry, or a module that does not answer, is reported and the current
-   * screen stays.
-   * @param {string} name - the script the key named (any case)
-   * @param {number} gen - the generation the key press belongs to
-   * @returns {Promise<boolean>} true (the press was handled)
+   * Follow a key's scriptchange: identify the target module, then run the new script.
+   * @param {string} name - the script the key named
+   * @param {number} gen - the key press's generation
+   * @returns {Promise<boolean>} always true
    */
   async _changeScript(name, gen) {
     const next = String(name || '')
@@ -847,16 +753,12 @@ class IpoProgram {
     return true;
   }
 
-  // ---- menus ----------------------------------------------------------------
+  // ---- menus ----
 
   /**
-   * Open a menu: run its prologue (title, defaults, often its first job),
-   * follow a menu switch it performs, pick its backdrop screen, register its
-   * release, paint.
+   * Open a menu: run its prologue, pick its screen, register its release, paint.
    * @param {string} name - the menu proc
-   * @param {{fromEntry?: boolean, screen?: string|null, frequent?: boolean, view?: object|null}} [opts] -
-   *   the screen the opening key set, or that this is the entry's menu, and
-   *   the view it opened after its setmenu
+   * @param {{fromEntry?: boolean, screen?: string|null, frequent?: boolean, view?: object|null}} [opts] - what the opening key set
    * @returns {Promise<boolean>} false when the menu does not exist
    */
   async openMenu(name, opts = {}) {
@@ -888,9 +790,7 @@ class IpoProgram {
     }
     if (gen !== this.gen) return true;
     if (out.title) this.title = out.title;
-    // the address bar follows the menu, so a link copied mid-script lands
-    // where the user is, not where the module was opened (a headless UI,
-    // the tree's live scan, owns no page and leaves the address alone)
+    // The address bar follows the menu, except in a headless UI.
     if (
       typeof routeSetCar === 'function' &&
       this.ecu &&
@@ -904,15 +804,13 @@ class IpoProgram {
         out.screen || opts.screen || null
       );
     if (out.menu && out.menu !== name && this.exec.procs[out.menu]) {
-      // the prologue itself switched menus
       return this.openMenu(out.menu, {
         screen: out.screen || opts.screen,
         frequent: out.screen ? out.screenFrequent : opts.frequent,
         view: out.view || opts.view,
       });
     }
-    // the key that opened this menu usually set its backdrop screen too
-    // (setscreen(s_x); setmenu(m_x)); the prologue's own setscreen wins
+    // The prologue's setscreen wins over the opening key's.
     if (out.screen) {
       this.screen = out.screen;
       this.frequent = !!out.screenFrequent;
@@ -920,7 +818,7 @@ class IpoProgram {
       this.screen = opts.screen;
       this.frequent = !!opts.frequent;
     } else if (!opts.fromEntry) {
-      // a deep link: the backdrop the opening key would have set
+      // A deep link: use the screen the opening key would have set.
       const bd = ipoScreenForMenu(this.exec, name);
       if (bd) {
         this.screen = bd.screen;
@@ -928,17 +826,14 @@ class IpoProgram {
       }
     }
     this.confirmedWrites.clear();
-    // The key bar's leave hook (ActionBar.set -> runMenuLeave) fires on every
-    // repaint that is not held. Paint the keys held, THEN register this
-    // menu's release: registering first let the hook send the new menu's
-    // Back job the moment its keys appeared.
+    // Paint the keys before registering the release, or the key bar's leave
+    // hook sends the new menu's Back job at once.
     this.ui.renderKeys(this);
     this.registerRelease();
     this.ui.route(this);
     if (this.screen) await this.showScreen(this.screen, this.frequent);
     else this.ui.paint(this);
-    // a view opened after the setmenu that brought us here stays on top of
-    // the new menu's backdrop (showScreen cleared it)
+    // A view opened after setmenu stays on top.
     const view = out.view || opts.view;
     if (view && gen === this.gen) {
       this.adoptView(view);
@@ -948,19 +843,13 @@ class IpoProgram {
   }
 
   /**
-   * Make a file the body viewopened the view.
+   * Make a file the body opened with viewopen the current view.
    * @param {object} view - the body's view (the file's lines)
    * @returns {void}
    */
   adoptView(view) {
     this.view = view;
-    // The report is ALWAYS built: it is the structured form of what came
-    // off the wire, and Save to garage, the print sheet and the
-    // freeze-frame band all read it. What it does NOT decide is the
-    // view -- `showReport` does that, and only a whole-car read earns
-    // the table (see ipoReportBeatsText). A single module's Error memory
-    // key keeps INPA's own printed listing, which is what the technician
-    // is reading there.
+    // Always build the report; `showReport` decides whether it is shown.
     if (typeof ipoProtocolReport === 'function') {
       const rep = ipoProtocolReport(this.wireReads, view.lines);
       this.view.report = rep.modules.length ? rep : null;
@@ -969,8 +858,7 @@ class IpoProgram {
   }
 
   /**
-   * The Back ITEM's first confirm-worthy job and its argument, scanned from
-   * the body: the string constants pushed before the INPAapiJob call.
+   * The Back key's first job that needs confirming, and its argument.
    * @returns {{job: string|null, arg: string|null}}
    */
   _backItemJob() {
@@ -997,9 +885,7 @@ class IpoProgram {
   }
 
   /**
-   * The script's own release for this menu: the Back ITEM's first job, so a
-   * route change or page hide still sends it (a pressed Back runs the whole
-   * body itself).
+   * Register this menu's Back job so leaving the page still sends it.
    * @returns {void}
    */
   registerRelease() {
@@ -1009,7 +895,7 @@ class IpoProgram {
   }
 
   /**
-   * Same key, no job: registerMenuLeave keeps the key and so sends nothing.
+   * Forget this menu's release.
    * @returns {void}
    */
   forgetRelease() {
@@ -1017,7 +903,7 @@ class IpoProgram {
     registerMenuLeave(this.ecu, `${this.ecu.sgbd}:${this.menu}`, null, null);
   }
 
-  // ---- screens --------------------------------------------------------------
+  // ---- screens ----
 
   /**
    * Show a screen: cycle it once, then let a frequent one keep cycling.
@@ -1041,8 +927,7 @@ class IpoProgram {
   }
 
   /**
-   * The files the body wrote under names the save-as dialog chose go to
-   * the platform: through the picker's handle, else as a download.
+   * Save the files named in the save-as dialog.
    * @returns {Promise<void>}
    */
   async flushSavedFiles() {
@@ -1059,8 +944,7 @@ class IpoProgram {
   }
 
   /**
-   * The user pressed Cancel on the progress window: the running body ends
-   * before its next job (the one on the wire finishes first).
+   * Cancel from the progress window: the body ends before its next job.
    * @returns {void}
    */
   cancel() {
@@ -1068,8 +952,7 @@ class IpoProgram {
   }
 
   /**
-   * A body that ended without reaching its userboxclose (cancelled, or it
-   * raised an error) leaves no progress window behind.
+   * Close a progress window the body left open (cancelled, or an error).
    * @returns {void}
    */
   closeUserbox() {
@@ -1080,10 +963,7 @@ class IpoProgram {
   }
 
   /**
-   * setitem() from a body or a screen cycle: INPA relabels the key and shows
-   * or hides it while the menu is up (E46.IPO's read turns F9 into "FS
-   * drucken" once there is a protocol). The bar redraws when something
-   * changed.
+   * Apply setitem(): relabel, show or hide keys.
    * @param {IpoOut} out - the run's emissions
    * @returns {void}
    */
@@ -1108,9 +988,7 @@ class IpoProgram {
   }
 
   /**
-   * An ITEM with no caption is still a key (SHD46's Select, its quit-mode
-   * pair): INPA's bar shows it blank and the screen's legend names it. Take
-   * that legend line as the key's label.
+   * Label caption-less keys from the screen's legend.
    * @returns {void}
    */
   relabelFromLegend() {
@@ -1129,9 +1007,8 @@ class IpoProgram {
   }
 
   /**
-   * One INIT -> LINE cycle of the current screen, painted at the end; a
-   * frequent screen schedules the next one.
-   * @param {number} gen - the navigation generation this cycle belongs to
+   * Run one cycle of the current screen and paint it.
+   * @param {number} gen - the navigation generation
    * @returns {Promise<void|boolean>}
    */
   async cycle(gen) {
@@ -1166,11 +1043,9 @@ class IpoProgram {
       this._drain();
       return;
     }
-    // a LINE body may switch menu or screen (rare, but INPA allows it)
+    // A LINE body may switch menu or screen.
     if (out.menu && out.menu !== this.menu && this.exec.procs[out.menu]) {
-      // the key's own body already ran whatever this menu owed (Back sends
-      // its release itself); forget the registration so switching menus
-      // does not send it again
+      // The release was already sent; do not send it again.
       this.forgetRelease();
       return this.openMenu(out.menu, {
         screen: out.screen || null,
@@ -1184,10 +1059,7 @@ class IpoProgram {
   }
 
   /**
-   * Schedule the next cycle of a frequent screen. The tick runs on the bus's
-   * worker-backed timer where one exists: a hidden tab's setTimeout fires
-   * once a second at best, which stretched a 600 ms screen cycle to a second
-   * or more for a remote helper.
+   * Schedule the next cycle; prefers the worker timer, which hidden tabs do not throttle.
    * @param {number} gen - the navigation generation
    * @returns {void}
    */
@@ -1207,13 +1079,12 @@ class IpoProgram {
       this.cycleTimer = null;
       this.cycle(gen);
     }, IPO_TICK_MS);
-    // a headless harness must not be kept alive by a refresh timer
     if (this.cycleTimer && typeof this.cycleTimer.unref === 'function')
       this.cycleTimer.unref();
   }
 
   /**
-   * Cancel a pending cycle (orphaning a worker-clock tick too).
+   * Cancel a pending cycle.
    * @returns {void}
    */
   stopCycle() {
@@ -1225,7 +1096,7 @@ class IpoProgram {
   }
 
   /**
-   * The next cycle of a frequent screen, when one is showing.
+   * Schedule the next cycle if a frequent screen is showing.
    * @param {number} gen - the navigation generation
    * @returns {void}
    */
@@ -1234,14 +1105,7 @@ class IpoProgram {
   }
 
   /**
-   * The painted grid from a cycle's emissions. Cells keyed by position so a
-   * later cycle overwrites in place; blankscreen clears first.
-   *
-   * INPA's virtual screen is a stack of LOGICAL lines: every LINE block's
-   * coordinates are relative to its own top, and a LINE is as tall as the
-   * physical rows it printed (the manual's `text(2, 0, "")` pads one to
-   * three rows). A fault list prints each entry at rows 0-4 of its own LINE;
-   * placing them absolutely drew every fault over the first.
+   * Update the cells from a cycle's output, stacking logical lines.
    * @param {Emissions} out - the run's emissions
    * @returns {void}
    */
@@ -1251,8 +1115,7 @@ class IpoProgram {
       this.cells = new Map();
       this.lines = [];
     }
-    // clearrect / ftextclear: the cells still held inside the blanked areas
-    // go (by the script's own coordinates, before any line stacking)
+    // clearrect / ftextclear, in script coordinates.
     for (const r of out.clears || []) {
       for (const [k, c] of this.cells) {
         const row = c.lrow != null ? c.lrow : c.row;
@@ -1266,25 +1129,20 @@ class IpoProgram {
       }
     }
     if (out.deselect && this.lineFilter) this.setLineFilter(null);
-    // only the logical lines Select kept, plus the unnamed ones (the screen
-    // function's own output has no name to select by)
+    // Logical lines Select kept, plus unnamed ones.
     const lines = (out.lines || []).filter(
       (ln) => !this.lineFilter || !ln.label || this.lineFilter.has(ln.label)
     );
-    // the LINE grouping the modern skin draws from: a screen cycle emits
-    // every LINE, a key body usually none -- keep the last full cycle's
+    // Keep the last full cycle's lines; a key body usually emits none.
     if (lines.some((ln) => (ln.elements || []).some((el) => el.row != null)))
       this.lines = lines;
     let top = 0;
-    // where each logical line starts and how tall it is: the grid breathes
-    // between TALL logical lines (a fault entry), not between one-row ones
-    // (a switch and its lamp), where the script's own blank rows suffice
     if (lines.length) this.bandTops = new Map();
     for (const ln of lines) {
       let height = 0;
       for (const el of ln.elements || []) {
         if (el.row == null || el.col == null) continue;
-        if (el.lrow == null) el.lrow = el.row; // the script's own coordinate
+        if (el.lrow == null) el.lrow = el.row;
         el.row = top + el.lrow;
         height = Math.max(height, el.lrow + 1);
       }
@@ -1299,7 +1157,7 @@ class IpoProgram {
 
   /**
    * A grid cell from a drawn element.
-   * @param {IpoElement} el - the element (its row already absolute)
+   * @param {IpoElement} el - row already absolute
    * @returns {IpoCell}
    */
   static cellOf(el) {
@@ -1325,12 +1183,10 @@ class IpoProgram {
     };
   }
 
-  // ---- keys ---------------------------------------------------------------
+  // ---- keys ----
 
   /**
-   * Press a key. A key pressed while a cycle or another key is on the wire
-   * is QUEUED, not dropped: INPA takes the keypress after the current block.
-   * One key waits (the last pressed), and Back too.
+   * Press a key; while busy, the last key pressed is queued.
    * @param {number} nr - the F-key number
    * @returns {Promise<boolean>} false when the menu has no such key
    */
@@ -1364,8 +1220,7 @@ class IpoProgram {
   }
 
   /**
-   * The press itself: confirm once, naming what the body can send, then run
-   * the body and follow where it went.
+   * Confirm the key's writes once, then run its body.
    * @param {number} nr - the F-key number
    * @returns {Promise<boolean>}
    */
@@ -1390,8 +1245,6 @@ class IpoProgram {
       jobs: jobs.slice(0, IPO_ACTION_JOBS_MAX),
     };
     let preConfirmed = false;
-    // "Send immediately" drops the prompt for actuator drives; a key whose
-    // writes are all drives then runs like INPA's own keypress
     const asks = writes.filter(ipoConfirmWanted);
     if (asks.length) {
       const ok = await this.ui.confirmKey(this, it, jobs, asks);
@@ -1412,9 +1265,7 @@ class IpoProgram {
   }
 
   /**
-   * A state machine a key started: setstate(&sm) means the key's work IS
-   * the machine (SHD46 Select: togglelist -> STEUERN_DIGITAL -> quit-mode
-   * box -> back to the menu screen).
+   * Run a state machine a key started with setstate.
    * @param {string} name - the state machine proc
    * @param {IpoMenuItem} it - the key that started it
    * @param {number} gen - the navigation generation
@@ -1427,7 +1278,7 @@ class IpoProgram {
       gen,
       { label: it.label || name, scope: `machine:${name}`, preConfirmed },
       () => {
-        this.vm.currentMachine = name; // callstatemachine returns here
+        this.vm.currentMachine = name;
         return this.vm.stepStart(name);
       },
       it.label || name,
@@ -1436,10 +1287,7 @@ class IpoProgram {
   }
 
   /**
-   * Drive a key's run (its body, or the machine it started) and follow where
-   * it went: an error is reported and the screen's cycle resumed, an exit
-   * leaves the module, a cancel is announced, a setstate hands over to the
-   * machine, anything else settles on the menu/screen the run set.
+   * Run a key's body or machine and follow where it went.
    * @param {IpoMenuItem} it - the key
    * @param {number} gen - the navigation generation
    * @param {IpoRunContext} ctx - what is running
@@ -1451,7 +1299,7 @@ class IpoProgram {
   async _runForKey(it, gen, ctx, start, cancelLabel, followMachine) {
     this.busy = true;
     this.cancelRequested = false;
-    /** @type {IpoWireRead[]} every answer this body got, in order */
+    /** @type {IpoWireRead[]} */
     this.wireReads = [];
     const out = this.fresh();
     let result;
@@ -1476,22 +1324,14 @@ class IpoProgram {
       return true;
     }
     if (out.title) this.title = out.title;
-    // scriptchange from a key: INPA drops this script for another one --
-    // SM46's "change to passenger's side" hands the view to B_SM46.IPO, a
-    // different module on its own address
     if (out.scriptChange)
       return this._changeScript(String(out.scriptChange), gen);
-    // viewopen: the file the body wrote (a whole-vehicle fault protocol) is
-    // the view now, until the script opens another menu or screen -- shown
-    // as the data behind it where the body read fault memories
+    // viewopen: the written file shows until another menu or screen opens.
     if (out.view) {
       this.adoptView(out.view);
     } else if (out.viewClose) {
-      // viewclose without a viewopen after it: INPA's viewer window is
-      // gone, the screen behind it shows again
       this.view = null;
     }
-    // the body painted (userbox text, a result line): show it with the screen
     this.takeCells(out);
     if (followMachine && out.stateEnter && this.exec.procs[out.stateEnter]) {
       return this.runMachine(out.stateEnter, it, gen, ctx.preConfirmed);
@@ -1502,7 +1342,7 @@ class IpoProgram {
   /**
    * After a key or a machine ran: follow the menu/screen it set.
    * @param {Emissions} out - the run's emissions
-   * @param {IpoMenuItem} it - the key (unused; kept for callers)
+   * @param {IpoMenuItem} it - unused
    * @param {number} gen - the navigation generation
    * @returns {Promise<boolean>}
    */
@@ -1513,9 +1353,7 @@ class IpoProgram {
       return true;
     }
     this.filterChanged = false;
-    // a key that switches menu or screen and THEN viewopens (the E46 M3
-    // MSS54's Read: setmenu(m_fehler_lesen), INPAapiFsLesen, viewopen) keeps
-    // its view over the new backdrop, as INPA's viewer window does
+    // A view opened with a menu switch stays on top of the new menu.
     if (out.menu && out.menu !== this.menu && this.exec.procs[out.menu]) {
       return this.openMenu(out.menu, {
         screen: out.screen || null,
@@ -1524,8 +1362,7 @@ class IpoProgram {
       });
     }
     if (out.screen) {
-      // a setscreen re-runs the screen even when it is the same one: INPA
-      // restarts its cycle (the idle-actuator keys redraw their readout)
+      // setscreen restarts even the same screen.
       await this.showScreen(out.screen, out.screenFrequent);
       if (out.view && gen === this.gen) {
         this.adoptView(out.view);
@@ -1539,21 +1376,17 @@ class IpoProgram {
   }
 
   /**
-   * Navigation Back = INPA's F10 when the menu has one, else the root: exit.
+   * Back: INPA's F10 when the menu has one; on the root menu, exit.
    * @returns {Promise<boolean|void>}
    */
   async back() {
-    // a flash is running: the script's screen stays up (core/nav-lock.js)
+    // Stay put while a flash runs.
     if (typeof navRefuse === 'function' && navRefuse()) return;
     if (this.running || this.busy) {
       this.queued = 'back';
       return;
     }
-    // On the root menu, a key like Ident or Code only swaps the screen
-    // (setscreen without setmenu) and the menu's own F10 is "End", which
-    // leaves the module. Esc there first returns to the screen the entry
-    // set, so one Esc undoes the screen and the next one leaves -- INPA's
-    // main menu never strands the user on a sub-screen.
+    // On the root menu, Esc first returns to the entry's screen.
     if (
       this.menu &&
       this.menu === this.rootMenu &&
@@ -1570,24 +1403,17 @@ class IpoProgram {
   }
 
   /**
-   * Leave the module: inpaexit is what the script owes the ECU on the way
-   * out (DIAGNOSE_ENDE, INPAapiEnd) -- a release, so it does not prompt.
+   * Leave the module by running inpaexit, without prompting.
    * @returns {Promise<void>}
    */
   async leaveModule() {
     if (this.closed || this.leaving) return;
-    // a flash is running: Exit waits for it too (core/nav-lock.js)
+    // Never leave while a flash runs.
     if (typeof navRefuse === 'function' && navRefuse()) return;
-    // inpaexit runs BEFORE the program is marked closed: drive() answers a
-    // closed program with "cancelled" at its first step, so marking it first
-    // meant the exit proc's own job (DIAGNOSE_ENDE) never reached the wire
-    // and the module was left mid-session. `leaving` keeps a second leave,
-    // or a key pressed meanwhile, from starting anything.
+    // Mark closed only after inpaexit, or drive() cancels it before it ends the session.
     this.leaving = true;
     this.stopCycle();
-    // the leaving menu's release (its Back job, registered on entry) goes
-    // first, while the session is still open; the bus lock keeps that
-    // order on the wire even though the release is not awaited
+    // Send the menu's release first, while the session is open.
     if (typeof registerMenuLeave === 'function')
       registerMenuLeave(null, null, null, null);
     if (this.exec.procs.inpaexit) {
@@ -1608,7 +1434,7 @@ class IpoProgram {
   }
 
   /**
-   * The view is being torn down by navigation: stop, keep the release.
+   * Stop for navigation, keeping the release registered.
    * @returns {void}
    */
   close() {

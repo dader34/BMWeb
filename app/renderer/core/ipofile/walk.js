@@ -1,15 +1,11 @@
 /**
- * @file The .IPO token walker, in JavaScript.
+ * @file Splits an .IPO proc body into tokens.
  *
- * Port of tools/decompile/ipo_disasm.py's walk() plus its BUILTINS and BINOPS
- * tables. Every token is 4 bytes except the inline LINE/ITEM headers and the
- * `%STATE` label, and every field this emits (op, n, sc, ref, kind, name, to,
- * at, t, v, label, nr, dwords, keys, type, index, bytes) matches the Python
- * name for name -- the shipped exec dumps are that walker's output, and the
- * runtime that consumes them cannot tell the two producers apart.
+ * Token fields must match tools/decompile/ipo_disasm.py's walk(), which
+ * produced the shipped exec dumps.
  */
 
-/** Builtin call numbers to names, as the disassembler names them. */
+/** Builtin call number -> name. */
 const IPOF_BUILTINS = {
   0x00: 'setmenutitle',
   0x01: 'setmenu',
@@ -92,12 +88,10 @@ const IPOF_BUILTINS = {
   0x9d: 'StructureInt',
   0x9e: 'StructureLong',
   0x9f: 'StructureString',
-  // BMWeb's own builtins (app/renderer/home/bmweb.h): a script of the
-  // app's own can ask the host for a pick and a status line. Numbered past
-  // every number the INPA corpus uses, so a BMW script never collides.
+  // the app's own builtins (home/bmweb.h), numbered above INPA's
   0xe0: 'bmweb_pick',
   0xe1: 'bmweb_status',
-  // the recovery script's (home/bmweb-recovery.h): start a step, read a field
+  // recovery script builtins (home/bmweb-recovery.h)
   0xe2: 'bmweb_recovery',
   0xe3: 'bmweb_recovery_read',
 };
@@ -135,12 +129,7 @@ const IPOF_DECL_LOCALS = {
 };
 
 /**
- * Call names of the coding-dispatcher dialect (the `A_<cabd>` files).
- *
- * Same bytecode, a different host table: these files' calls index the coding
- * host, so decoding one with the screen table would name every call wrongly.
- * Carried so the reader reports a dropped coding file honestly rather than as
- * a screen script full of unknown builtins.
+ * Call names for coding dispatchers (`A_<cabd>` files).
  * @type {Object<number, string>}
  */
 const IPOF_CDH_NAMES = {
@@ -237,10 +226,9 @@ const IPOF_CDH_NAMES = {
 const IPOF_INLINE_OPS = { 0x21: 1, 0x22: 1, 0x24: 1 };
 
 /**
- * Format a builtin's fallback name the way the Python's f-string does.
- *
- * @param {number} n The builtin number.
- * @returns {string} `builtin_xx`, two lowercase hex digits.
+ * Fallback name for an unknown builtin.
+ * @param {number} n
+ * @returns {string} `builtin_xx`.
  */
 function ipofBuiltinName(n) {
   const hex = n.toString(16);
@@ -248,18 +236,11 @@ function ipofBuiltinName(n) {
 }
 
 /**
- * Try to read a `%STATE` label token at `i`.
- *
- * The token is `%NAME \n <u32 index> 0a`, and it sits where a 4-byte token
- * would. The '%' is part of the token: keying on the shape alone matches
- * pool markers inside ordinary format strings and swallows the instructions
- * after each.
- *
- * @param {Uint8Array} data The file bytes.
- * @param {number} i Offset to read at.
+ * Read a `%NAME \n <u32 index> 0a` state label at `i`, or null.
+ * @param {Uint8Array} data
+ * @param {number} i
  * @param {number} hi End of the proc body.
- * @returns {{tok: Object, next: number}|null} The token and the offset after
- *   it, or null when these bytes are not a label.
+ * @returns {{tok: Object, next: number}|null}
  */
 function ipofReadState(data, i, hi) {
   if (data[i] !== 0x25) return null;
@@ -281,18 +262,11 @@ function ipofReadState(data, i, hi) {
 }
 
 /**
- * Try to read an inline LINE / ITEM header at `i`.
- *
- * Layout: op + u16 0x000a + pad + u16 nr + caption \n + key list \n + pad +
- * u16 end-dword. LINE's second string is its result-key list, usually empty;
- * when empty the tail bytes look like an ordinary token, which is what makes
- * reading the second newline mandatory rather than optional.
- *
- * @param {Uint8Array} data The file bytes.
- * @param {number} i Offset to read at.
+ * Read an inline LINE / ITEM header at `i`, or null.
+ * @param {Uint8Array} data
+ * @param {number} i
  * @param {number} hi End of the proc body.
- * @returns {{tok: Object, next: number}|null} The token and the offset after
- *   it, or null.
+ * @returns {{tok: Object, next: number}|null}
  */
 function ipofReadInline(data, i, hi) {
   const op = data[i];
@@ -303,7 +277,6 @@ function ipofReadInline(data, i, hi) {
   const label = ipofLatin1(data, i + 6, j);
   const j2 = ipofFindNl(data, j + 1, Math.min(hi, j + 260));
   const second = j2 >= 0 ? ipofLatin1(data, j + 1, j2) : '';
-  // +4, not +3: the end-dword u16 occupies data[j2+2:j2+4]
   if (!(j2 >= 0 && j2 + 4 <= hi)) return null;
   const tok = {
     op: op === 0x24 ? 'ITEM' : 'LINE',
@@ -317,21 +290,13 @@ function ipofReadInline(data, i, hi) {
 }
 
 /**
- * The token stream of one proc body.
- *
- * Jump tokens carry `to`, the target resolved to a byte offset: targets are
- * dword indices relative to the ENCLOSING BLOCK (the proc body after its
- * header, or the bytes after the nearest ITEM/LINE header), which `base`
- * tracks.
- *
- * @param {Uint8Array} data The file bytes.
+ * Tokenize one proc body; jump targets become absolute byte offsets.
+ * @param {Uint8Array} data
  * @param {number} lo First byte of the body.
- * @param {number} hi End of the body, exclusive.
- * @param {Array<Array>} pool The constant pool entries.
- * @param {Object<number, string>} [names] Call-name table override, for the
- *   dialects that index a different host table.
- * @returns {{toks: Object[], unknown: number, len: number}} The tokens, the
- *   count of undecoded bytes, and the body length.
+ * @param {number} hi Exclusive.
+ * @param {Array<Array>} pool
+ * @param {Object<number, string>} [names] Call-name table override.
+ * @returns {{toks: Object[], unknown: number, len: number}} unknown = undecoded bytes.
  */
 function ipofWalk(data, lo, hi, pool, names) {
   const callNames = names || IPOF_BUILTINS;
@@ -352,7 +317,7 @@ function ipofWalk(data, lo, hi, pool, names) {
     if (inl) {
       toks.push(inl.tok);
       i = inl.next;
-      base = i; // jumps inside this body count from here
+      base = i; // jumps in this section count from here
       continue;
     }
     if (i + 4 > hi) {
@@ -369,7 +334,7 @@ function ipofWalk(data, lo, hi, pool, names) {
     } else if (b0 === 0x01 && (b1 === 0x00 || b1 === 0x02 || b1 === 0x03)) {
       toks.push({ op: 'var', n: u16, sc: b1 });
     } else if (b0 === 0x03 && (b1 === 0x00 || b1 === 0x02 || b1 === 0x03)) {
-      // push THROUGH a reference param: reading an out/inout param's value
+      // read through an out/inout param
       toks.push({ op: 'var', n: u16, sc: b1, ref: true });
     } else if (b0 === 0x06 && b1 >= 0x00 && b1 <= 0x03) {
       toks.push({ op: 'store', n: u16, sc: b1 });
@@ -380,9 +345,7 @@ function ipofWalk(data, lo, hi, pool, names) {
     } else if (b0 === 0x02) {
       toks.push({ op: 'procref', kind: b1, n: u16 });
     } else if (b0 === 0x09) {
-      // an unnamed operator keeps an explicit null: the Python's dict lookup
-      // yields None and the field is present in every shipped dump, so a
-      // JS `undefined` would drop the key and diverge
+      // null, not undefined, to keep the key like the shipped dumps
       toks.push({ op: 'binop', n: mid, name: IPOF_BINOPS[mid] || null });
     } else if (b0 === 0x0a && b1 === 0x00) {
       if (!toks.length) toks.push({ op: 'block', dwords: u16 });

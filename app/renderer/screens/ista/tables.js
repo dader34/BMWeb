@@ -1,22 +1,12 @@
 /**
- * @file The ISTA pages that are a TABLE: Operations Finished and Active, the
- * Control unit list, Repair history, and the Service plan's three lists.
- *
- * They are all the same shape in ISTA -- a header row, rows the reader picks
- * from, a status line counting them and a bottom bar acting on the
- * selection -- so they are all drawn here from data the app already holds,
- * and none of them reads the car.
- *
- * THE SERVICE PLAN IS NOT A SECOND FAULT LIST. Its rows are DOCUMENTS: the
- * procedures a stored fault points at, grouped under the fault that pointed
- * at them. That is why the group heading rows exist and why the Type column
- * carries a document class rather than a module name.
+ * @file ISTA table pages: Finished operations, Control unit list, Repair
+ * history, Service plan lists and stored scan reports. None reads the car.
  */
 
 /* exported istaPageFinished istaPageUnitList istaUnitListOrder istaPageHistory
    istaPageServicePlan istaModuleGroups istaPageReport istaPlanStateCell */
 
-/** How ISTA colours a module's state square. */
+/** State square class per module state. */
 const ISTA_STATE_CLASS = {
   ok: 'ok',
   faults: 'warn',
@@ -26,7 +16,7 @@ const ISTA_STATE_CLASS = {
 
 /**
  * Operations / Finished: every scan the Garage kept for this car.
- * @param {HTMLElement} host - where to draw
+ * @param {HTMLElement} host
  * @param {object} ctx - {car, onPick}
  * @returns {object[]} the scans drawn
  */
@@ -39,8 +29,6 @@ function istaPageFinished(host, ctx) {
   const body = scans
     .map((s, i) => {
       const sum = s.summary || {};
-      // what the scan FOUND, in the tool's one-line form: a scan is a
-      // result, not just an event, and the row has to say which
       const result =
         s.kind === 'ident'
           ? `${sum.modules || 0} modules identified`
@@ -78,8 +66,8 @@ function istaPageFinished(host, ctx) {
 }
 
 /**
- * Repair history: the same scans, in the tool's three columns.
- * @param {HTMLElement} host - where to draw
+ * Repair history: the same scans, in three columns.
+ * @param {HTMLElement} host
  * @param {object} ctx - {car, onPick}
  * @returns {object[]} the scans drawn
  */
@@ -127,16 +115,9 @@ function istaPageHistory(host, ctx) {
 }
 
 /**
- * Which of ISTA's three groups a config section belongs to.
- *
- * ISTA files every module under Power train, Chassis and suspension or Body.
- * The chassis config already groups its modules into sections with names of
- * its own (Engine, Transmission, Chassis, Body, Communication), so this is a
- * mapping between two vocabularies and not a guess about any one module:
- * engine and gearbox drive the car, the chassis section holds what steers
- * and stops it, and everything else is body.
- * @param {string} section - the config section's name
- * @returns {string} the ISTA group
+ * The ISTA group a config section belongs to.
+ * @param {string} section - config section name
+ * @returns {string} Power train, Chassis and suspension, or Body
  */
 function istaModuleGroup(section) {
   const s = String(section || '').toLowerCase();
@@ -148,9 +129,9 @@ function istaModuleGroup(section) {
 }
 
 /**
- * The chassis's modules, grouped the way ISTA groups them.
+ * The chassis's modules, in ISTA's groups.
  * @param {object|null} config - a chassis config
- * @returns {Array<{name: string, ecus: object[]}>} the groups, in ISTA order
+ * @returns {Array<{name: string, ecus: object[]}>} in ISTA order
  */
 function istaModuleGroups(config) {
   const order = [
@@ -171,22 +152,7 @@ function istaModuleGroups(config) {
 }
 
 /**
- * Vehicle information / Control unit list.
- *
- * ONE ROW PER SLOT, not per SGBD the chassis could carry. See slots.js: the
- * config lists eight engine variants for an E46 because the model ran with
- * any of them, and drawing that list gave one car eight engines with the
- * installed one's faults smeared across its siblings.
- * @param {HTMLElement} host - where to draw
- * @param {object} ctx - {slots, onPick}
- * @returns {object[]} the rows drawn
- */
-/**
- * The list's order: what has faults first, then what answered clean, then
- * what did not answer, then what was never read. The tool draws the
- * config's order and a technician scans for the amber squares; this puts
- * them at the top so one glance says what the car has. Stable within a
- * state, so the config's order still holds inside each band.
+ * Stable sort: faults, then ok, silent, unread.
  * @param {object[]} slots - from istaSlots
  * @returns {object[]} a sorted copy
  */
@@ -200,6 +166,12 @@ function istaUnitListOrder(slots) {
     .map(([s]) => s);
 }
 
+/**
+ * Control unit list: one row per slot.
+ * @param {HTMLElement} host
+ * @param {object} ctx - {slots, onPick}
+ * @returns {object[]} the rows drawn
+ */
 function istaPageUnitList(host, ctx) {
   const rows = istaUnitListOrder(ctx.slots || []);
   const body = rows
@@ -236,14 +208,9 @@ function istaPageUnitList(host, ctx) {
 }
 
 /**
- * The State column's glyph for a plan row.
- *
- * The frames draw a small square whose fill says what happened to the row,
- * and the footer's legend names the five states. An unrun row draws the
- * empty square rather than nothing at all, because the column has to read
- * as "not called yet" rather than as a missing value.
+ * A plan row's State square; unrun rows show an empty one.
  * @param {string} state - none | performed | canceled | suspected | minimized
- * @returns {string} HTML for the cell
+ * @returns {string} HTML
  */
 function istaPlanStateCell(state) {
   const s = String(state || 'none');
@@ -261,17 +228,11 @@ function istaPlanStateCell(state) {
 }
 
 /**
- * Service plan: Hit list, Test plan or Programming plan.
- *
- * The rows are DOCUMENTS, grouped under whatever pointed at them. The hit
- * list groups by the fault whose text matched a procedure; the test plan
- * groups by whatever added the row. A group with no rows still draws its
- * heading, because "this fault has no procedure in this build" is worth
- * seeing.
- * @param {HTMLElement} host - where to draw
+ * A Service plan list: documents grouped under what pointed at them.
+ * @param {HTMLElement} host
  * @param {object} ctx - {groups, onPick, onOpen, onSort, state, sortable,
  *   desc, empty}
- * @returns {object[]} the flat row list, in draw order
+ * @returns {object[]} the flat rows, in draw order
  */
 function istaPageServicePlan(host, ctx) {
   const groups = ctx.groups || [];
@@ -279,9 +240,6 @@ function istaPageServicePlan(host, ctx) {
   const flat = [];
   let html = '';
   for (const g of groups) {
-    // a GROUP CARRIES ITS OWN PRIORITY. The frames show the grey component
-    // heading with a number in the Priority column, which is how a reader
-    // sees which component to start with before opening anything.
     const gp = g.priority == null ? '' : String(g.priority);
     html +=
       `<tr class="irgroup"><td colspan="3">${esc(g.title)}</td>` +
@@ -304,8 +262,7 @@ function istaPageServicePlan(host, ctx) {
     }
   }
 
-  // the Priority header carries the tool's sort arrow, and it is the only
-  // sortable column the frames offer
+  // Priority is the only sortable column.
   const arrow = ctx.desc ? '▼' : '▲';
   const prio = ctx.sortable
     ? `<th class="irplan-sort" role="button" tabindex="0">Priority ` +
@@ -363,18 +320,8 @@ if (typeof module !== 'undefined' && module.exports) {
 }
 
 /**
- * A stored scan, drawn as the workshop tool draws it.
- *
- * The Garage's own report is a faithful copy of INPA's printout: monospace,
- * its own headings, Share and Save keys. That is the right thing on the
- * INPA side and the wrong thing here, where every other page is a table. So
- * a scan opened from inside the shell is redrawn as one table per module in
- * the tool's own language, rather than the INPA sheet in a workshop frame.
- *
- * The two kinds answer different questions and get different columns: an
- * identification scan is label/value per module, a fault scan is ISTA's own
- * five fault columns.
- * @param {HTMLElement} host - where to draw
+ * A stored scan as one table per module.
+ * @param {HTMLElement} host
  * @param {object} scan - a GarageScan
  * @returns {void}
  */

@@ -2,16 +2,12 @@ import Foundation
 import Network
 import WebKit
 
-/// TCP sockets for the page. The page's adapter port (adapter-port.js,
-/// NativePipe) calls `window.bmwebTcp.connect/send/close`, which this
-/// installs as a user script forwarding to the `tcp` message handler, and
-/// hears back through `window.bmwebTcpEvent(id, kind, payload)`: 'connected',
-/// 'data' (base64), 'close', 'error' (message). Bytes cross as base64 both
-/// ways, one message per chunk, nothing in between.
+/// TCP sockets for the page: `window.bmwebTcp.connect/send/close` in, and
+/// `window.bmwebTcpEvent(id, kind, payload)` back. Bytes cross as base64.
 final class TcpBridge: NSObject, WKScriptMessageHandler {
     static let handlerName = "tcp"
 
-    /// What the page gets before any of its own scripts run.
+    /// Injected before the page's own scripts.
     static let userScript = """
     (() => {
       const post = (m) => window.webkit.messageHandlers.tcp.postMessage(m);
@@ -39,7 +35,7 @@ final class TcpBridge: NSObject, WKScriptMessageHandler {
     })();
     """
 
-    /// Opens the shell's adapter sheet (the page asked).
+    /// Opens the adapter sheet.
     var onOpenSettings: () -> Void = {}
 
     private weak var webView: WKWebView?
@@ -99,7 +95,7 @@ final class TcpBridge: NSObject, WKScriptMessageHandler {
                 self.emit(id, "close", nil)
                 self.connections[id] = nil
             case .waiting(let error):
-                // no route yet (the phone not on the adapter's network): say so rather than hang
+                // no route (not on the adapter's network): fail, don't hang
                 self.emit(id, "error", "no route to \(host):\(port) (\(error.localizedDescription))")
                 conn.cancel()
             default:

@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-// The remote seam, headless. No WebRTC here -- that is browser plumbing --
-// but the message protocol and the car-route classifier are pure and are
-// exactly what a wrong edit would break.
+// Checks the remote session's pure parts (no WebRTC): the message protocol,
+// the car-route classifier, the owner's consent and write gates, and teardown.
 const assert = require('assert');
 global.window = undefined;
 global.crypto = require('crypto').webcrypto;
@@ -14,8 +13,8 @@ global.Response = class {
     return JSON.parse(this.body);
   }
 };
-// remote.js holds the engine (Remote + REMOTE_CAR_ROUTE); remote-ui.js holds
-// the helper shim + overlays, split out of the old monolith.
+// remote.js holds the engine (Remote + REMOTE_CAR_ROUTE); remote-ui.js the
+// helper shim and overlays
 const {
   Remote,
   REMOTE_CAR_ROUTE,
@@ -97,20 +96,15 @@ const ok = (m) => {
   assert.strictEqual(body.sets[0].JOB_STATUS, 'OKAY');
   ok('protocol: helper req -> owner res -> a Response api() can consume');
 
-  // ---- 4. a request before the channel opens WAITS for it ---------------------
-  // (the second-connect bug: the cable chip asked /api/port while ICE was still
-  // running, the request fell through to the local shim, and a machine with no
-  // cable said "no cable" about someone else's car)
+  // ---- 4. a request before the channel opens waits for it ----------------------
+  // (it must never fall through to the local shim and answer about this machine)
   sent.length = 0;
   Remote.chan = null; // joined, channel not yet up
   const early = Remote.request('/api/port');
   await tick();
   assert.strictEqual(sent.length, 0, 'nothing sent while the channel is down');
   assert.strictEqual(Remote.waiters.length, 1, 'the request is parked');
-  // the channel arrives and opens: _wire hooks it. On open the helper now sends
-  // a `hello` and PARKS -- consent first. The parked car request must NOT flush
-  // until the owner admits (an untrusted helper cannot command the car merely by
-  // completing ICE).
+  // a parked car request waits for the owner's consent
   const chan = {
     readyState: 'connecting',
     send: (s) => sent.push(JSON.parse(s)),
@@ -164,8 +158,7 @@ const ok = (m) => {
   Remote.role = 'owner';
   Remote.chan = { readyState: 'open', send: (s) => oreq.push(JSON.parse(s)) };
   Remote.accepted = true;
-  // a realistic classifier so read jobs are seen as reads and *_SCHREIBEN as
-  // writes -- mirrors bestvm's isWriteJob (read token wins, else default-deny)
+  // a classifier like bestvm's isWriteJob: read token wins, else default-deny
   global.isWriteJob = (n) => !/LESEN|STATUS|READ/i.test(String(n || ''));
   // read-only: a write route is refused without ever fetching
   Remote.access = 'ro';
@@ -213,9 +206,7 @@ const ok = (m) => {
     path: '/api/ecu/zke5/clear/FS_LOESCHEN',
   });
   assert.strictEqual(oreq.at(-1).status, 200, 'an approved write runs');
-  // reads are never gated even with confirm on -- NONE of these may prompt:
-  // /port and /state (no job name -> must not hit the default-deny classifier),
-  // and an actual read job on a /run/ route.
+  // reads are never gated, even with confirm on
   let gateCalls = 0;
   Remote.onGate = async () => {
     gateCalls++;
@@ -232,9 +223,7 @@ const ok = (m) => {
     assert.strictEqual(oreq.at(-1).status, 200, `read runs through: ${p}`);
   }
   assert.strictEqual(gateCalls, 0, 'no read of any kind prompts the owner');
-  // ONE APPROVAL PER USER ACTION. A key press is several jobs; the runtime
-  // tags each with the action, the owner is asked once, the rest pass. A
-  // different action asks again; the script's session plumbing never asks.
+  // one approval per user action; session plumbing never asks
   gateCalls = 0;
   const seenActions = [];
   Remote.onGate = async (j) => {
@@ -283,8 +272,7 @@ const ok = (m) => {
     path: '/api/ecu/ms450ds0/run/DIAGNOSE_AUFRECHT',
   });
   assert.strictEqual(gateCalls, 2, 'a keep-alive never prompts');
-  // WAITING ON A PERSON: a helper's write/activation request raises the
-  // awaiting flag until the owner answers; a read never does
+  // a write request raises the awaiting flag until the owner answers; a read never
   {
     Remote.role = 'helper';
     Remote.access = 'rw';
@@ -320,8 +308,7 @@ const ok = (m) => {
     Remote.onAwait = null;
   }
 
-  // VERSION GATE: a helper on another build is refused before the owner is
-  // asked, and told both versions; the same build is admitted as before
+  // version gate: a helper on another build is refused before the owner is asked
   {
     Remote._teardown();
     Remote.role = 'owner';
@@ -419,9 +406,6 @@ const ok = (m) => {
   ok('request() outside a session rejects instead of pretending');
 
   // ---- 7. ICE is gathered first and rides inside the offer -- no trickle ----
-  // (the regression: candidates went through the KV mailbox one write each,
-  // which is eventually consistent across edge locations; same-LAN peers
-  // never noticed, a phone on data hung at "negotiating" every first try)
   global.RTCPeerConnection = class {
     constructor() {
       this.connectionState = 'new';
@@ -443,8 +427,7 @@ const ok = (m) => {
         sdp: d.sdp + ' (no candidates yet)',
       };
       this.iceGatheringState = 'gathering';
-      // candidates arrive after a beat, then gathering completes and the
-      // local description is the full one
+      // candidates arrive, then gathering completes
       setTimeout(() => {
         this.onicecandidate &&
           this.onicecandidate({ candidate: { c: 'host1' } });
@@ -512,7 +495,7 @@ const ok = (m) => {
   Remote.chan = null;
 
   // ---- 9. share persistence: survives a reload, expires, clears on end -------
-  // a tiny in-memory localStorage so the persistence helpers are exercisable
+  // in-memory localStorage
   const store = new Map();
   global.localStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
@@ -532,7 +515,7 @@ const ok = (m) => {
     s && s.code === 'ABCD2345' && s.access === 'ro',
     'a share round-trips through storage'
   );
-  // an OLD share that was never joined is expired and unresumable
+  // an old share that was never joined is expired and unresumable
   store.set(
     Remote.SHARE_KEY,
     JSON.stringify({
@@ -546,7 +529,7 @@ const ok = (m) => {
     null,
     'a >5-min never-joined share is dropped'
   );
-  // an old share that WAS joined stays resumable (established sessions persist)
+  // an old share that was joined stays resumable (established sessions persist)
   store.set(
     Remote.SHARE_KEY,
     JSON.stringify({

@@ -1,13 +1,6 @@
 #!/usr/bin/env node
-// The factory coding tool's own rules, as read out of NCSEXPER.exe
-// (2026-10-26), against the shipped E46 tables:
-//
-//   the vehicle order -> AT rows (type key, options, E words, dates, conditions)
-//   the coding key    -> ZST rows (GM by value, SA/VN by bits, all-zero = any)
-//   the coding file   -> its SGVT row (must hold; adds version keywords)
-//   the CVT           -> exactly one rule per group, later entries overwrite
-//   undecided functions -> their only value, or refused
-//   the netto build   -> unused bits (UNBELEGT) get the description's fill
+// Checks the factory coding rules (vehicle order, coding key, CVT, netto
+// build) against the shipped E46 tables.
 //
 // Run: node tools/verify/test_ncs_factory.js
 const assert = require('assert');

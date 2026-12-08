@@ -1,19 +1,5 @@
 #!/usr/bin/env node
-// Does the RENDERER's path to the VM work -- not just the VM itself?
-//
-// tools/test_bestvm.js feeds the VM raw wire frames from a fixture bundle.
-// The app has no such bundle: it has whatever the engine published as job
-// results, and vmbridge.js has to turn that back into frames. Two lossy
-// steps live in there and both were wrong on the first try:
-//
-//   * _TEL_ANTWORT is the PAYLOAD, header stripped ("61-F0-..."), where
-//     xsend expects the wire frame ("9A-F1-12-61-F0-...").
-//   * the frame carries a trailing CHECKSUM that jobs count in their length
-//     check, so omitting it yields ERROR_ECU_INCORRECT_LEN.
-//
-// Neither is visible to test_bestvm.js, which is why this exists. It drives
-// vmObserve() exactly as core.js does, with the engine's own published
-// results as input.
+// Checks vmObserve rebuilds wire frames from published results and agrees with the captured runs.
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -21,15 +7,12 @@ const TT = require('./ecu_tree.js');
 
 const ROOT = path.join(__dirname, '..', '..');
 
-// A browser-ish sandbox: globals rather than modules, fetch reading data/.
+// browser-like sandbox; fetch reads data/
 const ctx = {
   console,
   window: {},
   Settings: { get: (k, d) => (k === 'vm' ? 'shadow' : d) },
-  // vmbridge asks for data/job-code/<sgbd>.json and data/sgbd-tables/<sgbd>
-  // .json, which is how the app's own shim addresses them. Those flat folders
-  // are gone -- the generated data lives per car now -- so map the request
-  // onto the tree rather than teaching the renderer a second layout.
+  // map job-code and sgbd-tables requests onto the per-car tree
   fetch: async (p) => {
     let m = /^data\/job-code\/(.+)\.json$/.exec(p);
     if (m && m[1] !== 'index') {
@@ -57,9 +40,6 @@ vm.runInContext(
 
 const fixP = path.join(ROOT, 'data/sim-captures/vmfix.json');
 if (!fs.existsSync(fixP)) {
-  // This used to exit 0 -- a machine without the gitignored fixture reported
-  // the bridge fine having replayed nothing. A test that cannot run must say
-  // so and fail, like the rest of the suite.
   console.error(
     'FAIL: missing data/sim-captures/vmfix.json;' +
       ' fetch it with python3 scripts/setup/fetch_repo_data.py' +
@@ -69,9 +49,7 @@ if (!fs.existsSync(fixP)) {
 }
 const fix = JSON.parse(fs.readFileSync(fixP, 'utf8'));
 
-// Only cases where the engine actually published telegrams can be replayed
-// this way -- that IS the bridge's input, so a case without them is out of
-// scope rather than a failure.
+// only cases that published telegrams can be replayed
 const usable = fix.cases.filter((c) =>
   (c.sets || []).some((s) => s._TEL_ANTWORT)
 );
@@ -117,10 +95,7 @@ const usable = fix.cases.filter((c) =>
     console.log('jobs with differences:');
     for (const w of worst.slice(0, 12)) console.log(`  ${w}`);
   }
-  // The bridge is a lossy reconstruction of frames the engine already
-  // consumed; a handful of jobs legitimately cannot be rebuilt (DS2 framing
-  // carries no separable header, multi-telegram jobs publish one pair). Hold
-  // the line where it is rather than at 100%, so a regression is visible.
+  // some jobs cannot be rebuilt, so the floor is below 100%
   const rate = (checked - disagreed) / Math.max(checked, 1);
   if (rate < 0.95) {
     console.log(`\nFAIL: bridge agreement ${(100 * rate).toFixed(1)}% < 95%`);

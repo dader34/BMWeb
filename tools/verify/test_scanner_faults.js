@@ -1,12 +1,5 @@
 #!/usr/bin/env node
-// BMWeb Scanner's Errors window (app/renderer/screens/scanner/
-// scanner-faults.js) held to BMW Scanner 1.4.0.7 itself: every unit on the
-// E46 is read through the answers its USB capture recorded (fixtures/
-// scanner-faults.json), and the faults, codes, texts and present markers
-// must be exactly what the reference's own fault and text routines produced
-// from the same answers (run over its memory dump).
-//
-// Run: node tools/verify/test_scanner_faults.js
+// Checks the Scanner's Errors window matches the reference tool on captured answers.
 const assert = require('assert');
 const path = require('path');
 const fx = require(path.join(__dirname, 'fixtures/scanner-faults.json'));

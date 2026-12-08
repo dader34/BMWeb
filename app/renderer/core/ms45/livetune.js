@@ -1,51 +1,40 @@
 /**
- * @file Live tuning of an MS45 running the live-tune program build.
+ * @file Live tuning of an MS45 running the live-tune program: calibration
+ * edits take effect while the engine runs (service 2C, local id 6C).
  *
- * The build mirrors opened calibration ranges into RAM and reads them
- * through the lookup library, so an edit takes effect while the engine
- * runs. Its service rides the define-packet service (2C) under local id 6C.
- * See docs/livetune-design.md (ms45-emu) for the DME side.
- *
- * The client speaks to builds 5 and 6: the client places each mirror (op
- * 07) in one of the DME's RAM pools or on "the shelf", the blank end of the
- * calibration sector (op 06), moving the table edited longest ago out of
- * RAM when it runs out; the single values the program reads straight from
- * the calibration are live too, each a mirror of a byte or two, placed on
- * the RAM the DME already keeps for the ones it reads often
- * (`loadSingles`); build 6 puts one more on the processor's data
- * breakpoint (op 09), so the last single value edited is live wherever it
- * is (`watch`); the key-off saves what is open when asked (op 08) and keeps
- * the safety monitor's sum in step. An earlier build answers the ping with
- * its version and is refused.
+ * Open tables are mirrored in DME RAM, or on the shelf (the calibration
+ * sector's blank end) when RAM runs out. Key-off can save everything into
+ * the calibration (`askSave`). Builds older than LT_VERSION_MIN are refused.
  */
 /* exported LT_STATUS, LT_VERSION, LT_VERSION_MIN, LT_POOLS, LT_SHELF, LT_SINGLES, LtError, LiveTune */
 
 const LT_LOCAL_ID = 0x6c;
-const LT_ACK = [0x7f, 0x2c, 0x12]; // every op, and a build-less DME, answer this
+const LT_ACK = [0x7f, 0x2c, 0x12]; // every op answers this, as does a DME without the build
 const LT_CAL_BASE = 0xffe40000;
 const LT_DESC_MAGIC = 0x6c690000;
-const LT_PACKET = 0xf0; // the one local identifier the stock define-by-address accepts
-/** The current build, and the earliest this client still drives (without the watch). */
-const LT_VERSION = 6;
+const LT_PACKET = 0xf0; // the only id the stock define-by-address accepts
+/** Current build, and the oldest still supported. */
+const LT_VERSION = 7;
 const LT_VERSION_MIN = 5;
-/** Where the build keeps its descriptors: magic, then (base,end,delta) per slot, a zero base ends them. */
+/** First builds with the data breakpoint, and with ranges, close-one and pool edits. */
+const LT_VERSION_WATCH = 6;
+const LT_VERSION_SPAN = 7;
+/** Descriptor table: magic, then (base,end,delta) per slot until a zero base. */
 const LT_DESC = 0x3f9c48;
 const LT_DESC_SLOTS = 36;
-const LT_SAVE_ARMED = 0x3f9892; // 0x5A here and the key-off saves
+const LT_SAVE_ARMED = 0x3f9892; // 0x5A here saves at key-off
 const LT_SAVE_ASKED = 0x5a;
-const LT_STATE = 0x3f9e74; // magic, status, count, version, .., last mirror, .., watched base, end, delta
+const LT_STATE = 0x3f9e74;
 const LT_STATE_SIZE = 0x30;
-// the RAM a mirror may live in, and the shelf (calibration offsets).
-// 0x3f9b48-0x3f9c40 is free on paper but is where the DME keeps the value
-// list a tester defines (2C F0, up to 255 bytes from 0x3f9b43): a mirror
-// placed there is overwritten by the next define, so nothing goes there
+// RAM a mirror may use. Never place one in the 2C F0 value list (255 bytes
+// from 0x3f9b43): the next define overwrites it.
 const LT_POOLS = [
   [0x3f9ea4, 0x3fa0a0],
   [0x3f9e10, 0x3f9e74],
   [0x3f9894, 0x3f98b0],
 ];
 const LT_SHELF = [0x1d000, 0x1ff80];
-const LT_SINGLES = 0xfa800; // the single-value table, in the external flash
+const LT_SINGLES = 0xfa800; // single-value table, in external flash
 const LT_SINGLES_MAGIC = 0x53564c31; // "SVL1"
 const LT_SHELF_MAX = 32; // bytes one shelf request programs
 const LT_SHELF_PROBE = 16; // bytes read to tell used shelf from blank
@@ -83,9 +72,8 @@ const LT_STATUS_TEXT = {
 };
 
 /**
- * A live-tune failure, with a code a caller can branch on: `silent`,
- * `absent`, `refused`, `full`, `room`, `verify`, `turning`, `big`, `lost`
- * (the DME restarted and no longer holds what was open).
+ * A live-tune failure with a code: `silent`, `absent`, `refused`, `full`,
+ * `room`, `verify`, `turning`, `big`, `lost` (DME restarted).
  */
 class LtError extends Error {
   /**
@@ -99,12 +87,10 @@ class LtError extends Error {
   }
 }
 
-/** The tester's side of the live-tune service over one DME. */
+/** Client for the live-tune service on one DME. */
 class LiveTune {
   /**
-   * @param {(data: number[]) => Promise<number[]|null>} send - Sends one
-   *   request's data bytes, resolves with the answer's data bytes, or null
-   *   when the DME said nothing.
+   * @param {(data: number[]) => Promise<number[]|null>} send - One request; null when silent.
    */
   constructor(send) {
     this.send = send;
@@ -112,45 +98,47 @@ class LiveTune {
     this.tables = [];
     this.version = 1; // until a state read says otherwise
     this.clock = 0; // orders the tables by last use
-    /** @type {number|null} Where the shelf's blank part starts; null = not looked yet. */
+    /** @type {number|null} Start of the shelf's blank part; null until looked up. */
     this.shelfAt = null;
-    /** @type {((text:string)=>void)|null} Told what a slow step is doing. */
+    /** @type {((text:string)=>void)|null} Progress text for slow steps. */
     this.onProgress = null;
     /**
-     * Version 3: the values with RAM of their own (calibration offset ->
-     * length and address) and the runs of calibration whose every reader is
-     * patched. Null until `loadSingles`.
+     * Values with their own RAM, and calibration runs read only via mirrors.
      * @type {{pool:Map<number,{length:number,address:number}>,runs:number[][]}|null}
      */
     this.singles = null;
     /**
-     * Build 6: the open table on the DME's data breakpoint, whose every
-     * read sees its mirror -- one at a time. Null when none is.
-     * @type {{slot:number,offset:number,length:number}|null}
+     * Range on the DME's data breakpoint; `slot` set when armed for one slot.
+     * @type {{slot:number|null,offset:number,length:number}|null}
      */
     this.watching = null;
+    /**
+     * Pooled values as the DME holds them: calibration offset -> bytes.
+     * @type {Map<number, Uint8Array>}
+     */
+    this.pokes = new Map();
   }
 
-  /** The RAM pools a mirror may be placed in. */
   pools() {
     return LT_POOLS;
   }
 
-  /** Whether the DME runs a build this client can drive. */
   supported() {
     return this.version >= LT_VERSION_MIN;
   }
 
-  /** Whether the build has the data breakpoint (`watch`). */
   canWatch() {
-    return this.version >= LT_VERSION;
+    return this.version >= LT_VERSION_WATCH;
+  }
+
+  /** Breakpoint ranges, close-one-slot and in-place pool edits. */
+  canSpan() {
+    return this.version >= LT_VERSION_SPAN;
   }
 
   /**
-   * Read the external flash by its file offset (the calibration is at
-   * 0x40000): the read-by-address form with a segment byte, as the DME's own
-   * diagnostic job sends it.
-   * @param {number} at - Offset into the external flash.
+   * Read external flash by file offset.
+   * @param {number} at
    * @param {number} length
    * @returns {Promise<Uint8Array>}
    * @throws {LtError} `silent` or `refused`.
@@ -181,9 +169,8 @@ class LiveTune {
   }
 
   /**
-   * Read the DME's single-value table. Without it single values
-   * are sent like before and take effect after a save.
-   * @returns {Promise<boolean>} Whether the DME has one.
+   * Read the DME's single-value table.
+   * @returns {Promise<boolean>} Whether it has one.
    */
   async loadSingles() {
     this.singles = null;
@@ -208,12 +195,33 @@ class LiveTune {
     const out = [];
     for (let i = n; i < n + runs; i++)
       out.push([w16(body, 4 * i), w16(body, 4 * i) + w16(body, 4 * i + 2)]);
-    this.singles = { pool, runs: out };
+    this.singles = { pool, runs: out, base };
     return true;
   }
 
   /**
-   * The value with RAM of its own that a range is exactly, or null.
+   * Every pooled value as the DME holds it.
+   * @returns {Promise<Map<number, Uint8Array>>} Calibration offset -> bytes.
+   */
+  async readPool() {
+    const out = new Map();
+    if (!this.singles || !this.singles.pool.size) return out;
+    let end = this.singles.base;
+    for (const e of this.singles.pool.values())
+      end = Math.max(end, e.address + e.length);
+    const ram = await this.readMemory(
+      this.singles.base,
+      end - this.singles.base
+    );
+    for (const [off, e] of this.singles.pool) {
+      const at = e.address - this.singles.base;
+      out.set(off, ram.slice(at, at + e.length));
+    }
+    return out;
+  }
+
+  /**
+   * The pooled value exactly matching a range, or null.
    * @param {number} offset
    * @param {number} length
    * @returns {{length:number,address:number}|null}
@@ -224,17 +232,13 @@ class LiveTune {
   }
 
   /**
-   * Whether an edit of this range of single values takes effect at once:
-   * every instruction that reads it goes through the mirrors. A range that
-   * only partly matches a value with RAM of its own does not (its readers
-   * read that RAM, which a mirror elsewhere does not reach).
+   * Whether an edit of these single values takes effect at once.
    * @param {number} offset
    * @param {number} length
    * @returns {boolean}
    */
   liveSingle(offset, length) {
-    const w = this.watching;
-    if (w && w.offset === offset && w.length === length) return true;
+    if (this.watched(offset, length)) return true;
     if (!this.singles) return false;
     if (this.pooled(offset, length)) return true;
     for (const [lo, e] of this.singles.pool)
@@ -245,9 +249,23 @@ class LiveTune {
   }
 
   /**
-   * Read the stored calibration (flash) by its offset: the read-by-address
-   * form with a segment byte, as the DME's own diagnostic job sends it.
-   * @param {number} offset - Calibration offset.
+   * Whether a range is open and covered by the data breakpoint.
+   * @param {number} offset
+   * @param {number} length
+   * @returns {boolean}
+   */
+  watched(offset, length) {
+    const w = this.watching;
+    if (!w || offset < w.offset || offset + length > w.offset + w.length)
+      return false;
+    return this.tables.some(
+      (t) => t.offset <= offset && offset + length <= t.offset + t.length
+    );
+  }
+
+  /**
+   * Read the stored calibration.
+   * @param {number} offset
    * @param {number} length
    * @returns {Promise<Uint8Array>}
    * @throws {LtError} `silent` or `refused`.
@@ -257,7 +275,7 @@ class LiveTune {
   }
 
   /**
-   * Whether a mirror sits on a single value's own RAM: it stays there.
+   * Whether a mirror sits on a single value's own RAM.
    * @param {{offset:number,length:number,mirror:number}} table
    * @returns {boolean}
    */
@@ -267,7 +285,7 @@ class LiveTune {
   }
 
   /**
-   * Whether a table's mirror is on the shelf (flash) and not in RAM.
+   * Whether a table's mirror is on the shelf rather than in RAM.
    * @param {{mirror:number}} table
    * @returns {boolean}
    */
@@ -276,8 +294,7 @@ class LiveTune {
   }
 
   /**
-   * Read part of an open table as the DME's lookups see it, wherever its
-   * mirror lives.
+   * Read part of an open table from its mirror.
    * @param {{mirror:number}} table
    * @param {number} at - Offset inside the table.
    * @param {number} length
@@ -290,13 +307,9 @@ class LiveTune {
   }
 
   /**
-   * Tell the DME which pieces of memory its packet is made of: the stock
-   * define-by-address of local identifier F0 (2C F0), which every MS45
-   * program has. One request names them all, a later one replaces it, and
-   * the DME forgets it at a restart. `readPacket` then fetches every piece
-   * in a single exchange -- what several reads by address cost several of.
+   * Define the memory pieces `readPacket` fetches in one exchange (2C F0).
    * @param {Array<{address:number, size:number}>} pieces - Up to 42.
-   * @returns {Promise<boolean>} False when the DME would not take it.
+   * @returns {Promise<boolean>} False when refused.
    * @throws {LtError} `silent`.
    */
   async definePacket(pieces) {
@@ -320,9 +333,7 @@ class LiveTune {
   }
 
   /**
-   * Forget the packet (2C F0 04), as the DME's own measurement-block jobs
-   * do when they are done with it: the identifier is the only one there is,
-   * and BMW's diagnostic jobs use it too.
+   * Clear the packet definition (2C F0 04).
    * @returns {Promise<void>}
    */
   async clearPacket() {
@@ -331,8 +342,7 @@ class LiveTune {
 
   /**
    * Read the packet `definePacket` described.
-   * @returns {Promise<Uint8Array|null>} The pieces' bytes in the order they
-   *   were named; null when the DME has no packet defined (it restarted).
+   * @returns {Promise<Uint8Array|null>} null when none is defined.
    * @throws {LtError} `silent`.
    */
   async readPacket() {
@@ -374,11 +384,7 @@ class LiveTune {
   }
 
   /**
-   * Read the state block back. A null means the magic is not there -- but
-   * note the block is ZERO until the first 6C op initialises it, so a
-   * live-tune DME that has seen no op reads null here too. Use `ping` to
-   * probe for the build; `readState` is for reading the block once an op has
-   * run.
+   * Read the state block; null without its magic (zero until the first op).
    * @returns {Promise<{status:number,count:number,version:number,mirror:number}|null>}
    */
   async readState() {
@@ -386,7 +392,7 @@ class LiveTune {
     const w = (i) =>
       ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
     if (w(0) !== LT_STATE_MAGIC) return null;
-    // the first build kept a RAM address in the version word
+    // build 1 kept a RAM address in the version word
     const v = w(12);
     this.version = v >= 2 && v < 0x100 ? v : 1;
     return {
@@ -394,19 +400,15 @@ class LiveTune {
       count: w(8),
       version: this.version,
       mirror: w(28),
-      // build 6: the range on the data breakpoint, [base, end), or null
+      // data breakpoint range [base, end), or null
       watch: this.canWatch() && w(40) ? [w(36), w(40)] : null,
     };
   }
 
   /**
-   * Probe for the build and bring the state block up: op 04 initialises the
-   * block on a live-tune DME (and does nothing else), so reading it back
-   * then carries the magic. A build-less DME acks 04 with 7F 2C 12 but
-   * leaves the block zero, so this returns null -- the real "is this the
-   * build" test.
+   * Probe for the live-tune build; null when absent.
    * @returns {Promise<{status:number,count:number,version:number,mirror:number}|null>}
-   * @throws {LtError} `silent` or `refused` (no answer / a wrong answer).
+   * @throws {LtError} `silent` or `refused`.
    */
   async ping() {
     const r = await this.send([0x2c, LT_LOCAL_ID, 0x04]);
@@ -425,10 +427,8 @@ class LiveTune {
   }
 
   /**
-   * Send one 6C op and read the state back. Every op is answered with the
-   * stock 7F 2C 12; a different answer, or silence, is a failure. An absent
-   * build is told apart by the state block's missing magic.
-   * @param {number[]} args - The op byte and its arguments.
+   * Send one 6C op and read the state back.
+   * @param {number[]} args - Op byte and arguments.
    * @returns {Promise<{status:number,count:number,version:number,mirror:number}>}
    * @throws {LtError} `silent`, `absent`, or `refused`.
    */
@@ -455,9 +455,7 @@ class LiveTune {
   }
 
   /**
-   * The tables the DME holds open, read from its descriptor table: the
-   * source of truth for slots and mirrors. A page reload forgets what this
-   * client opened while the DME keeps it, so nothing here is assumed.
+   * Tables the DME holds open, from its descriptor table.
    * @returns {Promise<Array<{slot:number,offset:number,length:number,mirror:number}>>}
    */
   async descriptors() {
@@ -482,8 +480,7 @@ class LiveTune {
   }
 
   /**
-   * Whether the DME still holds what this client thinks is open. It does not
-   * after a restart: its RAM, and the open tables with it, start empty.
+   * Whether the DME still holds what we think is open (false after a restart).
    * @returns {Promise<boolean>}
    */
   async inSync() {
@@ -493,22 +490,21 @@ class LiveTune {
   }
 
   /**
-   * Forget everything and take over what the DME holds now.
-   * @returns {Promise<number>} How many tables are tracked.
+   * Forget local state and adopt what the DME holds.
+   * @returns {Promise<number>} Tables tracked.
    */
   async resync() {
     this.tables = [];
     this.shelfAt = null;
+    this.watching = null;
+    this.pokes = new Map();
     await this.op([0x04]);
     return this.adopt();
   }
 
   /**
-   * Take over every table the DME already holds open, so a client that has
-   * just connected (a reloaded page) shows the true count, reads their live
-   * values and can close them. Copies of a range after the first are
-   * skipped: the DME's lookups only ever use the first.
-   * @returns {Promise<number>} How many tables are now tracked.
+   * Track every table the DME already holds open; duplicates after the first are skipped.
+   * @returns {Promise<number>} Tables tracked.
    */
   async adopt() {
     for (const d of await this.descriptors()) {
@@ -528,24 +524,25 @@ class LiveTune {
       t.fixed = this.isFixed(t);
       this.tables.push(t);
     }
-    // and which of them the DME has on its data breakpoint
     const st = await this.readState();
     const w = st && st.watch;
-    const on =
-      w &&
-      this.tables.find(
-        (t) =>
-          (LT_CAL_BASE + t.offset) >>> 0 === w[0] && t.length === w[1] - w[0]
+    if (w) {
+      const offset = (w[0] - LT_CAL_BASE) >>> 0;
+      const on = this.tables.find(
+        (t) => t.offset === offset && t.length === w[1] - w[0]
       );
-    this.watching = on
-      ? { slot: on.slot, offset: on.offset, length: on.length }
-      : null;
+      this.watching = {
+        slot: on ? on.slot : null,
+        offset,
+        length: w[1] - w[0],
+      };
+    } else this.watching = null;
+    if (this.canSpan()) this.pokes = await this.readPool();
     return this.tables.length;
   }
 
   /**
-   * Where a mirror of `length` bytes fits in RAM beside the ones already
-   * there: first fit over the pools, or -1.
+   * First free RAM address for a mirror of `length` bytes, or -1.
    * @param {number} length
    * @returns {number}
    */
@@ -571,9 +568,7 @@ class LiveTune {
   }
 
   /**
-   * Op 07: slot `slot` serves the range from `mirror` -- a RAM address in
-   * a pool (the DME seeds it from where the range reads now) or a
-   * calibration offset on the shelf.
+   * Point a slot's range at `mirror` (RAM address or shelf offset).
    * @param {number} slot
    * @param {number} offset
    * @param {number} length
@@ -592,9 +587,8 @@ class LiveTune {
       ...b3(mirror),
     ]);
     if (st.status === LT_STATUS.OK) {
-      // the breakpoint keeps the mirror it was armed with: a watched table
-      // that moved (parked, or back from the shelf) is armed again
-      if (this.watching && this.watching.slot === slot)
+      // build 6 needs the breakpoint re-armed after a watched table moves
+      if (!this.canSpan() && this.watching && this.watching.slot === slot)
         await this.op([0x09, slot]);
       return;
     }
@@ -609,11 +603,7 @@ class LiveTune {
   }
 
   /**
-   * Where the shelf's blank part starts. The shelf fills from the bottom and
-   * only a save empties it, so what an earlier session left is found by
-   * halving: a few short reads, one when it is empty. A blank-looking stretch
-   * inside written data is caught later -- the DME refuses to program over
-   * anything not blank, and `park` then moves on.
+   * Start of the shelf's blank part, found by binary search.
    * @returns {Promise<number>}
    */
   async shelfStart() {
@@ -640,9 +630,7 @@ class LiveTune {
   }
 
   /**
-   * Move a table's mirror from RAM to the shelf, which frees its RAM. The
-   * DME reads it from there exactly as before; to edit it again it is placed
-   * back in RAM (`open` does that).
+   * Move a table's mirror from RAM to the shelf.
    * @param {{slot:number,offset:number,length:number,mirror:number,shadow:Uint8Array}} table
    * @returns {Promise<void>}
    * @throws {LtError} `room` when the shelf is full, `refused`.
@@ -668,7 +656,7 @@ class LiveTune {
         ...chunk,
       ]);
       if (st.status === LT_STATUS.USED) {
-        // not blank after all: start again past it
+        // not blank: retry past it
         at += done + chunk.length;
         done = 0;
         continue;
@@ -687,10 +675,9 @@ class LiveTune {
   }
 
   /**
-   * RAM for a mirror of `length` bytes, parking the tables edited longest
-   * ago until it fits.
+   * RAM for a mirror, parking least recently used tables until it fits.
    * @param {number} length
-   * @param {object} [keep] - A table not to park.
+   * @param {object} [keep] - Table not to park.
    * @returns {Promise<number>} The address.
    * @throws {LtError} `room`.
    */
@@ -712,17 +699,10 @@ class LiveTune {
   }
 
   /**
-   * Open a calibration range for live editing, or return the entry already
-   * tracking it. A range the DME already holds open (from before a reload)
-   * is ADOPTED, never opened again: a second descriptor for the same range
-   * gets a second mirror the lookups never read (seen on a bench: writes
-   * went to slot 0 while the read-back watched slot 1's mirror). The slot and
-   * the mirror always come from the first matching descriptor. On a version
-   * 2 build the table comes back with its mirror in RAM, ready to write:
-   * one that was on the shelf is placed in RAM again, and others are parked
-   * to make the room.
+   * Open a calibration range for live editing, with its mirror in RAM.
+   * Never open a range twice: lookups only read the first mirror.
    * @param {number} offset - Calibration offset.
-   * @param {number} length - Bytes.
+   * @param {number} length
    * @returns {Promise<{slot:number,offset:number,length:number,mirror:number,shadow:Uint8Array}>}
    * @throws {LtError} `absent`, `full`, `room` or `refused`.
    */
@@ -738,10 +718,19 @@ class LiveTune {
           'refused',
           'This DME has an older live tune program. Install live tune again to edit it live.'
         );
+      if (!d && open.length >= LT_DESC_SLOTS && (await this.reclaim())) {
+        const left = await this.descriptors();
+        open.splice(0, open.length, ...left);
+      }
       if (!d) {
         if (open.length >= LT_DESC_SLOTS)
-          throw new LtError('full', LT_STATUS_TEXT[LT_STATUS.FULL]);
-        // a value with RAM of its own on the DME is edited there
+          throw new LtError(
+            'full',
+            this.canSpan()
+              ? 'all of the DME’s table slots hold edits: save them (ignition off with Save ticked) or discard some'
+              : LT_STATUS_TEXT[LT_STATUS.FULL]
+          );
+        // pooled values are edited in their own RAM
         const own = this.pooled(offset, length);
         const mirror = own ? own.address : await this.room(length);
         await this.place(open.length, offset, length, mirror);
@@ -769,9 +758,93 @@ class LiveTune {
   }
 
   /**
-   * Write `bytes` at `at` inside an open table's mirror. The DME splits a
-   * write at LT_WRITE_MAX; a caller may want smaller runs still, so this
-   * writes exactly what it is given and leaves run-finding to the caller.
+   * Close one open table; the DME moves its last slot into the freed one.
+   * @param {{slot:number}} table
+   * @returns {Promise<void>}
+   * @throws {LtError} `refused`.
+   */
+  async closeOne(table) {
+    const st = await this.op([0x0c, table.slot]);
+    if (st.status !== LT_STATUS.OK)
+      throw new LtError(
+        'refused',
+        LT_STATUS_TEXT[st.status] ||
+          `the DME refused to close the table (status ${st.status})`
+      );
+    this.tables = this.tables.filter((t) => t !== table);
+    const w = this.watching;
+    if (w && w.slot === table.slot) w.slot = null; // range stays watched
+    const moved = this.tables.find((t) => t.slot === st.count);
+    if (moved) {
+      if (w && w.slot === moved.slot) w.slot = table.slot;
+      moved.slot = table.slot;
+    }
+    if (table.fixed) this.pokes.delete(table.offset);
+  }
+
+  /**
+   * Free slots whose values equal the calibration, least recently used first.
+   * @param {number} [want] - Slots to free.
+   * @returns {Promise<number>} Slots freed.
+   */
+  async reclaim(want = 1) {
+    if (!this.canSpan()) return 0;
+    let freed = 0;
+    for (const t of [...this.tables].sort((x, y) => x.used - y.used)) {
+      if (freed >= want) break;
+      const cal = await this.readCal(t.offset, t.length);
+      const now =
+        t.shadow && t.shadow.length === t.length
+          ? t.shadow
+          : await this.readTable(t, 0, t.length);
+      if (cal.every((v, i) => v === now[i])) {
+        await this.closeOne(t);
+        freed++;
+      }
+    }
+    return freed;
+  }
+
+  /**
+   * Write a pooled value into its own RAM, taking no slot.
+   * @param {number} offset - Calibration offset.
+   * @param {Uint8Array} want
+   * @returns {Promise<number>} Bytes sent.
+   * @throws {LtError} `lost`, `refused`.
+   */
+  async poke(offset, want) {
+    const own = this.pooled(offset, want.length);
+    if (!own || !this.canSpan())
+      throw new LtError(
+        'refused',
+        'this value has no RAM of its own on the DME'
+      );
+    let cur = this.pokes.get(offset);
+    if (!cur) {
+      cur = await this.readMemory(own.address, own.length);
+      this.pokes.set(offset, cur);
+    }
+    if (cur.every((v, i) => v === want[i])) return 0;
+    // detect a restart before writing
+    if (!(await this.readState()))
+      throw new LtError(
+        'lost',
+        'the ECU restarted: what was open on it is gone'
+      );
+    const at = own.address - this.singles.base;
+    const st = await this.op([0x0d, at >> 8, at & 0xff, want.length, ...want]);
+    if (st.status !== LT_STATUS.OK)
+      throw new LtError(
+        'refused',
+        LT_STATUS_TEXT[st.status] ||
+          `the DME refused the write (status ${st.status})`
+      );
+    this.pokes.set(offset, Uint8Array.from(want));
+    return want.length;
+  }
+
+  /**
+   * Write bytes into an open table's mirror.
    * @param {{slot:number,length:number,shadow:Uint8Array}} table
    * @param {number} at - Offset inside the table.
    * @param {Uint8Array|number[]} bytes
@@ -792,8 +865,7 @@ class LiveTune {
         chunk.length,
         ...chunk,
       ]);
-      // fewer tables open than this client holds: the DME restarted (a key
-      // cycle, a save) and what was open went with its RAM
+      // fewer tables open than we track: the DME restarted
       if (st.status === LT_STATUS.SLOT || st.count < this.tables.length)
         throw new LtError(
           'lost',
@@ -811,14 +883,11 @@ class LiveTune {
   }
 
   /**
-   * Make the open table hold `want`, sending only the bytes that differ.
-   * Differing runs within `cell` bytes of each other are sent together
-   * (fewer telegrams), and every run is widened to a `cell` boundary so a
-   * multi-byte cell is never left half-written on the wire.
+   * Make the open table hold `want`, sending only the differing cells.
    * @param {{slot:number,length:number,shadow:Uint8Array}} table
-   * @param {Uint8Array} want - The whole table, `table.length` bytes.
-   * @param {number} [cell] - Bytes per cell (1 or 2). Writes align to it.
-   * @returns {Promise<number>} Bytes actually sent.
+   * @param {Uint8Array} want - The whole table.
+   * @param {number} [cell] - Bytes per cell; writes align to it.
+   * @returns {Promise<number>} Bytes sent.
    */
   async sync(table, want, cell = 1) {
     const cur = table.shadow;
@@ -850,8 +919,7 @@ class LiveTune {
   }
 
   /**
-   * Ask the DME to fold the open tables into the calibration when the
-   * ignition is switched off, or take that back. Nothing is written now.
+   * Ask for (or cancel) a save into the calibration at key-off.
    * @param {boolean} on
    * @returns {Promise<void>}
    * @throws {LtError} `refused`.
@@ -866,7 +934,7 @@ class LiveTune {
   }
 
   /**
-   * Whether a save at key-off has been asked for (read from the DME).
+   * Whether a key-off save is armed on the DME.
    * @returns {Promise<boolean>}
    */
   async saveAsked() {
@@ -874,21 +942,18 @@ class LiveTune {
   }
 
   /**
-   * Close every open table on the DME; the lookups return to the
-   * calibration. Clears the tracked set whether or not the op is accepted,
-   * because a failed close leaves nothing a caller can do but forget them.
+   * Close every open table; local state is cleared even if this fails.
    * @returns {Promise<void>}
    */
   async closeAll() {
     this.tables = [];
-    this.watching = null; // the DME takes the breakpoint off with the tables
+    this.watching = null; // the DME clears the breakpoint too
+    this.pokes = new Map(); // and refills the pool
     await this.op([0x03]);
   }
 
   /**
-   * Build 6: put an open table -- a single value no pool holds -- on the
-   * DME's data breakpoint, so every read of its range sees the mirror. One
-   * at a time: the one asked last, the one before is back to "after a save".
+   * Put one open single value on the data breakpoint.
    * @param {{slot:number,offset:number,length:number}} table
    * @returns {Promise<void>}
    * @throws {LtError} `refused`.
@@ -908,46 +973,55 @@ class LiveTune {
     };
   }
 
-  /** The data breakpoint off; the table stays open (live again after a save). */
+  /**
+   * Put a calibration range on the data breakpoint, replacing the last.
+   * @param {number} offset
+   * @param {number} end - Exclusive.
+   * @returns {Promise<void>}
+   * @throws {LtError} `refused`.
+   */
+  async watchRange(offset, end) {
+    const b3 = (v) => [(v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff];
+    const st = await this.op([0x0b, ...b3(offset), ...b3(end)]);
+    if (st.status !== LT_STATUS.OK)
+      throw new LtError(
+        'refused',
+        LT_STATUS_TEXT[st.status] ||
+          `the DME refused to watch the range (status ${st.status})`
+      );
+    this.watching = { slot: null, offset, length: end - offset };
+  }
+
+  /** Clear the data breakpoint; tables stay open. */
   async unwatch() {
     await this.op([0x09, 0xff]);
     this.watching = null;
   }
 
   /**
-   * Fold the open tables into the calibration, engine stopped. The DME that
-   * saves goes silent, rewrites its calibration sector and resets; it
-   * answers (with nothing open) only when it did NOT save. So a null answer
-   * is success. The caller re-opens and reads back to confirm.
+   * Save the open tables into the calibration, engine stopped. Silence means
+   * saved (the DME resets); the caller reads back to confirm.
    * @returns {Promise<void>}
    * @throws {LtError} `turning`, `big`, `verify` (nothing open), or `refused`.
    */
   async save() {
-    // The save op is the one telegram whose SILENCE means success: a DME
-    // that saves folds the calibration and resets without answering, so the
-    // send either returns null (silence) or -- because the reset drops the
-    // link mid-exchange -- throws a wire timeout. BOTH mean "it saved". Only
-    // a real 7F 2C 12 answer (the DME chose NOT to save) is a refusal, and
-    // the state block then says why.
     let r;
     try {
       r = await this.send([0x2c, LT_LOCAL_ID, 0x05]);
     } catch (e) {
-      // a timeout here is the reset dropping the exchange: treat as saved
+      // the reset dropped the exchange: saved
       this.tables = [];
       this.shelfAt = null;
       return;
     }
     if (!r) {
-      this.tables = []; // the DME reset; the mirrors are gone
-      this.shelfAt = null; // and the save erased the shelf
+      this.tables = [];
+      this.shelfAt = null; // the save erased the shelf
       return;
     }
     if (r.length !== 3 || r[0] !== LT_ACK[0])
       throw new LtError('refused', 'the save was not acknowledged');
-    // It answered, so it did NOT save -- find out why from the state block.
-    // Reading that back can itself race the DME; a failure to read is not a
-    // refusal, so report it as a transient, not "nothing was open".
+    // not saved: the state block says why
     let st;
     try {
       st = await this.readState();
@@ -963,7 +1037,7 @@ class LiveTune {
       throw new LtError('turning', LT_STATUS_TEXT[LT_STATUS.TURNING]);
     if (st.status === LT_STATUS.BIG)
       throw new LtError('big', LT_STATUS_TEXT[LT_STATUS.BIG]);
-    // OK with an answer means nothing differed from the calibration.
+    // answered OK: nothing differed from the calibration
     throw new LtError('verify', 'nothing was open to save');
   }
 }

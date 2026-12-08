@@ -5,101 +5,19 @@
     tools/decompile/ncs_daten.py --corpus         # coverage over all of them
     tools/decompile/ncs_daten.py --validate       # names vs the SGBDs' own
 
-WHAT THESE ARE. A module hands back its coding as a binary blob. NCS Expert
-turns that into "fold mirrors on lock" using these files, which say which
-bit at which address carries which function. The SGBDs already name their
-own coding values for 53 ECUs (tools/decompile/coding_map.py finds those);
-these cover the rest.
+Decodes NCS coding description files: which bit at which address carries
+which coding function, and the values each function can take.
 
-THE CONTAINER IS FRAMED AND CHECKSUMMED, which is the fact every earlier
-version of this tool missed. After the schema, the whole file is one stream
-of records:
-
-    <u8 len> <u8 seq> <u8 00> <payload: len bytes> <u8 xor>
-
-where `seq` indexes the schema's own section list (PARZUWEISUNG_FSW is
-section 18 in every file here, so its records open <len> 12 00) and the
-final byte is the XOR of everything from <len> through the payload. The
-sections stream in declaration order, many records each. E46/LSZ.C26 tiles
-into 358 such records with 5 stray bytes (a preamble before DATEINAME) and
-lands exactly on end-of-file, all 110 coding payloads parsing under the
-signature with exact length consumption. Across the corpus: 345 of 346
-files yield rows, 20,670 of them, 97% resolving to a keyword, with 51
-residual bit collisions (0.25%) against the memory-model invariant.
-
-FIELD ENCODING inside a payload follows the signature literally:
-
-    {X}  optional:  a flag byte, 00 = absent, 01 = present + the value
-    (X)  repeating: a u16 LE count, then that many values
-    L/W/B  u32/u16/u8, little-endian    S  a NUL-terminated string
-
-so PARZUWEISUNG_FSW's {L}LWW{B}(B){B}{B} over
-BLOCKNR,WORTADR,BYTEADR,FSW,INDEX,MASKE,EINHEIT,INDIVID is, for one LSZ row:
-
-    01 00000000  00000000  0100  0806  00  0100 01  01 68  00
-    ^  BLOCKNR=0 WORTADR=0 BYTE=1 FSW  ^   1 mask ^  'h'   INDIVID absent
-    present                            INDEX absent  EINHEIT
-
-NCS Dummy's published printout of a record from another DATEN release --
-PARZUWEISUNG FSW : {00003405} 00000008 0001 14A4 {} (FF) {h} {} -- mirrors
-this encoding brace for brace: {} is the 00 flag, (FF) the counted list,
-{h} the same EINHEIT byte 0x68 our records carry.
-
-PARZUWEISUNG_PSW1 records (W(B): PSW,DATUM) follow their FSW record and are
-the function's VALUE ENUM: the parameter keyword and the bytes it writes.
-LSZ's KALTUEBERWACHUNG_BL carries aktiv=00 / nicht_aktiv=01. That is
-exactly what a coding editor needs and what no earlier version extracted.
-
-THE KEYWORD TABLE IS THE CHASSIS'S OWN, and SP-Daten says so by shipping
-one FSW/PSW/ASW set inside each chassis directory: E39 uses SWTFSW01, E46
-SWTFSW06, E60 SWTFSW05, E70 SWTFSW11, E89 SWTFSW03. Eleven distinct tables
-are in use across the 18 chassis here. There is nothing to infer.
-
-That was invisible while only two tables were on disk. With E39's and
-E46's alone to choose between, every module looked like a fresh "which
-table?" question, and seven attempts to find a per-module selector failed
-because no such selector exists. Reading a module against the wrong table
-does not fail loudly -- every id still resolves, to real keywords
-belonging to some other function -- which is what made the wrong answers
-look plausible. `rows(data, chassis=...)` takes the directory; without it
-the reader falls back to inference, which works but can be confidently
-wrong.
-
-HOW THE OLD READER WENT WRONG, recorded so nobody anchors again. It keyed
-on the bytes 01 68 00 <u16> 10 00. In the real format that is the tail of
-one record and the head of the next: EINHEIT 'h', INDIVID absent, then the
-record's XOR checksum, then the next record's length byte -- and a PSW1
-record's length is almost always 5. So its "FSW" was <checksum><0x05>:
-97.6% of extracted ids landed in 0x05xx (the table spreads evenly across
-0x00-0x0e), only 399 distinct names appeared in 13,511 rows, and a
-stem-overlap validation scored a lucky-looking 78% that no honest read of
-the ids could support. Every conclusion drawn from those rows -- including
-"SWTFSW01 is the table for everything" -- was built on that artifact.
-
-WHAT VALIDATES THE PARSE NOW. Structure first: the checksum authenticates
-every record, and payloads parse under the declared signature with exact
-length consumption, corpus-wide. Then the outside check: E46/LSZ.C26 under
-the 06 tables aligns with the LSZ SGBD's own coding map line for line --
-word 0 bits 01/04/08/10/20 are the five KALTUEBERWACHUNG flags in the
-SGBD's order, FEHLER_* per lamp matches COD_*_FEHLERMELDUNG_EIN, and the
-whole-byte fields (ABSCHALTUNG_UNTERSPG, mask FF) sit where the SGBD puts
-its numeric values. --validate runs a stem-overlap ranking against all 53
-SGBD maps; treat it as a weak lower bound, because the two vocabularies
-abbreviate differently (FEHLER vs FEHLERMELDUNG, RUECKLICHT vs SL_HINTEN)
-and a token metric misses synonyms that are obvious side by side.
-
-COVERAGE, from SP-Daten v74 (scripts/setup/fetch-coding.sh): 2,219 module
-files across 18 chassis, 164,311 coding rows, 97% resolving to a keyword,
-9,252 distinct function names. 233 residual bit collisions (0.14%) against
-the memory-model invariant.
-
-ONE KNOWN-BAD SOURCE, worth recording so it is not mistaken for a decoder
-fault: E39's ACC.C0x resolve 91/91 against E39's own table and return
-names belonging to a cluster or window module (SENSOR_SETTLE_TIME reading
-"m50b25_alpina"). E38's ACC, same table, reads exactly as a radar sensor
-should -- EINBAUORT_HORIZONTAL, B_BLIND_EINAUS -- and E60's ACC2 likewise
-under its own table. So the E39 files are the anomaly, not the reader.
-
+- After the schema the file is one stream of framed records:
+  <u8 len> <u8 seq> <u8 00> <payload> <u8 xor>, where seq indexes the
+  schema's section list and xor covers everything before it.
+- Payload fields follow the section's signature: {X} optional (flag byte),
+  (X) repeating (u16 LE count), L/W/B u32/u16/u8 LE, S a NUL-terminated string.
+- PARZUWEISUNG_PSW1 records after an FSW record are its value list.
+- Use the chassis's own keyword tables (SWTFSW/SWTPSW in its directory). A
+  wrong table still resolves every id, to plausible but wrong names.
+- E39's ACC files decode to names of another module; the source is wrong,
+  not the reader.
 Read-only: decodes files on disk, never talks to a car.
 """
 
@@ -119,12 +37,7 @@ KIND_FIELDS = 5
 
 
 def strings(data):
-    """Every NUL-terminated printable run, with the header byte before it.
-
-    The schema is a flat run of these. Scanning for the strings and reading
-    their small headers is what survives the corpus: the name framing is
-    exact, and the signature and field list are identified by following it.
-    """
+    """Every NUL-terminated printable run, with the header bytes before it."""
     out = []
     for m in re.finditer(rb'[\x20-\x7e]{1,120}\x00', data):
         s = m.group()[:-1].decode('latin1')
@@ -160,14 +73,7 @@ def parse_signature(sig):
 
 
 def schema(data):
-    """The file's declared sections: name -> {seq, signature, fields}.
-
-    A section is a (name, signature, fields) triple appearing in that order.
-    Some sections declare no signature (a bare value); those are kept with
-    an empty one rather than dropped, because their NAME is still the key
-    the data records are grouped under -- and their seq is the byte that
-    identifies their records in the data stream.
-    """
+    """The file's declared sections: name -> {name, seq, sig, fields}."""
     secs = {}
     cur = None
     for s in strings(data):
@@ -187,14 +93,7 @@ def schema(data):
 
 
 def records(data):
-    """Every framed record in the data stream: (seq, payload, offset).
-
-    <len><seq><00><payload><xor-of-all-preceding>. The walker resyncs one
-    byte at a time when a frame does not verify, which carries it over the
-    schema region and the preamble without needing to know where the data
-    begins; a chance false frame must get the zero byte AND the checksum
-    right, which is one position in ~65,000.
-    """
+    """Every framed record: (seq, payload, offset), resyncing byte by byte."""
     out = []
     i = 0
     n = len(data)
@@ -213,13 +112,9 @@ def records(data):
 
 
 def _take(code, p, i):
-    """Read one signature field of type `code` from payload `p` at `i`.
+    """Read one field of type `code` at `i`; returns (value, next offset).
 
-    Returns:
-        ``(value, next_offset)``; an `A` field yields its decoded op list.
-
-    Raises:
-        ValueError: On a truncated field or an unsupported type code.
+    Raises ValueError on a short field or unknown code.
     """
     if code == 'L':
         if i + 4 > len(p):
@@ -237,13 +132,7 @@ def _take(code, p, i):
         j = p.index(0, i)
         return p[i:j].decode('latin1'), j + 1
     if code == 'A':
-        # The `A` field is a length-prefixed byte buffer: u8 total length,
-        # then that many content bytes. When the field holds a CABD OPERATION
-        # list, the content is FIXED 5-byte entries -- 1 ASCII op char + u32
-        # LE operand -- so the count is total/5. (Per BMW's own CBD_READ.C /
-        # GetDataFromOperation, docs match; empirically 6173 rows, 0 fails.)
-        # We return the parsed op list; the caller applies them, its inverse
-        # re-encodes for a write.
+        # u8 length, then 5-byte ops (op char + u32 LE operand)
         if i >= len(p):
             raise ValueError('short A')
         ln = p[i]
@@ -260,11 +149,6 @@ def _take(code, p, i):
     raise ValueError(f'unsupported code {code}')
 
 
-# The 9 CABD OPERATION operators and their effect on an assembled value, from
-# BMW's GetDataFromOperation (FUN_004575c0, CBD_READ.C) -- a fact, reusable.
-# NCS Dummy's public notes list only ! + - > (the ones that appear in shipped
-# DATEN); the rest are implemented for completeness. Applied left-to-right to
-# the value already folded from source bytes per EINHEIT.
 def _apply_ops(value, ops):
     """Apply a CABD OPERATION list to a 32-bit value, in order."""
     for op, n in ops:
@@ -289,8 +173,7 @@ def _apply_ops(value, ops):
     return value & 0xFFFFFFFF
 
 
-# EINHEIT byte -> display format. 'h' hex (default), 'd' decimal, 'a'/'A' ASCII
-# text, 'b' binary. Governs how a coded value is shown and, inverted, encoded.
+# EINHEIT byte -> format: hex, decimal, ASCII, binary
 _EINHEIT = {0x68: 'h', 0x64: 'd', 0x61: 'a', 0x41: 'A', 0x62: 'b'}
 
 
@@ -302,12 +185,7 @@ def _unit(ein):
 
 
 def parse_payload(sig, p):
-    """A record payload under its declared signature, strictly.
-
-    Strict means the fields must consume the payload exactly and every
-    optional flag must be 00 or 01 -- so a frame that verified by chance
-    still fails here rather than yielding a garbage row.
-    """
+    """Parse a payload under its signature; it must match exactly."""
     vals = []
     i = 0
     for f in parse_signature(sig):
@@ -340,19 +218,14 @@ def parse_payload(sig, p):
 
 
 def _load_swt(path):
-    """One SWT keyword table: id -> name. The table names its own layout
-    (SWT_EINTRAG over KEYID,KEYWORD): a u16 id directly before each name."""
+    """One SWT keyword table: id -> name (a u16 id directly before each name)."""
     if not os.path.exists(path):
         return {}
     data = open(path, 'rb').read()
     out = {}
     head = data.find(b'KEYID,KEYWORD\x00')
     start = head + 14 if head >= 0 else 0
-    # A keyword may START WITH A DIGIT -- "4_zylinder_benziner",
-    # "12_zylinder_benziner", "8_zylinder_diesel". Requiring a leading letter
-    # silently dropped every one of them, which is what made EWS's
-    # ABSCHALTDREHZAHL_ANLASSER render as three raw hex values instead of the
-    # nine engine variants BMW actually names.
+    # a keyword may start with a digit ("4_zylinder_benziner")
     for m in re.finditer(rb'([A-Za-z0-9][A-Za-z0-9_/]{1,60})\x00', data[start:]):
         i = m.start() + start
         if i < 2:
@@ -365,20 +238,7 @@ _TABLES = {}
 
 
 def _tables(kind, chassis=None):
-    """Keyword tables, keyed by suffix ('01', '06', ...).
-
-    THE TABLE IS THE CHASSIS'S OWN. SP-Daten ships one FSW/PSW/ASW set per
-    chassis directory and they are not interchangeable: E39 uses SWTFSW01,
-    E46 SWTFSW06, E60 SWTFSW05, E70 SWTFSW11. Reading a module against the
-    wrong one does not fail loudly -- every id still resolves, to real
-    keywords belonging to some other function -- which is exactly what made
-    this look like an unsolvable "which table?" problem when only two
-    tables were on disk to choose between.
-
-    So when the file's own chassis directory holds a table, that is the
-    answer and there is nothing to infer. Everything found anywhere in the
-    tree is returned as a fallback, for a stray file with no chassis.
-    """
+    """Keyword tables by suffix ('01', '06', ...), the chassis's own first."""
     key = (kind, chassis)
     if key not in _TABLES:
         found = {}
@@ -387,31 +247,30 @@ def _tables(kind, chassis=None):
         for root in roots:
             if not os.path.isdir(root):
                 continue
-            # case varies between SP-Daten releases (SWTFSW01.dat beside
-            # SWTfsw05.dat), so match the name rather than glob for it
+            # name case varies between releases, so match the name, not a glob
             for p in sorted(glob.glob(f'{root}/*')):
                 m = re.fullmatch(rf'SWT{kind}(\d+)\.dat', os.path.basename(p),
                                  re.I)
                 if m and m.group(1) not in found:
                     found[m.group(1)] = _load_swt(p)
             if chassis and root.endswith(f'/{chassis}') and found:
-                break            # the chassis names its own table: done
+                break
         _TABLES[key] = found
     return _TABLES[key]
 
 
 def fsw_tables(chassis=None):
-    """Function-keyword tables. See _tables: the chassis's own wins."""
+    """Function-keyword tables."""
     return _tables('FSW', chassis)
 
 
 def psw_tables(chassis=None):
-    """Parameter-keyword tables, alongside the FSW set."""
+    """Parameter-keyword tables."""
     return _tables('PSW', chassis)
 
 
 def keywords():
-    """SWTFSW01 alone, kept for callers that want one flat table."""
+    """The SWTFSW01 table."""
     return fsw_tables().get('01', {})
 
 
@@ -422,22 +281,8 @@ def chassis_of(path):
 
 
 def block_names(data):
-    """BLOCKNR -> its BMW designation, from the file's own block sections.
-
-    A coding block is a named region of the netto ("Grundkonfiguration_ALC-SG",
-    "Konfig_ALC-FUNKTION_1"). Every PARZUWEISUNG_FSW row carries the BLOCKNR it
-    lives in, so this turns a flat list of 83 fields into the ~14 labelled
-    groups NCS-Expert shows -- the block ids were always in the map, only the
-    names were missing.
-
-    Three sections declare blocks, all with the same shape
-    ({L}LWS = BLOCKNR, WORTADR, BYTEADR, BEZEICHNUNG):
-      CODIERDATENBLOCK       the codeable regions (what the UI groups by)
-      HERSTELLERDATENBLOCK   manufacturer regions
-      RESERVIERTDATENBLOCK   reserved regions
-    All three are read: a field can sit in any of them, and an unnamed group
-    is exactly the gap this closes.
-    """
+    """BLOCKNR -> its name, from the coding, manufacturer and reserved block
+    sections."""
     secs = schema(data)
     out = {}
     for name in ('CODIERDATENBLOCK', 'HERSTELLERDATENBLOCK',
@@ -452,7 +297,7 @@ def block_names(data):
             try:
                 v = parse_payload(sig, pay)
             except ValueError:
-                continue                    # a frame that verified by chance
+                continue
             if len(v) < 4:
                 continue
             blk, bez = v[0], v[3]
@@ -463,23 +308,14 @@ def block_names(data):
 
 
 def speicherorg(data):
-    """The CABD's memory organisation -> {wortBreite, byteFolge}.
+    """The memory organisation -> {wortBreite, byteFolge}; byte mode when absent.
 
-    The dispatcher's write packet is framed to this: a word-mode module (E46
-    KMB) needs wortBreite 2 or the SGBD's `len == 22 + N*wortBreite` check
-    fails. The SPEICHERORG block declares STRUKTUR, whose value token is
-    WORDMSB (2-byte, high-byte-first), WORDLSB (2-byte, low-byte-first) or
-    BYTE (1-byte). Read the token; default byte mode when absent.
-
-    byteFolge: 0 = low byte first (LSB), 1 = high byte first (MSB).
+    Write packets are framed to this. byteFolge 1 means high byte first.
     """
     so = data.find(b"SPEICHERORG")
     if so < 0:
         return {"wortBreite": 1, "byteFolge": 0}
-    # the STRUKTUR value sits after the SPEICHERORG block header; the first of
-    # these tokens to appear after it is the module's word organisation. Match
-    # NUL-DELIMITED tokens so "BYTE" is the STRUKTUR value, not the "BYTE" in
-    # the "BLOCKNR,WORTADR,BYTEADR" field-name list a few bytes earlier.
+    # first NUL-delimited STRUKTUR token after the header
     win = data[so:so + 4096]
     pos = {}
     for tok in (b"WORDMSB", b"WORDLSB", b"BYTE"):
@@ -497,18 +333,9 @@ def speicherorg(data):
 
 
 def _masks(masks, width):
-    """A row's MASKE list -> (first-byte mask, per-byte list or None).
+    """A row's MASKE list -> (first-byte mask, per-byte list or None if all 0xFF).
 
-    MASKE is ONE MASK PER BYTE of the field. A cluster's two-byte service
-    limit is [0F, FF]: the low nibble of its first byte and all of its second,
-    the high nibble belonging to another function; a word field that uses only
-    its second byte is [00, FF]. OR-ing the list into one number (the earlier
-    reading) made both 0xFF, so the first read its neighbour's bits and wrote
-    over them, and the second read the wrong byte.
-
-    A single mask stands for the field's first byte, as before. The per-byte
-    list is returned only when the masks are not all 0xFF, which is the only
-    time a consumer has to care.
+    Never OR the per-byte masks into one: a write would overwrite neighbouring bits.
     """
     masks = list(masks or [])
     if not masks:
@@ -520,29 +347,15 @@ def _masks(masks, width):
 
 
 def layout(data):
-    """What a dispatcher needs of the file besides its rows.
+    """The file's layout besides its rows.
 
-    Returns ``{'typ', 'wortBreite', 'byteFolge', 'index', 'groups'}``:
+    Returns {'typ', 'wortBreite', 'byteFolge', 'index', 'groups', 'fill', 'own'}:
 
-    typ      SPEICHERORG's TYP: 'FREI' (one address space) or 'BLOCK'
-             (numbered blocks, each addressed from 0).
-    index    the coding indexes the file serves (SGID_CODIERINDEX).
-    groups   every named block -- CODIERDATENBLOCK, HERSTELLERDATENBLOCK,
-             RESERVIERTDATENBLOCK -- as [name, start, length, blocknr, kind]
-             with kind 'coding', 'manufacturer' or 'reserved'. BMW's coding
-             scripts switch these on and off BY NAME ("ZCS",
-             "Var_Fahrzeugparameter"), so the names are an interface, not a
-             label; and only the first kind is coding data.
-    fill     the description's unused bits (UNBELEGT1 + the UNBELEGT2 that
-             follows it) as [blocknr, start, length, masks, values]: the bits
-             no function owns, and the value the factory tool writes into
-             them when every function is switched on (CBD_PROC.C, the netto
-             build: a byte goes whole only when functions and fill together
-             cover all eight bits).
-    own      every function row's bits (PARZUWEISUNG_FSW and _DIR) as
-             [blocknr, start, length, masks] -- named or not: a row whose
-             keyword the tables lack is left out of the coding UI, but the
-             factory tool still owns and writes its bits.
+    typ      'FREI' (one address space) or 'BLOCK' (blocks addressed from 0).
+    index    the coding indexes the file serves.
+    groups   named blocks as [name, start, length, blocknr, kind].
+    fill     unused bits as [blocknr, start, length, masks, values].
+    own      every function row's bits as [blocknr, start, length, masks].
     """
     secs = schema(data)
     recs = records(data)
@@ -613,18 +426,10 @@ def layout(data):
 
 
 def rows(data, kw=None, chassis=None):
-    """The module's coding rows: block, word, bit, function and its values.
+    """The module's coding rows with their value lists as (name, hex) pairs.
 
-    Walks the framed records, parses PARZUWEISUNG_FSW payloads under the
-    file's own declared signature, and attaches the PARZUWEISUNG_PSW1
-    records that follow each one -- the value enum, as (name, data-hex)
-    pairs.
-
-    `chassis` names the directory whose keyword tables to use, which is
-    the real answer: SP-Daten ships one table set per chassis and they are
-    not interchangeable. Without it, the table is inferred from whichever
-    resolves more of the file's ids -- a fallback that works but that ACC
-    proved can be confidently wrong. `kw` overrides both.
+    `chassis` picks the keyword tables (else the best-resolving one); `kw`
+    overrides both.
     """
     secs = schema(data)
     fsw_sec = secs.get('PARZUWEISUNG_FSW')
@@ -638,15 +443,7 @@ def rows(data, kw=None, chassis=None):
     psw2_sec = secs.get('PARZUWEISUNG_PSW2')
     psw2_seq = psw2_sec['seq'] if psw2_sec else None
     psw2_sig = (psw2_sec['sig'] or '(B)') if psw2_sec else '(B)'
-    # PARZUWEISUNG_DIR ("direkt") is a SEPARATE set of coding fields -- BMW's
-    # directly-addressed diagnostic/manufacturer values (VIN across several
-    # words, hardware/date stamps) that never appear in the FSW option menu,
-    # so their ids live in their own namespace (no overlap with FSW). They
-    # carry an (A) OPERATION list -- the value transform, e.g. "- 0x30" to
-    # turn each ASCII digit byte into its value -- and a per-row EINHEIT. We
-    # surface them as read-only rows (they are not aktiv/nicht_aktiv choices)
-    # so the map is complete and a value renders correctly instead of as raw
-    # nibbles. Marked dir:True; PSW-less.
+    # directly addressed values (VIN, stamps), read-only rows marked dir:True
     dir_sec = secs.get('PARZUWEISUNG_DIR')
     dir_seq = dir_sec['seq'] if dir_sec else None
     dir_sig = (dir_sec['sig'] or '{L}LWW{B}(B)(A)B') if dir_sec else None
@@ -676,8 +473,6 @@ def rows(data, kw=None, chassis=None):
             except (ValueError, IndexError):
                 continue
             mask, per_byte = _masks(masks, byte)
-            # (A) is a repeating field, so oplists is a list of A-buffers; a
-            # DIR row carries at most one, each already a [(op, operand)] list
             ops = oplists[0] if oplists else []
             dir_out.append({'block': blk or 0, 'word': wort, 'byte': byte,
                             'mask': mask, 'masks': per_byte, 'fsw': fsw,
@@ -693,11 +488,7 @@ def rows(data, kw=None, chassis=None):
             last_psw = [psw, bytearray(datum or [])]
             cur['psw'].append(last_psw)
         elif psw2_seq is not None and seq == psw2_seq:
-            # PARZUWEISUNG_PSW2 CONTINUES the value before it: a PSW1 record
-            # holds at most 15 data bytes, and a longer value (the light
-            # module's 31-byte program blocks, a seat module's curves) runs on
-            # through as many PSW2 records as it needs. Without them the value
-            # is only its first 15 bytes, and writing it would zero the rest.
+            # PSW2 continues the previous value; join it or a write zeroes the rest
             if last_psw is None:
                 continue
             try:
@@ -713,14 +504,9 @@ def rows(data, kw=None, chassis=None):
         tabs = fsw_tables(chassis)
         if not any(tabs.values()):
             return out
-        # one table in the chassis directory IS the answer; several means
-        # we are looking tree-wide and have to infer
         table = next(iter(tabs)) if len(tabs) == 1 else max(
             tabs, key=lambda s: sum(1 for r in out if r['fsw'] in tabs[s]))
         pick = tabs[table]
-    # The PSW table travels with the FSW one inside a chassis directory, so
-    # there is nothing to choose there either. Tree-wide, it is inferred on
-    # its own evidence rather than by inheriting the FSW suffix.
     ptabs = psw_tables(chassis)
     pids = [p for r in out for p, _ in r['psw']]
     if len(ptabs) == 1:
@@ -735,11 +521,7 @@ def rows(data, kw=None, chassis=None):
         r['psw_table'] = ptable
         r['name'] = pick.get(r['fsw'])
         r['psw'] = [(ptab.get(p, p), bytes(d).hex()) for p, d in r['psw']]
-    # DIR fields carry their transform (ops + display unit) but their ids are
-    # a separate namespace that the FSW/PSW/ASW tables shipped with SP-Daten
-    # do not name. Emit only the ones that DO resolve (rare) so the map gains
-    # them without a wall of unnamed hex rows; the ops/unit ride along either
-    # way for the write encoder. Named DIR rows join the tail as read-only.
+    # emit only DIR rows whose id resolves
     for r in dir_out:
         nm = pick.get(r['fsw'])
         if not nm:
@@ -780,7 +562,7 @@ def summarise(path, verbose=False):
 
 
 def corpus():
-    """Does the reader understand every file, or only the one it was built on?"""
+    """Report decode coverage over every .C0x file."""
     files = sorted(glob.glob(f'{DATEN}/*.C[0-9][0-9]')
                    + glob.glob(f'{DATEN}/*/*.C[0-9][0-9]'))
     if not files:
@@ -800,10 +582,7 @@ def corpus():
         n_rows += len(rr)
         named += sum(1 for r in rr if r['name'])
         fsws |= {r['fsw'] for r in rr}
-        # a word of coding memory holds each bit once, so two rows claiming
-        # the same bit at the same (block, word, byte) address would mean a
-        # misread. Leaving byte out of the key triples the count, which is
-        # how BYTEADR was confirmed to be part of the address.
+        # two rows claiming the same bit mean a misread
         seen = {}
         for r in rr:
             key = (r['block'], r['word'], r['byte'])
@@ -820,36 +599,20 @@ def corpus():
 
 
 def stem_tokens(name: str) -> Set[str]:
-    """The vocabulary of one coding keyword: its `_`-separated tokens longer
-    than two characters, with the read/write prefixes (COD_, STAT_, STATUS_,
-    CODIER_) dropped so an SGBD result and a DATEN keyword meet."""
+    """A keyword's `_` tokens longer than two chars, without COD_/STAT_ prefixes."""
     s = re.sub(r'^(COD|STAT|STATUS|CODIER)_', '', name.upper())
     return set(t for t in s.split('_') if len(t) > 2)
 
 
 def validate():
-    """Check the decoded names against BMW's OTHER description of the same
-    modules.
-
-    14 of these modules also name their coding values in their own SGBD
-    (coding_map.py); the two descriptions come from different BMW tools and
-    neither derives from the other. Score a file's keywords against all 53
-    SGBD coding maps and see where its own module ranks; chance is 1 in 53,
-    and the null run repeats it with random keywords so file size and table
-    density cannot masquerade as signal.
-
-    TREAT THE NUMBER AS A LOWER BOUND. The vocabularies abbreviate
-    differently (FEHLER vs FEHLERMELDUNG, RUECKLICHT vs SL_HINTEN), so a
-    token metric misses matches that are obvious side by side -- the
-    module docstring shows E46/LSZ aligning with its SGBD line for line.
-    Prefix-tolerant matching below recovers some of that, not all.
-    """
+    """Rank each file's decoded names against every SGBD coding map, with a
+    random-keyword baseline."""
     import random
 
     stem = stem_tokens
 
     def covered(toks, want):
-        """The fraction of `want` matched by a token in `toks`, prefix-tolerant."""
+        """Fraction of `want` matched by a token in `toks`, by prefix."""
         hits = sum(1 for w in want
                    if any(t.startswith(w) or w.startswith(t) for t in toks))
         return hits / max(1, len(want))
@@ -862,8 +625,7 @@ def validate():
     sgbd = {}
     for name, v in cm.items():
         toks = set()
-        # named values only: an ECU whose "map" is one opaque CODIER_DATA
-        # blob contributes tokens like DATA, which rank by noise
+        # named values only: an opaque CODIER_DATA blob adds noise
         for f in v['fields']:
             if f.get('type') != 'binary':
                 toks |= stem(f['name'])
@@ -885,8 +647,7 @@ def validate():
             continue
 
         def rank(names, want):
-            """Where `want`'s SGBD family ranks (1 = best) when `names` are
-            scored against every coding map; None with nothing to score."""
+            """Rank (1 = best) of `want`'s family for `names`, or None."""
             toks = set()
             for n in names:
                 toks |= stem(n)
@@ -928,8 +689,7 @@ def validate():
 
 
 def main():
-    """CLI entry: summarise one file, ``--corpus`` every file, or ``--validate``
-    the decoded names against the SGBD coding maps."""
+    """CLI entry: summarise one file, --corpus, or --validate."""
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('file', nargs='?', help='a .C0x file (name or path)')
@@ -950,7 +710,7 @@ def main():
         return 1
     p = args.file
     if not os.path.exists(p):
-        # the tree is per chassis: DATEN/E46/LSZ.C26
+        # look under the per-chassis directories too
         hit = glob.glob(f'{DATEN}/{args.file}') + glob.glob(f'{DATEN}/*/{args.file}')
         p = hit[0] if hit else ''
     if not p or not os.path.exists(p):

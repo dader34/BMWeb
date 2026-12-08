@@ -1,53 +1,20 @@
 /**
- * @file The ISTA pages that are a TREE beside a list: Service functions, and
- * the diagnosis structures (Fault pattern, Function Structure, Component
- * Structure).
- *
- * NO SECOND TREE WIDGET. All of these are the page the repair manual already
- * draws -- a tree on the left, a Type/Title list of what is under the picked
- * node on the right, a document over both when a row is opened. So each one
- * here is a SOURCE for screens/repair/browser.js and nothing more: a tree of
- * nodes, a way to list what is under one, and a way to render a document.
- * The tree, the selection, the hits line and the deep link all come from
- * there, which is why adding a page costs a source and not a file.
- *
- * SERVICE FUNCTIONS IS BUILT, NOT SHIPPED. ISTA's tree is the car's own
- * modules filed under Power train / Chassis and suspension / Body, and under
- * each module the routines that module performs. The app has both halves
- * already -- the chassis config knows which modules the car carries, the
- * service index knows which routines resolve to a key on which module -- so
- * the tree is those two joined, per car, rather than a fourth data file.
+ * @file ISTA tree-and-list pages: Service functions and the diagnosis
+ * structures, as sources for screens/repair/browser.js.
  */
 
 /* exported istaServiceSource istaDiagSource istaDiagBodyHtml istaDiagGate */
 
 /**
- * Narrow a loaded diagnosis structure from the CHASSIS to the actual car.
- *
- * TWO WIDTHS, ONE RULE. The extract is cut per chassis, so its gate runs
- * against every characteristic id any E46 type key carries -- which is the
- * honest width for a car the Garage has no VIN for, and too wide for one it
- * does. This finishes the job with the car's own ids, running the same
- * three-valued rule the extractor ran and techdata's own browser runs.
- *
- * THE RULE, and the third value is not a no: no rule keeps, UNDECIDED keeps,
- * only a decided false drops. A rule this build cannot decide -- a leaf
- * about equipment or country, which the app carries no fact for -- is the
- * absence of evidence, not evidence of absence, and dropping on it would
- * hide a document because a fact is missing. techDataRuleApplies is that
- * rule; it and the Python rule_applies are twins on purpose.
- *
- * A node whose own rule fails takes its subtree with it, because a child of
- * an excluded parent is excluded whatever its own rule says. `n` is recounted
- * on the way back up, so a branch that says 4 still has four to find.
- * @param {object|null} node - a structure node {id, label, kids, n, docs}
+ * Prune a diagnosis structure to the car; only a rule that is decided false
+ * drops a node or document. Recounts `n`.
+ * @param {object|null} node - {id, label, kids, n, docs}
  * @param {Set<number>|null} ids - the car's characteristic ids, null for all
- * @param {object} [facts] - see techDataRuleEval: `built`, `ym`, per-leaf Sets
- * @returns {object|null} the pruned node, or null when the car excludes it
+ * @param {object} [facts] - see techDataRuleEval
+ * @returns {object|null} null when the car excludes it
  */
 function istaDiagGate(node, ids, facts) {
   if (!node) return null;
-  // no car, no narrowing: the chassis-wide extract is already the answer
   if (!ids || !ids.size || typeof techDataRuleApplies !== 'function')
     return node;
   if (!techDataRuleApplies(node.rule, ids, facts)) return null;
@@ -67,28 +34,8 @@ function istaDiagGate(node, ids, facts) {
 }
 
 /**
- * One diagnosis document's body as HTML, in the repair manual's vocabulary.
- *
- * WHY THIS IS NOT repairDocHtml. A repair instruction is a numbered job: its
- * model is sections of STEPS, and the renderer draws a step number beside
- * each one because a mechanic says "I'm on four". A diagnosis document is
- * reference material -- a pin table, an installation location, a functional
- * description -- and numbering its paragraphs would invent a sequence that
- * is not in the source and tell a reader to work through a wiring table in
- * order. So the extract keeps its own block shape and this draws it.
- *
- * TABLES ARE WHY THE SHAPES CANNOT MERGE. 5,619 of E46's 8,311 bodies carry
- * one, and a pin table is the document a wrong read makes dangerous: its six
- * columns are what say which wire to back-probe. The repair step model has
- * no table, only the torque widget, which is four fixed columns with a
- * right-aligned figure -- so folding a pin table into it would misalign the
- * one table that must not be misaligned. A real table is drawn instead.
- *
- * Everything a repair document and a diagnosis document genuinely share is
- * shared: the same `.ista-repair` class names, so the two read identically,
- * and repairPicUrl for the figures, because the picture pool IS the repair
- * extract's and these documents reference it rather than owning it.
- * @param {object|null} body - the extracted body {title, kind, sections}
+ * A diagnosis document's body as HTML, in the repair manual's styles.
+ * @param {object|null} body - {title, kind, sections}
  * @returns {string} HTML
  */
 function istaDiagBodyHtml(body) {
@@ -105,9 +52,7 @@ function istaDiagBodyHtml(body) {
     if (b.t === 'p') return `<p class="rp-step-p">${esc(b.s || '')}</p>`;
     if (b.t === 'bullet') return `<li>${esc(b.s || '')}</li>`;
     if (b.t === 'pic') {
-      // the extract resolves a GRAPHIC to the pooled picture's stream id, so
-      // the repair manual's own URL builder finds it; an unresolved figure
-      // keeps its name in the data and is not drawn as a broken image
+      // Skip unresolved figures.
       const url =
         typeof repairPicUrl === 'function' && typeof b.s === 'number'
           ? repairPicUrl(b.s)
@@ -120,8 +65,7 @@ function istaDiagBodyHtml(body) {
     if (b.t === 'table') {
       const rows = b.rows || [];
       if (!rows.length) return '';
-      // every row is padded to the widest, so a source that omits a trailing
-      // empty cell cannot shift the column a reader counts across to
+      // Pad rows to the widest.
       const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
       const cells = (r, tag) => {
         let out = '';
@@ -129,16 +73,13 @@ function istaDiagBodyHtml(body) {
           out += `<${tag}>${esc(r[i] || '')}</${tag}>`;
         return out;
       };
-      // `head: 0` marks a table whose first row is data (a legend's
-      // name/explanation pairs); drawing it as a heading would lose a part
+      // `head: 0`: the first row is data.
       const headed = b.head !== 0;
       const head = headed ? `<tr>${cells(rows[0], 'th')}</tr>` : '';
       const bodyRows = (headed ? rows.slice(1) : rows)
         .map((r) => `<tr>${cells(r, 'td')}</tr>`)
         .join('');
-      // rp-tq is the repair manual's framed, banded table: nothing in its
-      // styling is about torque, and reusing it is what keeps a pin table
-      // looking like every other table in workshop mode
+      // rp-tq is the repair manual's generic table style.
       return (
         `<div class="rp-tq"><table class="rp-tq-table">` +
         head +
@@ -152,8 +93,7 @@ function istaDiagBodyHtml(body) {
     `<h2 class="rp-doc-h">${esc(body.title || '(untitled)')}</h2>`,
   ];
   for (const sec of body.sections || []) {
-    // bullets are gathered into one list rather than each becoming its own,
-    // which is what the source means by a run of LISTENTRYs
+    // Consecutive bullets form one list.
     let drawn = '';
     let bullets = '';
     for (const b of sec.blocks || []) {
@@ -183,15 +123,10 @@ function istaDiagBodyHtml(body) {
 }
 
 /**
- * The Service functions source: the car's modules, and what each performs.
- *
- * A module with no routine in the index still gets its row: ISTA lists the
- * control unit whether or not it has a service function, and an empty module
- * says "nothing here for this car" where a missing one would read as a
- * module the car has not got.
+ * The Service functions source: the car's modules and their routines.
  * @param {object|null} config - the chassis config
  * @param {object|null} index - the service index
- * @param {string} chassis - the chassis id
+ * @param {string} chassis
  * @param {(hit: object) => void} run - open a routine on the car
  * @returns {object} a BrowserSource
  */
@@ -199,8 +134,7 @@ function istaServiceSource(config, index, chassis, run) {
   const groups =
     typeof istaModuleGroups === 'function' ? istaModuleGroups(config) : [];
 
-  // every routine the index resolved for this car, filed by the module it
-  // runs on: the index is keyed by task, and the tree is keyed by module
+  // Routines by module.
   /** @type {Map<string, object[]>} */
   const bySgbd = new Map();
   const cats =
@@ -239,8 +173,7 @@ function istaServiceSource(config, index, chassis, run) {
       };
     }),
   }));
-  // the leaf ISTA puts at the bottom of every group: the app's own job
-  // search, which is the same question asked across every script at once
+  // Each group ends with a job search leaf.
   for (const g of tree)
     g.kids.push({
       id: `${g.id}::search`,
@@ -260,8 +193,7 @@ function istaServiceSource(config, index, chassis, run) {
         return [];
       }
       if (node._rows) return node._rows;
-      // a group: everything under it, so picking Power train lists the
-      // whole drivetrain's routines the way ISTA does
+      // A group lists every routine under it.
       const out = [];
       for (const k of node.kids || []) out.push(...(k._rows || []));
       return out;
@@ -270,8 +202,7 @@ function istaServiceSource(config, index, chassis, run) {
     rowTitle: (d) => d.title || d.label || '',
     docTitle: (d) => d.title || d.label || '',
     docId: (d) => d.id,
-    // a service routine is not a document: opening it RUNS it on the car,
-    // which is the whole point of the row, so the viewer never draws
+    // Opening a routine runs it on the car; there is no document.
     docHtml: async (d) => {
       if (typeof run === 'function') run(d.hit);
       return '';
@@ -280,21 +211,13 @@ function istaServiceSource(config, index, chassis, run) {
 }
 
 /**
- * A diagnosis-structure source: Fault pattern, Function or Component.
- *
- * The three are one shape -- a tree of objects, each carrying the documents
- * BMW linked to it -- so they are one source with the tree handed in. The
- * data ships per chassis under data/ista/diag; a build without it draws an
- * empty tree that says so rather than failing.
+ * A diagnosis structure source: objects and their linked documents.
  * @param {object|null} data - the extracted structure {tree}
  * @param {(doc: object) => Promise<string>} bodyOf - render a document
  * @returns {object} a BrowserSource
  */
 function istaDiagSource(data, bodyOf) {
-  // the extractor writes ONE root node per structure ("Fault patterns",
-  // "Function net root"); a source wants the roots it shows, so the root's
-  // own children are the tree and its label becomes the pane title. A file
-  // that already holds a list is taken as it comes.
+  // Accepts a list, {tree} or a root with kids.
   const tree = !data
     ? []
     : Array.isArray(data)
@@ -306,9 +229,9 @@ function istaDiagSource(data, bodyOf) {
           : [];
 
   /**
-   * Every document under a node, parents included.
-   * @param {object} node - the node
-   * @returns {object[]} its documents
+   * Every document under a node, its own included.
+   * @param {object} node
+   * @returns {object[]}
    */
   const under = (node) => {
     const out = [];
@@ -331,11 +254,7 @@ function istaDiagSource(data, bodyOf) {
     rowTitle: (d) => d.title || '',
     docTitle: (d) => `${d.type || ''} ${d.title || ''}`.trim(),
     docId: (d) => String(d.id),
-    // an SSP row is a wiring diagram, and this build ships none: E46 alone
-    // references 10,048 of them and their SVGs come to tens of megabytes, so
-    // they belong to the wiring importer rather than to this extract. The
-    // row still lists -- ISTA holds the diagram and a reader should see that
-    // it exists -- and says what it is instead of drawing anything.
+    // SSP rows are wiring diagrams, not in this extract.
     docHtml: (d) =>
       d && d.type === 'SSP'
         ? `<div class="rp-none">This is a wiring diagram. Diagrams are ` +
@@ -355,18 +274,9 @@ if (typeof module !== 'undefined' && module.exports) {
 }
 
 /**
- * Troubleshooting / Text Search: find a document across the three diagnosis
- * structures.
- *
- * The same centred form the repair manual's Text Search uses, because it is
- * the same question asked of a different shelf, and a technician should not
- * have to learn two search pages. The scopes it offers are the ones this
- * data can actually answer: the node titles and the document titles. A
- * document's BODY is a separate file per document, and fetching thousands of
- * them to answer a keystroke would cost more than the answer is worth, so
- * that box is shown disabled with the reason rather than silently matching
- * nothing.
- * @param {HTMLElement} host - where to draw
+ * Troubleshooting / Text Search over the diagnosis structures' node paths
+ * and document titles.
+ * @param {HTMLElement} host
  * @param {object} ctx - {data: {tree} per structure, onOpen, onCount}
  * @returns {void}
  */
@@ -380,11 +290,11 @@ function istaDiagSearch(host, ctx) {
     document: false,
     number: false,
   };
-  // the body text of every document, once a body search has asked for it
+  // Body texts, loaded on first use.
   /** @type {Map<string, string>|null} */
   let bodies = null;
 
-  /** Every document in every loaded structure, with the path that reaches it. */
+  /** Every document in every loaded structure, with its path. */
   const all = () => {
     const out = [];
     for (const [where, data] of Object.entries(ctx.data || {})) {
@@ -433,7 +343,7 @@ function istaDiagSearch(host, ctx) {
     if (ctx.onCount) ctx.onCount(hits.length);
   };
 
-  /** Draw the form and whatever the last search found. */
+  /** Draw the form and the last results. */
   function paint() {
     const box = (id, label, note) =>
       `<label class="rp-check${note ? ' rp-check-off' : ''}">` +
@@ -450,7 +360,7 @@ function istaDiagSearch(host, ctx) {
       `value="${esc(query)}">` +
       box('structures', 'Search in structures') +
       box('title', 'Search in document title') +
-      // live once the body-text index has loaded; until then it says why
+      // disabled until the body index loads
       box(
         'document',
         'Search in document',
@@ -484,8 +394,7 @@ function istaDiagSearch(host, ctx) {
     host.querySelectorAll('[data-scope]').forEach((el) => {
       el.onchange = () => {
         scopes[el.dataset.scope] = el.checked;
-        // ticking the body scope is what asks for its index: the blob is
-        // worth fetching only when the reader actually wants it
+        // Load the body index when the body scope is ticked.
         if (
           el.dataset.scope === 'document' &&
           el.checked &&

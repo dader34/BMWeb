@@ -1,12 +1,11 @@
 import SwiftUI
 
-/// Where the adapter is: the THOR's own address by default, or a Mac on the
-/// LAN running the emulator (`tools/kline.py --adapter 35000`) for testing.
+/// The adapter's address: the THOR by default, or an emulator on the LAN.
 final class AdapterSettings: ObservableObject {
     @AppStorage("adapterHost") var host: String = "192.168.4.1"
     @AppStorage("adapterPort") var port: Int = 23
 
-    /// The `gateway` setting the page takes: adapter-port.js parses this.
+    /// The page's `gateway` setting (parsed by adapter-port.js).
     var gatewayValue: String { "adapter://\(host):\(port)" }
 }
 
@@ -16,8 +15,7 @@ struct ContentView: View {
     @State private var reloadToken = 0
 
     var body: some View {
-        // the page is the whole screen; its LINK status in the bottom bar
-        // opens the adapter sheet (WebView wires the tap)
+        // the page's LINK status opens the adapter sheet
         WebView(gateway: settings.gatewayValue, reloadToken: reloadToken) {
             showSettings = true
         }
@@ -28,8 +26,7 @@ struct ContentView: View {
             }
         }
         .onAppear {
-            // a flash must not be interrupted by the screen going dark; the
-            // shell is in front for the whole of it
+            // keep the screen on so a flash is not interrupted
             UIApplication.shared.isIdleTimerDisabled = true
         }
     }

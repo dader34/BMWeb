@@ -1,24 +1,6 @@
-// The INPA source compiler, verified by round trip.
+// A decompiled then recompiled .IPO drives a fake car the same as the original.
 //
-// Take a shipped .IPO, decompile it to source with tools/decompile/ipo_source.py,
-// compile that source back with core/ipofile/, then RUN BOTH through the VM
-// against the same fake car and compare what they emit: the menu title and its
-// items, the screen lines, the jobs sent with their arguments, the messages.
-// Identical emissions mean the compiled script drives the car the same way the
-// original does, which is the only property that matters -- the bytes need not
-// match, and cannot, since names and layout are not in the file.
-//
-// EXPECTED FAILURES ARE THE DECOMPILER'S, NOT THE COMPILER'S. ipo_source.py
-// documents its own limits: a jump fitting no if/else/while shape is left as a
-// `// goto` comment, and a state machine's in-state jumps are best-effort. A
-// source text carrying those has already lost the control flow before the
-// compiler sees it, so those files are counted and reported, never failed.
-//
-//   node tools/verify/test_ips_compile.js
 //   V=1 node tools/verify/test_ips_compile.js     # per-check output
-//
-// Skips cleanly when vendor/ or python3 is absent: CI has neither BMW tree nor
-// a reason to decompile one.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -40,7 +22,7 @@ if (!fs.existsSync(SGDAT)) {
   process.exit(0);
 }
 
-// ---- the browser globals the runtime leans on ------------------------------
+// ---- browser globals ----
 global.window = global;
 global.document = { getElementById: () => null };
 global.sbLeft = { textContent: '' };
@@ -82,7 +64,7 @@ global.isWriteJob = bv.isWriteJob || global.isWriteJob;
 const RT = loadClassic('screens/ipo-runtime/');
 const { IpoProgram } = RT;
 
-/** One ECU's .IPO, tolerating either extension case. */
+/** One ECU's .IPO, either extension case. */
 function ipoPath(stem) {
   for (const ext of ['.IPO', '.ipo']) {
     const p = path.join(SGDAT, stem + ext);
@@ -91,7 +73,7 @@ function ipoPath(stem) {
   return null;
 }
 
-/** Every .h / .SRC in SGDAT, as the user would drop them beside a script. */
+/** Every .h / .SRC in SGDAT. */
 function includeFiles() {
   const files = {};
   for (const f of fs.readdirSync(SGDAT)) {
@@ -126,7 +108,7 @@ if (decompile('MUST_EXX') === null) {
 
 const FILES = includeFiles();
 
-// ---- running a program against a fake car ----------------------------------
+// ---- fake car ----
 
 /** A UI that records emissions and answers every prompt the same way. */
 function recordingUi() {
@@ -172,10 +154,7 @@ function recordingUi() {
   return ui;
 }
 
-/**
- * Start one exec against a fake car and return everything it emitted.
- * The same answers go to both runs, so any difference is the program's.
- */
+/** Run one exec against a fake car and return what it emitted. */
 async function drive(exec, sgbd) {
   const sent = [];
   global.api = async (url) => {
@@ -218,22 +197,13 @@ async function drive(exec, sgbd) {
   };
 }
 
-/**
- * Whether a decompiled source carries a construct the decompiler lost.
- *
- * `// goto` is a jump that fitted no if/else/while shape; `__const_N` is a
- * literal whose pool the decompiler could not read, so the source names an
- * index instead of a value; a state machine's in-state jumps are best-effort
- * by its own account. In each case the control flow or the data is already
- * gone from the text, so nothing downstream can rebuild it.
- */
+/** Whether the decompiled source holds a construct the decompiler lost. */
 function decompilerLostSomething(src) {
   return (
     /^\s*\/\/ goto /m.test(src) ||
     /not in this block/.test(src) ||
     /__const_\d/.test(src) ||
-    // an "include" with no extension is a global's initialiser the
-    // decompiler's leading-string rule swallowed, not a file to supply
+    // an "include" with no extension is a global's initialiser, not a file
     /^#include\s+"[^".\\/]*"\s*$/m.test(src) ||
     /__ref_[0-9a-f]{2}_/.test(src) ||
     /in-state jumps are best-effort/.test(src) ||
@@ -241,10 +211,7 @@ function decompilerLostSomething(src) {
   );
 }
 
-// ---- 1. MUST_EXX and e46 compile and drive identically ---------------------
-//
-// The two the format was cracked against: BMW ships MUST_EXX's own source, and
-// e46 is a real chassis entry script. These must round-trip exactly.
+// ---- 1. MUST_EXX and e46 compile and drive identically ----
 const MAIN = [
   ['MUST_EXX', 'must_exx'],
   ['e46', 'e46'],
@@ -308,7 +275,7 @@ const MAIN = [
     ok(`${stem}: the compiled script drives the car identically`);
   }
 
-  // ---- 2. a missing include is a clear error, not a half-compile -----------
+  // ---- 2. a missing include is a clear error ----
   {
     const src = decompile('MUST_EXX');
     const r = F.ipofCompileSource(src, { name: 'MUST_EXX', files: {} });
@@ -325,7 +292,7 @@ const MAIN = [
     ok('a missing include is reported by name, and nothing is compiled');
   }
 
-  // ---- 3. a builtin with no number is a compile error naming the line ------
+  // ---- 3. an unknown builtin is an error naming the line ----
   {
     const r = F.ipofCompileSource('m()\n{\n  no_such_builtin(1);\n}\n', {
       name: 't',
@@ -340,7 +307,7 @@ const MAIN = [
     ok('an uncompilable builtin names its line');
   }
 
-  // ---- 4. a syntax error names its line ------------------------------------
+  // ---- 4. a syntax error names its line ----
   {
     const r = F.ipofCompileSource('m()\n{\n  if (1 {\n}\n', { name: 't' });
     assert.strictEqual(r.ok, false, 'broken source compiled');
@@ -352,11 +319,8 @@ const MAIN = [
     ok('a syntax error names its line');
   }
 
-  // ---- 5. control flow survives the round trip -----------------------------
-  //
-  // if / else / while compile to the jump shapes the decompiler reads back, so
-  // a hand-written script of each shape must produce the same emissions as the
-  // same logic written straight-line.
+  // ---- 5. control flow survives the round trip ----
+  // if / else / while emit the same as the logic written straight-line
   {
     const src = [
       'int n;',
@@ -440,15 +404,10 @@ const MAIN = [
     ok('the hand-written script runs: loop, branch, menu, screen');
   }
 
-  // ---- 6. the corpus: how much of it round-trips ---------------------------
-  //
-  // Every script is decompiled and recompiled. A file the decompiler could not
-  // fully recover is separated out and reported, because the loss happened
-  // before the compiler saw the text.
+  // ---- 6. the corpus round-trips ----
+  // files the decompiler could not fully recover are reported separately
   {
-    // an even spread, not the alphabetical head: the corpus is sorted by ECU
-    // family, so the first N files are all one dialect and say nothing about
-    // the rest
+    // an even spread across ECU families, not the alphabetical head
     const all = fs
       .readdirSync(SGDAT)
       .filter((f) => /\.ipo$/i.test(f))
@@ -501,10 +460,7 @@ const MAIN = [
     );
     for (const e of examples) console.log(`    ${e}`);
     assert.ok(tried > 20, `too few files tried (${tried})`);
-    // The bar is on the files whose source actually survived decompilation:
-    // a text the decompiler could not fully recover has already lost what the
-    // compiler would need, so counting it against the compiler would measure
-    // the wrong tool. Every recoverable file must compile.
+    // every fully decompiled file must compile
     const recoverable = tried - lossy;
     assert.ok(recoverable > 15, `too few recoverable files (${recoverable})`);
     assert.strictEqual(

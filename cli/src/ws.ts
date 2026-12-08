@@ -1,19 +1,7 @@
 /**
- * @file A minimal WebSocket (RFC 6455) server and client over `node:net`.
- *
- * WHY THIS EXISTS. The package promises zero runtime dependencies, and the
- * gateway needs a socket both ends can speak: the CLI on one machine and a
- * browser page on the other. The browser already has WebSocket; Node has a
- * WebSocket CLIENT global only from version 22, and no server at all. So
- * the wire format is written here once, for both ends, rather than pulling
- * a package in and breaking the promise.
- *
- * What is implemented is the subset the gateway uses and nothing more: the
- * HTTP upgrade handshake, text and binary data frames (fragmented ones
- * reassembled), ping/pong, and close. No compression, no extensions, no
- * subprotocol negotiation. A client's frames are masked and a server's are
- * not, as the RFC requires, and a server rejects an unmasked client frame
- * rather than trying to read it.
+ * @file A minimal WebSocket (RFC 6455) server and client over `node:net`,
+ * since the package has no runtime dependencies. No compression, extensions
+ * or subprotocols.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, connect, type Server, type Socket } from 'node:net';
@@ -21,7 +9,7 @@ import { createServer, connect, type Server, type Socket } from 'node:net';
 /** The GUID RFC 6455 appends to the client key before the SHA-1. */
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
-/** Frame opcodes; the gateway needs these five. */
+/** Frame opcodes. */
 const OP_CONT = 0x0;
 const OP_TEXT = 0x1;
 const OP_BINARY = 0x2;
@@ -29,64 +17,48 @@ const OP_CLOSE = 0x8;
 const OP_PING = 0x9;
 const OP_PONG = 0xa;
 
-/**
- * The largest message either end will assemble, in bytes. A telegram is
- * tens of bytes, so a megabyte is generous; the cap exists so a confused
- * or hostile peer cannot make this process allocate without bound.
- */
+/** Largest message either end will assemble, in bytes. */
 const MAX_MESSAGE = 1 << 20;
 
-/** The close code for a normal, deliberate close. */
 export const CLOSE_NORMAL = 1000;
 
-/** The close code for a policy refusal (a second client on the gateway). */
+/** Close code for a policy refusal (a second client on the gateway). */
 export const CLOSE_POLICY = 1008;
 
-/** What a peer hands its owner: a message, a close, or an error. */
+/** Callbacks for a connection's messages, close and errors. */
 export interface WsHandlers {
-  /** a text frame's payload */
   onText?(text: string): void;
-  /** a binary frame's payload */
   onBinary?(bytes: Uint8Array): void;
-  /** the connection ended, with the peer's code and reason when it sent one */
+  /** the connection ended */
   onClose?(code: number, reason: string): void;
   /** the connection failed; onClose follows */
   onError?(err: Error): void;
 }
 
-/**
- * One WebSocket connection, either end of it.
- *
- * `masked` says how THIS end frames what it sends: a client masks, a
- * server does not. Incoming frames are checked against the opposite rule.
- */
+/** One WebSocket connection, client or server end. */
 export class WsConnection {
   private readonly socket: Socket;
   private readonly masked: boolean;
   private handlers: WsHandlers = {};
   /** bytes received and not yet parsed into a frame */
   private buf: Buffer = Buffer.alloc(0);
-  /** the opcode of the message being assembled across continuation frames */
+  /** opcode of the fragmented message being assembled */
   private fragOp = 0;
-  /** the fragments of that message */
   private frags: Buffer[] = [];
-  /** how many bytes those fragments hold */
   private fragLen = 0;
-  /** has a close frame been sent, so the next one is not sent twice */
+  /** a close frame has been sent */
   private closing = false;
-  /** has onClose already fired */
+  /** onClose has fired */
   private closed = false;
 
   /**
    * @param socket - the open TCP socket, past the handshake
-   * @param masked - true on the client end, which must mask what it sends
+   * @param masked - true on the client end
    */
   constructor(socket: Socket, masked: boolean) {
     this.socket = socket;
     this.masked = masked;
-    // Nagle would hold a short telegram back waiting for more to send, and
-    // the app's timeouts are time-to-first-byte: every millisecond of delay
-    // here is a millisecond stolen from the ECU's answer window.
+    // no Nagle delay; the app's timeouts count from the request
     socket.setNoDelay(true);
     socket.on('data', (d) => this.feed(d));
     socket.on('error', (e) => {
@@ -97,8 +69,7 @@ export class WsConnection {
   }
 
   /**
-   * Take the handlers. Set once, right after construction, so no frame is
-   * parsed before someone is listening.
+   * Set the handlers, once, right after construction.
    * @param h - the handlers
    */
   on(h: WsHandlers): void {
@@ -107,7 +78,7 @@ export class WsConnection {
 
   /**
    * Send a text frame.
-   * @param text - the payload
+   * @param text
    */
   sendText(text: string): void {
     this.send(OP_TEXT, Buffer.from(text, 'utf8'));
@@ -124,7 +95,7 @@ export class WsConnection {
   /**
    * Send a close frame and end the socket.
    * @param code - the close code
-   * @param reason - the human reason, at most 123 bytes on the wire
+   * @param reason - cut to 123 bytes
    */
   close(code = CLOSE_NORMAL, reason = ''): void {
     if (this.closing) return;
@@ -136,9 +107,8 @@ export class WsConnection {
     try {
       this.send(OP_CLOSE, body);
     } catch {
-      /* the socket is already gone; the close is moot */
+      /* socket already gone */
     }
-    // give the frame a moment to leave before the FIN, then stop waiting
     this.socket.end();
   }
 
@@ -150,8 +120,8 @@ export class WsConnection {
 
   /**
    * Frame a payload and write it.
-   * @param op - the opcode
-   * @param payload - the bytes
+   * @param op
+   * @param payload
    */
   private send(op: number, payload: Buffer): void {
     if (this.socket.destroyed) return;
@@ -159,8 +129,8 @@ export class WsConnection {
   }
 
   /**
-   * Take bytes off the socket and parse every whole frame in them.
-   * @param chunk - what arrived
+   * Parse every whole frame received so far.
+   * @param chunk
    */
   private feed(chunk: Buffer): void {
     this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
@@ -179,17 +149,17 @@ export class WsConnection {
   }
 
   /**
-   * One parsed frame: control frames answered here, data frames assembled.
-   * @param fin - is this the message's last frame
-   * @param op - the opcode
-   * @param payload - the frame's bytes
+   * Answer a control frame or assemble a data frame.
+   * @param fin - last frame of the message
+   * @param op
+   * @param payload
    */
   private handle(fin: boolean, op: number, payload: Buffer): void {
     if (op === OP_PING) {
       this.send(OP_PONG, payload);
       return;
     }
-    if (op === OP_PONG) return; // a keep-alive answer; nothing to do
+    if (op === OP_PONG) return;
     if (op === OP_CLOSE) {
       const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1005;
       const reason = payload.length > 2 ? payload.subarray(2).toString() : '';
@@ -228,8 +198,8 @@ export class WsConnection {
   }
 
   /**
-   * A protocol violation: report it and close with 1002.
-   * @param why - what was wrong
+   * Report a protocol violation and close with 1002.
+   * @param why
    */
   private fail(why: string): void {
     this.handlers.onError?.(new Error(why));
@@ -237,9 +207,9 @@ export class WsConnection {
   }
 
   /**
-   * The connection is over: tell the owner once.
-   * @param code - the close code
-   * @param reason - the peer's reason
+   * Fire onClose once.
+   * @param code
+   * @param reason
    */
   private finish(code: number, reason: string): void {
     if (this.closed) return;
@@ -248,23 +218,19 @@ export class WsConnection {
   }
 }
 
-/** A frame taken off the buffer: where it ended, and what it said. */
+/** A decoded frame. */
 interface Frame {
   fin: boolean;
   op: number;
   payload: Buffer;
-  /** how many bytes of the buffer the frame occupied */
+  /** bytes the frame took in the buffer */
   size: number;
 }
 
 /**
  * Frame a payload.
- *
- * A masked frame carries a fresh 4-byte key and the payload XORed with it,
- * which is what the RFC asks of a client and what a browser server (and
- * this one) checks for.
- * @param op - the opcode
- * @param payload - the bytes
+ * @param op
+ * @param payload
  * @param mask - mask the payload (client to server)
  * @returns the frame
  */
@@ -276,14 +242,14 @@ export function encodeFrame(
   const len = payload.length;
   const head = len < 126 ? 2 : len < 0x10000 ? 4 : 10;
   const out = Buffer.alloc(head + (mask ? 4 : 0) + len);
-  out[0] = 0x80 | op; // FIN set: every frame written here is a whole message
+  out[0] = 0x80 | op; // FIN: never fragments
   if (len < 126) out[1] = len;
   else if (len < 0x10000) {
     out[1] = 126;
     out.writeUInt16BE(len, 2);
   } else {
     out[1] = 127;
-    // the high 32 bits are zero: MAX_MESSAGE keeps every payload far below
+    // high 32 bits are zero under MAX_MESSAGE
     out.writeUInt32BE(0, 2);
     out.writeUInt32BE(len, 6);
   }
@@ -291,7 +257,6 @@ export function encodeFrame(
     payload.copy(out, head);
     return out;
   }
-  // the mask bit, beside the length byte that is already in place
   out[1] = out[1]! | 0x80;
   const key = randomBytes(4);
   key.copy(out, head);
@@ -301,10 +266,9 @@ export function encodeFrame(
 
 /**
  * Read one frame off the front of a buffer.
- * @param buf - the bytes received so far
- * @param wantMask - true when the peer must mask (a server reading a client)
- * @returns the frame, null when it is not all here yet, or an Error for a
- *   protocol violation
+ * @param buf
+ * @param wantMask - the peer must mask (server side)
+ * @returns the frame, null if incomplete, or an Error on a protocol violation
  */
 export function decodeFrame(
   buf: Buffer,
@@ -336,7 +300,7 @@ export function decodeFrame(
   }
   if (len > MAX_MESSAGE)
     return new Error(`frame longer than ${MAX_MESSAGE} bytes`);
-  // a control frame is never fragmented and never longer than 125 bytes
+  // control frames: unfragmented, at most 125 bytes
   if (op >= 0x8 && (!fin || len > 125))
     return new Error('a malformed control frame');
   let key: Buffer | null = null;
@@ -362,33 +326,26 @@ export function acceptKey(key: string): string {
     .digest('base64');
 }
 
-/** A connection the server accepted, with where it came from. */
+/** An accepted connection and the peer's address. */
 export interface WsClient {
   conn: WsConnection;
-  /** the peer's address, for the log line */
   from: string;
 }
 
 /** A listening WebSocket server. */
 export interface WsServer {
-  /** the port actually bound (a 0 in the request resolves here) */
+  /** the port actually bound */
   port: number;
-  /** the host it bound to */
   host: string;
   /** stop listening and drop every connection */
   close(): Promise<void>;
-  /** the underlying TCP server, for the rare test that needs it */
   raw: Server;
 }
 
 /**
- * Listen for WebSocket connections.
- *
- * The handshake is the whole of the HTTP this speaks: anything that is not
- * a GET with an Upgrade to websocket and a key gets a 400 and the socket is
- * closed. That is deliberate, this is not a web server.
+ * Listen for WebSocket connections; anything else gets a 400.
  * @param host - the interface to bind
- * @param port - the port, 0 for one the OS picks
+ * @param port - 0 for one the OS picks
  * @param onClient - called once per accepted connection
  * @returns the server
  */
@@ -402,14 +359,13 @@ export async function listenWs(
     socket.setNoDelay(true);
     let head = Buffer.alloc(0);
     /**
-     * Collect the request head, then either upgrade or refuse.
-     * @param chunk - bytes off the socket
+     * Collect the request head, then upgrade or refuse.
+     * @param chunk
      */
     const onData = (chunk: Buffer): void => {
       head = Buffer.concat([head, chunk]);
       const end = head.indexOf('\r\n\r\n');
       if (end < 0) {
-        // a request head this long is not one of ours
         if (head.length > 8192) socket.destroy();
         return;
       }
@@ -439,10 +395,7 @@ export async function listenWs(
         conn,
         from: `${socket.remoteAddress || '?'}:${socket.remotePort || 0}`,
       });
-      // Bytes that arrived glued to the handshake are already frames. They
-      // are re-emitted a tick later so the owner's onClient callback has
-      // installed its handlers first: replaying them synchronously would
-      // parse the first message before anything was listening for it.
+      // replay frames that came with the handshake once handlers are set
       if (rest.length) setImmediate(() => socket.emit('data', rest));
     };
     socket.on('data', onData);
@@ -469,12 +422,8 @@ export async function listenWs(
 
 /**
  * Open a WebSocket connection to a ws:// URL.
- *
- * Written rather than taken from the runtime because the package supports
- * Node 20, where there is no WebSocket global (it arrived in 22), and
- * because the same frame codec then serves both ends of the gateway.
- * @param url - a ws://host:port/path URL
- * @returns the connection, once the handshake succeeded
+ * @param url
+ * @returns the connection, after the handshake
  */
 export async function connectWs(url: string): Promise<WsConnection> {
   const u = new URL(url);
@@ -488,8 +437,8 @@ export async function connectWs(url: string): Promise<WsConnection> {
   socket.setNoDelay(true);
   return new Promise<WsConnection>((res, rej) => {
     /**
-     * Fail the connect attempt with a readable message.
-     * @param e - what went wrong
+     * Fail the connect attempt.
+     * @param e
      */
     const fail = (e: Error): void => {
       socket.destroy();
@@ -507,8 +456,8 @@ export async function connectWs(url: string): Promise<WsConnection> {
       );
       let head = Buffer.alloc(0);
       /**
-       * Read the handshake answer, then hand the socket to a connection.
-       * @param chunk - bytes off the socket
+       * Check the handshake answer, then wrap the socket.
+       * @param chunk
        */
       const onData = (chunk: Buffer): void => {
         head = Buffer.concat([head, chunk]);
@@ -538,8 +487,7 @@ export async function connectWs(url: string): Promise<WsConnection> {
         socket.off('error', fail);
         const rest = head.subarray(end + 4);
         const conn = new WsConnection(socket, true);
-        // as on the server side: a tick later, so whoever awaited this
-        // promise has taken the handlers before the first message parses
+        // replay a tick later, once the caller has set handlers
         if (rest.length) setImmediate(() => socket.emit('data', rest));
         res(conn);
       };

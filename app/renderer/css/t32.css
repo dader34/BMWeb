@@ -1,6 +1,6 @@
-/* The t32 screen's rules, moved out of styles.css; linked after it. */
+/* Tool32 screen styles; linked after styles.css. */
 
-/* Tool32: SGBD | Job | Run three-pane raw job runner (reuses .etk-lb panes) */
+/* Tool32: three-pane SGBD / job / run layout */
 .t32-card {
   max-width: 1040px;
 }
@@ -311,8 +311,7 @@
   color: var(--ink);
   border-color: var(--ink-faint);
 }
-/* the shared lookupDropdown, sized to match the trace bar's buttons instead of
-   the Lookup screen's full-width pickers (min-width 200px, tall padding) */
+/* Layer dropdown sized to match the trace buttons */
 .t32-tracelayer.lkd {
   flex: none;
 }
@@ -401,7 +400,7 @@
   padding-bottom: 2px;
   margin-bottom: 2px;
 }
-/* info rows (K-line wake, config): neutral, one line, no hex, no red marker */
+/* Info rows (wake-up, config): plain, no hex */
 .t32-inforow {
   color: var(--ink-faint);
 }
@@ -435,33 +434,24 @@ html[data-theme='inpa'] .t32-run,
 html[data-theme='inpa'] .t32-lb {
   border-radius: 0;
 }
-/* ---- ETK vehicle identification, INPA-style layout ---------------------------
-   ETK's own kind of window in Web32's grey: the VIN and attribute boxes as
-   group boxes, the lists as list views (the .t32-win list rules already
-   cover .etk-lb), the dropdowns, field and Go button as Windows controls.
-   Forced over the themes, which paint the shared ETK parts. */
+/* ---- ETK vehicle identification ---- */
+/* Drawn as a grey Windows window over any theme. */
 .t32-win.etk-win {
   max-width: 1100px;
   margin-top: 8px;
 }
-/* the INPA-style layout: a Windows tool in Web32's window -- a file field
-   with Open..., the report as group boxes, a status line */
-/* over .t32-win's own width, which comes later in this file */
+/* Script runner window; overrides .t32-win's width below */
 .t32-win.sr-win {
   max-width: 640px;
   margin-top: 8px;
 }
-/* ---- Job search, INPA-style layout ----------------------------------------
-   A Windows tool in Web32's window: a sunken search field and the chassis
-   filter, the results as a list view, the count on the status line. Forced
-   over the themes, which paint the shared search parts. */
+/* ---- Job search ---- */
+/* Drawn as a grey Windows window over any theme. */
 .t32-win.js-win {
   max-width: 900px;
   margin-top: 8px;
 }
-/* Tool32 as EDIABAS ToolSet 32 draws it: a classic Windows window in its
-   own grey, whatever the app's theme. The layout is Tool32's own (the
-   .t32-* rules above); this only changes how it is drawn. */
+/* Classic grey Windows look for Tool32, whatever the theme. */
 .t32-win {
   --t32-face: #f0f0f0;
   --t32-hi: #ffffff;

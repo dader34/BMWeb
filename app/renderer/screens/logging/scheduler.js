@@ -1,57 +1,31 @@
 /**
- * @file Data logging: the poll loop -- who gets asked what, in which order,
- * and what stops it.
+ * @file Data logging's poll loop.
  *
- * Second piece of screens/logging/ (see store.js for the folder map).
- *
- * WHY THE ORDER IS BY MODULE, NOT BY JOB. The shim holds ONE EDIABAS session
- * open at a time; switchSession (core/webshim/job-runner.js) sees a different
- * SGBD, runs the outgoing module's ENDE, drops the wire state, and the next
- * job pays a fresh INITIALISIERUNG before it can transmit. On a K-line car
- * that pair is the most expensive thing on the bus -- far dearer than the
- * reads themselves. A naive round-robin over (module, job) pairs alternating
- * A,B,A,B pays it on EVERY step and collapses the sample rate to a fraction
- * of what one module alone would manage.
- *
- * So the loop is grouped: every selected job of one module runs back to back
- * inside that module's session, and only then does the next module get the
- * bus. One switch per module per round instead of one per job. The cost is
- * that a module's samples arrive in bursts separated by the other modules'
- * turns -- which is why the charts share a time axis and the CSV never
- * carries a value forward: the gaps are real and are shown as gaps.
+ * Runs all of one module's jobs back to back before the next module, since
+ * switching SGBD costs a session restart; samples arrive in bursts.
  */
 
 /* exported LOG_MIN_GAP_MS, LOG_JOB_TIMEOUT_MS, LogScheduler */
 
 /**
- * The pause between jobs, so a logging run cannot monopolise the bus and
- * starve the status poll that watches for the cable going away.
+ * Pause between jobs, so the cable status poll still gets the bus.
  * @type {number}
  */
 const LOG_MIN_GAP_MS = 10;
 
-/**
- * How long one job may take before it counts as hung. A cold session on a
- * group address can take several seconds to build; a job still silent after
- * this is a bus that is not answering, and waiting longer only hides that.
- */
+/** How long one job may take before it counts as hung. */
 const LOG_JOB_TIMEOUT_MS = 30000;
 
-/**
- * The round-robin poller.
- *
- * Owns no UI. It takes a selection, writes samples into a {@link LogStore},
- * and calls back when something changed; the screen decides what to draw.
- */
+/** The round-robin poller; writes samples into a {@link LogStore}. */
 class LogScheduler {
   /**
-   * @param {object} opts - Wiring.
+   * @param {object} opts
    * @param {Array<{sgbd: string, label: string, group?: string|null, job: string, keys: string[]}>} opts.targets -
-   *   The selection: one entry per (module, job), each naming the result keys wanted.
-   * @param {LogStore} opts.store - Where samples land.
-   * @param {(state: {running: boolean, error?: string}) => void} [opts.onState] - Told when the loop starts, stops or fails.
-   * @param {() => void} [opts.onSample] - Told after each answer is ingested.
-   * @param {number} [opts.gapMs=LOG_MIN_GAP_MS] - Pause between jobs.
+   *   one entry per (module, job)
+   * @param {LogStore} opts.store
+   * @param {(state: {running: boolean, error?: string}) => void} [opts.onState] - on start, stop or failure
+   * @param {() => void} [opts.onSample] - after each answer
+   * @param {number} [opts.gapMs=LOG_MIN_GAP_MS]
    */
   constructor(opts) {
     const {
@@ -71,23 +45,19 @@ class LogScheduler {
     this.onSample = onSample || (() => {});
     /** @type {number} */
     this.gapMs = gapMs;
-    /** @type {boolean} Whether the loop should keep going. */
+    /** @type {boolean} */
     this.running = false;
     /**
-     * Bumped on every stop. An in-flight job resolves after the user has
-     * left, and its `token !== this.token` tells it the answer is stale --
-     * the same guard stopLive uses, and the reason a late answer cannot
-     * write into a cleared store.
+     * Bumped on every stop so late answers are dropped.
      * @type {number}
      */
     this.token = 0;
-    /** @type {Promise<void>|null} The running loop, so stop() can await it. */
+    /** @type {Promise<void>|null} The running loop. */
     this._loop = null;
-    /** @type {string[]} Job names that errored, so they are not retried forever. */
+    /** @type {string[]} Jobs that errored and are skipped. */
     this.dead = [];
     /**
-     * How each job's last run went, by "sgbd/JOB": what the summary shows
-     * so a silent chart has a reason next to it instead of "waiting…".
+     * Each job's last outcome, by "sgbd/JOB".
      * @type {Map<string, {state: 'pending'|'ok'|'empty'|'error', msg: string, at: number}>}
      */
     this.status = new Map();
@@ -96,7 +66,7 @@ class LogScheduler {
   }
 
   /**
-   * The selection grouped by module, preserving the order the user picked.
+   * The selection grouped by module, in pick order.
    * @returns {Array<{sgbd: string, label: string, group?: string|null, jobs: Array<{job: string, keys: string[]}>}>}
    */
   plan() {
@@ -117,7 +87,7 @@ class LogScheduler {
   }
 
   /**
-   * Start polling. Does nothing when already running or nothing is selected.
+   * Start polling, if not running and something is selected.
    * @returns {void}
    */
   start() {
@@ -130,11 +100,7 @@ class LogScheduler {
   }
 
   /**
-   * Stop polling and wait for the job in flight to settle.
-   *
-   * Awaiting matters: the bus is a single shared resource, and returning
-   * before the outstanding exchange finishes would let the next screen's job
-   * interleave with this one's on the wire.
+   * Stop polling and wait for the job in flight, so it does not overlap the next.
    * @returns {Promise<void>}
    */
   async stop() {
@@ -145,14 +111,13 @@ class LogScheduler {
     this._loop = null;
     this.onState({ running: false });
     if (loop) await loop.catch(() => {});
-    // the DME's packet is not ours to keep once nothing is reading it
     if (this.targets.some((t) => t.job === LOG_PACKET_JOB))
       await logPacketRelease();
   }
 
   /**
-   * The loop: rounds of (each module in turn, each of its jobs back to back).
-   * @param {number} token - The token this run was started with.
+   * The loop: each module in turn, its jobs back to back.
+   * @param {number} token
    * @returns {Promise<void>}
    */
   async _run(token) {
@@ -161,8 +126,6 @@ class LogScheduler {
       for (const mod of plan) {
         if (!this.running || token !== this.token) return;
         let ran = 0;
-        // every job of THIS module before any other module gets the bus:
-        // one ENDE + INITIALISIERUNG per module per round, not per job
         for (const j of mod.jobs) {
           if (!this.running || token !== this.token) return;
           if (this.dead.includes(`${mod.sgbd}/${j.job}`)) continue;
@@ -172,11 +135,9 @@ class LogScheduler {
         }
         if (ran) this.store.countRound(mod.sgbd);
       }
-      // every job of every module is dead: nothing left to poll, so stop
-      // rather than spin an empty loop on the bus forever
+      // every job failed: stop
       if (this.dead.length >= this.targets.length) {
         this.running = false;
-        // it stopped itself: the packet is let go as on a stop
         if (this.targets.some((t) => t.job === LOG_PACKET_JOB))
           await logPacketRelease();
         this.onState({
@@ -191,7 +152,7 @@ class LogScheduler {
   /**
    * Record how a job went and tell the screen.
    * @param {string} key - "sgbd/JOB"
-   * @param {'pending'|'ok'|'empty'|'error'} state - how it went
+   * @param {'pending'|'ok'|'empty'|'error'} state
    * @param {string} [msg] - the reason, for 'empty' and 'error'
    * @returns {void}
    */
@@ -202,18 +163,16 @@ class LogScheduler {
 
   /**
    * Run one job once and feed its answer to the store.
-   * @param {{sgbd: string, group?: string|null}} mod - The module.
-   * @param {{job: string, keys: string[]}} j - The job and the keys wanted.
-   * @param {number} token - The run this belongs to.
-   * @returns {Promise<boolean>} Whether the job answered.
+   * @param {{sgbd: string, group?: string|null}} mod
+   * @param {{job: string, keys: string[]}} j
+   * @param {number} token
+   * @returns {Promise<boolean>} whether the job answered
    */
   async _one(mod, j, token) {
     const key = `${mod.sgbd}/${j.job}`;
     this._note(key, 'pending');
     try {
       const q = mod.group ? `?group=${encodeURIComponent(mod.group)}` : '';
-      // the measurement values are not a job of the SGBD's: they come as
-      // one packet (packet.js), shaped into the result row a job gives
       const packet = j.job === LOG_PACKET_JOB;
       const call = packet
         ? logPacketRead(mod.sgbd, j.keys).then((row) => ({ sets: [row] }))
@@ -221,8 +180,6 @@ class LogScheduler {
             `/api/ecu/${String(mod.sgbd).toLowerCase()}/run/${encodeURIComponent(j.job)}${q}`,
             { method: 'POST' }
           );
-      // a hung job is reported, not waited on forever; the timer is cleared
-      // on an answer so it cannot fire later as a stray rejection
       let timer = null;
       const timeout = new Promise((_, reject) => {
         timer = setTimeout(
@@ -242,8 +199,7 @@ class LogScheduler {
         clearTimeout(timer);
       }
       if (!this.running || token !== this.token) return false; // stale answer
-      // one job can answer in several sets (a block read); merge them, later
-      // sets winning, so a key present in only one set is still logged
+      // merge all result sets, later ones winning
       const row = {};
       for (const set of dataSets(data && data.sets)) Object.assign(row, set);
       const n = this.store.ingest(mod.sgbd, j.job, row, j.keys);
@@ -256,10 +212,7 @@ class LogScheduler {
       return true;
     } catch (e) {
       if (!this.running || token !== this.token) return false;
-      // A job that fails on the wire fails the same way every round (the ECU
-      // does not know it, or the session cannot be built). Retrying it every
-      // round would spend the whole sample budget on a known-bad read, so it
-      // is dropped from the rotation and the others keep logging.
+      // drop a failing job and keep logging the others
       this.dead.push(key);
       const msg = String((e && e.message) || e);
       this._note(key, 'error', msg);
@@ -271,10 +224,9 @@ class LogScheduler {
 }
 
 /**
- * Why an answer yielded no sample: the keys the answer did not carry, and
- * the ones it carried with something that is not a number.
+ * Why an answer gave no sample: missing or non-numeric keys.
  * @param {Object<string, any>} row - the merged answer
- * @param {string[]} keys - the keys asked for
+ * @param {string[]} keys
  * @returns {string}
  */
 function logEmptyReason(row, keys) {
@@ -298,7 +250,7 @@ function logEmptyReason(row, keys) {
   return bits.join('; ') || 'no value';
 }
 
-// node loads these pieces as modules; the browser gives them one shared scope
+// for node tests
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     LOG_MIN_GAP_MS,

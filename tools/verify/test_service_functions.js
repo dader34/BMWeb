@@ -1,31 +1,6 @@
 #!/usr/bin/env node
-// The Service functions app: the curated catalogue, the generator that
-// resolves it against the decoded IR, and the screen's own pure halves.
-//
-// THREE HALVES, THREE KINDS OF PROOF.
-//
-// The CATALOGUE half asserts the shape of the file a human maintains
-// (data/service-functions.json): enough tasks to be worth an app, ids that
-// are unique and route-safe, categories that exist, and a match block that
-// can actually match something. A typo there produces a task that silently
-// resolves nowhere, which looks exactly like "this car does not have it".
-//
-// The GENERATOR half runs tools/export/service_functions.py over real chassis
-// folders into a temp dir and asserts what the app reads back. The two
-// assertions that matter most are named cars, not counts: on E46 the steering
-// angle calibration must land on the lws5 script and the transmission
-// adaptation reset on the GS20-family script (sgbd ags732). Those are the two
-// the user can check on their own car, so they are pinned by name.
-//
-// THE SAFETY ASSERTION. A task marked "write" must never resolve onto a key
-// the runtime would classify as a read -- offering a read key as a
-// calibration sends someone to a key that cannot do the job. The generator
-// mirrors core/bestvm's isWriteJob to decide this, so the test loads BOTH
-// classifiers and asserts they agree on every job the mapping resolved. If
-// the renderer's guard ever moves, this fails rather than the app quietly
-// offering keys the guard will refuse.
-//
-//   node tools/verify/test_service_functions.js
+// Checks the Service functions catalogue and generator, and that a write task
+// never resolves to a key the runtime calls a read.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -59,8 +34,7 @@ ok(`catalogue carries ${cat.tasks.length} tasks`);
   for (const t of cat.tasks) {
     assert.ok(t.id && !ids.has(t.id), `task id ${t.id} is unique`);
     ids.add(t.id);
-    // the id rides in a URL (#apps/service/E46/<id>) and the router matches
-    // [A-Za-z0-9_-]; a task whose id needs escaping could not be linked
+    // the id rides in a URL (#apps/service/E46/<id>), matched as [A-Za-z0-9_-]
     assert.ok(
       /^[a-z0-9-]+$/.test(t.id),
       `task id ${t.id} is route-safe (lower-case, digits, dashes)`
@@ -99,34 +73,27 @@ ok(`catalogue carries ${cat.tasks.length} tasks`);
 }
 
 // ---- half 2: the generator over real chassis --------------------------------
-// E46 is the reference car (the two named assertions below are its keys);
-// E60 is a later one whose scripts are a different generation, so a generator
-// that only ever worked against one would not pass both.
+// E46 is the reference car; E60's scripts are a later generation
 const CHASSIS = ['E46', 'E60'];
 const tree = path.join(ROOT, 'data', 'chassis');
 const haveTree = CHASSIS.every((c) => fs.existsSync(path.join(tree, c)));
 
 let resolved = null;
 if (!haveTree) {
-  // data/chassis is DERIVED and gitignored: a fresh checkout has none until
-  // build_ecu_tree.py runs. Skipping loudly beats a red test that means
-  // "you have not built the tree yet".
+  // data/chassis is derived and gitignored: skip loudly when it is not built
   console.log(
     '  skip  generator half: data/chassis missing ' +
       '(run tools/export/build_ecu_tree.py)'
   );
 } else {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bmweb-service-'));
-  // The generator walks the whole tree, so it is pointed at a scratch copy
-  // holding only the chassis under test: a two-chassis run is seconds, and
-  // the assertions below can be exact about what is in it.
+  // run over a scratch copy holding only the chassis under test
   const scratch = path.join(tmp, 'tree');
   fs.mkdirSync(scratch);
   for (const c of CHASSIS)
     fs.cpSync(path.join(tree, c), path.join(scratch, c), { recursive: true });
 
-  // The script resolves its own paths from __file__, so it is copied beside
-  // a scratch data/ holding the catalogue and the two-chassis tree.
+  // copy the script beside a scratch data/, since it resolves paths from __file__
   const fakeRoot = path.join(tmp, 'root');
   fs.mkdirSync(path.join(fakeRoot, 'tools', 'export'), { recursive: true });
   fs.mkdirSync(path.join(fakeRoot, 'data'), { recursive: true });
@@ -156,8 +123,7 @@ if (!haveTree) {
   assert.ok(resolved.chassis.E60, 'E60 resolved');
   ok('the generator resolves both chassis');
 
-  // the app reads tasks off the mapping, not the catalogue, so the mapping
-  // must carry the whole catalogue whether or not a car has the task
+  // the mapping carries the whole catalogue, whether or not a car has a task
   assert.strictEqual(
     resolved.tasks.length,
     cat.tasks.length,
@@ -169,8 +135,7 @@ if (!haveTree) {
   );
   ok(`the mapping carries all ${resolved.tasks.length} tasks`);
 
-  // THE TWO NAMED ASSERTIONS. These are the rows the user can verify on
-  // their own car, so they are pinned by module rather than by count.
+  // two rows pinned by module
   {
     const lws = resolved.chassis.E46['lws-calibration'];
     assert.ok(lws && lws.length, 'E46 resolves the steering angle calibration');
@@ -186,8 +151,7 @@ if (!haveTree) {
       egs && egs.length,
       'E46 resolves the transmission adaptation reset'
     );
-    // E46's GS20/GS8.xx module ships as sgbd ags732 (the folder is gsds2);
-    // gs20/ags922 are identifiedVariantOf stubs that inherit this IR
+    // E46's gearbox ships as ags732; gs20 and ags922 inherit its IR
     assert.ok(
       egs.some((h) => h.sgbd === 'ags732'),
       `E46 transmission adaptation reset lands on the GS20 script ags732 ` +
@@ -196,8 +160,7 @@ if (!haveTree) {
     ok('E46 transmission adaptation reset resolves to the GS20 script');
   }
 
-  // Every resolved key must exist in the IR it was resolved from: the menu,
-  // the F-key number and the label the app will press by.
+  // every resolved key exists in its IR: menu, F-key number and label
   {
     let checked = 0;
     const irCache = new Map();
@@ -254,8 +217,7 @@ if (!haveTree) {
 }
 
 // ---- the safety assertion: risk agrees with the runtime's own classifier ----
-// screens/service/ and core/bestvm/ are folders of classic scripts sharing one
-// scope, the way the page loads them.
+// screens/service/ and core/bestvm/ are classic scripts sharing one scope
 global.window = global.window || {};
 const WG = loadClassic('core/bestvm/');
 assert.strictEqual(
@@ -279,8 +241,7 @@ if (resolved) {
             `${WG.isWriteJob(h.job) ? 'write' : 'read'} but the task is ` +
             `marked ${risk.get(tid)}`
         );
-        // and the generator's own recorded classification agrees, so the
-        // badge the app draws is the guard's answer
+        // the generator's recorded classification agrees
         assert.strictEqual(
           h.writes,
           WG.isWriteJob(h.job),
@@ -300,8 +261,7 @@ if (resolved) {
 // ---- half 3: the screen's pure halves --------------------------------------
 const S = loadClassic('screens/service/');
 
-// the route parses and serialises: what routeSetService writes, resolveRoute
-// must read back to the same screen and chassis.
+// the route round-trips through routeSetService and resolveRoute
 {
   const routerSrc = fs.readFileSync(
     path.join(ROOT, 'app', 'renderer', 'core', 'router.js'),
@@ -326,9 +286,7 @@ const S = loadClassic('screens/service/');
   ok('the route parses, serialises and round-trips through the router');
 }
 
-// grouping: every task appears exactly once, in a declared category, and a
-// task with no hits is KEPT (the screen says "not on this car" rather than
-// hiding it)
+// grouping: every task once, in a declared category; tasks with no hits are kept
 {
   const index = {
     v: 1,
@@ -410,8 +368,7 @@ const S = loadClassic('screens/service/');
   ok('running a task goes through the module view, not a new execution path');
 }
 
-// "my car" from the Garage: one saved car the mapping covers picks itself,
-// several are ambiguous and fall through to the picker
+// one matching Garage car is picked; several go to the picker
 {
   const index = { chassis: { E46: {}, E60: {} } };
   global.garageCars = () => [{ chassis: 'E46' }];

@@ -1,65 +1,49 @@
 /**
- * @file A parts line's validity: when it applies, to which steering side
- * and gearbox, and under what condition -- the part of the ETK's fitment
- * the bundle's per-variant `fit` list does not carry.
- *
- * THE TYPE KEY IS NOT THE WHOLE FITMENT. A diagram line in the catalogue is
- * valid for a set of vehicle types (the bundle's `fit`), AND from a month,
- * AND up to a month, AND for one steering side, AND under a condition the
- * catalogue prints beside it ("For vehicles with +Headlight cleaning
- * system"). A 2004 E46 was shown the pre-facelift bumper trim next to its
- * own because only the first of those was applied: sixteen rows on one
- * callout where the catalogue shows four.
- *
- * The records come inline on a part (`part.ln`, bundles built after this)
- * or from the <CHASSIS>.lines.json.gz sidecar (bundles already published),
- * keyed by callout and part number. A part may carry several lines, one
- * window each; it fits when any line does. The records decide what a row
- * shows for the chosen car; nothing about them is printed on the row.
+ * @file Parts line validity: date window, steering side, gearbox and
+ * condition. A part may have several lines; it fits when any line does.
  */
 
 /**
- * One parts line's validity, as tools/etk_import.py writes it.
+ * One parts line's validity.
  * @typedef {object} EtkLine
  * @property {number} [f] - valid from, YYYYMM
- * @property {number} [t] - valid up to, YYYYMM (inclusive)
- * @property {string} [s] - steering side the line is for, L or R
- * @property {string} [a] - gearbox the line is for, A (automatic) or M (manual)
- * @property {string} [k] - the catalogue's Kat mark, + or -
- * @property {string} [c] - the catalogue's condition letter
- * @property {string} [n] - the note printed beside the line
- * @property {string} [q] - the quantity when it is not 1
+ * @property {number} [t] - valid up to, YYYYMM, inclusive
+ * @property {string} [s] - steering side, L or R
+ * @property {string} [a] - gearbox, A or M
+ * @property {string} [k] - Kat mark, + or -
+ * @property {string} [c] - condition letter
+ * @property {string} [n] - note
+ * @property {string} [q] - quantity when not 1
  */
 
 /**
- * What the catalogue's Part information window knows about one part
- * beyond its name, as tools/etk_import.py writes it (sidecar `pt`).
+ * Part information beyond the name.
  * @typedef {object} EtkPartInfo
- * @property {number} [w] - weight as the catalogue holds it, kg
- * @property {string} [c] - the description comment ("black")
- * @property {number} [h] - 1 when the part is hazardous goods
- * @property {string} [dn] - the DIN / norm number
+ * @property {number} [w] - weight, kg
+ * @property {string} [c] - comment ("black")
+ * @property {number} [h] - 1 when hazardous goods
+ * @property {string} [dn] - DIN / norm number
  * @property {number} [e] - discontinued, YYYYMM
- * @property {string} [x] - the exchange (remanufactured) part number
- * @property {Array<[string, string]>} [rep] - superseded by: [part number, name]
- * @property {Array<[string, string]>} [for] - replaces: [part number, name]
- * @property {Array<[string, string, string, number]>} [kit] - a set's parts:
- *   [part number, name, quantity, 1 when sold on its own]
+ * @property {string} [x] - exchange part number
+ * @property {Array<[string, string]>} [rep] - superseded by: [number, name]
+ * @property {Array<[string, string]>} [for] - replaces: [number, name]
+ * @property {Array<[string, string, string, number]>} [kit] - set contents:
+ *   [number, name, qty, 1 when sold alone]
  * @property {Array<[string, string, number|null, string]>} [reach] - REACH
- *   substances: [CAS number, substance, weight %, subcomponent]
+ *   substances: [CAS, substance, weight %, subcomponent]
  */
 
 /**
- * What is known about the car the catalogue is filtered to.
+ * What is known about the car.
  * @typedef {object} EtkCarFacts
- * @property {number|null} [prod] - build month, YYYYMM, when a VIN said
+ * @property {number|null} [prod] - build month, YYYYMM
  * @property {string|null} [steer] - L or R
  * @property {string|null} [auto] - A or M
  */
 
 /**
- * The sidecar key of a part row: its callout and part number.
- * @param {{pos?: string, sachnr?: string}} p - a part row
+ * Line lookup key: callout and part number.
+ * @param {{pos?: string, sachnr?: string}} p
  * @returns {string}
  */
 export function etkLineKey(p) {
@@ -67,10 +51,9 @@ export function etkLineKey(p) {
 }
 
 /**
- * Does one line hold for the car? A fact the car does not have leaves that
- * test open, the way the catalogue browses without a VIN.
- * @param {EtkLine} ln - the line
- * @param {EtkCarFacts} car - what is known
+ * Whether one line holds for the car; unknown facts pass.
+ * @param {EtkLine} ln
+ * @param {EtkCarFacts} car
  * @returns {boolean}
  */
 function etkOneLineFits(ln, car) {
@@ -86,10 +69,9 @@ function etkOneLineFits(ln, car) {
 }
 
 /**
- * Does a part row fit the car, by its lines? A part with no line records
- * carries no condition and always fits.
- * @param {{ln?: EtkLine[]}} p - a part row
- * @param {EtkCarFacts} car - what is known
+ * Whether any of a part's lines fits the car; no lines always fits.
+ * @param {{ln?: EtkLine[]}} p
+ * @param {EtkCarFacts} car
  * @returns {boolean}
  */
 export function etkLineFits(p, car) {
@@ -99,9 +81,9 @@ export function etkLineFits(p, car) {
 }
 
 /**
- * YYYYMM as the catalogue prints it, MM/YYYY.
- * @param {number|undefined} ym - the month
- * @returns {string} '' when there is none
+ * YYYYMM as MM/YYYY.
+ * @param {number|undefined} ym
+ * @returns {string} '' when none
  */
 export function etkMonth(ym) {
   const s = String(ym || '');
@@ -109,10 +91,9 @@ export function etkMonth(ym) {
 }
 
 /**
- * The line a part row shows: with a car, the first line that fits it; without
- * one, the first line. A part with no line records shows none.
- * @param {{ln?: EtkLine[]}} p - a part row
- * @param {EtkCarFacts|null} car - what is known
+ * The line a part row shows: the first that fits the car, else the first.
+ * @param {{ln?: EtkLine[]}} p
+ * @param {EtkCarFacts|null} car
  * @returns {EtkLine|null}
  */
 export function etkDisplayLine(p, car) {
@@ -124,16 +105,9 @@ export function etkDisplayLine(p, car) {
 }
 
 /**
- * The table's rows, the way the catalogue lays them out: one row per callout
- * and part number, and the parts that share a callout GROUPED under it. A
- * callout with one part is a plain row; one with several (alternatives by
- * date, condition or fitting) is a collapsed row that expands to them.
- *
- * The bundle lists a part once per catalogue line, so a part on two lines of
- * the same callout arrives twice; those fold into one row carrying both
- * lines, and the line shown is the one that fits the car (etkDisplayLine).
- * @param {EtkPart[]} parts - the parts to draw (already filtered to the car)
- * @param {EtkCarFacts|null} car - what is known
+ * Parts table rows: one per callout and part number, grouped by callout.
+ * @param {EtkPart[]} parts - already filtered
+ * @param {EtkCarFacts|null} car
  * @returns {Array<{pos: string, name: string, items: Array<{part: EtkPart, line: EtkLine|null}>}>}
  */
 export function etkRows(parts, car) {
@@ -175,22 +149,10 @@ export function etkRows(parts, car) {
 }
 
 /**
- * Put a sidecar's line records onto the tree's parts. Inline records win:
- * a bundle built with them needs nothing from the sidecar. The sidecar's
- * per-part supplements (the ETK's Supplement column) land the same way.
- * @param {{maingroups?: object[], groups?: object[]}} tree - the bundle's tree
- * @param {{v?: number, ln?: Object<string, Object<string, EtkLine[]>>}|null} sidecar - the parsed file
- * @returns {number} how many parts received records
- */
-/**
- * The Part information window for one part row, laid out in sections:
- * the part number and name as the head, short facts as a grid, the line's
- * note as a paragraph, and the lists (a set's parts, the supersession
- * chain, the substances) as tables. Only what is known appears. Pure, so
- * the print sheet and the pane share it.
- * @param {{sachnr?: string, pre?: string, name?: string, sup?: string}} part - the part row
- * @param {EtkLine|null} line - the line shown for the chosen car, if any
- * @param {EtkPartInfo|null} info - the part's sidecar record, if any
+ * Content of the Part information dialog: head, facts, note and tables.
+ * @param {{sachnr?: string, pre?: string, name?: string, sup?: string}} part
+ * @param {EtkLine|null} line
+ * @param {EtkPartInfo|null} info
  * @param {(sachnr: string, pre?: string) => string} [fmt] - part number formatter
  * @returns {{head: {sachnr: string, name: string}, facts: Array<[string, string]>,
  *   note: string, tables: Array<{title: string, cols: string[], rows: string[][]}>}}
@@ -247,11 +209,18 @@ export function etkPartInfoSections(part, line, info, fmt = (s) => s) {
     tables,
   };
 }
+
+/**
+ * Merge a lines file's records and supplements onto the tree's parts; inline
+ * records win.
+ * @param {{maingroups?: object[], groups?: object[]}} tree
+ * @param {{v?: number, ln?: Object<string, Object<string, EtkLine[]>>}|null} sidecar
+ * @returns {number} parts updated
+ */
 export function etkMergeLines(tree, sidecar) {
   const ln = sidecar && sidecar.ln;
   if (!ln || !tree) return 0;
   const sup = (sidecar && sidecar.sup) || {};
-  // the Part information records ride on the tree, per part number
   if (sidecar.pt && !tree.pt) tree.pt = sidecar.pt;
   let n = 0;
   const groups = tree.maingroups

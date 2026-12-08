@@ -1,22 +1,14 @@
 /**
- * @file BMWeb's DME recoveries (MS45.1, MS45.0) as one INPA script: a bare screen that
- * identifies the DME and, when it is not on a working program, offers one
- * key that flashes the newest program and data for it.
+ * @file DME recovery (MS45.1, MS45.0) as an INPA script: identifies the DME
+ * and, if it has no working program, offers a key that flashes the newest
+ * one. The work runs in screens/flashing/recovery.js via two app builtins.
  *
- * The script is written in INPA's own language and compiled by the app's
- * own compiler, like the home script (home.js). What it starts and shows
- * is the Flashing app's work, reached through two builtins of the app's
- * own (core/ipovm/builtins-api.js) and their host
- * (screens/flashing/recovery.js).
- *
- * The source lives in app/renderer/home/ (the .ips and .h are the files a
- * person reads); the copies below are what the app compiles, and a test
- * pins the two as identical.
+ * - The copies below must match app/renderer/home/ (a test checks this).
  */
 
 /* exported IPO_RECOVERY_SGBD, ipoRecoverySource, ipoRecoveryExec, showIpoRecovery, showIpoRecoveryMs450 */
 
-/** The SGBD name the script is seeded under: no BMW file has it. */
+/** SGBD name the script is stored under; no BMW file uses it. */
 const IPO_RECOVERY_SGBD = 'bmweb_recovery';
 
 /** home/bmweb-recovery.h, verbatim. */
@@ -203,8 +195,7 @@ function ipoRecoverySource() {
 let _ipoRecoveryExec = null;
 
 /**
- * Compile the recovery script (once) and seed it under IPO_RECOVERY_SGBD so
- * the runtime opens it like any shipped module.
+ * Compile the recovery script once and register it under IPO_RECOVERY_SGBD.
  * @returns {object} the exec
  */
 function ipoRecoveryExec() {
@@ -223,16 +214,13 @@ function ipoRecoveryExec() {
 }
 
 /**
- * The recovery script as a screen of the app, for one of the DMEs that has
- * a recovery (screens/flashing/recovery.js, fbRecoveryFor).
- * @param {string} kind - Which DME.
- * @param {Function} self - The screen's own opener: what a redraw calls,
- *   and what the address bar is named after.
+ * Show the recovery script as a screen for one DME.
+ * @param {string} kind - which DME
+ * @param {Function} self - this screen's opener, for redraws
  * @returns {Promise<void>}
  */
 async function ipoRecoveryShow(kind, self) {
   lastScreen = self;
-  // the script asks its host which DME it is for
   const recovery = await fbRecoveryFor(kind);
   ipoRecoverySetHost(recovery.host);
   const name = `${recovery.name} recovery`;
@@ -263,7 +251,7 @@ async function ipoRecoveryShow(kind, self) {
 }
 
 /**
- * The MS45.1 recovery (#recovery).
+ * Show the MS45.1 recovery (#recovery).
  * @returns {Promise<void>}
  */
 function showIpoRecovery() {
@@ -271,8 +259,7 @@ function showIpoRecovery() {
 }
 
 /**
- * The MS45.0 recovery (#recovery/ms450): the same screen, the flash always
- * through the DME's own loader.
+ * Show the MS45.0 recovery (#recovery/ms450).
  * @returns {Promise<void>}
  */
 function showIpoRecoveryMs450() {

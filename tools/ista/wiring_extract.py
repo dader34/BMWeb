@@ -1,17 +1,10 @@
 #!/usr/bin/env python3
 """The workshop tool's own wiring documents, per chassis.
 
-A test module never names a document. It asks for a CLASS with a format
-preference, and the tool resolves that against the documents valid for the
-car in front of it:
-
-    DocumentHandler(Add, __IndirectDocument(null, "Schaltplan",
-                    "Funktionsschaltplan|Bauteilschaltplan"), 0)
-    DocumentHandler(Add, __IndirectDocument(null, "Funktionsbeschreibung",
-                    "FBFunktionsbeschreibung"), 1)
-
-So the app needs the same document set, under the tool's own identifiers,
-gated by the same validity rules. Six classes answer those requests:
+Test modules request documents by class (e.g. "Schaltplan"), and the tool
+resolves them against the documents valid for the car. This extracts the six
+classes, under ISTA's own identifiers (SSP-BTS-SP0000011109) and gated by the
+same validity rules:
 
     Schaltplan / SchaltplanLanguage   circuit diagrams, SVG
     Funktionsbeschreibung             function descriptions, XML
@@ -19,15 +12,8 @@ gated by the same validity rules. Six classes answer those requests:
     Steckeransicht                    connector views, XML
     Pinbelegung                       pin assignments, XML
 
-Output per chassis, beside the other extracts:
-
-    data/ista/wiring/<CHASSIS>/index.json      one entry per document
-    data/ista/wiring/<CHASSIS>/svg/<id>.svgz   the diagrams, gzipped SVG
-    data/ista/wiring/<CHASSIS>/body/<nn>.json  the XML documents, sharded
-
-The identifier is the tool's own (SSP-BTS-SP0000011109), so a module's
-request resolves against these rows directly rather than through a mapping
-of our own invention.
+Output: data/ista/wiring/<CHASSIS>/index.json, svg/<id>.svgz and
+body/<nn>.json (sharded XML documents).
 
     python3 tools/ista/wiring_extract.py \
         --diagdoc ~/.../DiagDocDb.decrypted.sqlite \
@@ -52,8 +38,7 @@ from validity_rules import (  # noqa: E402
     rule_applies,
 )
 
-# the six classes a module's document request can name, and the short type
-# the app stores them under
+# the six classes a module's document request can name, and their short type
 CLASSES = {
     "Schaltplan": "diagram",
     "SchaltplanLanguage": "diagram",
@@ -98,11 +83,7 @@ def _clean(part):
     return re.sub(r"\s+", " ", (part or "").strip())
 
 
-# A GRAPHIC's SRC is the picture's GRAFIKNUMMER with a .png on it; the
-# repair extract already pools every picture under its stream id, so the
-# name resolves through XEP_INFOSEGMENTS rather than by transforming the
-# digits (G_062063 is stream 2000004114757, NOT 2000004062063 -- they are
-# different pictures, and guessing shows the wrong one).
+# Resolve a picture's stream id through XEP_INFOSEGMENTS, never from its digits.
 def read_segments(diag):
     """Picture name -> its stream id, for every PNG segment.
 
@@ -119,21 +100,11 @@ def read_segments(diag):
 
 
 def xml_body(raw, segments=None):
-    """An XML document as the blocks the tool draws.
-
-    THE STRUCTURE IS THE DOCUMENT. An installation location is a heading, a
-    PICTURE of the part in the car, and a legend table naming what the
-    arrows point at; a pin assignment is two real tables. Flattening all of
-    that into a list of lines loses the picture entirely and leaves the
-    legend as unlabelled words, which is how the pane came to read as a
-    column of text where the tool shows a labelled photograph.
+    """An XML document as heading, text, picture and table blocks.
 
     @param raw: the stored document text
-    @param segments: read_segments output, to resolve a GRAPHIC's picture
+    @param segments: read_segments output
     @returns a list of blocks, or None
-        {"kind": "heading"|"text", "text": str}
-        {"kind": "pic", "id": <stream id>, "caption": str}
-        {"kind": "table", "head": [str], "rows": [[str]]}
     """
     if not raw:
         return None
@@ -179,7 +150,7 @@ def xml_body(raw, segments=None):
 
     for el in root:
         walk(el)
-    # a caption belongs to the picture above it, the way the tool prints it
+    # a caption belongs to the picture above it
     for i, block in enumerate(out):
         if block["kind"] == "pic" and i + 1 < len(out):
             nxt = out[i + 1]
@@ -192,9 +163,6 @@ def xml_body(raw, segments=None):
 
 def xml_text(raw):
     """An XML document reduced to its readable lines.
-
-    Kept for callers that only want the words (the body shards the search
-    index reads); xml_body is what the panes draw.
 
     @param raw: the stored document text
     """
@@ -246,11 +214,7 @@ def read_rows(diag, classes):
     )
 
 
-# A location/connector/pinout document names the component it is about in two
-# structured places, and ISTA reads both: the identifier's own designator field
-# (EBO-EBO-E46_EB6217B is chassis E46, designator B6217) and the title, which
-# for a location document IS the designator list ("B6217, X6217"). Nothing here
-# matches on words.
+# A component's designator, from the identifier or the title.
 DESIGNATOR_IDENT = re.compile(
     r"^(?:EBO|STA|PIB)-(?:EBO|STA|PIB)-[A-Z0-9_]+_[ESP]([A-Z]{1,2}\d{1,6})[A-Z]?$"
 )
@@ -259,22 +223,10 @@ DESIGNATOR_TYPES = ("location", "connector", "pinout")
 
 
 def designator_index(index, bodies=None):
-    """Map each component designator to the documents that are about it.
-
-    A diagram's anchors carry designators (X6254, B6254, A6000); this is what
-    turns a click on one into the component's installation location, connector
-    view or pin assignment, the way ISTA opens them.
-
-    ONE COMPONENT, ONE DOCUMENT PER KIND. A document ships as a run of
-    revisions -- X6254's installation location is EB6254A through EB6254F --
-    that differ only in which build of the car they apply to. Where the
-    validity rules leave several of them standing for one car, their text is
-    the same text, and offering the technician six identical choices is noise
-    dressed up as a decision. So a revision whose body is already listed is
-    dropped, and anything that genuinely reads differently is kept.
+    """Map each component designator to its documents, dropping identical revisions.
 
     @param index: the chassis index entries
-    @param bodies: doc id (str) -> its rendered lines, when they are to hand
+    @param bodies: doc id (str) -> its rendered lines, if available
     @returns designator -> list of {id, type, title, identifier}
     """
     text = bodies or {}
@@ -288,8 +240,7 @@ def designator_index(index, bodies=None):
             keys.append(hit.group(1))
         keys.extend(DESIGNATOR_TITLE.findall(entry["title"]))
         seen = set()
-        # the body is a list of blocks now, so it is compared as JSON: the
-        # blocks hold dicts, which are fine to compare but not to hash
+        # blocks hold dicts, so compare bodies as JSON
         body = json.dumps(text.get(str(entry["id"])) or [], sort_keys=True)
         for key in keys:
             if key in seen:
@@ -298,7 +249,7 @@ def designator_index(index, bodies=None):
             row = out.setdefault(key, [])
             if any(d["id"] == entry["id"] for d in row):
                 continue
-            # a revision that reads exactly like one already offered here
+            # an identical revision
             if body not in ("", "[]") and any(
                 d["_body"] == body and d["type"] == entry["type"] for d in row
             ):
@@ -310,19 +261,10 @@ def designator_index(index, bodies=None):
                 "identifier": entry["identifier"],
                 "_body": body,
             }
-            # the validity rule rides along so the app can narrow these to
-            # the car in front of it: A11's three pin assignments differ by
-            # build date and by which climate module is fitted, and without
-            # the rule they are three identical tabs
+            # the validity rule, for the app to narrow revisions to the car
             if entry.get("rule"):
                 doc["rule"] = entry["rule"]
-            # WHAT MAKES THIS ONE DIFFERENT. A big component can carry a
-            # dozen installation locations that apply to different builds of
-            # the car, and a row of tabs all reading "Installation Location"
-            # is a row of tabs the technician cannot choose between. The
-            # picture's own subheading is exactly the distinguishing text
-            # ("in water box left" against "in electronics box"), so it
-            # rides along as the tab's second line.
+            # the picture's subheading tells one component's tabs apart
             for block in text.get(str(entry["id"])) or []:
                 if block.get("kind") == "pic" and block.get("caption"):
                     doc["detail"] = block["caption"]
@@ -335,14 +277,7 @@ def designator_index(index, bodies=None):
 
 
 def write_cliques(diag, folder):
-    """The ECU clique name -> id map, beside the chassis folders.
-
-    A validity rule names a clique by NUMBER (`ecuclique 1039197067`), and the
-    only thing the app has is the name the module answered with (ihka46_3).
-    Without this map the clique leaves of every rule are undecidable, which
-    the three-valued evaluator treats as "applies" -- so A11's three pin
-    assignments all stand and the user picks between them blind. 1,085 rows,
-    one small file, shared by every chassis.
+    """Write the ECU clique name -> id map shared by every chassis.
 
     @param diag: the DiagDocDb connection
     @param folder: data/ista/wiring
@@ -362,11 +297,6 @@ def write_cliques(diag, folder):
 
 def write_chassis(rows, rules, classes, ids, content, folder, segments=None, verbose=False):
     """Write one chassis's documents; return its counts.
-
-    A document with no rule applies to everything, and one whose rule cannot
-    be decoded is kept rather than dropped: the same direction the other
-    extracts err in, because a diagram that might apply is a smaller problem
-    than a diagram that silently went missing.
 
     @param rows: read_rows output
     @param rules: doc id -> validity blob
@@ -396,13 +326,7 @@ def write_chassis(rows, rules, classes, ids, content, folder, segments=None, ver
         if unsure:
             entry["unsure"] = True
             stats["unsure"] += 1
-        # THE CHASSIS TEST IS NOT THE WHOLE RULE. rule_applies above answers
-        # "could this document belong to an E46 at all", and for a component
-        # that changed across the run it says yes to every revision: A11's
-        # pin assignment has three, split by build date and by which climate
-        # module the car carries (ihka46* against ihkr46). Deciding between
-        # them needs facts only the car in front of the user supplies, so the
-        # decoded rule travels with the document and the app finishes the job.
+        # the app decides per car with the decoded rule
         if tree:
             entry["rule"] = tree
         if kind == "diagram":
@@ -433,8 +357,7 @@ def write_chassis(rows, rules, classes, ids, content, folder, segments=None, ver
         with open(os.path.join(folder, "body", f"{shard}.json"), "w", encoding="utf-8") as fh:
             fh.write(raw)
     index.sort(key=lambda e: (e["type"], e["identifier"]))
-    # every rendered body, flat, so the designator index can tell a genuine
-    # second document from another revision of the first
+    # every rendered body, to spot identical revisions
     bodies = {}
     for docs in shards.values():
         bodies.update(docs)

@@ -1,122 +1,142 @@
 /**
- * @file Static scans over a proc's token tape, used without executing it:
- * the byte-offset index a jump seeks through, where a proc's decoded tokens
- * end, the segment re-basing of jump targets past a %STATE label, the
- * keypress-guard flags an item body tests, and the quit-mode confirmation
- * box a state machine pops.
+ * @file Static scans over a proc's tokens (jump index, state-segment jump
+ * fixes, keypress flags, ...), cached per proc.
  */
 
 /**
- * One decoded token of a proc, as tools/export/ipo_exec.py emits it. Only
- * the fields the VM reads are listed; which ones are present depends on `op`.
+ * One decoded token of a proc; fields depend on `op`.
  * @typedef {object} IpoToken
- * @property {string} op - frame | const | var | procref | store | binop | jfalse |
- *   jump | ITEM | LINE | call | calluser | dllcall | state | ret | unk | ...
- * @property {number} [at] - byte offset of the token in the .IPO
- * @property {string} [t] - a const's pool tag ('s' string, 'i' int, 'd' double, 'b' bool)
- * @property {*} [v] - a const's value
- * @property {number} [sc] - a var/store's scope (absent = GLOBAL)
- * @property {number} [n] - a var/store's slot, a procref/calluser's id, a call's builtin number
- * @property {boolean} [ref] - a store through a by-reference parameter
- * @property {number} [kind] - a procref's kind (see IPO_REF_*)
- * @property {string} [name] - a binop's operator or a call's builtin name
- * @property {number} [to] - a jump's target byte offset
- * @property {number} [nr] - an ITEM's F-key number
- * @property {string} [label] - an ITEM's caption or a LINE's name
- * @property {string} [keys] - a LINE's component key string (for the picker)
+ * @property {string} op - frame | const | var | store | call | jump | ...
+ * @property {number} [at] - byte offset in the .IPO
+ * @property {string} [t] - const type: 's', 'i', 'd' or 'b'
+ * @property {*} [v]
+ * @property {number} [sc] - scope (absent = GLOBAL)
+ * @property {number} [n] - slot, id or builtin number
+ * @property {boolean} [ref] - store through a by-reference parameter
+ * @property {number} [kind] - procref kind (IPO_REF_*)
+ * @property {string} [name] - operator or builtin name
+ * @property {number} [to] - jump target byte offset
+ * @property {number} [nr] - F-key number
+ * @property {string} [label]
+ * @property {string} [keys] - a line's component keys
  */
 
+/** Cached scans, by proc token array. */
+const IPO_TAPE_SCANS = new WeakMap();
+
 /**
- * The {byteOffset -> tokenIndex} index of a proc, so a resolved jump target is
- * a seek.
- * @param {IpoToken[]} toks - the proc's tokens
+ * Run a scan once per proc and cache it; callers must not change the result.
+ * @template T
+ * @param {IpoToken[]} toks
+ * @param {string} name
+ * @param {(toks: IpoToken[]) => T} scan
+ * @returns {T}
+ */
+function ipoTapeScan(toks, name, scan) {
+  let scans = IPO_TAPE_SCANS.get(toks);
+  if (!scans) {
+    scans = {};
+    IPO_TAPE_SCANS.set(toks, scans);
+  }
+  if (!(name in scans)) scans[name] = scan(toks);
+  return scans[name];
+}
+
+/**
+ * Byte offset -> token index, for resolving jumps.
+ * @param {IpoToken[]} toks
  * @returns {Map<number, number>}
  */
 function ipoByteIndex(toks) {
-  const index = new Map();
-  for (let i = 0; i < toks.length; i++) {
-    if (toks[i].at != null) index.set(toks[i].at, i);
-  }
-  return index;
+  return ipoTapeScan(toks, 'byteIndex', () => {
+    const index = new Map();
+    for (let i = 0; i < toks.length; i++) {
+      if (toks[i].at != null) index.set(toks[i].at, i);
+    }
+    return index;
+  });
 }
 
 /**
- * Where a proc's decoded tokens end: the first undecoded byte. A proc's block
- * header sizes only its own section, so garbage past the real end (unk
- * tokens) would spin.
- * @param {IpoToken[]} toks - the proc's tokens
- * @returns {number} token index of the first `unk`, or toks.length
+ * Where a proc's decoded tokens end: the first `unk` token.
+ * @param {IpoToken[]} toks
+ * @returns {number}
  */
 function ipoProcEnd(toks) {
-  for (let j = 0; j < toks.length; j++) {
-    if (toks[j].op === 'unk') return j;
-  }
-  return toks.length;
+  return ipoTapeScan(toks, 'procEnd', () => {
+    for (let j = 0; j < toks.length; j++) {
+      if (toks[j].op === 'unk') return j;
+    }
+    return toks.length;
+  });
 }
 
 /**
- * JUMP TARGETS PAST A STATE ARE SEGMENT-RELATIVE. The compiler emits a jump's
- * u16 as a dword index from its enclosing BLOCK -- the proc body, an
- * ITEM/LINE body, or (the part the walker does not model) a %STATE segment:
- * each state label opens a new block whose dwords count from the token after
- * the state's own exit jump (the body the driven resume enters).
- *
- * The walker resolves every target against the proc/ITEM base, so a target
- * inside a state segment lands short by the states' label bytes -- across the
- * corpus only 41% of intra-segment jumps hit a real token that way, while
- * re-basing per segment resolves 95.8% (and S_ZUHEIZ's Pruefung becomes
- * semantically exact: the measure loop's jfalse skips ONE store, the Weiter
- * guard exits to the %ENDE block). Offline execution never runs past the
- * first state (it halts there), so only the DRIVEN path needs this; the
- * offline executor stays byte-identical to ipo_vm.py.
- *
- * A corrected target may land ON a `state` token: that is a generic park
- * (the current machine segment is what setstatemachine last set), which the
- * driven loop's yield handling already provides.
- * @param {IpoToken[]} toks - the proc's tokens
- * @returns {Map<number, number>} jump token index -> re-based target byte offset
+ * Corrected jump targets inside state segments, which the decoder counts from
+ * the wrong block. Live runs only.
+ * @param {IpoToken[]} toks
+ * @returns {Map<number, number>} jump token index -> target byte offset
  */
 function ipoSegRemap(toks) {
-  const remap = new Map();
-  if (!toks.length || toks[0].at == null) return remap;
-  const at = (i) => toks[i].at;
-  let walker = at(0) + 4; // dword 0 of the proc's own block
-  let seg = walker;
-  for (let i = 0; i < toks.length; i++) {
-    const t = toks[i];
-    if (t.op === 'ITEM' || t.op === 'LINE') {
-      const nxt = i + 1 < toks.length ? at(i + 1) : at(i) + 4;
-      walker = nxt;
-      seg = nxt;
-    } else if (t.op === 'state') {
-      let j = i + 1;
-      if (j < toks.length && toks[j].op === 'jump') j += 1; // exit edge
-      seg = j < toks.length ? at(j) : at(i);
-    } else if (t.to != null) {
-      const u16 = t.to - walker;
-      if (u16 >= 0 && u16 % 4 === 0 && seg !== walker) {
-        remap.set(i, seg + u16);
+  return ipoTapeScan(toks, 'segRemap', () => {
+    const remap = new Map();
+    if (!toks.length || toks[0].at == null) return remap;
+    const at = (i) => toks[i].at;
+    let walker = at(0) + 4; // dword 0 of the proc's own block
+    let seg = walker;
+    for (let i = 0; i < toks.length; i++) {
+      const t = toks[i];
+      if (t.op === 'ITEM' || t.op === 'LINE') {
+        const nxt = i + 1 < toks.length ? at(i + 1) : at(i) + 4;
+        walker = nxt;
+        seg = nxt;
+      } else if (t.op === 'state') {
+        let j = i + 1;
+        if (j < toks.length && toks[j].op === 'jump') j += 1; // exit edge
+        seg = j < toks.length ? at(j) : at(i);
+      } else if (t.to != null) {
+        const u16 = t.to - walker;
+        if (u16 >= 0 && u16 % 4 === 0 && seg !== walker) {
+          remap.set(i, seg + u16);
+        }
       }
     }
-  }
-  return remap;
+    return remap;
+  });
 }
 
 /**
- * Global slots an item body gates its whole action on -- keypress flags.
- * INPA wraps a key's action in `if flag == 1 ...`; pressing the key means the
- * flag is true, so run_item must force it -- but ONLY a guard flag (a GLOBAL
- * compared by `eq` feeding a `jfalse`, before the body stores anything),
- * never a global read as real data. Ported from ipo_vm.py _keypress_guards.
- * @param {IpoToken[]} toks - the menu proc's tokens
+ * The `var` tokens passed to a structure builtin, which a live run passes by
+ * reference.
+ * @param {IpoToken[]} toks
+ * @returns {Set<number>} token indices
+ */
+function ipoStructReadArgs(toks) {
+  return ipoTapeScan(toks, 'structReadArgs', () => {
+    const args = new Set();
+    const fns = typeof IPO_STRUCT_FNS !== 'undefined' ? IPO_STRUCT_FNS : null;
+    if (!fns) return args;
+    for (let i = 0; i < toks.length; i++) {
+      if (toks[i].op !== 'var') continue;
+      for (let j = i + 1; j < toks.length; j++) {
+        const op = toks[j].op;
+        if (op === 'var' || op === 'const' || op === 'procref') continue;
+        if (op === 'call' && fns.has(toks[j].name)) args.add(i);
+        break;
+      }
+    }
+    return args;
+  });
+}
+
+/**
+ * The global flags an item body gates its action on: a global compared with
+ * a constant before the body stores it. Pressing the key sets them.
+ * @param {IpoToken[]} toks
  * @param {number} start - first token index of the body
- * @param {number} end - token index the body ends at (exclusive)
- * @param {{numericOnly?: boolean}} [opts] - numericOnly: a slot compared
- *   against a STRING ("ON") is state the body keeps, not a flag -- a preset
- *   of 1 can never satisfy that compare and only destroys the value (the
- *   live item VM's concern; the offline derivation keeps the Python twin's
- *   exact behaviour)
- * @returns {Set<number>} the guard flags' global slot numbers
+ * @param {number} end - exclusive
+ * @param {{numericOnly?: boolean}} [opts] - numericOnly: skip flags compared with text
+ * @returns {Set<number>} the flags' global slot numbers
  */
 function keypressGuards(toks, start, end, opts = {}) {
   const guards = new Set(),
@@ -125,14 +145,10 @@ function keypressGuards(toks, start, end, opts = {}) {
   for (let k = start; k < lim; k++) {
     const t = toks[k],
       op = t.op;
-    if (op === 'store' && (t.sc == null ? GLOBAL : t.sc) === GLOBAL) {
+    if (op === 'store' && ipoScope(t) === GLOBAL) {
       stored.add(t.n);
     }
-    if (
-      op === 'var' &&
-      (t.sc == null ? GLOBAL : t.sc) === GLOBAL &&
-      !stored.has(t.n)
-    ) {
+    if (op === 'var' && ipoScope(t) === GLOBAL && !stored.has(t.n)) {
       const b = k + 1 < end ? toks[k + 1] : {};
       const c = k + 2 < end ? toks[k + 2] : {};
       if (
@@ -158,14 +174,10 @@ function keypressGuards(toks, start, end, opts = {}) {
 }
 
 /**
- * The quit-mode confirmation a machine pops after a successful drive:
- *     if (slotN == 1) messagebox(title, prefix + <ORT>)
- * (ZKE5 sm_steuern: slot 29 = the "with Quitting" toggle, box "ACTIVATED
- * DIGITAL VALUE / Signal : <ORT>"). Scanned from the bytecode so the slot and
- * the words are INPA's own, never invented.
- * @param {IpoToken[]} toks - the state machine's tokens
- * @returns {{slot: number, title: string, prefix: string}|null} null when
- *   the machine has no such box
+ * The confirmation box a state machine shows in quit mode
+ * (`if (slotN == 1) messagebox(title, prefix + ...)`).
+ * @param {IpoToken[]} toks
+ * @returns {{slot: number, title: string, prefix: string}|null}
  */
 function scanQuitBox(toks) {
   if (!Array.isArray(toks)) return null;
@@ -175,8 +187,6 @@ function scanQuitBox(toks) {
       c = toks[i + 2];
     if (a.op !== 'var' || b.op !== 'const' || b.v !== 1) continue;
     if (c.op !== 'binop' || c.name !== 'eq') continue;
-    // guarded body within reach: frame, const title, const prefix, ...,
-    // call messagebox
     for (let j = i + 3; j < Math.min(i + 14, toks.length); j++) {
       const t = toks[j];
       if (t.op === 'call' && t.name === 'messagebox') {
@@ -200,6 +210,7 @@ if (typeof module !== 'undefined' && module.exports) {
     ipoByteIndex,
     ipoProcEnd,
     ipoSegRemap,
+    ipoStructReadArgs,
     keypressGuards,
     scanQuitBox,
   };

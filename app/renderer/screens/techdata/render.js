@@ -1,25 +1,14 @@
 /**
- * @file Drawing a workshop reference document.
- *
- * Four body shapes come out of the extract and each wants its own treatment:
- * a torque table is columns (part, thread, step, figure, unit) and must stay
- * columns; a technical-data sheet is a CALS table with its own header row; a
- * fluids chapter is prose with lists; a special tool is a couple of numbers
- * and a name. The generic block list covers what is left.
- *
- * UNITS TRAVEL WITH THEIR NUMBER, always. A torque figure without its Nm is
- * not a smaller piece of information, it is a dangerous one, so the unit is
- * rendered in the same cell as the value rather than as a column heading
- * that a narrow screen might scroll away from.
+ * @file Draws a workshop reference document: torque table, data sheet,
+ * fluids prose, or special tool. A unit stays in its number's cell.
  */
 
 /* exported techDataDocHtml techDataRowsHtml */
 
 /**
- * A CALS table's rows as HTML. The first row is treated as a header when the
- * source marked one; otherwise every row is a body row.
- * @param {string[][]} rows - the cells
- * @param {boolean} [head] - draw the first row as a header
+ * A table's rows as HTML.
+ * @param {string[][]} rows
+ * @param {boolean} [head] - first row is a header
  * @returns {string} HTML
  */
 function techDataRowsHtml(rows, head) {
@@ -39,8 +28,8 @@ function techDataRowsHtml(rows, head) {
 }
 
 /**
- * The generic typed blocks the extract emits for prose.
- * @param {Array<object>} blocks - p / bullet / table blocks
+ * Prose blocks as HTML.
+ * @param {Array<object>} blocks - p / bullet / table
  * @returns {string} HTML
  */
 function techDataBlocksHtml(blocks) {
@@ -67,13 +56,8 @@ function techDataBlocksHtml(blocks) {
 }
 
 /**
- * The torque rows as their own table.
- *
- * Per-row engine validity is shown as a tag rather than a column: one table
- * usually serves several engines and only some rows narrow it, so a column
- * would be mostly empty while a tag sits where it is read -- next to the
- * figure it qualifies.
- * @param {Array<object>} rows - the torque entries
+ * The torque table, with per-row engines as tags.
+ * @param {Array<object>} rows
  * @returns {string} HTML
  */
 function techDataTorquesHtml(rows) {
@@ -106,8 +90,8 @@ function techDataTorquesHtml(rows) {
 }
 
 /**
- * The validity strip: which engines and models a technical-data sheet is for.
- * @param {Array<object>} vals - the VALIDITY dicts
+ * The "Applies to" strip.
+ * @param {Array<object>} vals
  * @returns {string} HTML
  */
 function techDataValidityHtml(vals) {
@@ -125,9 +109,9 @@ function techDataValidityHtml(vals) {
 }
 
 /**
- * One document, drawn.
- * @param {object} doc - the index entry
- * @param {object|null} body - its body, or null when it did not load
+ * Draw one document.
+ * @param {object} doc - index entry
+ * @param {object|null} body - null if not loaded
  * @returns {string} HTML
  */
 function techDataDocHtml(doc, body) {
@@ -157,7 +141,7 @@ function techDataDocHtml(doc, body) {
   if (body.headline)
     parts.push(`<div class="td-headline">${esc(body.headline)}</div>`);
   parts.push(techDataValidityHtml(body.validity));
-  // a special tool leads with its numbers: that is what someone came for
+  // Special tool numbers first.
   if (body.toolNumber || body.toolNumberOld) {
     const rows = [
       ['Tool number', body.toolNumber],

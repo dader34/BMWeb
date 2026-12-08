@@ -1,11 +1,6 @@
 /**
- * @file The `report` commands: a shared Garage link decoded and printed,
- * and two of them compared.
- *
- * The link is `<page>#report/<payload>`, the payload a deflate-raw JSON
- * in base64url; garageShareDecode (the app's own) reads it, and
- * garageDiffScans (also the app's) does the comparison, so what the CLI
- * prints is what the Garage's Compare screen shows.
+ * @file The `report` commands: print a shared Garage report link, or compare
+ * two, using the app's own decoder and diff.
  */
 import { CliError } from './args.ts';
 import { faultRow } from './faults.ts';
@@ -21,10 +16,9 @@ import {
 } from './runtime.ts';
 
 /**
- * The payload out of whatever the user pasted: a whole link, a fragment,
- * or the bare payload.
- * @param arg - the argument as typed
- * @returns the base64url payload
+ * The payload from a link, a fragment or a bare payload.
+ * @param arg
+ * @returns base64url payload
  */
 export function payloadOf(arg: string): string {
   const s = String(arg || '').trim();
@@ -38,8 +32,8 @@ export function payloadOf(arg: string): string {
 
 /**
  * Decode a shared report link.
- * @param arg - the link or payload
- * @returns what the link carries
+ * @param arg - link or payload
+ * @returns
  */
 export async function decodeReport(arg: string): Promise<SharePayload> {
   const R = loadRuntime();
@@ -54,9 +48,9 @@ export async function decodeReport(arg: string): Promise<SharePayload> {
 }
 
 /**
- * A payload as the diff's unit: the scan the Garage would have stored.
- * @param p - the decoded payload
- * @returns the scan
+ * A payload as a Garage scan, for the diff.
+ * @param p
+ * @returns
  */
 export function scanOf(p: SharePayload): GarageScan {
   const R = loadRuntime();
@@ -70,18 +64,17 @@ export function scanOf(p: SharePayload): GarageScan {
 }
 
 /**
- * A module's caption: its label, else its SGBD upper-cased.
- * @param m - the module
- * @returns the text
+ * A module's label, else its SGBD upper-cased.
+ * @param m
+ * @returns
  */
 function moduleName(m: { sgbd: string; label?: string }): string {
   return m.label || String(m.sgbd || '').toUpperCase();
 }
 
 /**
- * The ident rows of a module, captioned as the app captions them, then
- * whatever else the module answered.
- * @param ident - the module's ident record
+ * A module's ident rows: the app's captioned fields first, then the rest.
+ * @param ident
  * @returns [caption, key, value] rows
  */
 export function identRows(
@@ -108,9 +101,9 @@ export function identRows(
 }
 
 /**
- * The header lines every report print starts with.
- * @param p - the decoded payload
- * @returns the lines
+ * A report's header lines.
+ * @param p
+ * @returns
  */
 function headerLines(p: SharePayload): string[] {
   const R = loadRuntime();
@@ -129,8 +122,8 @@ function headerLines(p: SharePayload): string[] {
 
 /**
  * A faults report as a table.
- * @param report - the report
- * @returns the lines
+ * @param report
+ * @returns
  */
 function faultLines(report: Report): string[] {
   const rows: (string | undefined)[][] = [];
@@ -151,8 +144,8 @@ function faultLines(report: Report): string[] {
 
 /**
  * An ident report as a table.
- * @param report - the report
- * @returns the lines
+ * @param report
+ * @returns
  */
 function identLines(report: Report): string[] {
   const rows: string[][] = [];
@@ -170,9 +163,9 @@ function identLines(report: Report): string[] {
 }
 
 /**
- * The silent addresses, one line each.
- * @param report - the report
- * @returns the lines, empty when every module answered
+ * The silent modules, one line each.
+ * @param report
+ * @returns empty when every module answered
  */
 function silentLines(report: Report): string[] {
   const silent = report.silent || [];
@@ -193,10 +186,10 @@ function silentLines(report: Report): string[] {
 }
 
 /**
- * `report show`: the report as tables, or the decoded payload as JSON.
- * @param arg - the link or payload
- * @param json - machine-readable output
- * @returns the lines to print
+ * `report show`: print a report.
+ * @param arg - link or payload
+ * @param json
+ * @returns lines to print
  */
 export async function reportShow(
   arg: string,
@@ -208,11 +201,10 @@ export async function reportShow(
 }
 
 /**
- * A report's body: the fault (or ident) table and the silent addresses.
- * Shared with `scan`, which prints what it just read the same way.
- * @param report - the report
+ * A report's body: the fault or ident table, then the silent modules.
+ * @param report
  * @param kind - 'faults' or 'ident'
- * @returns the lines
+ * @returns
  */
 export function reportBodyLines(report: Report, kind?: string): string[] {
   const body = kind === 'ident' ? identLines(report) : faultLines(report);
@@ -220,10 +212,10 @@ export function reportBodyLines(report: Report, kind?: string): string[] {
 }
 
 /**
- * One fault as a diff line: a sign, the code and the text.
+ * One fault as a diff row.
  * @param sign - '+', '-' or '='
- * @param c - the fault
- * @returns the cells
+ * @param c
+ * @returns
  */
 function diffFaultRow(sign: string, c: FaultCode): string[] {
   const r = faultRow(c);
@@ -231,11 +223,11 @@ function diffFaultRow(sign: string, c: FaultCode): string[] {
 }
 
 /**
- * What a diff prints, in JSON form: the app's diff with the two headers.
- * @param a - the older payload
- * @param b - the newer payload
- * @param diff - the comparison
- * @returns the object
+ * A diff as JSON, with both reports' headers.
+ * @param a - older
+ * @param b - newer
+ * @param diff
+ * @returns
  */
 function diffJson(a: SharePayload, b: SharePayload, diff: GarageDiff): object {
   const R = loadRuntime();
@@ -256,11 +248,11 @@ function diffJson(a: SharePayload, b: SharePayload, diff: GarageDiff): object {
 }
 
 /**
- * `report diff`: what changed from the first link to the second.
- * @param argA - the older link or payload
- * @param argB - the newer link or payload
- * @param json - machine-readable output
- * @returns the lines to print
+ * `report diff`: what changed from the first report to the second.
+ * @param argA - older
+ * @param argB - newer
+ * @param json
+ * @returns lines to print
  */
 export async function reportDiff(
   argA: string,
@@ -325,5 +317,5 @@ export async function reportDiff(
   return out;
 }
 
-/** Re-exported for the tests, which build payloads through the app's encoder. */
+/** Re-exported for the tests. */
 export type { ReportModule };

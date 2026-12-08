@@ -1,20 +1,12 @@
 /**
- * @file Formatting one stored fault for a table row.
- *
- * The app's faultFields (screens/module/faults.js) does this with the fault
- * dictionaries beside it (names, P-codes, the lookup). The CLI has no
- * dictionaries, so it prints what the report itself carries, choosing the
- * code the way the Garage diff identifies a fault: the DTC from F_HEX_CODE,
- * else the DTC the text leads with, else the location number.
+ * @file Formats one stored fault as a table row, from what the report carries.
  */
 import type { FaultCode } from './runtime.ts';
 
 /**
- * The first four hex digits of F_HEX_CODE: the two-byte DTC, without the
- * status and environment bytes that follow it. A live read carries the
- * bytes as an array, a stored one as "27-C3-22"; both reduce to "27C3".
- * @param v - F_HEX_CODE as stored or as read
- * @returns the four digits, or '' when the field is absent
+ * The two-byte DTC from F_HEX_CODE as four hex digits ("27-C3-22" -> "27C3").
+ * @param v - a byte array or a string
+ * @returns '' when absent
  */
 export function hexDigits(v: unknown): string {
   if (v == null || v === '') return '';
@@ -30,9 +22,9 @@ export function hexDigits(v: unknown): string {
 }
 
 /**
- * The DTC a fault text leads with ("27C3 DMTL ..."), when it does.
+ * The DTC a fault text starts with, or ''.
  * @param text - F_ORT_TEXT
- * @returns the code, upper-case, or ''
+ * @returns
  */
 export function leadingCode(text: unknown): string {
   const m = /^([0-9A-F]{3,5})\b/i.exec(String(text || '').trim());
@@ -40,9 +32,9 @@ export function leadingCode(text: unknown): string {
 }
 
 /**
- * The code to print for a fault, strongest identity first.
- * @param c - the stored fault
- * @returns the code, or '' when the entry names none
+ * A fault's code: the hex DTC, else the text's leading code, else the location number.
+ * @param c
+ * @returns '' when there is none
  */
 export function faultCode(c: FaultCode): string {
   const hex = hexDigits(c.F_HEX_CODE);
@@ -55,11 +47,10 @@ export function faultCode(c: FaultCode): string {
 }
 
 /**
- * The fault text, without the code it leads with when that code is the
- * one already printed in the code column.
- * @param c - the stored fault
+ * The fault text, minus a leading code equal to `code`.
+ * @param c
  * @param code - what faultCode returned
- * @returns the text
+ * @returns
  */
 export function faultText(c: FaultCode, code: string): string {
   const text = String(c.F_ORT_TEXT || '').trim();
@@ -69,9 +60,9 @@ export function faultText(c: FaultCode, code: string): string {
 }
 
 /**
- * How often the module saw the fault: F_HFK, else the logistic counter.
- * @param c - the stored fault
- * @returns the count as text, or ''
+ * How often the fault occurred: F_HFK, else F_LZ.
+ * @param c
+ * @returns
  */
 export function faultCount(c: FaultCode): string {
   const n = c.F_HFK ?? c.F_LZ;
@@ -79,12 +70,9 @@ export function faultCount(c: FaultCode): string {
 }
 
 /**
- * Whether the fault is currently present, from INPA's own wording. The
- * module says it in German ("Fehler momentan vorhanden" / "... nicht
- * vorhanden"); the runtime translates *_TEXT results before a report is
- * folded, so the English the app prints is accepted too.
- * @param c - the stored fault
- * @returns 'present', 'stored', or '' when the read did not say
+ * Whether the fault is present now, from the German or English status text.
+ * @param c
+ * @returns 'present', 'stored', or '' when unknown
  */
 export function faultState(c: FaultCode): string {
   const vt = String(c.F_VORHANDEN_TEXT || '').toLowerCase();
@@ -104,8 +92,8 @@ export interface FaultRow {
 
 /**
  * One fault as a table row.
- * @param c - the stored fault
- * @returns the row
+ * @param c
+ * @returns
  */
 export function faultRow(c: FaultCode): FaultRow {
   const code = faultCode(c);

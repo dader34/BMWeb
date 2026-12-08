@@ -1,5 +1,4 @@
-// The argument parser: every form a flag can take, and the errors a typo
-// produces instead of a silent positional.
+// The argument parser accepts every flag form and rejects typos loudly.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CliError, helpLines, parseArgs, type FlagSpecs } from '../src/args.ts';

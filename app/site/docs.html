@@ -457,6 +457,10 @@ fetch('app.html', { method: 'HEAD' })
         the engine is reading. Beside the editor you can open the fault memory, the
         learned adaptations (each clearable on its own), a rev gauge and live
         values. Tick <b>Save to ECU</b> and the DME keeps the tune at key-off.
+        A dot by each value says how it is live: grey for values with RAM of
+        their own, amber for live edits, red for an edit that waits for a save.
+        <b>RAM values…</b> picks which single values get RAM of their own the
+        next time live tune is installed.
       </p>
       <h3>Logging</h3>
       <p>

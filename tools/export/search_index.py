@@ -1,35 +1,15 @@
 #!/usr/bin/env python3
 """Build the corpus-wide job search index: every INPA key and screen, by what it does.
 
-WHY THIS IS AN EXPORT STEP. The shipped corpus is ~1100 distinct .IPO scripts
-holding ~93k menu keys and ~20k screens. Answering "which screen reads the
-steering angle sensor?" at runtime would mean downloading and scanning every
-.chassis archive -- hundreds of megabytes -- so the scan runs once, here, and
-ships one file the app fetches in full.
+Scanned once here so the app fetches one file instead of every .chassis
+archive. Entries are keys ("k": a menu ITEM's label and the jobs it sends,
+including its screen's) and screens ("s": title, LINE jobs, result keys).
 
-WHAT IS AN ENTRY. One key or one screen, in one script:
-
-  - a KEY entry ("k"): a menu ITEM. Its label is what INPA prints on the F-key
-    bar, and the jobs are what pressing it sends -- taken from the item's own
-    `job` when it has one, plus the jobs of the screen it opens.
-  - a SCREEN entry ("s"): a screen the script can show, its title, the jobs its
-    LINE blocks send on their own, and the result keys it paints.
-
-KEYED BY SGBD, NOT BY CHASSIS. The same .prg is copied into every car folder
-that can carry it (ms411ds2 sits in 18 chassis trees), so indexing per chassis
-would repeat the same 40 keys 18 times. Each module is scanned once and carries
-the list of chassis that own it; the app expands that when it groups results.
-
-TRANSLATIONS. INPA's own scripts are a mix: some print English, some German
-with a per-ECU dictionary beside them. A search for "fault memory" must find
-"Fehlerspeicher lesen", so both forms are indexed -- the German as written and
-its English through the same two-tier exact dictionary the renderer paints
-with (the ECU's own map, then the shared INPA chrome table), normalised the
-same way (irI18nKey in screens/module/ir.js).
-
-WRITE KEYS ARE MARKED, NOT HIDDEN. A key the IR flags `writeJob` still belongs
-in the index -- knowing where the clear-adaptations key lives is the point --
-but the app must never press it for the user, so the flag rides along.
+- Keyed by SGBD; each module lists the chassis that carry it.
+- German captions are indexed as written and in English, through the same
+  dictionaries the renderer uses (irI18nKey in screens/module/ir.js).
+- Write keys are kept and flagged (`writeJob`); the app never presses them for
+  the user.
 
     python3 tools/export/search_index.py --out dist-web    # standalone
 """
@@ -44,57 +24,32 @@ ROOT = os.path.join(HERE, "..", "..")
 TREE = os.path.join(ROOT, "data", "chassis")
 SHARED_I18N = os.path.join(ROOT, "data", "inpa-i18n", "_shared.json")
 
-# The index format version. The app refuses an index it does not understand
-# rather than mis-reading a field that moved.
+# the index format version; the app refuses a version it does not know
 INDEX_VERSION = 1
 
-# A job name as the .IPO writes it. Anything else in an item's `job` field is
-# not a job (an empty string, a placeholder) and would only add search noise.
+# a job name as the .IPO writes it; anything else in `job` is noise
 JOB_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
 
-# Result keys per screen entry. A memory-dump screen paints the same key on 16
-# rows and a status screen can declare over a hundred; the first few identify
-# what the screen reads, and the rest is weight with no search value.
+# result keys kept per screen entry
 MAX_KEYS_PER_ENTRY = 24
 
-# Jobs per entry. A key that reaches a helper can name a dozen; the ones it
-# sends first are the ones that describe it.
+# jobs kept per entry, first sent first
 MAX_JOBS_PER_ENTRY = 8
 
-# INPA's own chrome, on nearly every menu of every script. These keys do
-# nothing to the car -- they leave, print the screen, or toggle the row
-# selection -- so 17k copies of "Print screen" would only ever bury a real
-# answer. The screen they sit on is still indexed; only the key is dropped.
+# INPA's own menu chrome: the key is dropped, its screen still indexed
 CHROME_ACTIONS = frozenset(("exit", "printscreen", "select", "deselect"))
 
 
 def i18n_key(s):
-    """A caption's dictionary lookup form.
+    """A caption with padding and a trailing ':' or '=' removed.
 
-    The .IPO prints a caption padded to its column ("Drehzahl      :") and the
-    same words appear elsewhere trimmed; both mean one thing. Mirrors
-    irI18nKey in app/renderer/screens/module/ir.js -- if the two disagree, the index
-    finds a caption the screen does not show under that name.
-
-    Args:
-        s: the caption as the script wrote it.
-
-    Returns:
-        The collapsed form: whitespace squeezed, trimmed, trailing ':' or '='
-        dropped.
+    Must match irI18nKey in app/renderer/screens/module/ir.js.
     """
     return re.sub(r"\s*[:=]\s*$", "", re.sub(r"\s+", " ", str(s)).strip())
 
 
 def norm_map(mapping):
-    """Index a caption dictionary by collapsed caption, first entry winning.
-
-    Args:
-        mapping: a {caption: translation} dictionary.
-
-    Returns:
-        The same entries keyed by `i18n_key`.
-    """
+    """Re-key a caption dictionary by `i18n_key`, first entry winning."""
     out = {}
     for k, v in mapping.items():
         nk = i18n_key(k)
@@ -104,11 +59,7 @@ def norm_map(mapping):
 
 
 def load_shared():
-    """The shared INPA chrome dictionary, keyed by collapsed caption.
-
-    Returns:
-        {collapsed caption: English}, empty when the file is absent.
-    """
+    """The shared caption dictionary, re-keyed; empty when the file is absent."""
     if not os.path.exists(SHARED_I18N):
         return {}
     with open(SHARED_I18N, encoding="utf-8") as f:
@@ -116,33 +67,20 @@ def load_shared():
 
 
 class Translator:
-    """The renderer's two-tier exact-dictionary lookup, for one module.
-
-    The ECU's own map wins over the shared chrome table, and each is tried as
-    written before its collapsed form -- the order irLabel paints in.
-    """
+    """Caption translation for one module: its own map first, then the shared one."""
 
     def __init__(self, own, shared):
         """
         Args:
-            own: the module's own {caption: English} map (ir.i18n), or None.
-            shared: the shared table, already collapsed (`load_shared`).
+            own: the module's caption map (ir.i18n), or None.
+            shared: from `load_shared`.
         """
         self.own = own or {}
         self.own_norm = norm_map(self.own)
         self.shared = shared
 
     def en(self, s):
-        """The English of a caption, or None when no dictionary carries it.
-
-        Args:
-            s: the caption as the script wrote it.
-
-        Returns:
-            The translation, or None -- None means "already English, or BMW
-            wrote it and nobody translated it", and the caller indexes the
-            original alone rather than storing a duplicate.
-        """
+        """The English of a caption, or None when no dictionary has it."""
         if not s:
             return None
         if s in self.own:
@@ -157,16 +95,10 @@ class Translator:
 
 
 def module_dirs():
-    """Every scannable module folder in the tree, one per SGBD.
-
-    The tree copies a module into every car that can carry it, so the first
-    folder found for an SGBD is scanned and the rest only contribute their
-    chassis id. The whole-vehicle scripts (data/chassis/vehicle/e46 and
-    friends) are modules too: INPA reaches them by the chassis stem.
+    """One module folder per SGBD, plus the chassis that use it.
 
     Returns:
-        (chosen, owners): {sgbd: folder} and {sgbd: sorted chassis ids}. A
-        whole-vehicle script's owner is the chassis its stem names.
+        ({sgbd: folder}, {sgbd: sorted chassis ids}).
     """
     chosen, owners = {}, {}
     if not os.path.isdir(TREE):
@@ -190,8 +122,7 @@ def module_dirs():
             sgbd = str(rec.get("sgbd") or "").lower()
             if not sgbd:
                 continue
-            # a whole-vehicle script has no chassis of its own; its stem IS
-            # the car (#car/E46/e46), so that is the chassis it belongs to
+            # a whole-vehicle script belongs to the chassis its stem names
             owner = cid if cid not in ("vehicle", "other") else (
                 sgbd.upper() if cid == "vehicle" else None)
             if owner:
@@ -202,14 +133,7 @@ def module_dirs():
 
 
 def screen_jobs(screen):
-    """The job names a screen's own LINE blocks send.
-
-    Args:
-        screen: one entry of the IR's `screens` map.
-
-    Returns:
-        Job names in declaration order, de-duplicated.
-    """
+    """The job names a screen sends, in order, de-duplicated."""
     out = []
     for j in screen.get("jobs") or ():
         n = j.get("name") if isinstance(j, dict) else None
@@ -219,18 +143,7 @@ def screen_jobs(screen):
 
 
 def screen_keys(screen):
-    """The result keys a screen paints.
-
-    A screen names its readings twice over -- once per painted cell, once per
-    logical LINE's `keys` list -- and the same key repeats down a column, so
-    this de-duplicates and caps.
-
-    Args:
-        screen: one entry of the IR's `screens` map.
-
-    Returns:
-        Result-key names in declaration order.
-    """
+    """The result keys a screen shows, in order, de-duplicated and capped."""
     out = []
 
     def add(k):
@@ -254,17 +167,7 @@ def screen_keys(screen):
 
 
 def screen_text(screen):
-    """A screen's static caption text, for entries whose title says little.
-
-    Only the labelled cells: a value's caption ("Engine speed") is what a
-    reader searches for, while rules of '=' characters are not.
-
-    Args:
-        screen: one entry of the IR's `screens` map.
-
-    Returns:
-        A list of caption strings, de-duplicated.
-    """
+    """A screen's fixed captions, de-duplicated."""
     out = []
     for line in screen.get("lines") or ():
         if not isinstance(line, dict):
@@ -288,14 +191,13 @@ def build_module(sgbd, folder, rec, shared):
     """Scan one module's IR into index entries.
 
     Args:
-        sgbd: the module's SGBD, lower-case.
+        sgbd: lower-case.
         folder: its folder in data/chassis.
-        rec: its ecu.json record (label, code).
-        shared: the shared caption dictionary (`load_shared`).
+        rec: its ecu.json record.
+        shared: from `load_shared`.
 
     Returns:
-        (module, entries): the module record and its entries, or (None, []) if
-        the IR will not parse.
+        (module, entries), or (None, []) if the IR will not parse.
     """
     try:
         with open(os.path.join(folder, "screens.json"), encoding="utf-8") as f:
@@ -307,9 +209,7 @@ def build_module(sgbd, folder, rec, shared):
     menus = ir.get("menus") or {}
     entries = []
 
-    # KEYS. A key is what a user presses, so it is indexed even when its body
-    # only opens a submenu -- "where do I get to the EWS pages" is a question
-    # the label answers.
+    # keys: indexed even when they only open a submenu
     for menu_name, menu in menus.items():
         if not isinstance(menu, dict):
             continue
@@ -328,8 +228,7 @@ def build_module(sgbd, folder, rec, shared):
                     if j not in jobs:
                         jobs.append(j)
             title = str(sd.get("title") or "").strip() if isinstance(sd, dict) else ""
-            # a key with no label, no jobs and no screen is a structural ITEM
-            # (INPA's blank bar slots); it can never be a search answer
+            # a key with no label, jobs or screen is an empty bar slot
             if not label and not jobs and not scr:
                 continue
             action = str(item.get("action") or "")
@@ -356,10 +255,7 @@ def build_module(sgbd, folder, rec, shared):
                 e["a"] = action
             entries.append(e)
 
-    # SCREENS. A screen a key opens is already reachable through that key, but
-    # its result keys and captions are not on the key's label -- and a screen
-    # reached only by a script's own setscreen has no key at all. Both are
-    # indexed; the app shows the key when a screen has one.
+    # screens: their own keys and captions
     for scr_name, sd in screens.items():
         if not isinstance(sd, dict):
             continue
@@ -380,8 +276,7 @@ def build_module(sgbd, folder, rec, shared):
         if keys:
             e["k"] = keys
         if text:
-            # the captions searchable as one blob: individually they would
-            # double the file for no extra matching power
+            # captions as one searchable string
             joined = " ".join(text)[:400]
             e["c"] = joined
             en_parts = [tr.en(t) for t in text]
@@ -401,11 +296,7 @@ def build_module(sgbd, folder, rec, shared):
 
 
 def build_index(out_dir, verbose=True):
-    """Build the whole index and write it beside the other API artifacts.
-
-    Args:
-        out_dir: the export root (dist-web); the index lands in its api/.
-        verbose: print a one-line summary, as the other export steps do.
+    """Build the index into `out_dir`/api.
 
     Returns:
         (entry count, written bytes).
@@ -419,8 +310,7 @@ def build_index(out_dir, verbose=True):
         if not module or not ents:
             continue
         module["chassis"] = owners.get(sgbd, [])
-        # a module no car owns is still reachable by name (the _SGBD
-        # catch-all), so it is indexed rather than dropped
+        # modules no car owns are indexed too
         idx = len(modules)
         modules.append(module)
         for e in ents:
@@ -442,11 +332,7 @@ def build_index(out_dir, verbose=True):
 
 
 def main():
-    """CLI entry: build the index into `--out` (default dist-web).
-
-    Returns:
-        The process exit code.
-    """
+    """CLI entry; returns the exit code."""
     out = os.path.join(ROOT, "dist-web")
     argv = sys.argv[1:]
     if "--out" in argv:

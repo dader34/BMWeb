@@ -1,5 +1,4 @@
-// The adaptations window (screens/tuning/live-adapt.js): the rows out of
-// the DME's answers, and the CSV.
+// The adaptations window builds its rows and CSV from the DME's answers.
 //
 // Run: node tools/verify/test_livetune_adapt.js
 const assert = require('assert');

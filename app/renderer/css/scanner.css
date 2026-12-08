@@ -1,14 +1,12 @@
-/* BMWeb Scanner (screens/scanner/): BMW Scanner's main window -- tool
-   buttons on the left, the unit grid on the right. The classic layout sits
-   in WebKFP's window (.wkfp-win, wkfp.css); the modern one in the card skin
-   NCS and WebKFP share (.ncs-modern). */
+/* Scanner screen (screens/scanner/): tool buttons left, unit grid right.
+   Classic layout uses .wkfp-win (wkfp.css); modern uses .ncs-modern. */
 
-/* the scanner is classic only: no layout switch while it is up */
+/* no layout switch on the scanner */
 body.scn-page #layout-toggle {
   display: none;
 }
 
-/* ---- classic ---------------------------------------------------------- */
+/* ---- classic ---- */
 .scn-win {
   max-width: 900px;
 }
@@ -108,10 +106,7 @@ body.scn-page #layout-toggle {
 .scn-win .scn-desc {
   color: #6a6a6a;
 }
-/* the reference's own colours for a unit's row -- its name and the cells
-   beside it, which take the row's font: 0x006600 for a unit that answered
-   and has no faults, 0x880000 (BGR) for one that answered KWP2000,
-   clGrayText for one that did not answer */
+/* unit row colours: green answered clean, dark blue answered KWP2000, grey silent */
 .scn-win .scn-found .scn-name {
   font-weight: bold;
 }
@@ -130,12 +125,12 @@ body.scn-page #layout-toggle {
 .scn-win .scn-busy .scn-id {
   color: #0040c0;
 }
-/* a fault count that is not zero: the reference's clMaroon */
+/* non-zero fault count */
 .scn-win .scn-row .scn-cell.scn-bad {
   color: #800000;
 }
 
-/* ---- modern ----------------------------------------------------------- */
+/* ---- modern ---- */
 .scn-modern .scn-body {
   display: grid;
   grid-template-columns: 150px minmax(0, 1fr);
@@ -207,7 +202,7 @@ body.scn-page #layout-toggle {
   color: var(--amber);
 }
 
-/* ---- the scan log dialog ---------------------------------------------- */
+/* ---- scan log dialog ---- */
 .scn-logdlg {
   width: min(960px, calc(100% - 24px));
 }
@@ -244,43 +239,46 @@ body.scn-page #layout-toggle {
   }
 }
 
-/* ---- the tool-button glyphs come with the reference data pack
-   (scanner-assets.js writes one background-image rule per button and state
-   into <style id="scn-assets">); none are in this file ------------------- */
+/* ---- tool-button glyphs (images come from scanner-assets.js) ----
+   Until they load (.scn-glyphs on <html>), buttons keep icon and label. */
 
 .scn-glyph {
-  display: block;
+  display: none;
   width: 75px;
   height: 51px;
   background: center / contain no-repeat;
   image-rendering: pixelated;
+}
+.scn-glyphs .scn-glyph {
+  display: block;
+}
+.scn-glyphs .scn-has-glyph .scn-icon {
+  display: none;
 }
 .scn-ico-stop .scn-glyph {
   width: 16px;
   height: 16px;
 }
 /* the glyph carries its caption; only Stop's is drawn as text */
-.scn-tool.scn-has-glyph:not(.scn-ico-stop) .scn-label {
+.scn-glyphs .scn-tool.scn-has-glyph:not(.scn-ico-stop) .scn-label {
   display: none;
 }
-.scn-win .scn-tool.scn-ico-stop {
+.scn-glyphs .scn-win .scn-tool.scn-ico-stop {
   flex-direction: row;
   justify-content: center;
   gap: 6px;
 }
-.scn-modern .scn-tool.scn-has-glyph {
+.scn-glyphs .scn-modern .scn-tool.scn-has-glyph {
   justify-content: center;
   background: #e0e0e0;
   color: #000;
 }
-.scn-modern .scn-tool.scn-has-glyph:disabled {
+.scn-glyphs .scn-modern .scn-tool.scn-has-glyph:disabled {
   opacity: 0.6;
 }
 
-/* ---- Car ident: "Information about car and ZCS/FA coding" (TForm15) ----
-   The dialog sits inside the scanner window, so it is sized to the window
-   (never wider) and to the screen (never taller): the options list scrolls
-   inside it, as the reference's does. */
+/* ---- Car ident dialog (TForm15) ----
+   Fits the window and screen; the options list scrolls. */
 .scn-cidlg {
   width: min(780px, calc(100% - 24px));
 }
@@ -306,7 +304,7 @@ body.scn-page #layout-toggle {
   padding: 6px 10px 10px;
   border: 1px solid #a0a0a0;
 }
-/* one column layout for all three blocks: label, IKE, LCM */
+/* shared columns: label, IKE, LCM */
 .scn-ci-table {
   width: 100%;
   table-layout: fixed;
@@ -357,7 +355,7 @@ body.scn-page #layout-toggle {
   text-overflow: ellipsis;
 }
 
-/* ---- Errors details (TForm33) ---------------------------------------- */
+/* ---- Errors details (TForm33) ---- */
 .scn-errsdlg {
   width: min(780px, calc(100% - 24px));
 }
@@ -438,7 +436,7 @@ body.scn-page #layout-toggle {
   cursor: default;
 }
 
-/* ---- the reference's own forms (scanner-vcl.js) ----------------------- */
+/* ---- forms (scanner-vcl.js) ---- */
 .vcl-dlg {
   width: auto;
   max-width: calc(100vw - 24px);
@@ -447,7 +445,7 @@ body.scn-page #layout-toggle {
   display: none;
 }
 .vcl-layer {
-  /* outside the scanner window: carry the classic window's colours */
+  /* classic colours outside the scanner window */
   --wk-face: #f0f0f0;
   --wk-hi: #ffffff;
   --wk-sh: #a0a0a0;
@@ -676,8 +674,7 @@ body.scn-page #layout-toggle {
   outline: none;
   user-select: none;
 }
-/* only the rows in view exist: the sizer is the whole dump's height and the
-   rows ride inside it (scanner-eeprom.js, SCANNER_HEX_ROW) */
+/* virtual scroll: the sizer has the full height, only visible rows exist */
 .scn-hex-sizer {
   position: relative;
   overflow: hidden;
@@ -713,8 +710,65 @@ body.scn-page #layout-toggle {
   color: #fff;
 }
 
-/* a control the form hides (Visible = False, or hidden later) is gone,
-   whatever display its kind has */
+/* hidden controls stay hidden */
 .vcl[hidden] {
   display: none !important;
+}
+
+/* ---- the original program ---- */
+.scn-program {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: calc(100vh - 180px);
+}
+.scn-program-window {
+  position: relative;
+  flex: none;
+}
+/* classic dialogs over the program (wkfpDialog) */
+.scn-program-window {
+  --wk-face: #f0f0f0;
+  --wk-hi: #ffffff;
+  --wk-sh: #a0a0a0;
+  --wk-dk: #696969;
+  --wk-ink: #000000;
+  --wk-dis: #8d8d8d;
+  --wk-sel: #3399ff;
+  color: var(--wk-ink);
+  font:
+    12px Tahoma,
+    'Segoe UI',
+    Verdana,
+    sans-serif;
+}
+.scn-program-screen {
+  display: block;
+  outline: none;
+  image-rendering: pixelated;
+}
+/* drawn like the program's own dialogs */
+.scn-program-note {
+  width: 286px;
+  padding: 1px;
+  background: #d4d0c8;
+  border: 1px solid;
+  border-color: #d4d0c8 #404040 #404040 #d4d0c8;
+  box-shadow:
+    inset 1px 1px 0 #fff,
+    inset -1px -1px 0 #808080;
+  font: 11px Tahoma, Verdana, sans-serif;
+  color: #000;
+}
+.scn-program-note-title {
+  margin: 2px;
+  padding: 2px 3px 3px;
+  background: linear-gradient(to right, #0a246a, #a6caf0);
+  color: #fff;
+  font-weight: bold;
+}
+.scn-program-note-body {
+  padding: 22px 12px 26px;
+  text-align: center;
+  font-size: 12px;
 }
