@@ -29,7 +29,11 @@ function win32Shell(host) {
     const fileP = m.r32(p + 28) >>> 0;
     const req = {
       save,
-      title: m.r32(p + 48) ? host.str(m.r32(p + 48) >>> 0) : save ? 'Save As' : 'Open',
+      title: m.r32(p + 48)
+        ? host.str(m.r32(p + 48) >>> 0)
+        : save
+          ? 'Save As'
+          : 'Open',
       filters,
       filterIndex: m.r32(p + 24),
       file: fileP ? host.str(fileP) : '',
@@ -53,7 +57,8 @@ function win32Shell(host) {
     const dot = path.lastIndexOf('.');
     m.w16(p + 56, slash + 1);
     m.w16(p + 58, dot > slash ? dot + 1 : path.length);
-    if (m.r32(p + 36)) host.putStr(m.r32(p + 36) >>> 0, path.slice(slash + 1), m.r32(p + 40));
+    if (m.r32(p + 36))
+      host.putStr(m.r32(p + 36) >>> 0, path.slice(slash + 1), m.r32(p + 40));
     if (res.filterIndex) m.w32(p + 24, res.filterIndex);
     return 1;
   };
@@ -61,40 +66,65 @@ function win32Shell(host) {
   host.commDlgError = host.dataAlloc(4);
 
   host.define('shell32.dll', {
-    ShellExecuteA: [6, function (hwnd, verb, file, params) {
-      const f = file ? this.str(file) : '';
-      // the page opens it and may answer with an error number (2: not found)
-      const r = this.onShellExecute ? this.onShellExecute({ verb: verb ? this.str(verb) : 'open', file: f, params: params ? this.str(params) : '' }) : 0;
-      return r || 42;
-    }],
+    ShellExecuteA: [
+      6,
+      function (hwnd, verb, file, params) {
+        const f = file ? this.str(file) : '';
+        // the page opens it and may answer with an error number (2: not found)
+        const r = this.onShellExecute
+          ? this.onShellExecute({
+              verb: verb ? this.str(verb) : 'open',
+              file: f,
+              params: params ? this.str(params) : '',
+            })
+          : 0;
+        return r || 42;
+      },
+    ],
   });
   host.define('winmm.dll', {
-    timeGetTime: [0, function () {
-      return this.ticks() >>> 0;
-    }],
+    timeGetTime: [
+      0,
+      function () {
+        return this.ticks() >>> 0;
+      },
+    ],
     timeBeginPeriod: [1, () => 0],
   });
   host.define('winspool.drv', {
-    EnumPrintersA: [7, (flags, name, level, buf, size, needed, count) => {
-      if (needed) m.w32(needed, 0);
-      if (count) m.w32(count, 0);
-      return 1;
-    }],
-    OpenPrinterA: [3, (name, out) => {
-      if (out) m.w32(out, 0);
-      return 0;
-    }],
+    EnumPrintersA: [
+      7,
+      (flags, name, level, buf, size, needed, count) => {
+        if (needed) m.w32(needed, 0);
+        if (count) m.w32(count, 0);
+        return 1;
+      },
+    ],
+    OpenPrinterA: [
+      3,
+      (name, out) => {
+        if (out) m.w32(out, 0);
+        return 0;
+      },
+    ],
     ClosePrinter: [1, () => 1],
     DocumentPropertiesA: [6, () => -1],
   });
   host.define('comdlg32.dll', {
-    GetOpenFileNameA: [1, function* (p) {
-      return yield* fileDialog(p, false);
-    }],
-    GetSaveFileNameA: [1, function* (p) {
-      return yield* fileDialog(p, true);
-    }],
+    GetOpenFileNameA: [
+      1,
+      function* (p) {
+        return yield* fileDialog(p, false);
+      },
+    ],
+    GetSaveFileNameA: [
+      1,
+      function* (p) {
+        return yield* fileDialog(p, true);
+      },
+    ],
   });
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { win32Shell };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { win32Shell };

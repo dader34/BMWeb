@@ -4,7 +4,13 @@
  */
 
 /** Paths that exist from the start. */
-const WIN_FILES_ROOTS = ['C:\\', 'C:\\WINDOWS', 'C:\\WINDOWS\\SYSTEM32', 'C:\\TEMP', 'C:\\BMWScan140'];
+const WIN_FILES_ROOTS = [
+  'C:\\',
+  'C:\\WINDOWS',
+  'C:\\WINDOWS\\SYSTEM32',
+  'C:\\TEMP',
+  'C:\\BMWScan140',
+];
 
 class Win32Files {
   /**
@@ -13,7 +19,14 @@ class Win32Files {
   constructor(cwd = 'C:\\BMWScan140') {
     /** upper-case full path -> {name, dir, data, attrs, time} */
     this.nodes = new Map();
-    for (const p of WIN_FILES_ROOTS) this.nodes.set(p.toUpperCase(), { name: p, dir: true, data: null, attrs: 0x10, time: Date.now() });
+    for (const p of WIN_FILES_ROOTS)
+      this.nodes.set(p.toUpperCase(), {
+        name: p,
+        dir: true,
+        data: null,
+        attrs: 0x10,
+        time: Date.now(),
+      });
     this.cwd = cwd;
     /** called with a full path after each change, for saving */
     this.onChange = null;
@@ -66,7 +79,13 @@ class Win32Files {
     const k = full.toUpperCase();
     const old = this.nodes.get(k);
     if (old && old.dir) return false;
-    this.nodes.set(k, { name: full, dir: false, data: data instanceof Uint8Array ? data : new Uint8Array(data), attrs: old ? old.attrs : 0x20, time: Date.now() });
+    this.nodes.set(k, {
+      name: full,
+      dir: false,
+      data: data instanceof Uint8Array ? data : new Uint8Array(data),
+      attrs: old ? old.attrs : 0x20,
+      time: Date.now(),
+    });
     this.changed(full);
     return true;
   }
@@ -79,8 +98,15 @@ class Win32Files {
 
   mkdir(p) {
     const full = this.full(p);
-    if (this.nodes.has(full.toUpperCase()) || !this.parentExists(full)) return false;
-    this.nodes.set(full.toUpperCase(), { name: full, dir: true, data: null, attrs: 0x10, time: Date.now() });
+    if (this.nodes.has(full.toUpperCase()) || !this.parentExists(full))
+      return false;
+    this.nodes.set(full.toUpperCase(), {
+      name: full,
+      dir: true,
+      data: null,
+      attrs: 0x10,
+      time: Date.now(),
+    });
     this.changed(full);
     return true;
   }
@@ -102,7 +128,13 @@ class Win32Files {
     const base = this.full(folder).toUpperCase();
     const pre = base.endsWith('\\') ? base : base + '\\';
     const out = [];
-    for (const [k, n] of this.nodes) if (k.startsWith(pre) && k.length > pre.length && !k.slice(pre.length).includes('\\')) out.push(n);
+    for (const [k, n] of this.nodes)
+      if (
+        k.startsWith(pre) &&
+        k.length > pre.length &&
+        !k.slice(pre.length).includes('\\')
+      )
+        out.push(n);
     return out;
   }
 
@@ -116,9 +148,14 @@ class Win32Files {
       const n = this.nodes.get(full.toUpperCase());
       return n ? [n] : [];
     }
-    const src = mask.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+    const src = mask
+      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*/g, '.*')
+      .replace(/\?/g, '.');
     const re = new RegExp(`^${src}$`, 'i');
-    return this.list(folder).filter((n) => re.test(n.name.slice(n.name.lastIndexOf('\\') + 1)));
+    return this.list(folder).filter((n) =>
+      re.test(n.name.slice(n.name.lastIndexOf('\\') + 1))
+    );
   }
 
   /** @private */
@@ -144,7 +181,8 @@ class Win32Files {
       } else if (cur) {
         const eq = line.indexOf('=');
         if (eq < 0) cur.keys.push([line, '']);
-        else cur.keys.push([line.slice(0, eq).trim(), line.slice(eq + 1).trim()]);
+        else
+          cur.keys.push([line.slice(0, eq).trim(), line.slice(eq + 1).trim()]);
       }
     }
     return out;
@@ -158,7 +196,10 @@ class Win32Files {
       for (const [k, v] of sec.keys) s += `${k}=${v}\r\n`;
       s += '\r\n';
     }
-    return this.writeFile(p, Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff));
+    return this.writeFile(
+      p,
+      Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff)
+    );
   }
 
   /**
@@ -169,7 +210,9 @@ class Win32Files {
   iniGet(p, section, key) {
     const secs = this.iniRead(p);
     if (section === null) return secs.map((s) => s.name);
-    const sec = secs.find((s) => s.name.toUpperCase() === section.toUpperCase());
+    const sec = secs.find(
+      (s) => s.name.toUpperCase() === section.toUpperCase()
+    );
     if (key === null) return sec ? sec.keys.map((k) => k[0]) : [];
     if (!sec) return null;
     const kv = sec.keys.find((k) => k[0].toUpperCase() === key.toUpperCase());
@@ -189,7 +232,9 @@ class Win32Files {
       sec = { name: section, keys: [] };
       secs.push(sec);
     }
-    const i = sec.keys.findIndex((k) => k[0].toUpperCase() === key.toUpperCase());
+    const i = sec.keys.findIndex(
+      (k) => k[0].toUpperCase() === key.toUpperCase()
+    );
     if (value === null) {
       if (i >= 0) sec.keys.splice(i, 1);
     } else if (i >= 0) sec.keys[i][1] = value;
@@ -198,4 +243,5 @@ class Win32Files {
   }
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { Win32Files, WIN_FILES_ROOTS };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { Win32Files, WIN_FILES_ROOTS };

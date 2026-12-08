@@ -119,7 +119,7 @@ function fxRound(s, m, exp, fmt, rc) {
     if (rem !== 0n) {
       flags |= FX_PE;
       const half = 1n << (sh - 1n);
-      let inc = false;
+      let inc;
       switch (rc) {
         case RC_NEAREST:
           inc = rem > half || (rem === half && (kept & 1n) === 1n);
@@ -150,9 +150,18 @@ function fxRound(s, m, exp, fmt, rc) {
   }
   if (kept !== 0n && exp + bitLen(kept) - 1 > fmt.emax) {
     flags |= FX_OE | FX_PE;
-    const toInf = rc === RC_NEAREST || (rc === RC_UP && s === 0) || (rc === RC_DOWN && s === 1);
+    const toInf =
+      rc === RC_NEAREST ||
+      (rc === RC_UP && s === 0) ||
+      (rc === RC_DOWN && s === 1);
     if (toInf) return { s, m: 0n, exp: 0, inf: true, flags, up: true };
-    return { s, m: (1n << BigInt(fmt.p)) - 1n, exp: fmt.emax - fmt.p + 1, flags, up: false };
+    return {
+      s,
+      m: (1n << BigInt(fmt.p)) - 1n,
+      exp: fmt.emax - fmt.p + 1,
+      flags,
+      up: false,
+    };
   }
   return { s, m: kept, exp, flags, up };
 }
@@ -236,7 +245,11 @@ function fxToDoubleBits(x, rc) {
   if (fxIsNaN(x)) {
     const frac = (x.m >> 11n) & ((1n << 52n) - 1n);
     const q = frac | (1n << 51n);
-    return { hi: (x.s << 31) | 0x7ff00000 | Number(q >> 32n), lo: Number(q & 0xffffffffn), flags: fxIsSignaling(x) ? FX_IE : 0 };
+    return {
+      hi: (x.s << 31) | 0x7ff00000 | Number(q >> 32n),
+      lo: Number(q & 0xffffffffn),
+      flags: fxIsSignaling(x) ? FX_IE : 0,
+    };
   }
   if (fxIsInf(x)) return { hi: (x.s << 31) | 0x7ff00000, lo: 0, flags: 0 };
   const u = fxUnpack(x);
@@ -247,15 +260,25 @@ function fxToDoubleBits(x, rc) {
   const E = r.exp + n - 1;
   let bits;
   if (E < -1022) bits = r.m << BigInt(r.exp + 1074);
-  else bits = (BigInt(E + 1023) << 52n) | ((r.m << BigInt(53 - n)) & ((1n << 52n) - 1n));
-  return { hi: ((r.s << 31) | Number(bits >> 32n)) >>> 0, lo: Number(bits & 0xffffffffn), flags: r.flags };
+  else
+    bits =
+      (BigInt(E + 1023) << 52n) |
+      ((r.m << BigInt(53 - n)) & ((1n << 52n) - 1n));
+  return {
+    hi: ((r.s << 31) | Number(bits >> 32n)) >>> 0,
+    lo: Number(bits & 0xffffffffn),
+    flags: r.flags,
+  };
 }
 
 /** To a single's bits with a rounding mode. */
 function fxToSingleBits(x, rc) {
   if (fxIsNaN(x)) {
     const frac = Number((x.m >> 40n) & 0x7fffffn) | 0x400000;
-    return { v: ((x.s << 31) | 0x7f800000 | frac) >>> 0, flags: fxIsSignaling(x) ? FX_IE : 0 };
+    return {
+      v: ((x.s << 31) | 0x7f800000 | frac) >>> 0,
+      flags: fxIsSignaling(x) ? FX_IE : 0,
+    };
   }
   if (fxIsInf(x)) return { v: ((x.s << 31) | 0x7f800000) >>> 0, flags: 0 };
   const u = fxUnpack(x);
@@ -265,7 +288,10 @@ function fxToSingleBits(x, rc) {
   const n = bitLen(r.m);
   const E = r.exp + n - 1;
   const m = Number(r.m);
-  const bits = E < -126 ? m * Math.pow(2, r.exp + 149) : ((E + 127) << 23) | ((m * Math.pow(2, 24 - n)) & 0x7fffff);
+  const bits =
+    E < -126
+      ? m * Math.pow(2, r.exp + 149)
+      : ((E + 127) << 23) | ((m * Math.pow(2, 24 - n)) & 0x7fffff);
   return { v: ((r.s << 31) | bits) >>> 0, flags: r.flags };
 }
 
@@ -283,7 +309,8 @@ function fxToNumber(x) {
  */
 function fxToBigInt(x, rc) {
   const u = fxUnpack(x);
-  if (u.exp >= 0) return { v: (u.s ? -1n : 1n) * (u.m << BigInt(u.exp)), flags: 0 };
+  if (u.exp >= 0)
+    return { v: (u.s ? -1n : 1n) * (u.m << BigInt(u.exp)), flags: 0 };
   const sh = -u.exp;
   if (sh > 70) {
     // |x| < 1/2^6: only the rounding direction matters
@@ -300,7 +327,8 @@ function fxToBigInt(x, rc) {
     flags = FX_PE;
     const half = 1n << (b - 1n);
     let inc;
-    if (rc === RC_NEAREST) inc = rem > half || (rem === half && (kept & 1n) === 1n);
+    if (rc === RC_NEAREST)
+      inc = rem > half || (rem === half && (kept & 1n) === 1n);
     else if (rc === RC_DOWN) inc = u.s === 1;
     else if (rc === RC_UP) inc = u.s === 0;
     else inc = false;
@@ -337,7 +365,8 @@ class FxMath {
     if (fxIsSignaling(a) || (b && fxIsSignaling(b))) flags |= FX_IE;
     const q = (x) => fx(x.s, x.e, x.m | QUIET_BIT | INT_BIT);
     let r;
-    if (fxIsNaN(a) && b && fxIsNaN(b)) r = (a.m & ~QUIET_BIT) >= (b.m & ~QUIET_BIT) ? q(a) : q(b);
+    if (fxIsNaN(a) && b && fxIsNaN(b))
+      r = (a.m & ~QUIET_BIT) >= (b.m & ~QUIET_BIT) ? q(a) : q(b);
     else r = fxIsNaN(a) ? q(a) : q(b);
     return { r, flags, up: false };
   }
@@ -352,7 +381,9 @@ class FxMath {
   }
 
   static denormFlag(a, b) {
-    return (a.e === 0 && a.m !== 0n) || (b && b.e === 0 && b.m !== 0n) ? FX_DE : 0;
+    return (a.e === 0 && a.m !== 0n) || (b && b.e === 0 && b.m !== 0n)
+      ? FX_DE
+      : 0;
   }
 
   add(a, b, negB) {
@@ -382,7 +413,12 @@ class FxMath {
     const vp = P.m << BigInt(P.exp - base);
     const vq = Q.m << BigInt(Q.exp - base);
     let sum = (P.s ? -vp : vp) + (Q.s ? -vq : vq);
-    if (sum === 0n) return { r: fx(this.rc === RC_DOWN ? 1 : 0, 0, 0n), flags: de, up: false };
+    if (sum === 0n)
+      return {
+        r: fx(this.rc === RC_DOWN ? 1 : 0, 0, 0n),
+        flags: de,
+        up: false,
+      };
     const s = sum < 0n ? 1 : 0;
     if (s) sum = -sum;
     return this.withFlags(this.done(s, sum, base), de);
@@ -399,7 +435,8 @@ class FxMath {
     const de = FxMath.denormFlag(a, b);
     const A = fxUnpack(a);
     const B = fxUnpack(b);
-    if (A.m === 0n || B.m === 0n) return { r: fx(s, 0, 0n), flags: de, up: false };
+    if (A.m === 0n || B.m === 0n)
+      return { r: fx(s, 0, 0n), flags: de, up: false };
     return this.withFlags(this.done(s, A.m * B.m, A.exp + B.exp), de);
   }
 
@@ -466,7 +503,11 @@ class FxMath {
     if (fxIsInf(b)) {
       if (b.s && fxIsInf(a)) return FxMath.invalid();
       if (!b.s && fxIsZero(a)) return FxMath.invalid();
-      return { r: b.s ? fx(a.s, 0, 0n) : fx(a.s, 0x7fff, INT_BIT), flags: 0, up: false };
+      return {
+        r: b.s ? fx(a.s, 0, 0n) : fx(a.s, 0x7fff, INT_BIT),
+        flags: 0,
+        up: false,
+      };
     }
     if (fxIsInf(a) || fxIsZero(a)) return { r: a, flags: 0, up: false };
     const n = fxToBigInt(b, RC_ZERO).v;
@@ -515,7 +556,8 @@ function fxCompare(a, b) {
  */
 function fxRemainder(a, b, ieee) {
   if (fxIsNaN(a) || fxIsNaN(b)) return { ...FxMath.nan(a, b), q: 0n };
-  if (fxIsInf(a) || fxIsZero(b) || fxIsUnnormal(a) || fxIsUnnormal(b)) return { ...FxMath.invalid(), q: 0n };
+  if (fxIsInf(a) || fxIsZero(b) || fxIsUnnormal(a) || fxIsUnnormal(b))
+    return { ...FxMath.invalid(), q: 0n };
   if (fxIsInf(b) || fxIsZero(a)) return { r: a, flags: 0, q: 0n };
   const A = fxUnpack(a);
   const B = fxUnpack(b);
@@ -528,7 +570,8 @@ function fxRemainder(a, b, ieee) {
     const sh = BigInt(D - (32 + (D % 32)));
     const q = va / (vb << sh);
     const mag = va - q * (vb << sh);
-    if (mag === 0n) return { r: fx(a.s, 0, 0n), flags: 0, q: 0n, partial: true };
+    if (mag === 0n)
+      return { r: fx(a.s, 0, 0n), flags: 0, q: 0n, partial: true };
     const rr = fxRound(a.s, mag, base, FMT_X, RC_NEAREST);
     return { r: fxPack(rr), flags: rr.flags & FX_UE, q: 0n, partial: true };
   }

@@ -15,8 +15,10 @@ function win32ListBoxClass(kit) {
   const { wm, draw, host } = kit;
   const m = host.mem;
   const lb = (w) => w.lb || (w.lb = { items: [], sel: -1, top: 0, itemH: 0 });
-  const strings = (w) => !(w.style & LBS.ownerDraw) || !!(w.style & LBS.hasStrings);
-  const rowH = (w) => lb(w).itemH || host.fonts.metrics(host.obj(kit.font(w), 'font').lf).height;
+  const strings = (w) =>
+    !(w.style & LBS.ownerDraw) || !!(w.style & LBS.hasStrings);
+  const rowH = (w) =>
+    lb(w).itemH || host.fonts.metrics(host.obj(kit.font(w), 'font').lf).height;
   const rows = (w) => Math.max(1, Math.floor(kit.size(w).h / rowH(w)));
   const tell = function* (w, code) {
     if (w.style & LBS.notify) yield* kit.notify(w, code);
@@ -50,13 +52,27 @@ function win32ListBoxClass(kit) {
       if (rc.t >= ch) break;
       const picked = i === s.sel;
       if (w.style & LBS.ownerDraw) {
-        yield* kit.drawItem(w, 2, i, 1, (picked ? 1 : 0) | (picked && wm.focus === w ? 0x10 : 0) | (off ? 4 : 0), hdc, rc, s.items[i].data);
+        yield* kit.drawItem(
+          w,
+          2,
+          i,
+          1,
+          (picked ? 1 : 0) |
+            (picked && wm.focus === w ? 0x10 : 0) |
+            (off ? 4 : 0),
+          hdc,
+          rc,
+          s.items[i].data
+        );
         continue;
       }
       if (picked) draw.fillColor(dc, rc.l, rc.t, rc.r, rc.b, draw.sysColor(13));
       dc.textColor = off ? draw.sysColor(17) : picked ? draw.sysColor(14) : ink;
       dc.bkMode = 1;
-      kit.gdi.text(dc, 2, rc.t, s.items[i].text, { clipRect: rc, noBack: true });
+      kit.gdi.text(dc, 2, rc.t, s.items[i].text, {
+        clipRect: rc,
+        noBack: true,
+      });
       if (picked && wm.focus === w && kit.cues()) draw.focusRect(dc, rc);
     }
   };
@@ -66,7 +82,7 @@ function win32ListBoxClass(kit) {
     const want = text.toLowerCase();
     const n = s.items.length;
     for (let k = 1; k <= n; k++) {
-      const i = (((from | 0) + k) % n + n) % n;
+      const i = ((((from | 0) + k) % n) + n) % n;
       const t = s.items[i].text.toLowerCase();
       if (exact ? t === want : t.startsWith(want)) return i;
     }
@@ -74,12 +90,16 @@ function win32ListBoxClass(kit) {
   };
   const insert = (w, at, lp) => {
     const s = lb(w);
-    const item = strings(w) ? { text: lp ? host.str(lp) : '', data: 0 } : { text: '', data: lp >>> 0 };
+    const item = strings(w)
+      ? { text: lp ? host.str(lp) : '', data: 0 }
+      : { text: '', data: lp >>> 0 };
     let i = at;
     if (i < 0 || i > s.items.length) i = s.items.length;
     if (at === -2) {
       // sorted insert
-      i = s.items.findIndex((x) => x.text.toLowerCase() > item.text.toLowerCase());
+      i = s.items.findIndex(
+        (x) => x.text.toLowerCase() > item.text.toLowerCase()
+      );
       if (i < 0) i = s.items.length;
     }
     s.items.splice(i, 0, item);
@@ -106,7 +126,8 @@ function win32ListBoxClass(kit) {
       case WM.SETFOCUS:
       case WM.KILLFOCUS:
         yield* kit.repaint(w);
-        if (msg !== WM.ENABLE) yield* tell(w, msg === WM.SETFOCUS ? LBN.setFocus : LBN.killFocus);
+        if (msg !== WM.ENABLE)
+          yield* tell(w, msg === WM.SETFOCUS ? LBN.setFocus : LBN.killFocus);
         return 0;
       case WM.LBUTTONDOWN:
       case WM.LBUTTONDBLCLK: {
@@ -121,7 +142,10 @@ function win32ListBoxClass(kit) {
       case WM.MOUSEWHEEL:
       case WM.VSCROLL: {
         const up = msg === WM.MOUSEWHEEL ? wp >> 16 > 0 : (wp & 0xffff) === 0;
-        const top = Math.max(0, Math.min(Math.max(0, s.items.length - rows(w)), s.top + (up ? -3 : 3)));
+        const top = Math.max(
+          0,
+          Math.min(Math.max(0, s.items.length - rows(w)), s.top + (up ? -3 : 3))
+        );
         if (top !== s.top) {
           s.top = top;
           yield* kit.repaint(w);
@@ -129,7 +153,14 @@ function win32ListBoxClass(kit) {
         return 0;
       }
       case WM.KEYDOWN: {
-        const step = { 0x26: -1, 0x28: 1, 0x21: -rows(w), 0x22: rows(w), 0x24: -s.items.length, 0x23: s.items.length }[wp];
+        const step = {
+          0x26: -1,
+          0x28: 1,
+          0x21: -rows(w),
+          0x22: rows(w),
+          0x24: -s.items.length,
+          0x23: s.items.length,
+        }[wp];
         if (step !== undefined) yield* choose(w, s.sel + step, true);
         return 0;
       }
@@ -137,7 +168,8 @@ function win32ListBoxClass(kit) {
         insert(w, w.style & LBS.sort && strings(w) ? -2 : -1, lp);
         yield* kit.repaint(w);
         return s.items.length - 1;
-      case 0x181: { // LB_INSERTSTRING
+      case 0x181: {
+        // LB_INSERTSTRING
         const i = insert(w, wp | 0, lp);
         yield* kit.repaint(w);
         return i;
@@ -171,7 +203,8 @@ function win32ListBoxClass(kit) {
         return wp === s.sel ? 1 : 0;
       case 0x188:
         return s.sel;
-      case 0x189: { // LB_GETTEXT
+      case 0x189: {
+        // LB_GETTEXT
         const it = s.items[wp];
         if (!it) return -1;
         if (!strings(w)) {
@@ -186,8 +219,11 @@ function win32ListBoxClass(kit) {
         return s.items.length;
       case 0x18c: // LB_SELECTSTRING
       case 0x18f: // LB_FINDSTRING
-      case 0x1a2: { // LB_FINDSTRINGEXACT
-        const i = s.items.length ? find(w, wp | 0, host.str(lp), msg === 0x1a2) : -1;
+      case 0x1a2: {
+        // LB_FINDSTRINGEXACT
+        const i = s.items.length
+          ? find(w, wp | 0, host.str(lp), msg === 0x1a2)
+          : -1;
         if (msg === 0x18c && i >= 0) yield* choose(w, i, false);
         return i;
       }
@@ -199,9 +235,12 @@ function win32ListBoxClass(kit) {
         s.top = Math.max(0, Math.min(wp, Math.max(0, s.items.length - 1)));
         yield* kit.repaint(w);
         return 0;
-      case 0x198: { // LB_GETITEMRECT
+      case 0x198: {
+        // LB_GETITEMRECT
         const h = rowH(w);
-        [0, (wp - s.top) * h, kit.size(w).w, (wp - s.top + 1) * h].forEach((v, i) => m.w32(lp + 4 * i, v));
+        [0, (wp - s.top) * h, kit.size(w).w, (wp - s.top + 1) * h].forEach(
+          (v, i) => m.w32(lp + 4 * i, v)
+        );
         return 1;
       }
       case 0x199:
@@ -216,9 +255,12 @@ function win32ListBoxClass(kit) {
         return 0;
       case 0x1a1:
         return rowH(w);
-      case 0x1a9: { // LB_ITEMFROMPOINT
+      case 0x1a9: {
+        // LB_ITEMFROMPOINT
         const i = s.top + Math.floor(kit.point(lp).y / rowH(w));
-        return i < s.items.length ? i : (1 << 16) | Math.max(0, s.items.length - 1);
+        return i < s.items.length
+          ? i
+          : (1 << 16) | Math.max(0, s.items.length - 1);
       }
       case 0x194:
       case 0x1a8:
@@ -228,4 +270,5 @@ function win32ListBoxClass(kit) {
   });
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { win32ListBoxClass, LBS, LBN };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { win32ListBoxClass, LBS, LBN };

@@ -5,13 +5,53 @@
 
 /** Virtual-key codes by KeyboardEvent.code for keys that are not letters or digits. */
 const WIN_VK_BY_CODE = {
-  Backspace: 8, Tab: 9, Enter: 13, NumpadEnter: 13, ShiftLeft: 16, ShiftRight: 16, ControlLeft: 17, ControlRight: 17,
-  AltLeft: 18, AltRight: 18, Pause: 19, CapsLock: 20, Escape: 27, Space: 32, PageUp: 33, PageDown: 34, End: 35,
-  Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PrintScreen: 44, Insert: 45, Delete: 46,
-  MetaLeft: 91, MetaRight: 92, ContextMenu: 93, NumpadMultiply: 106, NumpadAdd: 107, NumpadSubtract: 109,
-  NumpadDecimal: 110, NumpadDivide: 111, NumLock: 144, ScrollLock: 145, Semicolon: 0xba, Equal: 0xbb, Comma: 0xbc,
-  Minus: 0xbd, Period: 0xbe, Slash: 0xbf, Backquote: 0xc0, BracketLeft: 0xdb, Backslash: 0xdc, BracketRight: 0xdd,
-  Quote: 0xde, IntlBackslash: 0xe2,
+  Backspace: 8,
+  Tab: 9,
+  Enter: 13,
+  NumpadEnter: 13,
+  ShiftLeft: 16,
+  ShiftRight: 16,
+  ControlLeft: 17,
+  ControlRight: 17,
+  AltLeft: 18,
+  AltRight: 18,
+  Pause: 19,
+  CapsLock: 20,
+  Escape: 27,
+  Space: 32,
+  PageUp: 33,
+  PageDown: 34,
+  End: 35,
+  Home: 36,
+  ArrowLeft: 37,
+  ArrowUp: 38,
+  ArrowRight: 39,
+  ArrowDown: 40,
+  PrintScreen: 44,
+  Insert: 45,
+  Delete: 46,
+  MetaLeft: 91,
+  MetaRight: 92,
+  ContextMenu: 93,
+  NumpadMultiply: 106,
+  NumpadAdd: 107,
+  NumpadSubtract: 109,
+  NumpadDecimal: 110,
+  NumpadDivide: 111,
+  NumLock: 144,
+  ScrollLock: 145,
+  Semicolon: 0xba,
+  Equal: 0xbb,
+  Comma: 0xbc,
+  Minus: 0xbd,
+  Period: 0xbe,
+  Slash: 0xbf,
+  Backquote: 0xc0,
+  BracketLeft: 0xdb,
+  Backslash: 0xdc,
+  BracketRight: 0xdd,
+  Quote: 0xde,
+  IntlBackslash: 0xe2,
 };
 
 /** Wheel or trackpad travel, in pixels, that makes one scroll step. */
@@ -20,7 +60,23 @@ const WIN_WHEEL_STEP = 24;
 const WIN_WHEEL_QUEUE = 3;
 
 /** Keys that set the extended-key bit. */
-const WIN_VK_EXTENDED = new Set(['ControlRight', 'AltRight', 'Insert', 'Delete', 'Home', 'End', 'PageUp', 'PageDown', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'NumpadEnter', 'NumpadDivide', 'NumLock']);
+const WIN_VK_EXTENDED = new Set([
+  'ControlRight',
+  'AltRight',
+  'Insert',
+  'Delete',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+  'ArrowLeft',
+  'ArrowUp',
+  'ArrowRight',
+  'ArrowDown',
+  'NumpadEnter',
+  'NumpadDivide',
+  'NumLock',
+]);
 
 /** Virtual-key code for a keyboard event, or 0. */
 function winVkOf(e) {
@@ -72,7 +128,12 @@ class Win32Display {
       this.schedule();
     };
     this.wm.onCursor = (h) => {
-      canvas.style.cursor = this.wm.cursorCount < 0 ? 'none' : host.cursors ? host.cursors.css(h) : 'default';
+      canvas.style.cursor =
+        this.wm.cursorCount < 0
+          ? 'none'
+          : host.cursors
+            ? host.cursors.css(h)
+            : 'default';
     };
     this.blink = setInterval(() => {
       if (!this.wm.caret) return;
@@ -100,9 +161,25 @@ class Win32Display {
     let d = this.full ? { l: 0, t: 0, r: s.w, b: s.h } : s.dirty;
     this.full = false;
     s.dirty = null;
-    if (this.caretDrawn) d = d ? { l: Math.min(d.l, this.caretDrawn.l), t: Math.min(d.t, this.caretDrawn.t), r: Math.max(d.r, this.caretDrawn.r), b: Math.max(d.b, this.caretDrawn.b) } : this.caretDrawn;
+    if (this.caretDrawn)
+      d = d
+        ? {
+            l: Math.min(d.l, this.caretDrawn.l),
+            t: Math.min(d.t, this.caretDrawn.t),
+            r: Math.max(d.r, this.caretDrawn.r),
+            b: Math.max(d.b, this.caretDrawn.b),
+          }
+        : this.caretDrawn;
     const caret = this.caretRect();
-    if (caret) d = d ? { l: Math.min(d.l, caret.l), t: Math.min(d.t, caret.t), r: Math.max(d.r, caret.r), b: Math.max(d.b, caret.b) } : caret;
+    if (caret)
+      d = d
+        ? {
+            l: Math.min(d.l, caret.l),
+            t: Math.min(d.t, caret.t),
+            r: Math.max(d.r, caret.r),
+            b: Math.max(d.b, caret.b),
+          }
+        : caret;
     if (!d) return;
     const { ox, oy } = this;
     const l = Math.max(ox, d.l);
@@ -117,31 +194,55 @@ class Win32Display {
     const VW = this.vw * k;
     const fine = s.fine;
     const hi = s.hi;
-    let wins = this.clear ? this.wm.desktop.children.filter((w) => this.wm.visible(w)).map((w) => this.wm.windowRect(w)) : null;
+    let wins = this.clear
+      ? this.wm.desktop.children
+          .filter((w) => this.wm.visible(w))
+          .map((w) => this.wm.windowRect(w))
+      : null;
     // nothing to clear when one window covers all that changed
-    if (wins && wins.some((w) => l >= w.l && r <= w.r && t >= w.t && b <= w.b)) wins = null;
+    if (wins && wins.some((w) => l >= w.l && r <= w.r && t >= w.t && b <= w.b))
+      wins = null;
     for (let y = t; y < b; y++) {
       const row = y * s.w;
       const spans = wins && wins.filter((w) => y >= w.t && y < w.b);
       for (let x = l; x < r; x++) {
         const to = (y - oy) * k * VW + (x - ox) * k;
         if (spans && !spans.some((w) => x >= w.l && x < w.r)) {
-          for (let dy = 0; dy < k; dy++) out.fill(0, to + dy * VW, to + dy * VW + k);
+          for (let dy = 0; dy < k; dy++)
+            out.fill(0, to + dy * VW, to + dy * VW + k);
         } else if (fine !== null && fine[row + x]) {
           const at = y * k * W + x * k;
-          for (let dy = 0; dy < k; dy++) for (let dx = 0; dx < k; dx++) out[to + dy * VW + dx] = hi[at + dy * W + dx] | 0xff000000;
+          for (let dy = 0; dy < k; dy++)
+            for (let dx = 0; dx < k; dx++)
+              out[to + dy * VW + dx] = hi[at + dy * W + dx] | 0xff000000;
         } else {
           const v = px[row + x] | 0xff000000;
-          for (let dy = 0; dy < k; dy++) out.fill(v, to + dy * VW, to + dy * VW + k);
+          for (let dy = 0; dy < k; dy++)
+            out.fill(v, to + dy * VW, to + dy * VW + k);
         }
       }
     }
     if (caret) {
-      const c = { l: Math.max(caret.l, ox), t: Math.max(caret.t, oy), r: Math.min(caret.r, s.w), b: Math.min(caret.b, s.h) };
-      for (let y = (c.t - oy) * k; y < (c.b - oy) * k; y++) for (let x = (c.l - ox) * k; x < (c.r - ox) * k; x++) out[y * VW + x] ^= 0x00ffffff;
+      const c = {
+        l: Math.max(caret.l, ox),
+        t: Math.max(caret.t, oy),
+        r: Math.min(caret.r, s.w),
+        b: Math.min(caret.b, s.h),
+      };
+      for (let y = (c.t - oy) * k; y < (c.b - oy) * k; y++)
+        for (let x = (c.l - ox) * k; x < (c.r - ox) * k; x++)
+          out[y * VW + x] ^= 0x00ffffff;
     }
     this.caretDrawn = caret;
-    this.ctx.putImageData(this.image, 0, 0, (l - ox) * k, (t - oy) * k, (r - l) * k, (b - t) * k);
+    this.ctx.putImageData(
+      this.image,
+      0,
+      0,
+      (l - ox) * k,
+      (t - oy) * k,
+      (r - l) * k,
+      (b - t) * k
+    );
   }
 
   /** Screen rectangle of a visible, blinked-on caret, or null. */
@@ -151,8 +252,18 @@ class Win32Display {
     const w = this.wm.win(c.hwnd);
     if (!w || !this.wm.visible(w) || this.wm.focus !== w) return null;
     const o = this.wm.clientOrigin(w);
-    const cl = { l: o.x, t: o.y, r: o.x + w.cl.r - w.cl.l, b: o.y + w.cl.b - w.cl.t };
-    const rc = { l: o.x + c.x, t: o.y + c.y, r: o.x + c.x + c.w, b: o.y + c.y + c.h };
+    const cl = {
+      l: o.x,
+      t: o.y,
+      r: o.x + w.cl.r - w.cl.l,
+      b: o.y + w.cl.b - w.cl.t,
+    };
+    const rc = {
+      l: o.x + c.x,
+      t: o.y + c.y,
+      r: o.x + c.x + c.w,
+      b: o.y + c.y + c.h,
+    };
     return rcAnd(rc, cl);
   }
 
@@ -174,9 +285,16 @@ class Win32Display {
       const p = this.at(e);
       if (type === 'mousedown') {
         c.focus();
-        if (c.setPointerCapture && e.pointerId !== undefined) c.setPointerCapture(e.pointerId);
+        if (c.setPointerCapture && e.pointerId !== undefined)
+          c.setPointerCapture(e.pointerId);
       }
-      wm.input({ type, x: p.x, y: p.y, button: e.button, vkButton: vkButton[e.button] || 1 });
+      wm.input({
+        type,
+        x: p.x,
+        y: p.y,
+        button: e.button,
+        vkButton: vkButton[e.button] || 1,
+      });
       e.preventDefault();
     };
     c.addEventListener('pointerdown', mouse('mousedown'));
@@ -203,13 +321,26 @@ class Win32Display {
           const px = e.deltaMode === 1 ? d * WIN_WHEEL_STEP : d;
           this.wheel[axis] += px;
           // steps the program has not taken yet; more than a few would only pile up
-          const waiting = wm.raw.filter((x) => x.type === 'wheel' && !x.cooked).length;
-          for (let n = waiting; n < WIN_WHEEL_QUEUE && Math.abs(this.wheel[axis]) >= WIN_WHEEL_STEP; n++) {
+          const waiting = wm.raw.filter(
+            (x) => x.type === 'wheel' && !x.cooked
+          ).length;
+          for (
+            let n = waiting;
+            n < WIN_WHEEL_QUEUE && Math.abs(this.wheel[axis]) >= WIN_WHEEL_STEP;
+            n++
+          ) {
             const up = this.wheel[axis] < 0;
             this.wheel[axis] -= up ? -WIN_WHEEL_STEP : WIN_WHEEL_STEP;
-            wm.input({ type: 'wheel', axis, x: p.x, y: p.y, delta: up ? 120 : -120 });
+            wm.input({
+              type: 'wheel',
+              axis,
+              x: p.x,
+              y: p.y,
+              delta: up ? 120 : -120,
+            });
           }
-          if (Math.abs(this.wheel[axis]) >= WIN_WHEEL_STEP) this.wheel[axis] = 0;
+          if (Math.abs(this.wheel[axis]) >= WIN_WHEEL_STEP)
+            this.wheel[axis] = 0;
         }
         e.preventDefault();
       },
@@ -219,11 +350,40 @@ class Win32Display {
       // the page may keep a key for itself (this.onKey returns true)
       if (this.onKey && this.onKey(e)) return;
       // the browser keeps its own shortcuts: Cmd combinations and reload
-      if (e.metaKey || e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) return;
+      if (
+        e.metaKey ||
+        e.key === 'F5' ||
+        (e.ctrlKey && e.key.toLowerCase() === 'r')
+      )
+        return;
       const vk = winVkOf(e);
       if (!vk) return;
-      const char = type === 'keydown' && !e.ctrlKey && !e.metaKey ? (e.key.length === 1 ? e.key : vk === 8 ? '\b' : vk === 13 ? '\r' : vk === 27 ? '\x1b' : vk === 9 ? '\t' : null) : type === 'keydown' && e.ctrlKey && e.key.length === 1 && /[a-z]/i.test(e.key) ? String.fromCharCode(e.key.toUpperCase().charCodeAt(0) - 64) : null;
-      wm.input({ type, vk, char, extended: WIN_VK_EXTENDED.has(e.code), alt: e.altKey });
+      const char =
+        type === 'keydown' && !e.ctrlKey && !e.metaKey
+          ? e.key.length === 1
+            ? e.key
+            : vk === 8
+              ? '\b'
+              : vk === 13
+                ? '\r'
+                : vk === 27
+                  ? '\x1b'
+                  : vk === 9
+                    ? '\t'
+                    : null
+          : type === 'keydown' &&
+              e.ctrlKey &&
+              e.key.length === 1 &&
+              /[a-z]/i.test(e.key)
+            ? String.fromCharCode(e.key.toUpperCase().charCodeAt(0) - 64)
+            : null;
+      wm.input({
+        type,
+        vk,
+        char,
+        extended: WIN_VK_EXTENDED.has(e.code),
+        alt: e.altKey,
+      });
       e.preventDefault();
     };
     c.addEventListener('keydown', key('keydown'));
@@ -238,4 +398,5 @@ class Win32Display {
   }
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { Win32Display, winVkOf };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { Win32Display, winVkOf };

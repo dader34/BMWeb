@@ -133,8 +133,7 @@
       for (let i = 0; i < bytes.length; i++) {
         const c = bytes[i] & 0xff;
         let d;
-        if (c >= 0x30 && c <= 0x39)
-          d = c - 0x30;
+        if (c >= 0x30 && c <= 0x39) d = c - 0x30;
         else if (c >= 0x41 && c <= 0x5a)
           d = c - 0x37; // 'A'-'Z' -> 10..35
         else d = 0;

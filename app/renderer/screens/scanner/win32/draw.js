@@ -5,29 +5,96 @@
  */
 
 /** Edge colours by edge bits, as COLOR_* indexes (-1 for none). */
-const EDGE_LT_INNER = [-1, -1, -1, -1, -1, 20, 20, -1, -1, 21, 21, -1, -1, -1, -1, -1];
-const EDGE_LT_OUTER = [-1, 22, 16, -1, 20, 22, 16, -1, 21, 22, 16, -1, -1, 22, 16, -1];
-const EDGE_RB_INNER = [-1, -1, -1, -1, -1, 16, 16, -1, -1, 22, 22, -1, -1, -1, -1, -1];
-const EDGE_RB_OUTER = [-1, 21, 20, -1, 21, 21, 20, -1, 21, 21, 20, -1, -1, 21, 20, -1];
-const EDGE_LT_INNER_SOFT = [-1, -1, -1, -1, -1, 22, 22, -1, -1, 16, 16, -1, -1, -1, -1, -1];
-const EDGE_LT_OUTER_SOFT = [-1, 20, 21, -1, 22, 20, 21, -1, 16, 20, 21, -1, -1, 20, 21, -1];
+const EDGE_LT_INNER = [
+  -1, -1, -1, -1, -1, 20, 20, -1, -1, 21, 21, -1, -1, -1, -1, -1,
+];
+const EDGE_LT_OUTER = [
+  -1, 22, 16, -1, 20, 22, 16, -1, 21, 22, 16, -1, -1, 22, 16, -1,
+];
+const EDGE_RB_INNER = [
+  -1, -1, -1, -1, -1, 16, 16, -1, -1, 22, 22, -1, -1, -1, -1, -1,
+];
+const EDGE_RB_OUTER = [
+  -1, 21, 20, -1, 21, 21, 20, -1, 21, 21, 20, -1, -1, 21, 20, -1,
+];
+const EDGE_LT_INNER_SOFT = [
+  -1, -1, -1, -1, -1, 22, 22, -1, -1, 16, 16, -1, -1, -1, -1, -1,
+];
+const EDGE_LT_OUTER_SOFT = [
+  -1, 20, 21, -1, 22, 20, 21, -1, 16, 20, 21, -1, -1, 20, 21, -1,
+];
 
 /** One-bit glyphs, '#' = ink. */
 const GLYPHS = {
-  check: ['......#', '.....##', '#...###', '##.###.', '#####..', '.###...', '..#....'],
+  check: [
+    '......#',
+    '.....##',
+    '#...###',
+    '##.###.',
+    '#####..',
+    '.###...',
+    '..#....',
+  ],
   down: ['#######', '.#####.', '..###..', '...#...'],
   up: ['...#...', '..###..', '.#####.', '#######'],
   right: ['#...', '##..', '###.', '####', '###.', '##..', '#...'],
   left: ['...#', '..##', '.###', '####', '.###', '..##', '...#'],
-  close: ['##....##', '.##..##.', '..####..', '...##...', '..####..', '.##..##.', '##....##'],
+  close: [
+    '##....##',
+    '.##..##.',
+    '..####..',
+    '...##...',
+    '..####..',
+    '.##..##.',
+    '##....##',
+  ],
   min: ['######', '######'],
-  max: ['#########', '#########', '#.......#', '#.......#', '#.......#', '#.......#', '#.......#', '#.......#', '#########'],
-  restore: ['..######', '..######', '..#....#', '######.#', '######.#', '#....###', '#....#..', '#....#..', '######..'],
-  help: ['.####.', '##..##', '....##', '...##.', '..##..', '..##..', '......', '..##..', '..##..'],
+  max: [
+    '#########',
+    '#########',
+    '#.......#',
+    '#.......#',
+    '#.......#',
+    '#.......#',
+    '#.......#',
+    '#.......#',
+    '#########',
+  ],
+  restore: [
+    '..######',
+    '..######',
+    '..#....#',
+    '######.#',
+    '######.#',
+    '#....###',
+    '#....#..',
+    '#....#..',
+    '######..',
+  ],
+  help: [
+    '.####.',
+    '##..##',
+    '....##',
+    '...##.',
+    '..##..',
+    '..##..',
+    '......',
+    '..##..',
+    '..##..',
+  ],
   bullet: ['.##.', '####', '####', '.##.'],
   grip: [
-    '..........#', '.........##', '........#..', '.......##..', '......#..#.', '.....##..##',
-    '....#..#...', '...##..##..', '..#..#..#..', '.##..##..##', '...........',
+    '..........#',
+    '.........##',
+    '........#..',
+    '.......##..',
+    '......#..#.',
+    '.....##..##',
+    '....#..#...',
+    '...##..##..',
+    '..#..#..#..',
+    '.##..##..##',
+    '...........',
   ],
 };
 
@@ -49,12 +116,18 @@ class Win32Draw {
     const g = this.gdi;
     const s = g.surface(dc);
     if (!s || r <= l || b <= t) return;
-    rasterFill(s, g.clip(dc), g.toSurf(dc, l, t, r, b), solidColor(c & 0xffffff));
+    rasterFill(
+      s,
+      g.clip(dc),
+      g.toSurf(dc, l, t, r, b),
+      solidColor(c & 0xffffff)
+    );
   }
 
   /** FillRect: a brush handle, or COLOR_* + 1. */
   fillRect(dc, rc, hb) {
-    if (hb > 0 && hb <= 31) this.fillColor(dc, rc.l, rc.t, rc.r, rc.b, this.sysColor(hb - 1));
+    if (hb > 0 && hb <= 31)
+      this.fillColor(dc, rc.l, rc.t, rc.r, rc.b, this.sysColor(hb - 1));
     else this.gdi.fill(dc, rc.l, rc.t, rc.r, rc.b, hb);
   }
 
@@ -76,7 +149,16 @@ class Win32Draw {
     const r = g.toSurf(dc, rc.l, rc.t, rc.r, rc.b);
     const inv = (x, y) => {
       for (const a of clip)
-        if (x >= a.l && x < a.r && y >= a.t && y < a.b && x >= 0 && y >= 0 && x < s.w && y < s.h) {
+        if (
+          x >= a.l &&
+          x < a.r &&
+          y >= a.t &&
+          y < a.b &&
+          x >= 0 &&
+          y >= 0 &&
+          x < s.w &&
+          y < s.h
+        ) {
           s.put(x, y, ~s.get(x, y) & 0xffffff);
           s.touch(x, y, x + 1, y + 1);
           return;
@@ -143,7 +225,8 @@ class Win32Draw {
       if (flags & 4) r--;
       if (flags & 8) b--;
     }
-    if (flags & 0x800 && l < r && t < b) this.fillColor(dc, l, t, r, b, this.sysColor(mono ? 5 : 15));
+    if (flags & 0x800 && l < r && t < b)
+      this.fillColor(dc, l, t, r, b, this.sysColor(mono ? 5 : 15));
     return { l, t, r, b };
   }
 
@@ -154,7 +237,10 @@ class Win32Draw {
     const gh = rows.length;
     const x0 = rc.l + ((rc.r - rc.l - gw) >> 1) + dx;
     const y0 = rc.t + ((rc.b - rc.t - gh) >> 1) + dy;
-    for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) if (rows[y][x] === '#') this.fillColor(dc, x0 + x, y0 + y, x0 + x + 1, y0 + y + 1, color);
+    for (let y = 0; y < gh; y++)
+      for (let x = 0; x < gw; x++)
+        if (rows[y][x] === '#')
+          this.fillColor(dc, x0 + x, y0 + y, x0 + x + 1, y0 + y + 1, color);
   }
 
   /** A glyph drawn grey with a white shadow, as Windows draws disabled ones. */
@@ -195,17 +281,40 @@ class Win32Draw {
         return 1;
       }
       const size = Math.min(rc.r - rc.l, rc.b - rc.t, 13);
-      const box = { l: rc.l + ((rc.r - rc.l - size) >> 1), t: rc.t + ((rc.b - rc.t - size) >> 1) };
+      const box = {
+        l: rc.l + ((rc.r - rc.l - size) >> 1),
+        t: rc.t + ((rc.b - rc.t - size) >> 1),
+      };
       box.r = box.l + size;
       box.b = box.t + size;
-      if ((kind & 0xf) === 4 || (kind & 0xf) === 6) return this.radio(dc, box, checked, inactive || pushed, flat || mono);
+      if ((kind & 0xf) === 4 || (kind & 0xf) === 6)
+        return this.radio(dc, box, checked, inactive || pushed, flat || mono);
       if (flat || mono) this.frameRect(dc, box, this.gdi.stock[mono ? 4 : 2]);
       else this.edge(dc, box, 10, 15);
       const inner = { l: box.l + 2, t: box.t + 2, r: box.r - 2, b: box.b - 2 };
-      if (flat || mono) Object.assign(inner, { l: box.l + 1, t: box.t + 1, r: box.r - 1, b: box.b - 1 });
+      if (flat || mono)
+        Object.assign(inner, {
+          l: box.l + 1,
+          t: box.t + 1,
+          r: box.r - 1,
+          b: box.b - 1,
+        });
       const indet = (kind & 0xf) === 8 || (kind & 0xf) === 9;
-      this.fillColor(dc, inner.l, inner.t, inner.r, inner.b, this.sysColor(inactive || pushed ? 15 : 5));
-      if (checked || indet) this.glyph(dc, 'check', inner, this.sysColor(inactive || indet ? 16 : 8));
+      this.fillColor(
+        dc,
+        inner.l,
+        inner.t,
+        inner.r,
+        inner.b,
+        this.sysColor(inactive || pushed ? 15 : 5)
+      );
+      if (checked || indet)
+        this.glyph(
+          dc,
+          'check',
+          inner,
+          this.sysColor(inactive || indet ? 16 : 8)
+        );
       return 1;
     }
     if (type === 3) {
@@ -251,7 +360,15 @@ class Win32Draw {
         if (d >= 5 && d < 6.1) c = flat ? 16 : lt ? 16 : 20;
         else if (d >= 4 && d < 5) c = flat ? (grey ? 15 : 5) : lt ? 21 : 22;
         else if (d < 4) c = grey ? 15 : 5;
-        if (c >= 0) this.fillColor(dc, box.l + x, box.t + y, box.l + x + 1, box.t + y + 1, this.sysColor(c));
+        if (c >= 0)
+          this.fillColor(
+            dc,
+            box.l + x,
+            box.t + y,
+            box.l + x + 1,
+            box.t + y + 1,
+            this.sysColor(c)
+          );
       }
     if (checked) {
       const col = this.sysColor(grey ? 16 : 8);
@@ -299,7 +416,11 @@ class Win32Draw {
     };
     const runWidth = (run, x0 = 0) => {
       let x = x0;
-      for (const c of run) x += c.ch === '\t' && fmt & 0x40 ? tabW - (x % tabW || 0) : fonts.width(lf, c.ch);
+      for (const c of run)
+        x +=
+          c.ch === '\t' && fmt & 0x40
+            ? tabW - (x % tabW || 0)
+            : fonts.width(lf, c.ch);
       return x - x0;
     };
     let lines;
@@ -343,7 +464,11 @@ class Win32Draw {
     if (ellipsis)
       lines = lines.map((l) => {
         if (runWidth(l) <= width) return l;
-        const dots = [{ ch: '.', u: false }, { ch: '.', u: false }, { ch: '.', u: false }];
+        const dots = [
+          { ch: '.', u: false },
+          { ch: '.', u: false },
+          { ch: '.', u: false },
+        ];
         let n = l.length;
         while (n > 0 && runWidth(l.slice(0, n).concat(dots)) > width) n--;
         return l.slice(0, n).concat(dots);
@@ -352,7 +477,12 @@ class Win32Draw {
     const maxW = widths.length ? Math.max(...widths) : 0;
     const total = lines.length * lh;
     if (fmt & 0x400) {
-      const out = { l: rc.l, t: rc.t, r: fmt & 0x10 ? rc.l + Math.max(maxW, 0) : rc.l + maxW, b: rc.t + total };
+      const out = {
+        l: rc.l,
+        t: rc.t,
+        r: fmt & 0x10 ? rc.l + Math.max(maxW, 0) : rc.l + maxW,
+        b: rc.t + total,
+      };
       if (fmt & 0x10 && maxW > width) out.r = rc.l + maxW;
       return { height: total, rect: out };
     }
@@ -387,14 +517,22 @@ class Win32Draw {
         pos += fonts.width(lf, c.ch);
       }
       if (cur) segs.push({ s: cur, x: curX });
-      for (const sg of segs) if (sg.s !== undefined) g.text(dc, sg.x, y, sg.s, { clipRect: clip });
+      for (const sg of segs)
+        if (sg.s !== undefined) g.text(dc, sg.x, y, sg.s, { clipRect: clip });
       for (const sg of segs)
         if (sg.under) {
           const uy = y + tm.ascent + 1;
           const s = g.surface(dc);
           let cl = g.clip(dc);
-          if (clip) cl = rgnAndRect(cl, g.toSurf(dc, clip.l, clip.t, clip.r, clip.b));
-          if (s) rasterFill(s, cl, g.toSurf(dc, sg.x, uy, sg.x + sg.w, uy + 1), solidColor(g.rgb(dc.textColor)));
+          if (clip)
+            cl = rgnAndRect(cl, g.toSurf(dc, clip.l, clip.t, clip.r, clip.b));
+          if (s)
+            rasterFill(
+              s,
+              cl,
+              g.toSurf(dc, sg.x, uy, sg.x + sg.w, uy + 1),
+              solidColor(g.rgb(dc.textColor))
+            );
         }
       y += lh;
     }
@@ -405,4 +543,5 @@ class Win32Draw {
   }
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { Win32Draw, GLYPHS };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { Win32Draw, GLYPHS };

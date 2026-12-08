@@ -528,7 +528,13 @@ function showScanner(opts) {
       [
         ['About', true, about],
         ...(typeof showScannerProgram === 'function'
-          ? [['Original BMW Scanner…', !scannerLive.running, showScannerProgram]]
+          ? [
+              [
+                'Original BMW Scanner…',
+                !scannerLive.running,
+                showScannerProgram,
+              ],
+            ]
           : []),
       ],
     ],

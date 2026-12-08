@@ -3,7 +3,31 @@
  * conversion, and safe arrays, laid out in program memory as Windows does.
  */
 
-const VT = { empty: 0, null: 1, i2: 2, i4: 3, r4: 4, r8: 5, cy: 6, date: 7, bstr: 8, dispatch: 9, error: 10, bool: 11, variant: 12, unknown: 13, i1: 16, ui1: 17, ui2: 18, ui4: 19, i8: 20, int: 22, uint: 23, array: 0x2000, byref: 0x4000 };
+const VT = {
+  empty: 0,
+  null: 1,
+  i2: 2,
+  i4: 3,
+  r4: 4,
+  r8: 5,
+  cy: 6,
+  date: 7,
+  bstr: 8,
+  dispatch: 9,
+  error: 10,
+  bool: 11,
+  variant: 12,
+  unknown: 13,
+  i1: 16,
+  ui1: 17,
+  ui2: 18,
+  ui4: 19,
+  i8: 20,
+  int: 22,
+  uint: 23,
+  array: 0x2000,
+  byref: 0x4000,
+};
 
 const DISP_E_TYPEMISMATCH = 0x80020005 | 0;
 const DISP_E_OVERFLOW = 0x8002000a | 0;
@@ -28,7 +52,8 @@ function win32OleAut32(host) {
   const bstrFromString = (str) => {
     const p = heap.alloc(4 + 2 * str.length + 2);
     m.w32(p, 2 * str.length);
-    for (let i = 0; i < str.length; i++) m.w16(p + 4 + 2 * i, str.charCodeAt(i));
+    for (let i = 0; i < str.length; i++)
+      m.w16(p + 4 + 2 * i, str.charCodeAt(i));
     m.w16(p + 4 + 2 * str.length, 0);
     return p + 4;
   };
@@ -56,10 +81,14 @@ function win32OleAut32(host) {
       case VT.empty:
       case VT.null:
         return { vt, v: null };
-      case VT.i1: return { vt, v: (m.r8(at) << 24) >> 24 };
-      case VT.ui1: return { vt, v: m.r8(at) };
-      case VT.i2: return { vt, v: (m.r16(at) << 16) >> 16 };
-      case VT.ui2: return { vt, v: m.r16(at) };
+      case VT.i1:
+        return { vt, v: (m.r8(at) << 24) >> 24 };
+      case VT.ui1:
+        return { vt, v: m.r8(at) };
+      case VT.i2:
+        return { vt, v: (m.r16(at) << 16) >> 16 };
+      case VT.ui2:
+        return { vt, v: m.r16(at) };
       case VT.i4:
       case VT.int:
       case VT.error:
@@ -67,14 +96,19 @@ function win32OleAut32(host) {
       case VT.ui4:
       case VT.uint:
         return { vt, v: m.r32(at) >>> 0 };
-      case VT.r4: return { vt, v: dv.getFloat32(at, true) };
+      case VT.r4:
+        return { vt, v: dv.getFloat32(at, true) };
       case VT.r8:
       case VT.date:
         return { vt, v: dv.getFloat64(at, true) };
-      case VT.cy: return { vt, v: Number(dv.getBigInt64(at, true)) / 10000 };
-      case VT.i8: return { vt, v: Number(dv.getBigInt64(at, true)) };
-      case VT.bool: return { vt, v: m.r16(at) ? -1 : 0 };
-      case VT.bstr: return { vt, v: bstrString(m.r32(at) >>> 0) };
+      case VT.cy:
+        return { vt, v: Number(dv.getBigInt64(at, true)) / 10000 };
+      case VT.i8:
+        return { vt, v: Number(dv.getBigInt64(at, true)) };
+      case VT.bool:
+        return { vt, v: m.r16(at) ? -1 : 0 };
+      case VT.bstr:
+        return { vt, v: bstrString(m.r32(at) >>> 0) };
       default:
         return { vt, v: m.r32(at) >>> 0, raw: true };
     }
@@ -86,24 +120,37 @@ function win32OleAut32(host) {
     let s = x.toPrecision(15);
     if (s.includes('e')) {
       const [mant, exp] = s.split('e');
-      const mm = mant.includes('.') ? mant.replace(/0+$/, '').replace(/\.$/, '') : mant;
+      const mm = mant.includes('.')
+        ? mant.replace(/0+$/, '').replace(/\.$/, '')
+        : mant;
       return `${mm}E${exp[0] === '-' ? '-' : '+'}${exp.replace(/^[+-]/, '').padStart(2, '0')}`;
     }
     if (s.includes('.')) s = s.replace(/0+$/, '').replace(/\.$/, '');
     return s;
   };
 
-  const ranges = { [VT.i1]: [-128, 127], [VT.ui1]: [0, 255], [VT.i2]: [-32768, 32767], [VT.ui2]: [0, 65535], [VT.i4]: [-2147483648, 2147483647], [VT.int]: [-2147483648, 2147483647], [VT.ui4]: [0, 4294967295], [VT.uint]: [0, 4294967295] };
+  const ranges = {
+    [VT.i1]: [-128, 127],
+    [VT.ui1]: [0, 255],
+    [VT.i2]: [-32768, 32767],
+    [VT.ui2]: [0, 65535],
+    [VT.i4]: [-2147483648, 2147483647],
+    [VT.int]: [-2147483648, 2147483647],
+    [VT.ui4]: [0, 4294967295],
+    [VT.uint]: [0, 4294967295],
+  };
 
   /** Convert a value to a type; returns {ok, v} or an HRESULT. */
   const convert = (src, vt, flags) => {
     let x = src.v;
-    if (src.vt === VT.null) return vt === VT.null ? { v: null } : DISP_E_TYPEMISMATCH;
+    if (src.vt === VT.null)
+      return vt === VT.null ? { v: null } : DISP_E_TYPEMISMATCH;
     if (vt === VT.empty || vt === VT.null) return { v: null };
     if (vt === VT.bstr) {
       if (src.vt === VT.empty) return { v: '' };
       if (src.vt === VT.bstr) return { v: x };
-      if (src.vt === VT.bool) return { v: flags & 2 ? (x ? 'True' : 'False') : x ? '-1' : '0' };
+      if (src.vt === VT.bool)
+        return { v: flags & 2 ? (x ? 'True' : 'False') : x ? '-1' : '0' };
       if (src.vt === VT.date) {
         const d = new Date(Date.UTC(1899, 11, 30) + Math.round(x * 86400000));
         const st = winSystemTime(d, true);
@@ -124,7 +171,11 @@ function win32OleAut32(host) {
         if (/^false$/i.test(t)) return { v: 0 };
       }
       const s = t.replace(/,/g, '');
-      if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(s) && !/^&H[0-9A-F]+$/i.test(s)) return DISP_E_TYPEMISMATCH;
+      if (
+        !/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(s) &&
+        !/^&H[0-9A-F]+$/i.test(s)
+      )
+        return DISP_E_TYPEMISMATCH;
       x = /^&H/i.test(s) ? parseInt(s.slice(2), 16) : Number(s);
     } else if (src.vt === VT.empty) x = 0;
     if (src.raw) return DISP_E_TYPEMISMATCH;
@@ -202,7 +253,27 @@ function win32OleAut32(host) {
   };
 
   // safe arrays: cDims(2) fFeatures(2) cbElements(4) cLocks(4) pvData(4) bounds[] {count, lbound}, last dimension first
-  const saSizes = { [VT.i1]: 1, [VT.ui1]: 1, [VT.i2]: 2, [VT.ui2]: 2, [VT.bool]: 2, [VT.i4]: 4, [VT.ui4]: 4, [VT.int]: 4, [VT.uint]: 4, [VT.r4]: 4, [VT.r8]: 8, [VT.cy]: 8, [VT.date]: 8, [VT.bstr]: 4, [VT.variant]: 16, [VT.error]: 4, [VT.dispatch]: 4, [VT.unknown]: 4, [VT.i8]: 8 };
+  const saSizes = {
+    [VT.i1]: 1,
+    [VT.ui1]: 1,
+    [VT.i2]: 2,
+    [VT.ui2]: 2,
+    [VT.bool]: 2,
+    [VT.i4]: 4,
+    [VT.ui4]: 4,
+    [VT.int]: 4,
+    [VT.uint]: 4,
+    [VT.r4]: 4,
+    [VT.r8]: 8,
+    [VT.cy]: 8,
+    [VT.date]: 8,
+    [VT.bstr]: 4,
+    [VT.variant]: 16,
+    [VT.error]: 4,
+    [VT.dispatch]: 4,
+    [VT.unknown]: 4,
+    [VT.i8]: 8,
+  };
   const saDims = (psa) => {
     const n = m.r16(psa);
     const dims = [];
@@ -227,125 +298,162 @@ function win32OleAut32(host) {
 
   host.define('oleaut32.dll', {
     SysAllocStringLen: [2, (s, len) => bstrAlloc(s, len)],
-    SysFreeString: [1, (b) => {
-      bstrFree(b);
-      return 0;
-    }],
-    SysReAllocStringLen: [3, (pb, s, len) => {
-      const nb = bstrAlloc(s, len);
-      bstrFree(m.r32(pb) >>> 0);
-      m.w32(pb, nb);
-      return 1;
-    }],
-    VariantInit: [1, (p) => {
-      m.fill(p, 16, 0);
-      return 0;
-    }],
+    SysFreeString: [
+      1,
+      (b) => {
+        bstrFree(b);
+        return 0;
+      },
+    ],
+    SysReAllocStringLen: [
+      3,
+      (pb, s, len) => {
+        const nb = bstrAlloc(s, len);
+        bstrFree(m.r32(pb) >>> 0);
+        m.w32(pb, nb);
+        return 1;
+      },
+    ],
+    VariantInit: [
+      1,
+      (p) => {
+        m.fill(p, 16, 0);
+        return 0;
+      },
+    ],
     VariantClear: [1, (p) => clearVar(p)],
     VariantCopy: [2, (d, s) => copyVar(d, s)],
-    VariantCopyInd: [2, (d, s) => {
-      const vt = m.r16(s);
-      if (!(vt & VT.byref)) return copyVar(d, s);
-      const val = readVar(s);
-      writeVar(d, vt & ~VT.byref, val.v);
-      return 0;
-    }],
-    VariantChangeTypeEx: [5, (d, s, lcid, flags, vt) => {
-      const src = readVar(s);
-      if (vt === src.vt && !(m.r16(s) & VT.byref)) return copyVar(d, s);
-      const r = convert(src, vt, flags);
-      if (typeof r === 'number') return r;
-      if (d === s) clearVar(d);
-      else clearVar(d);
-      writeVar(d, vt, r.v);
-      return 0;
-    }],
-    SafeArrayCreate: [3, (vt, n, bounds) => {
-      const size = saSizes[vt] || 4;
-      const psa = heap.alloc(16 + 8 * n);
-      m.w16(psa, n);
-      m.w16(psa + 2, vt === VT.bstr ? 0x100 : vt === VT.variant ? 0x800 : 0);
-      m.w32(psa + 4, size);
-      let total = 1;
-      for (let k = 0; k < n; k++) {
-        const count = m.r32(bounds + 8 * k) >>> 0;
-        const lb = m.r32(bounds + 8 * k + 4);
-        const at = psa + 16 + 8 * (n - 1 - k);
-        m.w32(at, count);
-        m.w32(at + 4, lb);
-        total *= count;
-      }
-      m.w32(psa + 12, heap.alloc(Math.max(total * size, 1)));
-      return psa;
-    }],
-    SafeArrayGetLBound: [3, (psa, dim, out) => {
-      const dims = saDims(psa);
-      if (dim < 1 || dim > dims.length) return DISP_E_BADINDEX;
-      m.w32(out, dims[dim - 1].lbound);
-      return 0;
-    }],
-    SafeArrayGetUBound: [3, (psa, dim, out) => {
-      const dims = saDims(psa);
-      if (dim < 1 || dim > dims.length) return DISP_E_BADINDEX;
-      m.w32(out, dims[dim - 1].lbound + dims[dim - 1].count - 1);
-      return 0;
-    }],
-    SafeArrayPtrOfIndex: [3, (psa, idx, out) => {
-      const off = saOffset(psa, idx);
-      if (off < 0) return DISP_E_BADINDEX;
-      m.w32(out, (m.r32(psa + 12) >>> 0) + off);
-      return 0;
-    }],
-    SafeArrayGetElement: [3, (psa, idx, out) => {
-      const off = saOffset(psa, idx);
-      if (off < 0) return DISP_E_BADINDEX;
-      const at = (m.r32(psa + 12) >>> 0) + off;
-      const feat = m.r16(psa + 2);
-      if (feat & 0x800) {
-        m.fill(out, 16, 0);
-        return copyVar(out, at);
-      }
-      if (feat & 0x100) {
-        const b = m.r32(at) >>> 0;
-        m.w32(out, b ? bstrAlloc(b, (m.r32(b - 4) >>> 0) >> 1) : 0);
+    VariantCopyInd: [
+      2,
+      (d, s) => {
+        const vt = m.r16(s);
+        if (!(vt & VT.byref)) return copyVar(d, s);
+        const val = readVar(s);
+        writeVar(d, vt & ~VT.byref, val.v);
         return 0;
-      }
-      m.write(out, m.read(at, m.r32(psa + 4) >>> 0));
-      return 0;
-    }],
-    SafeArrayPutElement: [3, (psa, idx, v) => {
-      const off = saOffset(psa, idx);
-      if (off < 0) return DISP_E_BADINDEX;
-      const at = (m.r32(psa + 12) >>> 0) + off;
-      const feat = m.r16(psa + 2);
-      if (feat & 0x800) return copyVar(at, v);
-      if (feat & 0x100) {
-        bstrFree(m.r32(at) >>> 0);
-        m.w32(at, v ? bstrAlloc(v, (m.r32(v - 4) >>> 0) >> 1) : 0);
+      },
+    ],
+    VariantChangeTypeEx: [
+      5,
+      (d, s, lcid, flags, vt) => {
+        const src = readVar(s);
+        if (vt === src.vt && !(m.r16(s) & VT.byref)) return copyVar(d, s);
+        const r = convert(src, vt, flags);
+        if (typeof r === 'number') return r;
+        if (d === s) clearVar(d);
+        else clearVar(d);
+        writeVar(d, vt, r.v);
         return 0;
-      }
-      m.write(at, m.read(v, m.r32(psa + 4) >>> 0));
-      return 0;
-    }],
-    SafeArrayRedim: [2, (psa, nb) => {
-      const dims = saDims(psa);
-      const size = m.r32(psa + 4) >>> 0;
-      let oldTotal = 1;
-      for (const d of dims) oldTotal *= d.count;
-      const last = psa + 16;
-      const count = m.r32(nb) >>> 0;
-      m.w32(last, count);
-      m.w32(last + 4, m.r32(nb + 4));
-      let total = 1;
-      for (const d of saDims(psa)) total *= d.count;
-      const old = m.r32(psa + 12) >>> 0;
-      const p = heap.alloc(Math.max(total * size, 1));
-      m.write(p, m.read(old, Math.min(oldTotal, total) * size));
-      heap.free(old);
-      m.w32(psa + 12, p);
-      return 0;
-    }],
+      },
+    ],
+    SafeArrayCreate: [
+      3,
+      (vt, n, bounds) => {
+        const size = saSizes[vt] || 4;
+        const psa = heap.alloc(16 + 8 * n);
+        m.w16(psa, n);
+        m.w16(psa + 2, vt === VT.bstr ? 0x100 : vt === VT.variant ? 0x800 : 0);
+        m.w32(psa + 4, size);
+        let total = 1;
+        for (let k = 0; k < n; k++) {
+          const count = m.r32(bounds + 8 * k) >>> 0;
+          const lb = m.r32(bounds + 8 * k + 4);
+          const at = psa + 16 + 8 * (n - 1 - k);
+          m.w32(at, count);
+          m.w32(at + 4, lb);
+          total *= count;
+        }
+        m.w32(psa + 12, heap.alloc(Math.max(total * size, 1)));
+        return psa;
+      },
+    ],
+    SafeArrayGetLBound: [
+      3,
+      (psa, dim, out) => {
+        const dims = saDims(psa);
+        if (dim < 1 || dim > dims.length) return DISP_E_BADINDEX;
+        m.w32(out, dims[dim - 1].lbound);
+        return 0;
+      },
+    ],
+    SafeArrayGetUBound: [
+      3,
+      (psa, dim, out) => {
+        const dims = saDims(psa);
+        if (dim < 1 || dim > dims.length) return DISP_E_BADINDEX;
+        m.w32(out, dims[dim - 1].lbound + dims[dim - 1].count - 1);
+        return 0;
+      },
+    ],
+    SafeArrayPtrOfIndex: [
+      3,
+      (psa, idx, out) => {
+        const off = saOffset(psa, idx);
+        if (off < 0) return DISP_E_BADINDEX;
+        m.w32(out, (m.r32(psa + 12) >>> 0) + off);
+        return 0;
+      },
+    ],
+    SafeArrayGetElement: [
+      3,
+      (psa, idx, out) => {
+        const off = saOffset(psa, idx);
+        if (off < 0) return DISP_E_BADINDEX;
+        const at = (m.r32(psa + 12) >>> 0) + off;
+        const feat = m.r16(psa + 2);
+        if (feat & 0x800) {
+          m.fill(out, 16, 0);
+          return copyVar(out, at);
+        }
+        if (feat & 0x100) {
+          const b = m.r32(at) >>> 0;
+          m.w32(out, b ? bstrAlloc(b, (m.r32(b - 4) >>> 0) >> 1) : 0);
+          return 0;
+        }
+        m.write(out, m.read(at, m.r32(psa + 4) >>> 0));
+        return 0;
+      },
+    ],
+    SafeArrayPutElement: [
+      3,
+      (psa, idx, v) => {
+        const off = saOffset(psa, idx);
+        if (off < 0) return DISP_E_BADINDEX;
+        const at = (m.r32(psa + 12) >>> 0) + off;
+        const feat = m.r16(psa + 2);
+        if (feat & 0x800) return copyVar(at, v);
+        if (feat & 0x100) {
+          bstrFree(m.r32(at) >>> 0);
+          m.w32(at, v ? bstrAlloc(v, (m.r32(v - 4) >>> 0) >> 1) : 0);
+          return 0;
+        }
+        m.write(at, m.read(v, m.r32(psa + 4) >>> 0));
+        return 0;
+      },
+    ],
+    SafeArrayRedim: [
+      2,
+      (psa, nb) => {
+        const dims = saDims(psa);
+        const size = m.r32(psa + 4) >>> 0;
+        let oldTotal = 1;
+        for (const d of dims) oldTotal *= d.count;
+        const last = psa + 16;
+        const count = m.r32(nb) >>> 0;
+        m.w32(last, count);
+        m.w32(last + 4, m.r32(nb + 4));
+        let total = 1;
+        for (const d of saDims(psa)) total *= d.count;
+        const old = m.r32(psa + 12) >>> 0;
+        const p = heap.alloc(Math.max(total * size, 1));
+        m.write(p, m.read(old, Math.min(oldTotal, total) * size));
+        heap.free(old);
+        m.w32(psa + 12, p);
+        return 0;
+      },
+    ],
   });
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { win32OleAut32, VT };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { win32OleAut32, VT };

@@ -58,11 +58,16 @@ class ScannerEngine {
    */
   constructor(image, io = {}) {
     const L = SCN_LAYOUT;
-    if (L.base + image.length > L.heap) throw new Error('program image overlaps the heap');
+    if (L.base + image.length > L.heap)
+      throw new Error('program image overlaps the heap');
     this.image = image;
     this.mem = new X86Memory(L.memory);
     this.mem.write(L.base, image);
-    this.cpu = new X86Cpu(this.mem, { codeLo: L.codeLo, codeHi: L.codeHi, stop: L.stop });
+    this.cpu = new X86Cpu(this.mem, {
+      codeLo: L.codeLo,
+      codeHi: L.codeHi,
+      stop: L.stop,
+    });
     this.heap = new X86Heap(this.mem, L.heap, L.heapSize);
     this.onSend = io.onSend || (() => null);
     this.onSleep = io.onSleep || null;
@@ -132,7 +137,8 @@ class ScannerEngine {
         const dest = cpu.r[EDX] & 0xff;
         const hi = cpu.arg(0);
         const ptr = cpu.arg(1) >>> 0;
-        const payload = hi >= 0 && ptr ? Array.from(this.mem.read(ptr, hi + 1)) : [];
+        const payload =
+          hi >= 0 && ptr ? Array.from(this.mem.read(ptr, hi + 1)) : [];
         const reply = this.onSend({ tries, dest, word, payload });
         if (reply && typeof reply.then === 'function') {
           cpu.pauseWith = { promise: reply, finish: (r) => this.finishSend(r) };
@@ -160,7 +166,10 @@ class ScannerEngine {
       const sp = r[ESP] >>> 0;
       const out = m.r32(sp) >>> 0;
       const t = (x, i0, i1, i2, i3) =>
-        m.r32(o + 0xf8 + 8 * ((x >>> i0) & 0xff)) ^ m.r32(o + 0xfc + 8 * ((x >>> i1) & 0xff)) ^ m.r32(o + 0x8f8 + 8 * ((x >>> i2) & 0xff)) ^ m.r32(o + 0x8fc + 8 * ((x >>> i3) & 0xff));
+        m.r32(o + 0xf8 + 8 * ((x >>> i0) & 0xff)) ^
+        m.r32(o + 0xfc + 8 * ((x >>> i1) & 0xff)) ^
+        m.r32(o + 0x8f8 + 8 * ((x >>> i2) & 0xff)) ^
+        m.r32(o + 0x8fc + 8 * ((x >>> i3) & 0xff));
       const key = (i) => m.r32(o + 0x58 + 4 * i);
       let s8 = m.r32(src) ^ key(4);
       let sc = m.r32(src + 4) ^ key(5);
@@ -211,7 +220,9 @@ class ScannerEngine {
       const from = (m.r32(L.base + 0x204) + L.base) >>> 0;
       const to = (m.r32(L.base + 0x200) + from) >>> 0;
       const acc = new Uint8Array(16);
-      for (let a = from; a !== to; a = (a + 1) >>> 0) acc[a & 15] = m.r8(a) + acc[(a + 1) & 15] + acc[(a + 2) & 15] + acc[(a + 3) & 15];
+      for (let a = from; a !== to; a = (a + 1) >>> 0)
+        acc[a & 15] =
+          m.r8(a) + acc[(a + 1) & 15] + acc[(a + 2) & 15] + acc[(a + 3) & 15];
       m.write(res, acc);
       r[EAX] = (to - 1) & 15;
       cpu.ret();
@@ -236,7 +247,8 @@ class ScannerEngine {
   call(fn, args = {}) {
     const c = this.cpu;
     const r = c.call(fn, args);
-    if (c.pauseWith) throw new Error('a send or wait returned a promise; use callAsync');
+    if (c.pauseWith)
+      throw new Error('a send or wait returned a promise; use callAsync');
     return r;
   }
 
@@ -257,7 +269,11 @@ class ScannerEngine {
     for (;;) {
       const why = c.run(end - c.steps);
       if (why === X86_STOPPED) return c.r[EAX];
-      if (why === X86_BUDGET) throw new X86Fault('steps', `routine 0x${fn.toString(16)} ran past ${budget} instructions`);
+      if (why === X86_BUDGET)
+        throw new X86Fault(
+          'steps',
+          `routine 0x${fn.toString(16)} ran past ${budget} instructions`
+        );
       const p = c.pauseWith;
       c.pauseWith = null;
       p.finish(await p.promise);
@@ -273,7 +289,10 @@ class ScannerEngine {
 
   /** A Delphi long string (constant reference count); 0 for empty. */
   lstr(s) {
-    const b = typeof s === 'string' ? Array.from(s, (ch) => ch.charCodeAt(0) & 0xff) : Array.from(s);
+    const b =
+      typeof s === 'string'
+        ? Array.from(s, (ch) => ch.charCodeAt(0) & 0xff)
+        : Array.from(s);
     if (!b.length) return 0;
     const p = this.heap.alloc(b.length + 9);
     this.mem.w32(p, -1);
@@ -307,4 +326,5 @@ class ScannerEngine {
   }
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { ScannerEngine, SCN_LAYOUT, SCN_ADDR };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { ScannerEngine, SCN_LAYOUT, SCN_ADDR };
