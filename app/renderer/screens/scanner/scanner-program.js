@@ -46,6 +46,24 @@ const SCANNER_PROGRAM_CABLE_WORDS = [0xa77a, 0x83f0, 0xb318];
 /** Size of the maker's logo the unit windows show while they work. */
 const SCANNER_PROGRAM_LOGO = { w: 238, h: 62 };
 
+/**
+ * Hand a file to the browser to download.
+ * @param {string} name
+ * @param {Uint8Array} data
+ */
+function scannerProgramDownload(name, data) {
+  const url = URL.createObjectURL(
+    new Blob([data], { type: 'application/octet-stream' })
+  );
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
 /** Plain stand-ins for the logo, by the surface they replace. */
 const scannerProgramBlanks = new WeakMap();
 
@@ -69,6 +87,75 @@ function scannerProgramPicture(s) {
     scannerProgramBlanks.set(s, blank);
   }
   return blank;
+}
+
+/** The BMWeb logo as the program's icon: a diamond like the original's. */
+const SCANNER_PROGRAM_ICON = {
+  fill: '#11161c',
+  edge: '#9aa6b2',
+  // the logo's B and bolt, in a 516 x 490 box
+  b: 'M88 0 H400 C470 0 520 40 516 100 C512 160 480 196 432 214 C488 236 512 290 500 352 C486 440 420 490 320 490 H0 Z',
+  bColor: '#ff9e2c',
+  bolt: 'M318 26 L128 262 L230 262 L176 452 L384 210 L282 210 Z',
+  boltColor: '#eef2f5',
+};
+
+/**
+ * One size of the icon.
+ * @param {number} n - width and height in pixels
+ * @returns {{w: number, h: number, color: RgbSurface, mask: MonoSurface}|null}
+ */
+function scannerProgramIconAt(n) {
+  if (typeof OffscreenCanvas === 'undefined') return null;
+  const I = SCANNER_PROGRAM_ICON;
+  const g = new OffscreenCanvas(n, n).getContext('2d', {
+    willReadFrequently: true,
+  });
+  const c = n / 2;
+  const r = c - 0.5;
+  g.beginPath();
+  g.moveTo(c, c - r);
+  g.lineTo(c + r, c);
+  g.lineTo(c, c + r);
+  g.lineTo(c - r, c);
+  g.closePath();
+  g.fillStyle = I.fill;
+  g.fill();
+  g.lineWidth = 1;
+  g.strokeStyle = I.edge;
+  g.stroke();
+  const k = (n * 0.58) / 516;
+  g.translate(c - (516 * k) / 2, c - (490 * k) / 2);
+  g.scale(k, k);
+  g.fillStyle = I.bColor;
+  g.fill(new Path2D(I.b));
+  g.fillStyle = I.boltColor;
+  g.fill(new Path2D(I.bolt));
+  const px = g.getImageData(0, 0, n, n).data;
+  const color = new RgbSurface(n, n);
+  const mask = new MonoSurface(n, n);
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++) {
+      const i = 4 * (y * n + x);
+      // icons have no partial transparency: half covered counts as covered
+      if (px[i + 3] < 128) {
+        mask.put(x, y, 0xffffff);
+        color.put(x, y, 0);
+        continue;
+      }
+      color.put(x, y, px[i] | (px[i + 1] << 8) | (px[i + 2] << 16));
+    }
+  return { w: n, h: n, color, mask };
+}
+
+/**
+ * The program's own icon replaced by BMWeb's, with a 16-pixel size of its own.
+ * @param {{w: number, h: number}} own - the icon as the program has it
+ */
+function scannerProgramIcon(own) {
+  const big = scannerProgramIconAt(own.w);
+  if (!big) return null;
+  return { ...big, hot: null, small: scannerProgramIconAt(16) };
 }
 
 /** Quiet time after the program's last write to a file it is saving, before the download. */
@@ -544,6 +631,7 @@ class ScannerProgram {
     host.files.onChange = (full) => this.written(full);
     host.textFilter = scannerProgramText;
     host.blitFilter = scannerProgramPicture;
+    host.iconFilter = scannerProgramIcon;
     this.host = host;
     win32Run(host, head.entry, this.run).then(
       () => this.set('off'),
@@ -589,17 +677,7 @@ class ScannerProgram {
       if (this.saving !== s) return;
       this.saving = null;
       const data = this.host.files.readFile(full);
-      if (!data) return;
-      const url = URL.createObjectURL(
-        new Blob([data], { type: 'application/octet-stream' })
-      );
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = s.name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      if (data) scannerProgramDownload(s.name, data);
     }, SCANNER_PROGRAM_SAVE_SETTLE_MS);
   }
 
@@ -658,20 +736,18 @@ class ScannerProgram {
     const data = this.host.files.readFile(req.file);
     if (!data) return 2;
     const name = req.file.slice(req.file.lastIndexOf('\\') + 1);
-    const pre = document.createElement('pre');
-    pre.className = 'wkfp-logview';
-    pre.textContent =
-      scannerProgramText(new TextDecoder('windows-1252').decode(data)) ||
-      '(empty)';
-    const win = this.canvas && this.canvas.parentElement;
-    if (win)
-      wkfpDialog(win, {
-        title: name,
-        cls: 'wkfp-log-dlg',
-        body: pre,
-        buttons: ['OK'],
-      }).then(() => this.canvas.focus());
-    return 0;
+    const text = scannerProgramText(
+      new TextDecoder('windows-1252').decode(data)
+    );
+    // saved as shown, in the program's own code page
+    const bytes = Uint8Array.from(
+      [...text].map((c) => charToCp1252(c.charCodeAt(0)) & 0xff)
+    );
+    return {
+      title: name,
+      text,
+      onSave: () => scannerProgramDownload(name, bytes),
+    };
   }
 
   /** @private The program's main window once it is on screen. */
@@ -714,6 +790,8 @@ class ScannerProgram {
       });
       // Esc leaves the screen; no key typed into the program is one of the app's shortcuts
       this.display.onKey = (e) => {
+        // F1 opens About, which is taken out of the Help menu
+        if (e.key === 'F1') return true;
         if (e.key !== 'Escape') return false;
         if (e.type === 'keydown' && this.onEscape) this.onEscape();
         return true;

@@ -716,6 +716,9 @@ class Win32User {
       case WM.NCLBUTTONDOWN:
         return yield* this.ncButtonDown(w, wp, lp);
       case WM.NCLBUTTONDBLCLK:
+        // a quick second click on a scroll bar is another click
+        if (wp === HT.vscroll || wp === HT.hscroll)
+          return yield* this.ncButtonDown(w, wp, lp);
         if (wp === HT.caption && w.style & WS.maximizeBox)
           yield* wm.send(
             w,

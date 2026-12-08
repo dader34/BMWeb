@@ -339,7 +339,7 @@ class Win32Window {
         max: 100,
         page: 0,
         pos: 0,
-        track: 0,
+        track: undefined,
         shown: false,
         disabled: 0,
       },
@@ -348,7 +348,7 @@ class Win32Window {
         max: 100,
         page: 0,
         pos: 0,
-        track: 0,
+        track: undefined,
         shown: false,
         disabled: 0,
       },
@@ -1488,6 +1488,8 @@ class Win32Windows {
     w.style = a.style & ~WS.visible;
     w.ex = a.ex;
     w.inst = a.inst;
+    // a window made from JS brings its text as a string
+    if (!a.namePtr && a.name) w.text = a.name;
     let parent = this.win(a.parent);
     if (a.style & WS.child) {
       if (!parent) return null;

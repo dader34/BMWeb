@@ -88,6 +88,8 @@ class ScannerProgramKit {
     this.cpu = host.cpu;
     /** menu items we added: {menu, after, label, id, onClick, checked} */
     this.items = [];
+    /** the program's own menu items we take out: {menu, label} */
+    this.removed = [];
     /** pictures we draw on the program's windows: {win, rect, pixels, onClick} */
     this.buttons = [];
     this.pressed = null;
@@ -374,6 +376,15 @@ class ScannerProgramKit {
     });
   }
 
+  /**
+   * Take one of the program's own menu items out.
+   * @param {string} menu - the top menu's title
+   * @param {RegExp} label
+   */
+  removeMenuItem(menu, label) {
+    this.removed.push({ menu, label });
+  }
+
   /** Command number of one of the program's own menu items, or 0. */
   commandOf(menu, label) {
     const sub = this.submenu(menu);
@@ -400,6 +411,13 @@ class ScannerProgramKit {
   /** @private Put our items back if the program rebuilt its menu, and set their ticks. */
   syncMenu(w) {
     if (w !== this.window) return;
+    for (const { menu, label } of this.removed) {
+      const sub = this.submenu(menu);
+      if (sub)
+        sub.items = sub.items.filter(
+          (x) => !label.test(ScannerProgramKit.plain(x.text))
+        );
+    }
     for (const it of this.items) {
       const sub = this.submenu(it.menu);
       if (!sub) continue;
@@ -594,7 +612,16 @@ function scannerProgramPage4Button(kit, onClick) {
 }
 
 /** Extensions applied to the program, in order. */
-const SCANNER_PROGRAM_EXTENSIONS = [scannerProgramPage4];
+/**
+ * Help: only Hardware info stays.
+ * @param {ScannerProgramKit} kit
+ */
+function scannerProgramHelp(kit) {
+  kit.removeMenuItem('Help', /^Subscribe for updates/);
+  kit.removeMenuItem('Help', /^About us/);
+}
+
+const SCANNER_PROGRAM_EXTENSIONS = [scannerProgramPage4, scannerProgramHelp];
 
 /**
  * Apply every extension to a running program.
