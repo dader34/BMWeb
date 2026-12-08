@@ -24,6 +24,7 @@ class Win32Icons {
       hot: opts.hot || { x: w >> 1, y: h >> 1 },
       cursor: !!opts.cursor,
       css: opts.css || null,
+      small: opts.small || null,
     });
   }
 
@@ -95,12 +96,14 @@ class Win32Icons {
     if (!best) return 0;
     const img = res.find(cursor ? 1 : 3, best.id);
     if (!img) return 0;
-    const d = this.fromImage(res.data(img).at, cursor);
+    const own = this.fromImage(res.data(img).at, cursor);
+    const d = (!cursor && host.iconFilter && host.iconFilter(own)) || own;
     const css = cursor ? this.cssCursor(d) : null;
     return this.make(d.w, d.h, d.color, d.mask, {
       hot: d.hot || undefined,
       cursor,
       css,
+      small: d.small,
     });
   }
 
@@ -250,8 +253,13 @@ class Win32Icons {
   /** Draw an icon at a logical point, scaled to cw x ch. */
   draw(dc, hicon, x, y, cw, ch, flags = 3) {
     const host = this.host;
-    const ic = host.obj(hicon, 'icon');
-    if (!ic) return 0;
+    const whole = host.obj(hicon, 'icon');
+    if (!whole) return 0;
+    // a small size drawn on its own, when the icon has one
+    const ic =
+      whole.small && cw === whole.small.w && ch === whole.small.h
+        ? whole.small
+        : whole;
     const g = host.gdi;
     const s = g.surface(dc);
     if (!s) return 0;

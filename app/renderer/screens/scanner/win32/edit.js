@@ -295,6 +295,66 @@ function win32EditClass(kit) {
     }
     return s;
   };
+  /** Widest line in pixels, kept until the text changes. */
+  const widest = (w) => {
+    const e = ed(w);
+    if (e.wideOf !== w.text) {
+      e.wideOf = w.text;
+      e.wide = Math.max(0, ...lines(w).map((l) => width(w, l.text))) + 2;
+    }
+    return e.wide;
+  };
+  /** Put the window's own scroll bars in step with the text; redraw them when they move. */
+  const syncBars = (w) => {
+    if (!multi(w) || !w.scroll) return;
+    const e = ed(w);
+    const { w: cw, h: ch } = kit.size(w);
+    const want = [
+      { min: 0, max: Math.max(0, widest(w) - 1), page: cw, pos: e.scroll },
+      {
+        min: 0,
+        max: Math.max(0, lines(w).length - 1),
+        page: Math.max(1, Math.floor(ch / lineH(w))),
+        pos: e.top,
+      },
+    ];
+    let moved = false;
+    for (const bar of [0, 1]) {
+      const info = w.scroll[bar];
+      if (!info || !info.shown) continue;
+      for (const k of ['min', 'max', 'page', 'pos'])
+        if (info[k] !== want[bar][k]) {
+          info[k] = want[bar][k];
+          moved = true;
+        }
+    }
+    if (moved) host.user.ncPaint(w, wm.active === wm.topLevel(w));
+  };
+  /**
+   * Where a scroll-bar action takes the first line or the left edge.
+   * @param {number} code - SB_LINEUP .. SB_BOTTOM
+   */
+  const scrolledTo = (code, pos, line, page, at, end) => {
+    switch (code) {
+      case 0:
+        return at - line;
+      case 1:
+        return at + line;
+      case 2:
+        return at - page;
+      case 3:
+        return at + page;
+      case 4:
+      case 5:
+        return pos;
+      case 6:
+        return 0;
+      case 7:
+        return end;
+      default:
+        return at;
+    }
+  };
   const paint = function* (w, hdc, dc) {
     const e = ed(w);
     const { w: cw, h: ch } = kit.size(w);
@@ -368,7 +428,11 @@ function win32EditClass(kit) {
     switch (msg) {
       case WM.PAINT:
       case WM.PRINTCLIENT:
-        return yield* kit.paint(w, wp, (hdc, dc) => paint(w, hdc, dc));
+        try {
+          return yield* kit.paint(w, wp, (hdc, dc) => paint(w, hdc, dc));
+        } finally {
+          syncBars(w);
+        }
       case WM.ERASEBKGND:
         return 1;
       case WM.GETDLGCODE:
@@ -443,8 +507,15 @@ function win32EditClass(kit) {
         }
         return 0;
       case WM.HSCROLL: {
-        const left = (wp & 0xffff) === 0;
-        const next = Math.max(0, e.scroll + (left ? -24 : 24));
+        const cw = kit.size(w).w;
+        const end = Math.max(0, widest(w) - cw);
+        const next = Math.max(
+          0,
+          Math.min(
+            end,
+            scrolledTo(wp & 0xffff, wp >>> 16, 24, cw, e.scroll, end)
+          )
+        );
         if (next !== e.scroll) {
           e.scroll = next;
           yield* kit.repaint(w);
@@ -454,12 +525,13 @@ function win32EditClass(kit) {
       case WM.MOUSEWHEEL:
       case WM.VSCROLL: {
         if (!multi(w)) return 0;
-        const up = msg === WM.MOUSEWHEEL ? wp >> 16 > 0 : (wp & 0xffff) === 0;
         const rows = Math.max(1, Math.floor(kit.size(w).h / lineH(w)));
-        const top = Math.max(
-          0,
-          Math.min(Math.max(0, lines(w).length - rows), e.top + (up ? -3 : 3))
-        );
+        const end = Math.max(0, lines(w).length - rows);
+        const to =
+          msg === WM.MOUSEWHEEL
+            ? e.top + (wp >> 16 > 0 ? -3 : 3)
+            : scrolledTo(wp & 0xffff, wp >>> 16, 1, rows, e.top, end);
+        const top = Math.max(0, Math.min(end, to));
         if (top !== e.top) {
           e.top = top;
           yield* kit.repaint(w);
