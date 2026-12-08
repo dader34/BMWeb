@@ -7,7 +7,17 @@
  */
 
 /** Notification codes sent to the parent in WM_NOTIFY. */
-const LVN = { itemChanging: -100, itemChanged: -101, deleteItem: -103, deleteAll: -104, getDispInfo: -150, click: -2, dblClk: -3, setFocus: -7, killFocus: -8 };
+const LVN = {
+  itemChanging: -100,
+  itemChanged: -101,
+  deleteItem: -103,
+  deleteAll: -104,
+  getDispInfo: -150,
+  click: -2,
+  dblClk: -3,
+  setFocus: -7,
+  killFocus: -8,
+};
 /** Text pointer meaning "ask me". */
 const LV_ASK = 0xffffffff;
 
@@ -17,11 +27,24 @@ const LV_ASK = 0xffffffff;
 function win32ListViewClasses(kit) {
   const { wm, draw, host } = kit;
   const m = host.mem;
-  const lv = (w) => w.lv || (w.lv = { cols: [], items: [], top: 0, bk: 0xffffff, ink: 0, textBk: 0xffffffff, ext: 0, images: [0, 0, 0] });
-  const fontH = (w) => host.fonts.metrics(host.obj(kit.font(w), 'font').lf).height;
+  const lv = (w) =>
+    w.lv ||
+    (w.lv = {
+      cols: [],
+      items: [],
+      top: 0,
+      bk: 0xffffff,
+      ink: 0,
+      textBk: 0xffffffff,
+      ext: 0,
+      images: [0, 0, 0],
+    });
+  const fontH = (w) =>
+    host.fonts.metrics(host.obj(kit.font(w), 'font').lf).height;
   const rowH = (w) => Math.max(fontH(w) + 1, 17);
   const headH = (w) => (w.style & 0x4000 ? 0 : fontH(w) + 6);
-  const rows = (w) => Math.max(1, Math.floor((kit.size(w).h - headH(w)) / rowH(w)));
+  const rows = (w) =>
+    Math.max(1, Math.floor((kit.size(w).h - headH(w)) / rowH(w)));
   /** Send WM_NOTIFY with `size` bytes after the header; `after` reads the answer. Yields. */
   const notify = function* (w, code, size, fill, after) {
     const p = w.parent;
@@ -92,7 +115,8 @@ function win32ListViewClasses(kit) {
   /** Choose one row (or none with -1) and keep it in view. Yields. */
   const choose = function* (w, i) {
     const s = lv(w);
-    for (let k = 0; k < s.items.length; k++) if (k !== i && s.items[k].state & 3) yield* setState(w, k, 0, 3);
+    for (let k = 0; k < s.items.length; k++)
+      if (k !== i && s.items[k].state & 3) yield* setState(w, k, 0, 3);
     if (i >= 0 && i < s.items.length) {
       yield* setState(w, i, 3, 3);
       if (i < s.top) s.top = i;
@@ -122,11 +146,15 @@ function win32ListViewClasses(kit) {
     draw.fillColor(dc, 0, 0, cw, ch, off ? draw.sysColor(15) : s.bk);
     const cols = s.cols.length ? s.cols : [{ text: '', width: cw, fmt: 0 }];
     const hh = headH(w);
-    const h = rowH(w);
     const pad = (rc, text, fmt, color) => {
       dc.textColor = color;
       const side = fmt & 3;
-      draw.text(dc, text, { l: rc.l + 6, t: rc.t, r: rc.r - 6, b: rc.b }, 0x20 | 4 | 0x800 | 0x8000 | (side === 1 ? 2 : side === 2 ? 1 : 0));
+      draw.text(
+        dc,
+        text,
+        { l: rc.l + 6, t: rc.t, r: rc.r - 6, b: rc.b },
+        0x20 | 4 | 0x800 | 0x8000 | (side === 1 ? 2 : side === 2 ? 1 : 0)
+      );
     };
     for (let i = s.top; i < s.items.length; i++) {
       const rc = rowRect(w, i);
@@ -140,9 +168,34 @@ function win32ListViewClasses(kit) {
         x = box.r;
         if (box.l >= cw) break;
         const text = yield* cell(w, i, c);
-        if (picked && (c === 0 || s.ext & 0x20)) draw.fillColor(dc, box.l, box.t, Math.min(box.r, cw), box.b, draw.sysColor(lit ? 13 : 15));
-        else if (s.textBk !== 0xffffffff) draw.fillColor(dc, box.l, box.t, Math.min(box.r, cw), box.b, s.textBk);
-        pad(box, text, cols[c].fmt, off ? draw.sysColor(17) : lit && (c === 0 || s.ext & 0x20) ? draw.sysColor(14) : s.ink);
+        if (picked && (c === 0 || s.ext & 0x20))
+          draw.fillColor(
+            dc,
+            box.l,
+            box.t,
+            Math.min(box.r, cw),
+            box.b,
+            draw.sysColor(lit ? 13 : 15)
+          );
+        else if (s.textBk !== 0xffffffff)
+          draw.fillColor(
+            dc,
+            box.l,
+            box.t,
+            Math.min(box.r, cw),
+            box.b,
+            s.textBk
+          );
+        pad(
+          box,
+          text,
+          cols[c].fmt,
+          off
+            ? draw.sysColor(17)
+            : lit && (c === 0 || s.ext & 0x20)
+              ? draw.sysColor(14)
+              : s.ink
+        );
         if (s.ext & 1) {
           draw.fillColor(dc, box.r - 1, box.t, box.r, box.b, draw.sysColor(15));
           draw.fillColor(dc, box.l, box.b - 1, box.r, box.b, draw.sysColor(15));
@@ -207,17 +260,25 @@ function win32ListViewClasses(kit) {
         const p = kit.point(lp);
         const i = rowAt(w, p.y);
         if (i >= 0 || !(w.style & 4)) yield* choose(w, i);
-        yield* notify(w, msg === WM.LBUTTONDOWN ? LVN.click : LVN.dblClk, 32, (at) => {
-          m.w32(at, i);
-          m.w32(at + 20, p.x);
-          m.w32(at + 24, p.y);
-        });
+        yield* notify(
+          w,
+          msg === WM.LBUTTONDOWN ? LVN.click : LVN.dblClk,
+          32,
+          (at) => {
+            m.w32(at, i);
+            m.w32(at + 20, p.x);
+            m.w32(at + 24, p.y);
+          }
+        );
         return 0;
       }
       case WM.MOUSEWHEEL:
       case WM.VSCROLL: {
         const up = msg === WM.MOUSEWHEEL ? wp >> 16 > 0 : (wp & 0xffff) === 0;
-        const top = Math.max(0, Math.min(Math.max(0, s.items.length - rows(w)), s.top + (up ? -3 : 3)));
+        const top = Math.max(
+          0,
+          Math.min(Math.max(0, s.items.length - rows(w)), s.top + (up ? -3 : 3))
+        );
         if (top !== s.top) {
           s.top = top;
           yield* kit.repaint(w);
@@ -225,8 +286,19 @@ function win32ListViewClasses(kit) {
         return 0;
       }
       case WM.KEYDOWN: {
-        const step = { 0x26: -1, 0x28: 1, 0x21: -rows(w), 0x22: rows(w), 0x24: -s.items.length, 0x23: s.items.length }[wp];
-        if (step !== undefined && s.items.length) yield* choose(w, Math.max(0, Math.min(s.items.length - 1, chosen(w) + step)));
+        const step = {
+          0x26: -1,
+          0x28: 1,
+          0x21: -rows(w),
+          0x22: rows(w),
+          0x24: -s.items.length,
+          0x23: s.items.length,
+        }[wp];
+        if (step !== undefined && s.items.length)
+          yield* choose(
+            w,
+            Math.max(0, Math.min(s.items.length - 1, chosen(w) + step))
+          );
         return 0;
       }
       case 0x1000:
@@ -237,25 +309,33 @@ function win32ListViewClasses(kit) {
         return 1;
       case 0x1002:
         return s.images[wp] || 0;
-      case 0x1003: { // LVM_SETIMAGELIST
+      case 0x1003: {
+        // LVM_SETIMAGELIST
         const old = s.images[wp] || 0;
         s.images[wp] = lp >>> 0;
         return old;
       }
       case 0x1004:
         return s.items.length;
-      case 0x1005: { // LVM_GETITEMA
+      case 0x1005: {
+        // LVM_GETITEMA
         const it = s.items[m.r32(lp + 4)];
         if (!it) return 0;
         const mask = m.r32(lp);
         const sub = m.r32(lp + 8);
-        if (mask & 1) host.putStr(m.r32(lp + 20) >>> 0, yield* cell(w, m.r32(lp + 4), sub), m.r32(lp + 24));
+        if (mask & 1)
+          host.putStr(
+            m.r32(lp + 20) >>> 0,
+            yield* cell(w, m.r32(lp + 4), sub),
+            m.r32(lp + 24)
+          );
         if (mask & 8) m.w32(lp + 12, it.state & m.r32(lp + 16));
         if (mask & 2) m.w32(lp + 28, it.image);
         if (mask & 4) m.w32(lp + 32, it.param);
         return 1;
       }
-      case 0x1006: { // LVM_SETITEMA
+      case 0x1006: {
+        // LVM_SETITEMA
         const i = m.r32(lp + 4);
         const it = s.items[i];
         if (!it) return 0;
@@ -273,10 +353,17 @@ function win32ListViewClasses(kit) {
         yield* kit.repaint(w);
         return 1;
       }
-      case 0x1007: { // LVM_INSERTITEMA
+      case 0x1007: {
+        // LVM_INSERTITEMA
         const mask = m.r32(lp);
         const i = Math.max(0, Math.min(m.r32(lp + 4), s.items.length));
-        s.items.splice(i, 0, { text: mask & 1 ? itemText(lp) : '', sub: [], state: mask & 8 ? m.r32(lp + 12) & m.r32(lp + 16) : 0, image: mask & 2 ? m.r32(lp + 28) : 0, param: mask & 4 ? m.r32(lp + 32) >>> 0 : 0 });
+        s.items.splice(i, 0, {
+          text: mask & 1 ? itemText(lp) : '',
+          sub: [],
+          state: mask & 8 ? m.r32(lp + 12) & m.r32(lp + 16) : 0,
+          image: mask & 2 ? m.r32(lp + 28) : 0,
+          param: mask & 4 ? m.r32(lp + 32) >>> 0 : 0,
+        });
         yield* kit.repaint(w);
         return i;
       }
@@ -286,23 +373,30 @@ function win32ListViewClasses(kit) {
         yield* kit.repaint(w);
         return 1;
       case 0x1009: // LVM_DELETEALLITEMS
-        if (yield* notify(w, LVN.deleteAll, 32, (at) => m.w32(at, -1))) s.items = [];
+        if (yield* notify(w, LVN.deleteAll, 32, (at) => m.w32(at, -1)))
+          s.items = [];
         else while (s.items.length) yield* drop(w, s.items.length - 1);
         s.top = 0;
         yield* kit.repaint(w);
         return 1;
       case 0x100b:
         return 1;
-      case 0x100c: { // LVM_GETNEXTITEM
+      case 0x100c: {
+        // LVM_GETNEXTITEM
         const want = (lp & 2 ? 2 : 0) | (lp & 1 ? 1 : 0);
-        for (let i = (wp | 0) + 1; i < s.items.length; i++) if (!want || (s.items[i].state & want) === want) return i;
+        for (let i = (wp | 0) + 1; i < s.items.length; i++)
+          if (!want || (s.items[i].state & want) === want) return i;
         return -1;
       }
-      case 0x100d: { // LVM_FINDITEMA: by item data, or by text
+      case 0x100d: {
+        // LVM_FINDITEMA: by item data, or by text
         const flags = m.r32(lp);
         const from = (wp | 0) + 1;
         const want = flags & 1 ? m.r32(lp + 8) >>> 0 : null;
-        const text = flags & 2 || flags & 8 ? host.str(m.r32(lp + 4) >>> 0).toLowerCase() : null;
+        const text =
+          flags & 2 || flags & 8
+            ? host.str(m.r32(lp + 4) >>> 0).toLowerCase()
+            : null;
         for (let k = 0; k < s.items.length; k++) {
           const i = flags & 0x20 ? (from + k) % s.items.length : from + k;
           if (i >= s.items.length) break;
@@ -317,7 +411,8 @@ function win32ListViewClasses(kit) {
         return -1;
       }
       case 0x100e: // LVM_GETITEMRECT
-      case 0x1038: { // LVM_GETSUBITEMRECT
+      case 0x1038: {
+        // LVM_GETSUBITEMRECT
         const rc = rowRect(w, wp);
         if (msg === 0x1038) {
           const sub = m.r32(lp + 4);
@@ -327,15 +422,20 @@ function win32ListViewClasses(kit) {
         [rc.l, rc.t, rc.r, rc.b].forEach((v, i) => m.w32(lp + 4 * i, v));
         return 1;
       }
-      case 0x1010: { // LVM_GETITEMPOSITION
+      case 0x1010: {
+        // LVM_GETITEMPOSITION
         const rc = rowRect(w, wp);
         m.w32(lp, rc.l);
         m.w32(lp + 4, rc.t);
         return 1;
       }
       case 0x1011:
-        return host.fonts.extent(host.obj(kit.font(w), 'font').lf, lp ? host.str(lp) : '');
-      case 0x1012: { // LVM_HITTEST
+        return host.fonts.extent(
+          host.obj(kit.font(w), 'font').lf,
+          lp ? host.str(lp) : ''
+        );
+      case 0x1012: {
+        // LVM_HITTEST
         const i = rowAt(w, m.r32(lp + 4));
         m.w32(lp + 8, i >= 0 ? 4 : 1);
         m.w32(lp + 12, i);
@@ -351,7 +451,8 @@ function win32ListViewClasses(kit) {
       case 0x102a: // LVM_UPDATE
         yield* kit.repaint(w);
         return 1;
-      case 0x1019: { // LVM_GETCOLUMNA
+      case 0x1019: {
+        // LVM_GETCOLUMNA
         const c = s.cols[wp];
         if (!c) return 0;
         const mask = m.r32(lp);
@@ -361,7 +462,8 @@ function win32ListViewClasses(kit) {
         return 1;
       }
       case 0x101a: // LVM_SETCOLUMNA
-      case 0x101b: { // LVM_INSERTCOLUMNA
+      case 0x101b: {
+        // LVM_INSERTCOLUMNA
         const mask = m.r32(lp);
         let c = s.cols[wp];
         if (msg === 0x101b) {
@@ -382,12 +484,17 @@ function win32ListViewClasses(kit) {
         return 1;
       case 0x101d:
         return s.cols[wp] ? s.cols[wp].width : 0;
-      case 0x101e: { // LVM_SETCOLUMNWIDTH
+      case 0x101e: {
+        // LVM_SETCOLUMNWIDTH
         const c = s.cols[wp];
         if (!c) return 0;
         const cx = (lp << 16) >> 16;
         if (cx >= 0) c.width = cx;
-        else if (wp === s.cols.length - 1) c.width = Math.max(20, kit.size(w).w - s.cols.slice(0, wp).reduce((n, x) => n + x.width, 0));
+        else if (wp === s.cols.length - 1)
+          c.width = Math.max(
+            20,
+            kit.size(w).w - s.cols.slice(0, wp).reduce((n, x) => n + x.width, 0)
+          );
         yield* kit.repaint(w);
         return 1;
       }
@@ -409,21 +516,26 @@ function win32ListViewClasses(kit) {
         return s.top;
       case 0x1028:
         return rows(w);
-      case 0x102b: { // LVM_SETITEMSTATE
+      case 0x102b: {
+        // LVM_SETITEMSTATE
         const state = m.r32(lp + 12);
         const mask = m.r32(lp + 16);
-        if ((wp | 0) < 0) for (let i = 0; i < s.items.length; i++) yield* setState(w, i, state, mask);
+        if ((wp | 0) < 0)
+          for (let i = 0; i < s.items.length; i++)
+            yield* setState(w, i, state, mask);
         else yield* setState(w, wp, state, mask);
         yield* kit.repaint(w);
         return 1;
       }
       case 0x102c:
         return s.items[wp] ? s.items[wp].state & lp : 0;
-      case 0x102d: { // LVM_GETITEMTEXTA
+      case 0x102d: {
+        // LVM_GETITEMTEXTA
         const text = yield* cell(w, wp, m.r32(lp + 8));
         return host.putStr(m.r32(lp + 20) >>> 0, text, m.r32(lp + 24));
       }
-      case 0x102e: { // LVM_SETITEMTEXTA
+      case 0x102e: {
+        // LVM_SETITEMTEXTA
         const it = s.items[wp];
         if (!it) return 0;
         const sub = m.r32(lp + 8);
@@ -434,7 +546,8 @@ function win32ListViewClasses(kit) {
       }
       case 0x1032:
         return s.items.filter((it) => it.state & 2).length;
-      case 0x1036: { // LVM_SETEXTENDEDLISTVIEWSTYLE
+      case 0x1036: {
+        // LVM_SETEXTENDEDLISTVIEWSTYLE
         const old = s.ext;
         s.ext = wp ? (s.ext & ~wp) | (lp & wp) : lp >>> 0;
         yield* kit.repaint(w);
@@ -456,4 +569,5 @@ function win32ListViewClasses(kit) {
   });
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { win32ListViewClasses, LVN };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { win32ListViewClasses, LVN };

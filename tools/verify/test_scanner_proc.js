@@ -69,7 +69,12 @@ const ok = async (name, fn) => {
         raw: null,
       });
       assert.deepStrictEqual(c, { errors: 0, shadow: 2 });
-      assert.deepStrictEqual(s.sent, ['ds2 8 00', 'ds2 8 04', 'ds2 8 14', 'ds2 8 14 00']);
+      assert.deepStrictEqual(s.sent, [
+        'ds2 8 00',
+        'ds2 8 04',
+        'ds2 8 14',
+        'ds2 8 14 00',
+      ]);
     }
   );
 
@@ -196,27 +201,39 @@ const ok = async (name, fn) => {
     assert.deepStrictEqual(s.sent, ['kwp 29 14 ff ff', 'kwp 29 14 00 00']);
   });
 
-  await ok('a word with no K+DCAN telegram is skipped and noted, the rest go out', async () => {
-    const s = scripted({
-      'ds2 66 05': '66 04 b0 00',
-      'ds2 66 05 00 00': '66 04 a0 00',
-    });
-    const r = await p.scannerClearProc(s.link, mod('AHL'), { kwp: false });
-    assert.ok(!r.ok);
-    assert.deepStrictEqual(s.sent, ['ds2 66 05 00', 'ds2 66 05 01', 'ds2 66 05 8a']);
-    assert.deepStrictEqual(
-      r.sent.filter((t) => /no K\+DCAN telegram, skipped/.test(t)),
-      ['word a351: no K+DCAN telegram, skipped']
-    );
-    const g = scripted({
-      'ds2 80 05': '80 04 b0 00',
-      'ds2 80 05 00 00': '80 04 a0 00',
-    });
-    const q = await p.scannerClearProc(g.link, mod('IKE'), { kwp: false });
-    assert.ok(q.ok);
-    assert.deepStrictEqual(g.sent, ['ds2 80 05', 'ds2 80 05 00', 'ds2 80 05 01', 'ds2 80 05 00 00']);
-    assert.strictEqual(q.sent.length, 4);
-  });
+  await ok(
+    'a word with no K+DCAN telegram is skipped and noted, the rest go out',
+    async () => {
+      const s = scripted({
+        'ds2 66 05': '66 04 b0 00',
+        'ds2 66 05 00 00': '66 04 a0 00',
+      });
+      const r = await p.scannerClearProc(s.link, mod('AHL'), { kwp: false });
+      assert.ok(!r.ok);
+      assert.deepStrictEqual(s.sent, [
+        'ds2 66 05 00',
+        'ds2 66 05 01',
+        'ds2 66 05 8a',
+      ]);
+      assert.deepStrictEqual(
+        r.sent.filter((t) => /no K\+DCAN telegram, skipped/.test(t)),
+        ['word a351: no K+DCAN telegram, skipped']
+      );
+      const g = scripted({
+        'ds2 80 05': '80 04 b0 00',
+        'ds2 80 05 00 00': '80 04 a0 00',
+      });
+      const q = await p.scannerClearProc(g.link, mod('IKE'), { kwp: false });
+      assert.ok(q.ok);
+      assert.deepStrictEqual(g.sent, [
+        'ds2 80 05',
+        'ds2 80 05 00',
+        'ds2 80 05 01',
+        'ds2 80 05 00 00',
+      ]);
+      assert.strictEqual(q.sent.length, 4);
+    }
+  );
 
   await ok(
     'on the PA Soft cable the clear sends the words themselves',
@@ -313,20 +330,34 @@ const ok = async (name, fn) => {
     console.log(`       (${cases.length} recorded clears)`);
   });
 
-  await ok('every word in the table maps back to a word that sends the same telegram', async () => {
-    const words = require('../../app/renderer/screens/scanner/scanner-words.js').SCANNER_WORD_TELEGRAM;
-    const fill = [0x3c, 0x5a, 0x69, 0x96, 0xa5, 0xc3, 0x0f, 0xf0, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde];
-    for (const w of Object.keys(words).map(Number)) {
-      const t = p.scannerWordTelegram(w, fill);
-      assert.ok(t, w.toString(16));
-      const back = p.scannerPasoftWord(t.kind, t.pl);
-      assert.ok(back, w.toString(16));
-      assert.deepStrictEqual(p.scannerWordTelegram(back.word, back.payload), t, w.toString(16));
+  await ok(
+    'every word in the table maps back to a word that sends the same telegram',
+    async () => {
+      const words =
+        require('../../app/renderer/screens/scanner/scanner-words.js').SCANNER_WORD_TELEGRAM;
+      const fill = [
+        0x3c, 0x5a, 0x69, 0x96, 0xa5, 0xc3, 0x0f, 0xf0, 0x12, 0x34, 0x56, 0x78,
+        0x9a, 0xbc, 0xde,
+      ];
+      for (const w of Object.keys(words).map(Number)) {
+        const t = p.scannerWordTelegram(w, fill);
+        assert.ok(t, w.toString(16));
+        const back = p.scannerPasoftWord(t.kind, t.pl);
+        assert.ok(back, w.toString(16));
+        assert.deepStrictEqual(
+          p.scannerWordTelegram(back.word, back.payload),
+          t,
+          w.toString(16)
+        );
+      }
+      // a short payload never fills the cable's other slots with a guess
+      assert.strictEqual(p.scannerWordTelegram(0x4769, [0, 1]), null);
+      assert.deepStrictEqual(
+        p.scannerWordTelegram(0x4769, [0, 0x12, 0x20]).pl,
+        [6, 8, 0, 0, 0x12, 0x20]
+      );
     }
-    // a short payload never fills the cable's other slots with a guess
-    assert.strictEqual(p.scannerWordTelegram(0x4769, [0, 1]), null);
-    assert.deepStrictEqual(p.scannerWordTelegram(0x4769, [0, 0x12, 0x20]).pl, [6, 8, 0, 0, 0x12, 0x20]);
-  });
+  );
 
   await ok(
     'the K+DCAN link frames DS2 and KWP2000* like the adapter did',

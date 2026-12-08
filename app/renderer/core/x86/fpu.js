@@ -6,7 +6,12 @@
  */
 
 if (typeof require === 'function' && typeof module !== 'undefined') {
-  Object.assign(globalThis, require('./memory.js'), require('./cpu.js'), require('./f80.js'));
+  Object.assign(
+    globalThis,
+    require('./memory.js'),
+    require('./cpu.js'),
+    require('./f80.js')
+  );
 }
 
 /** Status word condition bits. */
@@ -55,7 +60,14 @@ class X86Fpu {
     const unmasked = flags & ~this.cw & 0x3f;
     if (unmasked) {
       this.sw |= 0x8080;
-      const names = { 1: 'invalid operation', 2: 'denormal operand', 4: 'division by zero', 8: 'overflow', 16: 'underflow', 32: 'inexact result' };
+      const names = {
+        1: 'invalid operation',
+        2: 'denormal operand',
+        4: 'division by zero',
+        8: 'overflow',
+        16: 'underflow',
+        32: 'inexact result',
+      };
       const bit = unmasked & -unmasked;
       throw new X86Fault('x87', `x87 ${names[bit]} in ${what}`);
     }
@@ -130,7 +142,10 @@ class X86Fpu {
         res = m.div(y, x);
         break;
     }
-    return this.result(res, ['fadd', 'fmul', '', '', 'fsub', 'fsubr', 'fdiv', 'fdivr'][k]);
+    return this.result(
+      res,
+      ['fadd', 'fmul', '', '', 'fsub', 'fsubr', 'fdiv', 'fdivr'][k]
+    );
   }
 
   /** Set C3/C2/C0 from comparing x with y; `quiet` raises only on signaling NaNs. */
@@ -139,7 +154,8 @@ class X86Fpu {
     const c = fxCompare(x, y);
     if (Number.isNaN(c)) {
       this.sw |= FPU_C3 | FPU_C2 | FPU_C0;
-      if (!quiet || fxIsSignaling(x) || fxIsSignaling(y)) this.flag(FX_IE, 'a compare with NaN');
+      if (!quiet || fxIsSignaling(x) || fxIsSignaling(y))
+        this.flag(FX_IE, 'a compare with NaN');
     } else if (c < 0) this.sw |= FPU_C0;
     else if (c === 0) this.sw |= FPU_C3;
   }
@@ -150,7 +166,8 @@ class X86Fpu {
     let f = 0;
     if (Number.isNaN(c)) {
       f = F_ZF | F_PF | F_CF;
-      if (!quiet || fxIsSignaling(x) || fxIsSignaling(y)) this.flag(FX_IE, 'a compare with NaN');
+      if (!quiet || fxIsSignaling(x) || fxIsSignaling(y))
+        this.flag(FX_IE, 'a compare with NaN');
     } else if (c < 0) f = F_CF;
     else if (c === 0) f = F_ZF;
     this.cpu.setFlags(f, F_ARITH);
@@ -189,11 +206,14 @@ class X86Fpu {
       case 'i32':
         return fxFromBigInt(BigInt(m.r32(a)));
       case 'i64':
-        return fxFromBigInt((BigInt(m.r32(a + 4)) << 32n) | BigInt(m.r32(a) >>> 0));
+        return fxFromBigInt(
+          (BigInt(m.r32(a + 4)) << 32n) | BigInt(m.r32(a) >>> 0)
+        );
       default: {
         const b = this.loadBytes(a, 10);
         let n = 0n;
-        for (let i = 8; i >= 0; i--) n = n * 100n + BigInt((b[i] >> 4) * 10 + (b[i] & 0xf));
+        for (let i = 8; i >= 0; i--)
+          n = n * 100n + BigInt((b[i] >> 4) * 10 + (b[i] & 0xf));
         if (n === 0n) return fx(b[9] >> 7, 0, 0n);
         return fxFromBigInt(b[9] & 0x80 ? -n : n);
       }
@@ -314,7 +334,8 @@ class X86Fpu {
     this.sw = sw & ~0x3800;
     this.top = (sw >> 11) & 7;
     const tag = m.r16(a + 8);
-    for (let p = 0; p < 8; p++) this.empty[p] = ((tag >> (2 * p)) & 3) === 3 ? 1 : 0;
+    for (let p = 0; p < 8; p++)
+      this.empty[p] = ((tag >> (2 * p)) & 3) === 3 ? 1 : 0;
   }
 
   /** A function of doubles applied to a value (transcendentals). */
@@ -451,7 +472,11 @@ function x86FpuOp(d, op) {
         };
       break;
   }
-  return x86Raise('unsupported', `x87 0x${op.toString(16)} /${reg} st(${i})`, d);
+  return x86Raise(
+    'unsupported',
+    `x87 0x${op.toString(16)} /${reg} st(${i})`,
+    d
+  );
 }
 
 /** Register arithmetic: dst = dst op src, with D8/DC sub/div direction rules. */
@@ -526,12 +551,19 @@ function x86FpuD9F(d, reg, i) {
   const F = (c) => c.fpu;
   switch (n) {
     case 0:
-      return (c) => F(c).set(0, F(c).viaDouble(F(c).get(0), (x) => Math.pow(2, x) - 1));
+      return (c) =>
+        F(c).set(
+          0,
+          F(c).viaDouble(F(c).get(0), (x) => Math.pow(2, x) - 1)
+        );
     case 1:
       return (c) => {
         const f = F(c);
         const y = fxToNumber(f.get(1));
-        f.set(1, f.viaDouble(f.get(0), (x) => y * Math.log2(x)));
+        f.set(
+          1,
+          f.viaDouble(f.get(0), (x) => y * Math.log2(x))
+        );
         f.pop();
       };
     case 2:
@@ -545,7 +577,10 @@ function x86FpuD9F(d, reg, i) {
       return (c) => {
         const f = F(c);
         const x = fxToNumber(f.get(0));
-        f.set(1, f.viaDouble(f.get(1), (y) => Math.atan2(y, x)));
+        f.set(
+          1,
+          f.viaDouble(f.get(1), (y) => Math.atan2(y, x))
+        );
         f.pop();
       };
     case 4:
@@ -600,7 +635,10 @@ function x86FpuD9F(d, reg, i) {
       return (c) => {
         const f = F(c);
         const y = fxToNumber(f.get(1));
-        f.set(1, f.viaDouble(f.get(0), (x) => y * Math.log2(1 + x)));
+        f.set(
+          1,
+          f.viaDouble(f.get(0), (x) => y * Math.log2(1 + x))
+        );
         f.pop();
       };
     case 10:
@@ -624,7 +662,10 @@ function x86FpuD9F(d, reg, i) {
     case 13:
       return (c) => {
         const f = F(c);
-        f.set(0, f.result(new FxMath(FMT_X, f.rc).scale(f.get(0), f.get(1)), 'fscale'));
+        f.set(
+          0,
+          f.result(new FxMath(FMT_X, f.rc).scale(f.get(0), f.get(1)), 'fscale')
+        );
       };
     case 14:
       return (c) => {
@@ -721,14 +762,18 @@ function x86FpuMem(d, op, reg, ea) {
             const f = F(c);
             const a = ea(c);
             f.loadEnv(a);
-            for (let k = 0; k < 8; k++) f.st[(f.top + k) & 7] = fxFromBytes(f.loadBytes(a + 28 + 10 * k, 10));
+            for (let k = 0; k < 8; k++)
+              f.st[(f.top + k) & 7] = fxFromBytes(
+                f.loadBytes(a + 28 + 10 * k, 10)
+              );
           };
         case 6:
           return (c) => {
             const f = F(c);
             const a = ea(c);
             f.storeEnv(a);
-            for (let k = 0; k < 8; k++) f.storeBytes(a + 28 + 10 * k, fxToBytes(f.st[(f.top + k) & 7]));
+            for (let k = 0; k < 8; k++)
+              f.storeBytes(a + 28 + 10 * k, fxToBytes(f.st[(f.top + k) & 7]));
             f.reset();
           };
         case 7:
@@ -759,4 +804,5 @@ function x86FpuMem(d, op, reg, ea) {
   return x86Raise('unsupported', `x87 0x${op.toString(16)} /${reg} memory`, d);
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { X86Fpu, x86FpuOp };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { X86Fpu, x86FpuOp };

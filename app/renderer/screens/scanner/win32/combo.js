@@ -7,7 +7,16 @@
  */
 
 /** Notification codes sent to the parent. */
-const CBN = { selChange: 1, setFocus: 3, killFocus: 4, editChange: 5, dropDown: 7, closeUp: 8, selEndOk: 9, selEndCancel: 10 };
+const CBN = {
+  selChange: 1,
+  setFocus: 3,
+  killFocus: 4,
+  editChange: 5,
+  dropDown: 7,
+  closeUp: 8,
+  selEndOk: 9,
+  selEndCancel: 10,
+};
 /** Width of the drop button. */
 const COMBO_BUTTON = 17;
 /** Rows the list shows at most. */
@@ -19,10 +28,20 @@ const COMBO_ROWS = 8;
 function win32ComboBoxClass(kit) {
   const { wm, draw, host } = kit;
   const m = host.mem;
-  const cb = (w) => w.cb || (w.cb = { items: [], sel: -1, list: null, hover: -1, edit: null, fixing: false });
+  const cb = (w) =>
+    w.cb ||
+    (w.cb = {
+      items: [],
+      sel: -1,
+      list: null,
+      hover: -1,
+      edit: null,
+      fixing: false,
+    });
   /** 1 simple, 2 editable with a drop, 3 a drop of fixed choices. */
   const kind = (w) => w.style & 3 || 1;
-  const fontH = (w) => host.fonts.metrics(host.obj(kit.font(w), 'font').lf).height;
+  const fontH = (w) =>
+    host.fonts.metrics(host.obj(kit.font(w), 'font').lf).height;
   const boxH = (w) => fontH(w) + 8;
   /** Keep the window one line high. Yields. */
   const fix = function* (w) {
@@ -32,11 +51,24 @@ function win32ComboBoxClass(kit) {
     s.fixing = true;
     yield* wm.setPos(w, 0, 0, 0, w.w, want, 0x16);
     s.fixing = false;
-    if (s.edit) yield* wm.setPos(s.edit, 0, 3, 3, Math.max(1, w.cl.r - w.cl.l - COMBO_BUTTON - 6), Math.max(1, w.cl.b - w.cl.t - 6), 0x14);
+    if (s.edit)
+      yield* wm.setPos(
+        s.edit,
+        0,
+        3,
+        3,
+        Math.max(1, w.cl.r - w.cl.l - COMBO_BUTTON - 6),
+        Math.max(1, w.cl.b - w.cl.t - 6),
+        0x14
+      );
   };
   const shownText = (w) => {
     const s = cb(w);
-    return kind(w) === 3 ? (s.sel >= 0 ? s.items[s.sel].text : '') : w.text || '';
+    return kind(w) === 3
+      ? s.sel >= 0
+        ? s.items[s.sel].text
+        : ''
+      : w.text || '';
   };
   /** Show a choice in the box; with `told`, tell the parent. Yields. */
   const choose = function* (w, i, told) {
@@ -46,7 +78,8 @@ function win32ComboBoxClass(kit) {
       w.text = s.items[s.sel].text;
       if (s.edit) {
         s.edit.text = w.text;
-        if (s.edit.ed) s.edit.ed.caret = s.edit.ed.anchor = s.edit.ed.scroll = 0;
+        if (s.edit.ed)
+          s.edit.ed.caret = s.edit.ed.anchor = s.edit.ed.scroll = 0;
         yield* kit.repaint(s.edit);
       }
     }
@@ -58,7 +91,12 @@ function win32ComboBoxClass(kit) {
     const r = wm.windowRect(w);
     const h = Math.max(1, Math.min(s.items.length, COMBO_ROWS)) * fontH(w) + 2;
     const below = r.b + h <= wm.screen.h;
-    return { l: r.l, t: below ? r.b : r.t - h, r: r.r, b: below ? r.b + h : r.t };
+    return {
+      l: r.l,
+      t: below ? r.b : r.t - h,
+      r: r.r,
+      b: below ? r.b + h : r.t,
+    };
   };
   /** Tell the box which window is its list, the way Windows does: WM_CTLCOLORLISTBOX. Yields. */
   const introduce = function* (w, list) {
@@ -70,7 +108,20 @@ function win32ComboBoxClass(kit) {
   const listOf = function* (w) {
     const s = cb(w);
     if (s.box && !s.box.destroyed) return s.box;
-    s.box = yield* wm.create({ ex: 0x88, cls: 'ComboLBox', name: '', style: WS.popup | WS.border, x: 0, y: 0, w: 10, h: 10, parent: w.hwnd, menu: 0, inst: 0, param: 0 });
+    s.box = yield* wm.create({
+      ex: 0x88,
+      cls: 'ComboLBox',
+      name: '',
+      style: WS.popup | WS.border,
+      x: 0,
+      y: 0,
+      w: 10,
+      h: 10,
+      parent: w.hwnd,
+      menu: 0,
+      inst: 0,
+      param: 0,
+    });
     if (s.box) s.box.combo = w;
     return s.box;
   };
@@ -121,7 +172,11 @@ function win32ComboBoxClass(kit) {
     const off = !!(w.style & WS.disabled);
     dc.font = kit.font(w);
     dc.textColor = draw.sysColor(8);
-    const brush = yield* kit.colors(w, hdc, off ? WM.CTLCOLORSTATIC : WM.CTLCOLOREDIT);
+    const brush = yield* kit.colors(
+      w,
+      hdc,
+      off ? WM.CTLCOLORSTATIC : WM.CTLCOLOREDIT
+    );
     draw.fillRect(dc, { l: 0, t: 0, r: cw, b: ch }, brush);
     const btn = { l: cw - COMBO_BUTTON, t: 0, r: cw, b: ch };
     draw.frameControl(dc, btn, 3, 5 | (s.list ? 0x200 : 0) | (off ? 0x100 : 0));
@@ -129,16 +184,23 @@ function win32ComboBoxClass(kit) {
     const rc = { l: 1, t: 1, r: btn.l - 1, b: ch - 1 };
     const lit = wm.focus === w && !s.list;
     if (lit) draw.fillColor(dc, rc.l, rc.t, rc.r, rc.b, draw.sysColor(13));
-    dc.textColor = off ? draw.sysColor(17) : lit ? draw.sysColor(14) : dc.textColor;
+    dc.textColor = off
+      ? draw.sysColor(17)
+      : lit
+        ? draw.sysColor(14)
+        : dc.textColor;
     dc.bkMode = 1;
-    kit.gdi.text(dc, 3, Math.max(0, (ch - fontH(w)) >> 1), shownText(w), { clipRect: rc, noBack: true });
+    kit.gdi.text(dc, 3, Math.max(0, (ch - fontH(w)) >> 1), shownText(w), {
+      clipRect: rc,
+      noBack: true,
+    });
   };
   const find = (w, from, text, exact) => {
     const s = cb(w);
     const want = text.toLowerCase();
     const n = s.items.length;
     for (let k = 1; k <= n; k++) {
-      const i = (((from | 0) + k) % n + n) % n;
+      const i = ((((from | 0) + k) % n) + n) % n;
       const t = s.items[i].text.toLowerCase();
       if (exact ? t === want : t.startsWith(want)) return i;
     }
@@ -159,11 +221,24 @@ function win32ComboBoxClass(kit) {
           const h = fontH(c);
           dc.font = kit.font(c);
           dc.bkMode = 1;
-          for (let i = s.first; i < s.items.length && (i - s.first) * h < ch; i++) {
-            const rc = { l: 0, t: (i - s.first) * h, r: cw, b: (i - s.first + 1) * h };
-            if (i === s.hover) draw.fillColor(dc, rc.l, rc.t, rc.r, rc.b, draw.sysColor(13));
+          for (
+            let i = s.first;
+            i < s.items.length && (i - s.first) * h < ch;
+            i++
+          ) {
+            const rc = {
+              l: 0,
+              t: (i - s.first) * h,
+              r: cw,
+              b: (i - s.first + 1) * h,
+            };
+            if (i === s.hover)
+              draw.fillColor(dc, rc.l, rc.t, rc.r, rc.b, draw.sysColor(13));
             dc.textColor = draw.sysColor(i === s.hover ? 14 : 8);
-            kit.gdi.text(dc, 2, rc.t, s.items[i].text, { clipRect: rc, noBack: true });
+            kit.gdi.text(dc, 2, rc.t, s.items[i].text, {
+              clipRect: rc,
+              noBack: true,
+            });
           }
         });
       case WM.ERASEBKGND:
@@ -180,7 +255,20 @@ function win32ComboBoxClass(kit) {
       case WM.CREATE: {
         const r = yield* kit.def(w, msg, wp, lp);
         if (kind(w) !== 3) {
-          s.edit = yield* wm.create({ ex: 0, cls: 'Edit', name: '', style: WS.child | WS.visible | 0x80, x: 3, y: 3, w: 10, h: 10, parent: w.hwnd, menu: 1001, inst: 0, param: 0 });
+          s.edit = yield* wm.create({
+            ex: 0,
+            cls: 'Edit',
+            name: '',
+            style: WS.child | WS.visible | 0x80,
+            x: 3,
+            y: 3,
+            w: 10,
+            h: 10,
+            parent: w.hwnd,
+            menu: 1001,
+            inst: 0,
+            param: 0,
+          });
         }
         yield* fix(w);
         yield* listOf(w);
@@ -210,7 +298,10 @@ function win32ComboBoxClass(kit) {
       case WM.GETFONT:
         return w.font || 0;
       case WM.ENABLE:
-        if (s.edit) s.edit.style = wp ? s.edit.style & ~WS.disabled : s.edit.style | WS.disabled;
+        if (s.edit)
+          s.edit.style = wp
+            ? s.edit.style & ~WS.disabled
+            : s.edit.style | WS.disabled;
         yield* kit.repaint(w);
         return 0;
       case WM.SETTEXT: {
@@ -224,7 +315,7 @@ function win32ComboBoxClass(kit) {
       }
       case WM.COMMAND:
         // the child box's text is ours
-        if (s.edit && (lp >>> 0) === s.edit.hwnd && wp >>> 16 === 0x300) {
+        if (s.edit && lp >>> 0 === s.edit.hwnd && wp >>> 16 === 0x300) {
           w.text = s.edit.text || '';
           yield* kit.notify(w, CBN.editChange);
         }
@@ -243,7 +334,7 @@ function win32ComboBoxClass(kit) {
         if (s.list) {
           // the owner letting go after its own click keeps the list down; another window taking the mouse closes it
           if (!lp) yield* wm.setCapture(w);
-          else if ((lp >>> 0) !== w.hwnd) yield* close(w, -1);
+          else if (lp >>> 0 !== w.hwnd) yield* close(w, -1);
         }
         return 0;
       case WM.LBUTTONDOWN:
@@ -272,7 +363,12 @@ function win32ComboBoxClass(kit) {
       }
       case WM.MOUSEWHEEL:
       case WM.KEYDOWN: {
-        const step = msg === WM.MOUSEWHEEL ? (wp >> 16 > 0 ? -1 : 1) : { 0x26: -1, 0x28: 1 }[wp];
+        const step =
+          msg === WM.MOUSEWHEEL
+            ? wp >> 16 > 0
+              ? -1
+              : 1
+            : { 0x26: -1, 0x28: 1 }[wp];
         if (msg === WM.KEYDOWN && (wp === 0x73 || wp === 0x0d || wp === 0x1b)) {
           if (s.list) yield* close(w, wp === 0x1b ? -1 : s.hover);
           else if (wp === 0x73) yield* drop(w);
@@ -281,7 +377,10 @@ function win32ComboBoxClass(kit) {
         if (step === undefined || !s.items.length) return 0;
         if (s.list) {
           s.hover = Math.max(0, Math.min(s.items.length - 1, s.hover + step));
-          s.first = Math.max(Math.min(s.first, s.hover), s.hover - COMBO_ROWS + 1);
+          s.first = Math.max(
+            Math.min(s.first, s.hover),
+            s.hover - COMBO_ROWS + 1
+          );
           yield* kit.repaint(s.list);
         } else {
           const to = Math.max(0, Math.min(s.items.length - 1, s.sel + step));
@@ -290,11 +389,17 @@ function win32ComboBoxClass(kit) {
         return 0;
       }
       case 0x143: // CB_ADDSTRING
-      case 0x14a: { // CB_INSERTSTRING
+      case 0x14a: {
+        // CB_INSERTSTRING
         const text = lp ? host.str(lp) : '';
-        let i = msg === 0x14a && (wp | 0) >= 0 ? Math.min(wp, s.items.length) : s.items.length;
+        let i =
+          msg === 0x14a && (wp | 0) >= 0
+            ? Math.min(wp, s.items.length)
+            : s.items.length;
         if (msg === 0x143 && w.style & 0x100) {
-          i = s.items.findIndex((x) => x.text.toLowerCase() > text.toLowerCase());
+          i = s.items.findIndex(
+            (x) => x.text.toLowerCase() > text.toLowerCase()
+          );
           if (i < 0) i = s.items.length;
         }
         s.items.splice(i, 0, { text, data: 0 });
@@ -325,8 +430,11 @@ function win32ComboBoxClass(kit) {
         return 0;
       case 0x14c: // CB_FINDSTRING
       case 0x14d: // CB_SELECTSTRING
-      case 0x158: { // CB_FINDSTRINGEXACT
-        const i = s.items.length ? find(w, wp | 0, host.str(lp), msg === 0x158) : -1;
+      case 0x158: {
+        // CB_FINDSTRINGEXACT
+        const i = s.items.length
+          ? find(w, wp | 0, host.str(lp), msg === 0x158)
+          : -1;
         if (msg === 0x14d && i >= 0) yield* choose(w, i, false);
         return i;
       }
@@ -343,9 +451,12 @@ function win32ComboBoxClass(kit) {
         if (!s.items[wp]) return -1;
         s.items[wp].data = lp >>> 0;
         return 0;
-      case 0x152: { // CB_GETDROPPEDCONTROLRECT
+      case 0x152: {
+        // CB_GETDROPPEDCONTROLRECT
         const r = listRect(w);
-        [r.l, wm.windowRect(w).t, r.r, r.b].forEach((v, i) => m.w32(lp + 4 * i, v));
+        [r.l, wm.windowRect(w).t, r.r, r.b].forEach((v, i) =>
+          m.w32(lp + 4 * i, v)
+        );
         return 1;
       }
       case 0x154:
@@ -356,7 +467,14 @@ function win32ComboBoxClass(kit) {
         return w.w;
       case 0x140: // CB_GETEDITSEL
       case 0x142: // CB_SETEDITSEL
-        return s.edit ? yield* wm.send(s.edit, msg === 0x140 ? 0xb0 : 0xb1, msg === 0x140 ? wp : lp & 0xffff, msg === 0x140 ? lp : lp >>> 16) : -1;
+        return s.edit
+          ? yield* wm.send(
+              s.edit,
+              msg === 0x140 ? 0xb0 : 0xb1,
+              msg === 0x140 ? wp : lp & 0xffff,
+              msg === 0x140 ? lp : lp >>> 16
+            )
+          : -1;
       case 0x141: // CB_LIMITTEXT
         if (s.edit) yield* wm.send(s.edit, 0xc5, wp, 0);
         return 1;
@@ -369,4 +487,5 @@ function win32ComboBoxClass(kit) {
   });
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { win32ComboBoxClass, CBN };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { win32ComboBoxClass, CBN };

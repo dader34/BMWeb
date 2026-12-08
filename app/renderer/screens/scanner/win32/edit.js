@@ -6,7 +6,16 @@
  * - Rich text keeps colours only: fonts and sizes are ignored.
  */
 
-const ES = { center: 1, right: 2, multiline: 4, upper: 8, lower: 0x10, password: 0x20, readOnly: 0x800, number: 0x2000 };
+const ES = {
+  center: 1,
+  right: 2,
+  multiline: 4,
+  upper: 8,
+  lower: 0x10,
+  password: 0x20,
+  readOnly: 0x800,
+  number: 0x2000,
+};
 /** Notification codes sent to the parent. */
 const EN = { setFocus: 0x100, killFocus: 0x200, change: 0x300, update: 0x400 };
 
@@ -57,7 +66,9 @@ function winRtfText(rtf) {
         continue;
       }
       if (n === "'") {
-        put(String.fromCharCode(cp1252ToChar(parseInt(rtf.substr(i + 2, 2), 16))));
+        put(
+          String.fromCharCode(cp1252ToChar(parseInt(rtf.substr(i + 2, 2), 16)))
+        );
         i += 3;
         continue;
       }
@@ -74,7 +85,22 @@ function winRtfText(rtf) {
       i += m[0].length;
       const word = m[1];
       const arg = m[2] === undefined ? null : Number(m[2]);
-      if (['fonttbl', 'stylesheet', 'info', 'pict', 'header', 'footer', 'object', 'listtable', 'listoverridetable', 'rsidtbl', 'generator'].includes(word)) skip = 1;
+      if (
+        [
+          'fonttbl',
+          'stylesheet',
+          'info',
+          'pict',
+          'header',
+          'footer',
+          'object',
+          'listtable',
+          'listoverridetable',
+          'rsidtbl',
+          'generator',
+        ].includes(word)
+      )
+        skip = 1;
       else if (word === 'colortbl') {
         inTable = true;
         skip = 1;
@@ -85,7 +111,8 @@ function winRtfText(rtf) {
         put('\r');
         put('\n');
       } else if (word === 'tab') put('\t');
-      else if (word === 'cf') color = arg && table[arg] !== undefined ? table[arg] : -1;
+      else if (word === 'cf')
+        color = arg && table[arg] !== undefined ? table[arg] : -1;
       else if (word === 'uc') uc = arg ?? 1;
       else if (word === 'u') {
         put(String.fromCharCode(arg < 0 ? arg + 65536 : arg));
@@ -118,7 +145,20 @@ function win32EditClass(kit) {
   const multi = (w) => !!(w.style & ES.multiline);
   const readOnly = (w) => !!(w.style & ES.readOnly);
   /** Per-window state. `caret` and `anchor` bound the selection. */
-  const ed = (w) => w.ed || (w.ed = { caret: 0, anchor: 0, scroll: 0, top: 0, limit: 0, modified: false, pass: w.style & ES.password ? '*' : '', colors: null, ink: -1, back: -1 });
+  const ed = (w) =>
+    w.ed ||
+    (w.ed = {
+      caret: 0,
+      anchor: 0,
+      scroll: 0,
+      top: 0,
+      limit: 0,
+      modified: false,
+      pass: w.style & ES.password ? '*' : '',
+      colors: null,
+      ink: -1,
+      back: -1,
+    });
   const shown = (w, s) => (ed(w).pass ? ed(w).pass.repeat(s.length) : s);
   /** Lines as {start, text}; a one-line box has one. */
   const lines = (w) => {
@@ -129,7 +169,10 @@ function win32EditClass(kit) {
     for (;;) {
       const nl = t.indexOf('\n', from);
       const end = nl < 0 ? t.length : nl;
-      out.push({ start: from, text: t.slice(from, end > from && t[end - 1] === '\r' ? end - 1 : end) });
+      out.push({
+        start: from,
+        text: t.slice(from, end > from && t[end - 1] === '\r' ? end - 1 : end),
+      });
       if (nl < 0) break;
       from = nl + 1;
     }
@@ -147,13 +190,20 @@ function win32EditClass(kit) {
     const L = lines(w);
     const k = lineOf(L, i);
     const col = Math.min(i - L[k].start, L[k].text.length);
-    return { x: 1 + width(w, L[k].text.slice(0, col)) - e.scroll, y: (k - e.top) * lineH(w), line: k, col };
+    return {
+      x: 1 + width(w, L[k].text.slice(0, col)) - e.scroll,
+      y: (k - e.top) * lineH(w),
+      line: k,
+      col,
+    };
   };
   /** Character index at a client point. */
   const indexAt = (w, x, y) => {
     const e = ed(w);
     const L = lines(w);
-    const k = multi(w) ? Math.max(0, Math.min(L.length - 1, e.top + Math.floor(y / lineH(w)))) : 0;
+    const k = multi(w)
+      ? Math.max(0, Math.min(L.length - 1, e.top + Math.floor(y / lineH(w))))
+      : 0;
     const t = L[k].text;
     let at = 1 - e.scroll;
     for (let i = 0; i < t.length; i++) {
@@ -178,7 +228,14 @@ function win32EditClass(kit) {
     }
     p = where(w, e.caret);
     if (wm.focus === w) {
-      wm.caret = { hwnd: w.hwnd, w: 1, h: lh, x: p.x, y: multi(w) ? p.y : Math.max(0, (ch - lh) >> 1), hidden: 0 };
+      wm.caret = {
+        hwnd: w.hwnd,
+        w: 1,
+        h: lh,
+        x: p.x,
+        y: multi(w) ? p.y : Math.max(0, (ch - lh) >> 1),
+        hidden: 0,
+      };
       if (wm.onCaret) wm.onCaret(wm.caret);
     }
   };
@@ -199,7 +256,8 @@ function win32EditClass(kit) {
     const [a, b] = sel(w);
     const t = w.text || '';
     let ins = fit(w, s);
-    const room = (e.limit || (multi(w) ? 0x7ffffffe : 30000)) - (t.length - (b - a));
+    const room =
+      (e.limit || (multi(w) ? 0x7ffffffe : 30000)) - (t.length - (b - a));
     if (ins.length > room) ins = ins.slice(0, Math.max(0, room));
     if (e.colors || e.ink >= 0) {
       if (!e.colors) e.colors = new Array(t.length).fill(-1);
@@ -218,7 +276,12 @@ function win32EditClass(kit) {
     if (a === b || ed(w).pass) return;
     const text = (w.text || '').slice(a, b);
     host.clipboard.data.clear();
-    host.clipboard.data.set(1, Uint8Array.from([...text].map((c) => charToCp1252(c.charCodeAt(0)) & 0xff).concat(0)));
+    host.clipboard.data.set(
+      1,
+      Uint8Array.from(
+        [...text].map((c) => charToCp1252(c.charCodeAt(0)) & 0xff).concat(0)
+      )
+    );
     host.clipboard.seq++;
     if (host.onClipboard) host.onClipboard(host.clipboard);
   };
@@ -238,7 +301,11 @@ function win32EditClass(kit) {
     const off = !!(w.style & WS.disabled);
     dc.font = kit.font(w);
     dc.textColor = draw.sysColor(8);
-    const brush = yield* kit.colors(w, hdc, off || readOnly(w) ? WM.CTLCOLORSTATIC : WM.CTLCOLOREDIT);
+    const brush = yield* kit.colors(
+      w,
+      hdc,
+      off || readOnly(w) ? WM.CTLCOLORSTATIC : WM.CTLCOLOREDIT
+    );
     if (e.back >= 0) draw.fillColor(dc, 0, 0, cw, ch, e.back);
     else draw.fillRect(dc, { l: 0, t: 0, r: cw, b: ch }, brush);
     const ink = off ? draw.sysColor(17) : dc.textColor;
@@ -258,19 +325,36 @@ function win32EditClass(kit) {
         if (tw < cw - 2) x = w.style & ES.right ? cw - 1 - tw : (cw - tw) >> 1;
       }
       // runs of one colour and one selection state
-      for (let i = 0; i < t.length; ) {
+      for (let i = 0; i < t.length;) {
         const at = L[k].start + i;
         const inSel = (n) => n >= a && n < b;
         const colorAt = (n) => (e.colors ? e.colors[n] : -1);
         const picked = inSel(at);
         const color = colorAt(at);
         let j = i + 1;
-        while (j < t.length && inSel(L[k].start + j) === picked && colorAt(L[k].start + j) === color) j++;
+        while (
+          j < t.length &&
+          inSel(L[k].start + j) === picked &&
+          colorAt(L[k].start + j) === color
+        )
+          j++;
         const run = shown(w, t.slice(i, j));
         const rw = fonts.extent(lfOf(w), run);
         if (x + rw > 0 && x < cw) {
-          if (picked) draw.fillColor(dc, Math.max(x, 0), y, Math.min(x + rw, cw), Math.min(y + lh, ch), draw.sysColor(13));
-          dc.textColor = picked ? draw.sysColor(14) : color >= 0 && !off ? color : ink;
+          if (picked)
+            draw.fillColor(
+              dc,
+              Math.max(x, 0),
+              y,
+              Math.min(x + rw, cw),
+              Math.min(y + lh, ch),
+              draw.sysColor(13)
+            );
+          dc.textColor = picked
+            ? draw.sysColor(14)
+            : color >= 0 && !off
+              ? color
+              : ink;
           kit.gdi.text(dc, x, y, run, { clipRect, noBack: true });
         }
         x += rw;
@@ -372,7 +456,10 @@ function win32EditClass(kit) {
         if (!multi(w)) return 0;
         const up = msg === WM.MOUSEWHEEL ? wp >> 16 > 0 : (wp & 0xffff) === 0;
         const rows = Math.max(1, Math.floor(kit.size(w).h / lineH(w)));
-        const top = Math.max(0, Math.min(Math.max(0, lines(w).length - rows), e.top + (up ? -3 : 3)));
+        const top = Math.max(
+          0,
+          Math.min(Math.max(0, lines(w).length - rows), e.top + (up ? -3 : 3))
+        );
         if (top !== e.top) {
           e.top = top;
           yield* kit.repaint(w);
@@ -385,15 +472,31 @@ function win32EditClass(kit) {
         const L = lines(w);
         const p = where(w, e.caret);
         let to = -1;
-        if (wp === 0x25) to = Math.max(0, e.caret - (text[e.caret - 1] === '\n' && text[e.caret - 2] === '\r' ? 2 : 1));
-        else if (wp === 0x27) to = Math.min(text.length, e.caret + (text[e.caret] === '\r' && text[e.caret + 1] === '\n' ? 2 : 1));
+        if (wp === 0x25)
+          to = Math.max(
+            0,
+            e.caret -
+              (text[e.caret - 1] === '\n' && text[e.caret - 2] === '\r' ? 2 : 1)
+          );
+        else if (wp === 0x27)
+          to = Math.min(
+            text.length,
+            e.caret +
+              (text[e.caret] === '\r' && text[e.caret + 1] === '\n' ? 2 : 1)
+          );
         else if (wp === 0x24) to = ctrl ? 0 : L[p.line].start;
-        else if (wp === 0x23) to = ctrl ? text.length : L[p.line].start + L[p.line].text.length;
+        else if (wp === 0x23)
+          to = ctrl ? text.length : L[p.line].start + L[p.line].text.length;
         else if ((wp === 0x26 || wp === 0x28) && multi(w)) {
           const k = p.line + (wp === 0x26 ? -1 : 1);
-          if (k >= 0 && k < L.length) to = indexAt(w, p.x, (k - e.top) * lineH(w));
+          if (k >= 0 && k < L.length)
+            to = indexAt(w, p.x, (k - e.top) * lineH(w));
         } else if (wp === 0x2e && !readOnly(w)) {
-          if (e.caret === e.anchor && e.caret < text.length) e.caret = Math.min(text.length, e.caret + (text[e.caret] === '\r' ? 2 : 1));
+          if (e.caret === e.anchor && e.caret < text.length)
+            e.caret = Math.min(
+              text.length,
+              e.caret + (text[e.caret] === '\r' ? 2 : 1)
+            );
           if (e.caret !== e.anchor) yield* replace(w, '');
           return 0;
         } else if (ctrl && wp === 0x41) {
@@ -411,22 +514,29 @@ function win32EditClass(kit) {
         return 0;
       }
       case WM.CHAR: {
-        if (wp === 3) return copy(w), 0;
+        if (wp === 3) return (copy(w), 0);
         if (readOnly(w)) return 0;
         if (wp === 24) {
           copy(w);
           yield* replace(w, '');
-        } else if (wp === 22) yield* replace(w, multi(w) ? pasted() : pasted().replace(/[\r\n]+/g, ' '));
+        } else if (wp === 22)
+          yield* replace(
+            w,
+            multi(w) ? pasted() : pasted().replace(/[\r\n]+/g, ' ')
+          );
         else if (wp === 8) {
-          if (e.caret === e.anchor && e.caret > 0) e.caret -= text[e.caret - 1] === '\n' && text[e.caret - 2] === '\r' ? 2 : 1;
+          if (e.caret === e.anchor && e.caret > 0)
+            e.caret -=
+              text[e.caret - 1] === '\n' && text[e.caret - 2] === '\r' ? 2 : 1;
           if (e.caret !== e.anchor) yield* replace(w, '');
         } else if (wp === 13) {
           if (multi(w)) yield* replace(w, '\r\n');
-        } else if (wp >= 32) yield* replace(w, String.fromCharCode(cp1252ToChar(wp & 0xff)));
+        } else if (wp >= 32)
+          yield* replace(w, String.fromCharCode(cp1252ToChar(wp & 0xff)));
         return 0;
       }
       case WM.COPY:
-        return copy(w), 1;
+        return (copy(w), 1);
       case WM.CUT:
         copy(w);
         if (!readOnly(w)) yield* replace(w, '');
@@ -437,7 +547,8 @@ function win32EditClass(kit) {
       case WM.CLEAR:
         if (!readOnly(w)) yield* replace(w, '');
         return 1;
-      case 0xb0: { // EM_GETSEL
+      case 0xb0: {
+        // EM_GETSEL
         const [a, b] = sel(w);
         if (wp) m.w32(wp, a);
         if (lp) m.w32(lp, b);
@@ -447,18 +558,21 @@ function win32EditClass(kit) {
         if ((wp | 0) < 0) e.anchor = e.caret;
         else {
           e.anchor = Math.min(wp >>> 0, text.length);
-          e.caret = (lp | 0) < 0 ? text.length : Math.min(lp >>> 0, text.length);
+          e.caret =
+            (lp | 0) < 0 ? text.length : Math.min(lp >>> 0, text.length);
         }
         place(w);
         yield* kit.repaint(w);
         return 1;
-      case 0x434: { // EM_EXGETSEL
+      case 0x434: {
+        // EM_EXGETSEL
         const [a, b] = sel(w);
         m.w32(lp, a);
         m.w32(lp + 4, b);
         return 0;
       }
-      case 0x437: { // EM_EXSETSEL
+      case 0x437: {
+        // EM_EXSETSEL
         const a = m.r32(lp);
         const b = m.r32(lp + 4);
         e.anchor = a < 0 ? text.length : Math.min(a, text.length);
@@ -467,7 +581,8 @@ function win32EditClass(kit) {
         yield* kit.repaint(w);
         return e.caret;
       }
-      case 0xb2: { // EM_GETRECT
+      case 0xb2: {
+        // EM_GETRECT
         const s = kit.size(w);
         [0, 0, s.w, s.h].forEach((v, i) => m.w32(lp + 4 * i, v));
         return 0;
@@ -489,23 +604,29 @@ function win32EditClass(kit) {
         return 0;
       case 0xba:
         return lines(w).length;
-      case 0xbb: { // EM_LINEINDEX
+      case 0xbb: {
+        // EM_LINEINDEX
         const L = lines(w);
         const k = (wp | 0) < 0 ? lineOf(L, e.caret) : wp;
         return k < L.length ? L[k].start : -1;
       }
-      case 0xc1: { // EM_LINELENGTH
+      case 0xc1: {
+        // EM_LINELENGTH
         const L = lines(w);
-        return (wp | 0) < 0 ? 0 : L[lineOf(L, Math.min(wp, text.length))].text.length;
+        return (wp | 0) < 0
+          ? 0
+          : L[lineOf(L, Math.min(wp, text.length))].text.length;
       }
       case 0xc2: // EM_REPLACESEL
         yield* replace(w, lp ? host.str(lp) : '', false);
         return 0;
-      case 0xc4: { // EM_GETLINE
+      case 0xc4: {
+        // EM_GETLINE
         const L = lines(w);
         if (wp >= L.length) return 0;
         const t = L[wp].text.slice(0, m.r16(lp));
-        for (let i = 0; i < t.length; i++) m.w8(lp + i, charToCp1252(t.charCodeAt(i)));
+        for (let i = 0; i < t.length; i++)
+          m.w8(lp + i, charToCp1252(t.charCodeAt(i)));
         return t.length;
       }
       case 0xc5: // EM_LIMITTEXT
@@ -516,7 +637,10 @@ function win32EditClass(kit) {
       case 0xc7:
         return 0;
       case 0xc9: // EM_LINEFROMCHAR
-        return lineOf(lines(w), (wp | 0) < 0 ? e.caret : Math.min(wp, text.length));
+        return lineOf(
+          lines(w),
+          (wp | 0) < 0 ? e.caret : Math.min(wp, text.length)
+        );
       case 0xcc:
         e.pass = wp ? String.fromCharCode(wp) : '';
         yield* kit.repaint(w);
@@ -531,7 +655,8 @@ function win32EditClass(kit) {
         return e.pass ? e.pass.charCodeAt(0) : 0;
       case 0xd5:
         return e.limit || 30000;
-      case 0x449: { // EM_STREAMIN: the program hands the text over in pieces
+      case 0x449: {
+        // EM_STREAMIN: the program hands the text over in pieces
         const cookie = m.r32(lp);
         const fn = m.r32(lp + 8) >>> 0;
         const buf = host.heap.alloc(4096);
@@ -550,11 +675,20 @@ function win32EditClass(kit) {
         host.heap.free(buf);
         host.heap.free(got);
         const raw = String.fromCharCode(...bytes.map((x) => cp1252ToChar(x)));
-        const doc = wp & 2 || raw.startsWith('{\\rtf') ? winRtfText(raw) : { text: raw, colors: null };
+        const doc =
+          wp & 2 || raw.startsWith('{\\rtf')
+            ? winRtfText(raw)
+            : { text: raw, colors: null };
         if (wp & 0x8000) {
           const keep = e.colors;
-          e.colors = keep || (doc.colors ? new Array(text.length).fill(-1) : null);
-          if (e.colors) e.colors.splice(sel(w)[0], sel(w)[1] - sel(w)[0], ...(doc.colors || new Array(doc.text.length).fill(-1)));
+          e.colors =
+            keep || (doc.colors ? new Array(text.length).fill(-1) : null);
+          if (e.colors)
+            e.colors.splice(
+              sel(w)[0],
+              sel(w)[1] - sel(w)[0],
+              ...(doc.colors || new Array(doc.text.length).fill(-1))
+            );
           w.text = text.slice(0, sel(w)[0]) + doc.text + text.slice(sel(w)[1]);
         } else {
           w.text = doc.text;
@@ -571,10 +705,12 @@ function win32EditClass(kit) {
         e.back = wp ? -1 : lp & 0xffffff;
         yield* kit.repaint(w);
         return 0;
-      case 0x444: { // EM_SETCHARFORMAT: the colour only
+      case 0x444: {
+        // EM_SETCHARFORMAT: the colour only
         const mask = m.r32(lp + 4);
         if (!(mask & 0x40000000)) return 1;
-        const color = m.r32(lp + 8) & 0x40000000 ? -1 : m.r32(lp + 20) & 0xffffff;
+        const color =
+          m.r32(lp + 8) & 0x40000000 ? -1 : m.r32(lp + 20) & 0xffffff;
         const [a, b] = sel(w);
         if (!(wp & 1)) {
           e.colors = color < 0 ? null : new Array(text.length).fill(color);
@@ -592,8 +728,11 @@ function win32EditClass(kit) {
   };
   kit.register('Edit', 0x88, proc);
   // rich text: the same box, loadable under its usual library and class names
-  for (const name of ['RICHEDIT', 'RichEdit20A']) kit.register(name, 0x88, proc);
-  if (host.addModule) for (const lib of ['riched32.dll', 'riched20.dll']) host.addModule(lib);
+  for (const name of ['RICHEDIT', 'RichEdit20A'])
+    kit.register(name, 0x88, proc);
+  if (host.addModule)
+    for (const lib of ['riched32.dll', 'riched20.dll']) host.addModule(lib);
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { win32EditClass, winRtfText, ES, EN };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { win32EditClass, winRtfText, ES, EN };

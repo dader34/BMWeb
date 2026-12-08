@@ -9,8 +9,21 @@ const WIN_EXE_PATH = 'C:\\BMWScan140\\BMWScan140.exe';
 
 /** Libraries the program may ask for by name. */
 const WIN_SYSTEM_DLLS = [
-  'kernel32.dll', 'user32.dll', 'gdi32.dll', 'advapi32.dll', 'oleaut32.dll', 'ole32.dll', 'comctl32.dll',
-  'comdlg32.dll', 'shell32.dll', 'winspool.drv', 'winmm.dll', 'ntdll.dll', 'version.dll', 'imm32.dll', 'msimg32.dll',
+  'kernel32.dll',
+  'user32.dll',
+  'gdi32.dll',
+  'advapi32.dll',
+  'oleaut32.dll',
+  'ole32.dll',
+  'comctl32.dll',
+  'comdlg32.dll',
+  'shell32.dll',
+  'winspool.drv',
+  'winmm.dll',
+  'ntdll.dll',
+  'version.dll',
+  'imm32.dll',
+  'msimg32.dll',
 ];
 
 /** Global atom table: strings to numbers from 0xc000. */
@@ -71,26 +84,43 @@ function win32Install(host, opts = {}) {
   host.atoms = new Win32Atoms();
   host.res = new Win32Resources(host.mem, base, opts.resourceRva ?? 0x677000);
   host.modules = new Map();
-  host.modules.set('', { name: WIN_EXE_PATH.slice(WIN_EXE_PATH.lastIndexOf('\\') + 1).toLowerCase(), base, size: opts.imageSize ?? 0x7a8000, path: WIN_EXE_PATH });
+  host.modules.set('', {
+    name: WIN_EXE_PATH.slice(WIN_EXE_PATH.lastIndexOf('\\') + 1).toLowerCase(),
+    base,
+    size: opts.imageSize ?? 0x7a8000,
+    path: WIN_EXE_PATH,
+  });
   /** Add a stand-in DLL that LoadLibrary and GetModuleHandle can find. */
   host.addModule = (name) => {
     const at = host.dataAlloc(0x1000);
     host.mem.w16(at, 0x5a4d);
-    const mod = { name, base: at, size: 0x1000, path: `C:\\WINDOWS\\SYSTEM32\\${name.toUpperCase()}` };
+    const mod = {
+      name,
+      base: at,
+      size: 0x1000,
+      path: `C:\\WINDOWS\\SYSTEM32\\${name.toUpperCase()}`,
+    };
     host.modules.set(name, mod);
     return mod;
   };
   for (const name of WIN_SYSTEM_DLLS) host.addModule(name);
   /** Named mutexes and events; `opts.namedObjects` lists ones that exist before the program starts. */
   host.namedObjects = new Map();
-  for (const [name, kind] of opts.namedObjects || []) host.namedObjects.set(name, { kind });
+  for (const [name, kind] of opts.namedObjects || [])
+    host.namedObjects.set(name, { kind });
   host.commandLine = host.dataStr(`"${WIN_EXE_PATH}"`);
   host.stdHandles = {};
-  for (const which of [-10, -11, -12]) host.stdHandles[which + 12] = host.newHandle({ kind: 'console' });
-  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  host.ticks = () => Math.floor((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0) + 600000;
+  for (const which of [-10, -11, -12])
+    host.stdHandles[which + 12] = host.newHandle({ kind: 'console' });
+  const t0 =
+    typeof performance !== 'undefined' ? performance.now() : Date.now();
+  host.ticks = () =>
+    Math.floor(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0
+    ) + 600000;
   host.errorText = (id) => WIN_ERROR_TEXT[id] || `Error ${id}`;
-  host.profilePath = (name) => (/[\\/:]/.test(name) ? name : `C:\\WINDOWS\\${name}`);
+  host.profilePath = (name) =>
+    /[\\/:]/.test(name) ? name : `C:\\WINDOWS\\${name}`;
   host.flushFile = (f) => {
     if (f.dirty) host.files.writeFile(f.path, f.data.slice(0, f.size));
     f.dirty = false;
@@ -183,4 +213,12 @@ async function win32Run(host, eip, opts = {}) {
   }
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { win32Run, win32Install, win32Boot, Win32Atoms, WIN_EXE_PATH, WIN_SYSTEM_DLLS };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = {
+    win32Run,
+    win32Install,
+    win32Boot,
+    Win32Atoms,
+    WIN_EXE_PATH,
+    WIN_SYSTEM_DLLS,
+  };

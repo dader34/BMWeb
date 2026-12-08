@@ -121,8 +121,7 @@ export function printWiring(chassisId) {
 
   let section;
   if (svg) section = wiringPrintSection(svg);
-  else if (doc)
-    section = printHtml(doc.innerHTML);
+  else if (doc) section = printHtml(doc.innerHTML);
   else section = printHtml('');
 
   printDoc({

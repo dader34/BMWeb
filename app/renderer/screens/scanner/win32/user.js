@@ -5,15 +5,36 @@
  */
 
 const SC = {
-  size: 0xf000, move: 0xf010, minimize: 0xf020, maximize: 0xf030, nextWindow: 0xf040, prevWindow: 0xf050,
-  close: 0xf060, vscroll: 0xf070, hscroll: 0xf080, mouseMenu: 0xf090, keyMenu: 0xf100, restore: 0xf120,
+  size: 0xf000,
+  move: 0xf010,
+  minimize: 0xf020,
+  maximize: 0xf030,
+  nextWindow: 0xf040,
+  prevWindow: 0xf050,
+  close: 0xf060,
+  vscroll: 0xf070,
+  hscroll: 0xf080,
+  mouseMenu: 0xf090,
+  keyMenu: 0xf100,
+  restore: 0xf120,
 };
 
 /** CSS cursors for the standard cursor ids. */
 const WIN_CURSORS = {
-  32512: 'default', 32513: 'text', 32514: 'wait', 32515: 'crosshair', 32516: 'default', 32642: 'nwse-resize',
-  32643: 'nesw-resize', 32644: 'ew-resize', 32645: 'ns-resize', 32646: 'move', 32648: 'not-allowed',
-  32649: 'pointer', 32650: 'progress', 32651: 'help',
+  32512: 'default',
+  32513: 'text',
+  32514: 'wait',
+  32515: 'crosshair',
+  32516: 'default',
+  32642: 'nwse-resize',
+  32643: 'nesw-resize',
+  32644: 'ew-resize',
+  32645: 'ns-resize',
+  32646: 'move',
+  32648: 'not-allowed',
+  32649: 'pointer',
+  32650: 'progress',
+  32651: 'help',
 };
 
 class Win32User {
@@ -26,9 +47,45 @@ class Win32User {
     this.gdi = host.gdi;
     this.draw = new Win32Draw(host);
     this.sysBrushes = [];
-    for (let i = 0; i < WIN_SYSCOLORS.length; i++) this.sysBrushes[i] = host.newHandle({ kind: 'brush', style: 0, color: WIN_SYSCOLORS[i], stock: true });
-    this.captionFont = host.newHandle({ kind: 'font', lf: { height: -11, width: 0, escapement: 0, weight: 700, italic: 0, underline: 0, strike: 0, charset: 0, pitch: 0, face: 'Tahoma' }, stock: true });
-    this.menuFont = host.newHandle({ kind: 'font', lf: { height: -11, width: 0, escapement: 0, weight: 400, italic: 0, underline: 0, strike: 0, charset: 0, pitch: 0, face: 'Tahoma' }, stock: true });
+    for (let i = 0; i < WIN_SYSCOLORS.length; i++)
+      this.sysBrushes[i] = host.newHandle({
+        kind: 'brush',
+        style: 0,
+        color: WIN_SYSCOLORS[i],
+        stock: true,
+      });
+    this.captionFont = host.newHandle({
+      kind: 'font',
+      lf: {
+        height: -11,
+        width: 0,
+        escapement: 0,
+        weight: 700,
+        italic: 0,
+        underline: 0,
+        strike: 0,
+        charset: 0,
+        pitch: 0,
+        face: 'Tahoma',
+      },
+      stock: true,
+    });
+    this.menuFont = host.newHandle({
+      kind: 'font',
+      lf: {
+        height: -11,
+        width: 0,
+        escapement: 0,
+        weight: 400,
+        italic: 0,
+        underline: 0,
+        strike: 0,
+        charset: 0,
+        pitch: 0,
+        face: 'Tahoma',
+      },
+      stock: true,
+    });
     this.track = null;
   }
 
@@ -42,7 +99,14 @@ class Win32User {
   windowDC(w, o = {}) {
     const wm = this.wm;
     const target = w || wm.desktop;
-    const h = this.gdi.newDC({ type: 'window', hwnd: target.hwnd, client: o.client !== false, clipChildren: o.clipChildren, clipSiblings: o.clipSiblings, paint: o.paint || null });
+    const h = this.gdi.newDC({
+      type: 'window',
+      hwnd: target.hwnd,
+      client: o.client !== false,
+      clipChildren: o.clipChildren,
+      clipSiblings: o.clipSiblings,
+      paint: o.paint || null,
+    });
     const dc = this.host.obj(h);
     Object.defineProperty(dc, 'org', {
       get: () => (dc.client ? wm.clientOrigin(target) : wm.origin(target)),
@@ -73,7 +137,10 @@ class Win32User {
     const erase = w.erase;
     wm.validate(w, null);
     const co = wm.clientOrigin(w);
-    const hdc = this.windowDC(w, { client: true, paint: rgnOffset(upd, co.x, co.y) });
+    const hdc = this.windowDC(w, {
+      client: true,
+      paint: rgnOffset(upd, co.x, co.y),
+    });
     let fErase = 0;
     if (erase) fErase = (yield* wm.send(w, WM.ERASEBKGND, hdc, 0)) ? 0 : 1;
     const box = rgnBox(upd) || { l: 0, t: 0, r: 0, b: 0 };
@@ -117,12 +184,25 @@ class Win32User {
     const ex = w.ex;
     let b = 0;
     if (st & WS.thickFrame) b = 4;
-    else if (ex & WS_EX.dlgModalFrame || (st & WS.dlgFrame && !(st & WS.thickFrame))) b = 3;
+    else if (
+      ex & WS_EX.dlgModalFrame ||
+      (st & WS.dlgFrame && !(st & WS.thickFrame))
+    )
+      b = 3;
     else if (st & WS.border || !(st & (WS.child | WS.popup))) b = 1;
-    const edge = (ex & WS_EX.clientEdge ? 2 : 0) + (ex & WS_EX.staticEdge ? 1 : 0);
-    const caption = (st & WS.caption) === WS.caption ? (ex & WS_EX.toolWindow ? 16 : 19) : 0;
+    const edge =
+      (ex & WS_EX.clientEdge ? 2 : 0) + (ex & WS_EX.staticEdge ? 1 : 0);
+    const caption =
+      (st & WS.caption) === WS.caption ? (ex & WS_EX.toolWindow ? 16 : 19) : 0;
     const menu = !(st & WS.child) && w.menu ? 19 : 0;
-    return { b, edge, caption, menu, v: w.scroll[1].shown ? 16 : 0, hz: w.scroll[0].shown ? 16 : 0 };
+    return {
+      b,
+      edge,
+      caption,
+      menu,
+      v: w.scroll[1].shown ? 16 : 0,
+      hz: w.scroll[0].shown ? 16 : 0,
+    };
   }
 
   /** Client rectangle (window coordinates) for a window rectangle. */
@@ -145,7 +225,12 @@ class Win32User {
     const out = { f };
     const inner = { l: f.b, t: f.b, r: W - f.b, b: H - f.b };
     if (f.caption) {
-      out.caption = { l: inner.l, t: inner.t, r: inner.r, b: inner.t + f.caption - 1 };
+      out.caption = {
+        l: inner.l,
+        t: inner.t,
+        r: inner.r,
+        b: inner.t + f.caption - 1,
+      };
       const cap = out.caption;
       const bw = f.caption === 16 ? 12 : 16;
       const bh = f.caption === 16 ? 10 : 14;
@@ -154,20 +239,35 @@ class Win32User {
       if (w.style & WS.sysMenu) {
         out.close = { l: x - bw, t: top, r: x, b: top + bh };
         x -= bw + 2;
-        if (w.style & (WS.minimizeBox | WS.maximizeBox) && !(w.ex & WS_EX.toolWindow)) {
+        if (
+          w.style & (WS.minimizeBox | WS.maximizeBox) &&
+          !(w.ex & WS_EX.toolWindow)
+        ) {
           out.max = { l: x - bw, t: top, r: x, b: top + bh };
           x -= bw;
           out.min = { l: x - bw, t: top, r: x, b: top + bh };
-          x -= bw;
         }
-        if (!(w.ex & WS_EX.toolWindow) && !(w.ex & WS_EX.dlgModalFrame)) out.icon = { l: cap.l + 2, t: cap.t + 1, r: cap.l + 18, b: cap.t + 17 };
+        if (!(w.ex & WS_EX.toolWindow) && !(w.ex & WS_EX.dlgModalFrame))
+          out.icon = {
+            l: cap.l + 2,
+            t: cap.t + 1,
+            r: cap.l + 18,
+            b: cap.t + 17,
+          };
       }
     }
-    if (f.menu) out.menu = { l: inner.l, t: inner.t + f.caption, r: inner.r, b: inner.t + f.caption + f.menu };
+    if (f.menu)
+      out.menu = {
+        l: inner.l,
+        t: inner.t + f.caption,
+        r: inner.r,
+        b: inner.t + f.caption + f.menu,
+      };
     const cl = w.cl;
     if (f.v) out.vscroll = { l: cl.r, t: cl.t, r: cl.r + 16, b: cl.b };
     if (f.hz) out.hscroll = { l: cl.l, t: cl.b, r: cl.r, b: cl.b + 16 };
-    if (f.v && f.hz) out.grip = { l: cl.r, t: cl.b, r: cl.r + 16, b: cl.b + 16 };
+    if (f.v && f.hz)
+      out.grip = { l: cl.r, t: cl.b, r: cl.r + 16, b: cl.b + 16 };
     return out;
   }
 
@@ -183,12 +283,18 @@ class Win32User {
     const L = this.layout(w);
     const f = L.f;
     const inR = (r) => r && px >= r.l && px < r.r && py >= r.t && py < r.b;
-    if (w.style & WS.thickFrame && f.b && (px < f.b || py < f.b || px >= w.w - f.b || py >= w.h - f.b)) {
+    if (
+      w.style & WS.thickFrame &&
+      f.b &&
+      (px < f.b || py < f.b || px >= w.w - f.b || py >= w.h - f.b)
+    ) {
       const c = 16;
       const left = px < f.b || (px < c && (py < f.b || py >= w.h - f.b));
-      const right = px >= w.w - f.b || (px >= w.w - c && (py < f.b || py >= w.h - f.b));
+      const right =
+        px >= w.w - f.b || (px >= w.w - c && (py < f.b || py >= w.h - f.b));
       const top = py < f.b || (py < c && (px < f.b || px >= w.w - f.b));
-      const bottom = py >= w.h - f.b || (py >= w.h - c && (px < f.b || px >= w.w - f.b));
+      const bottom =
+        py >= w.h - f.b || (py >= w.h - c && (px < f.b || px >= w.w - f.b));
       if (top && left) return HT.topLeft;
       if (top && right) return HT.topRight;
       if (bottom && left) return HT.bottomLeft;
@@ -206,7 +312,8 @@ class Win32User {
     if (inR(L.menu)) return HT.menu;
     if (inR(L.vscroll)) return HT.vscroll;
     if (inR(L.hscroll)) return HT.hscroll;
-    if (inR(L.grip)) return w.style & WS.thickFrame ? HT.bottomRight : HT.nowhere;
+    if (inR(L.grip))
+      return w.style & WS.thickFrame ? HT.bottomRight : HT.nowhere;
     return HT.border;
   }
 
@@ -227,7 +334,9 @@ class Win32User {
       if (w.style & WS.thickFrame || f.b === 3) {
         rc = draw.edge(dc, rc, 5, 15);
         const n = f.b - 2;
-        const col = draw.sysColor(w.style & WS.thickFrame ? (active ? 10 : 11) : 15);
+        const col = draw.sysColor(
+          w.style & WS.thickFrame ? (active ? 10 : 11) : 15
+        );
         for (let i = 0; i < n; i++) {
           draw.fillColor(dc, rc.l, rc.t, rc.r, rc.t + 1, col);
           draw.fillColor(dc, rc.l, rc.b - 1, rc.r, rc.b, col);
@@ -237,13 +346,17 @@ class Win32User {
         }
       } else {
         draw.frameRect(dc, rc, this.sysBrushes[6]);
-        rc = { l: 1, t: 1, r: w.w - 1, b: w.h - 1 };
       }
     }
     if (L.caption) this.paintCaption(dc, w, L, active);
     if (L.menu && this.host.menus) this.host.menus.paintBar(dc, w, L.menu);
     if (f.edge) {
-      const er = { l: cl.l - f.edge, t: cl.t - f.edge, r: cl.r + f.edge + f.v, b: cl.b + f.edge + f.hz };
+      const er = {
+        l: cl.l - f.edge,
+        t: cl.t - f.edge,
+        r: cl.r + f.edge + f.v,
+        b: cl.b + f.edge + f.hz,
+      };
       if (w.ex & WS_EX.clientEdge) {
         const inner = draw.edge(dc, er, 10, 15);
         if (w.ex & WS_EX.staticEdge) draw.edge(dc, inner, 2, 15);
@@ -252,7 +365,14 @@ class Win32User {
     if (L.vscroll) this.paintScrollBar(dc, w, 1, L.vscroll);
     if (L.hscroll) this.paintScrollBar(dc, w, 0, L.hscroll);
     if (L.grip) {
-      draw.fillColor(dc, L.grip.l, L.grip.t, L.grip.r, L.grip.b, draw.sysColor(15));
+      draw.fillColor(
+        dc,
+        L.grip.l,
+        L.grip.t,
+        L.grip.r,
+        L.grip.b,
+        draw.sysColor(15)
+      );
       if (w.style & WS.thickFrame) draw.frameControl(dc, L.grip, 3, 8);
     }
     this.releaseDC(h);
@@ -268,14 +388,23 @@ class Win32User {
     const width = cap.r - cap.l;
     for (let x = 0; x < width; x++) {
       const k = width > 1 ? x / (width - 1) : 0;
-      const mix = (s) => Math.round(((c1 >> s) & 0xff) * (1 - k) + ((c2 >> s) & 0xff) * k);
-      draw.fillColor(dc, cap.l + x, cap.t, cap.l + x + 1, cap.b, mix(0) | (mix(8) << 8) | (mix(16) << 16));
+      const mix = (s) =>
+        Math.round(((c1 >> s) & 0xff) * (1 - k) + ((c2 >> s) & 0xff) * k);
+      draw.fillColor(
+        dc,
+        cap.l + x,
+        cap.t,
+        cap.l + x + 1,
+        cap.b,
+        mix(0) | (mix(8) << 8) | (mix(16) << 16)
+      );
     }
     draw.fillColor(dc, cap.l, cap.b, cap.r, cap.b + 1, draw.sysColor(15));
     let tx = cap.l + 3;
     if (L.icon) {
       const icon = this.windowIcon(w);
-      if (icon && this.host.icons) this.host.icons.draw(dc, icon, L.icon.l, L.icon.t, 16, 16);
+      if (icon && this.host.icons)
+        this.host.icons.draw(dc, icon, L.icon.l, L.icon.t, 16, 16);
       tx = L.icon.r + 2;
     }
     const right = (L.min || L.max || L.close || cap).l - 2;
@@ -283,18 +412,53 @@ class Win32User {
     dc.font = this.captionFont;
     dc.textColor = draw.sysColor(active ? 9 : 19);
     dc.bkMode = 1;
-    draw.text(dc, w.text, { l: tx, t: cap.t, r: right > tx ? right : cap.r, b: cap.b }, 0x20 | 4 | 0x800 | 0x8000);
+    draw.text(
+      dc,
+      w.text,
+      { l: tx, t: cap.t, r: right > tx ? right : cap.r, b: cap.b },
+      0x20 | 4 | 0x800 | 0x8000
+    );
     dc.font = oldFont;
-    const pressed = this.track && this.track.hwnd === w.hwnd && this.track.inside ? this.track.part : null;
+    const pressed =
+      this.track && this.track.hwnd === w.hwnd && this.track.inside
+        ? this.track.part
+        : null;
     const maxed = w.style & WS.maximize;
-    if (L.close) draw.frameControl(dc, L.close, 1, 0 | (pressed === 'close' ? 0x200 : 0) | (w.noClose ? 0x100 : 0));
-    if (L.max) draw.frameControl(dc, L.max, 1, (maxed ? 3 : 2) | (pressed === 'max' ? 0x200 : 0) | (w.style & WS.maximizeBox ? 0 : 0x100));
-    if (L.min) draw.frameControl(dc, L.min, 1, 1 | (pressed === 'min' ? 0x200 : 0) | (w.style & WS.minimizeBox ? 0 : 0x100));
+    if (L.close)
+      draw.frameControl(
+        dc,
+        L.close,
+        1,
+        0 | (pressed === 'close' ? 0x200 : 0) | (w.noClose ? 0x100 : 0)
+      );
+    if (L.max)
+      draw.frameControl(
+        dc,
+        L.max,
+        1,
+        (maxed ? 3 : 2) |
+          (pressed === 'max' ? 0x200 : 0) |
+          (w.style & WS.maximizeBox ? 0 : 0x100)
+      );
+    if (L.min)
+      draw.frameControl(
+        dc,
+        L.min,
+        1,
+        1 |
+          (pressed === 'min' ? 0x200 : 0) |
+          (w.style & WS.minimizeBox ? 0 : 0x100)
+      );
   }
 
   /** @private The small icon a window shows in its caption. */
   windowIcon(w) {
-    return w.icon || (w.cls && (w.cls.iconSm || w.cls.icon)) || (w.owner && this.windowIcon(w.owner)) || 0;
+    return (
+      w.icon ||
+      (w.cls && (w.cls.iconSm || w.cls.icon)) ||
+      (w.owner && this.windowIcon(w.owner)) ||
+      0
+    );
   }
 
   /** Scroll thumb position and size within a bar of a given length (pixels). */
@@ -303,12 +467,18 @@ class Win32User {
     const track = Math.max(0, len - 2 * arrow);
     const range = info.max - info.min + 1;
     if (range <= 0 || track < 8) return { pos: arrow, size: 0, track };
-    let size = info.page ? Math.max(8, Math.floor((track * info.page) / range)) : Math.min(16, track);
+    let size = info.page
+      ? Math.max(8, Math.floor((track * info.page) / range))
+      : Math.min(16, track);
     if (size > track) size = track;
     const span = range - Math.max(info.page, 1);
     const pos = info.track ?? info.pos;
     const k = span > 0 ? (pos - info.min) / span : 0;
-    return { pos: arrow + Math.round(Math.max(0, Math.min(1, k)) * (track - size)), size, track };
+    return {
+      pos: arrow + Math.round(Math.max(0, Math.min(1, k)) * (track - size)),
+      size,
+      track,
+    };
   }
 
   /** Paint a window scroll bar (bar 0 horizontal, 1 vertical) in a rectangle. */
@@ -317,29 +487,66 @@ class Win32User {
     const vert = bar === 1;
     const len = vert ? rc.b - rc.t : rc.r - rc.l;
     const disabled = info.disabled === 3;
-    const pressed = this.track && this.track.hwnd === w.hwnd && this.track.bar === bar && this.track.inside ? this.track.part : null;
-    const a1 = vert ? { l: rc.l, t: rc.t, r: rc.r, b: rc.t + 16 } : { l: rc.l, t: rc.t, r: rc.l + 16, b: rc.b };
-    const a2 = vert ? { l: rc.l, t: rc.b - 16, r: rc.r, b: rc.b } : { l: rc.r - 16, t: rc.t, r: rc.r, b: rc.b };
-    draw.frameControl(dc, a1, 3, (vert ? 0 : 2) | (pressed === 'line-' ? 0x200 : 0) | (disabled || info.disabled & 1 ? 0x100 : 0));
-    draw.frameControl(dc, a2, 3, (vert ? 1 : 3) | (pressed === 'line+' ? 0x200 : 0) | (disabled || info.disabled & 2 ? 0x100 : 0));
+    const pressed =
+      this.track &&
+      this.track.hwnd === w.hwnd &&
+      this.track.bar === bar &&
+      this.track.inside
+        ? this.track.part
+        : null;
+    const a1 = vert
+      ? { l: rc.l, t: rc.t, r: rc.r, b: rc.t + 16 }
+      : { l: rc.l, t: rc.t, r: rc.l + 16, b: rc.b };
+    const a2 = vert
+      ? { l: rc.l, t: rc.b - 16, r: rc.r, b: rc.b }
+      : { l: rc.r - 16, t: rc.t, r: rc.r, b: rc.b };
+    draw.frameControl(
+      dc,
+      a1,
+      3,
+      (vert ? 0 : 2) |
+        (pressed === 'line-' ? 0x200 : 0) |
+        (disabled || info.disabled & 1 ? 0x100 : 0)
+    );
+    draw.frameControl(
+      dc,
+      a2,
+      3,
+      (vert ? 1 : 3) |
+        (pressed === 'line+' ? 0x200 : 0) |
+        (disabled || info.disabled & 2 ? 0x100 : 0)
+    );
     const t = this.thumb(info, len);
-    const tr = vert ? { l: rc.l, t: rc.t + 16, r: rc.r, b: rc.b - 16 } : { l: rc.l + 16, t: rc.t, r: rc.r - 16, b: rc.b };
+    const tr = vert
+      ? { l: rc.l, t: rc.t + 16, r: rc.r, b: rc.b - 16 }
+      : { l: rc.l + 16, t: rc.t, r: rc.r - 16, b: rc.b };
     const hi = draw.sysColor(20);
     const face = draw.sysColor(15);
     const g = this.gdi;
     const s = g.surface(dc);
     if (s) {
       const o = dc.org;
-      rasterFill(s, g.clip(dc), { l: tr.l + o.x, t: tr.t + o.y, r: tr.r + o.x, b: tr.b + o.y }, (x, y) => ((x + y) & 1 ? face : hi));
+      rasterFill(
+        s,
+        g.clip(dc),
+        { l: tr.l + o.x, t: tr.t + o.y, r: tr.r + o.x, b: tr.b + o.y },
+        (x, y) => ((x + y) & 1 ? face : hi)
+      );
     }
     if (pressed === 'page-' || pressed === 'page+') {
       const pr = vert
-        ? pressed === 'page-' ? { l: rc.l, t: rc.t + 16, r: rc.r, b: rc.t + t.pos } : { l: rc.l, t: rc.t + t.pos + t.size, r: rc.r, b: rc.b - 16 }
-        : pressed === 'page-' ? { l: rc.l + 16, t: rc.t, r: rc.l + t.pos, b: rc.b } : { l: rc.l + t.pos + t.size, t: rc.t, r: rc.r - 16, b: rc.b };
+        ? pressed === 'page-'
+          ? { l: rc.l, t: rc.t + 16, r: rc.r, b: rc.t + t.pos }
+          : { l: rc.l, t: rc.t + t.pos + t.size, r: rc.r, b: rc.b - 16 }
+        : pressed === 'page-'
+          ? { l: rc.l + 16, t: rc.t, r: rc.l + t.pos, b: rc.b }
+          : { l: rc.l + t.pos + t.size, t: rc.t, r: rc.r - 16, b: rc.b };
       draw.fillColor(dc, pr.l, pr.t, pr.r, pr.b, draw.sysColor(21));
     }
     if (t.size && !disabled && info.max > info.min) {
-      const th = vert ? { l: rc.l, t: rc.t + t.pos, r: rc.r, b: rc.t + t.pos + t.size } : { l: rc.l + t.pos, t: rc.t, r: rc.l + t.pos + t.size, b: rc.b };
+      const th = vert
+        ? { l: rc.l, t: rc.t + t.pos, r: rc.r, b: rc.t + t.pos + t.size }
+        : { l: rc.l + t.pos, t: rc.t, r: rc.l + t.pos + t.size, b: rc.b };
       draw.buttonFrame(dc, th, false, false);
     }
   }
@@ -376,7 +583,8 @@ class Win32User {
         this.ncPaint(w, wm.active === wm.topLevel(w) && wm.appActive);
         return 0;
       case WM.NCACTIVATE:
-        if ((w.style & WS.caption) === WS.caption || w.menu) this.ncPaint(w, !!wp);
+        if ((w.style & WS.caption) === WS.caption || w.menu)
+          this.ncPaint(w, !!wp);
         return 1;
       case WM.PAINT: {
         const ps = host.heap.alloc(64);
@@ -393,12 +601,17 @@ class Win32User {
         const box = rgnBox(this.gdi.clip(dc));
         if (!box) return 1;
         const o = dc.org;
-        this.draw.fillRect(dc, { l: box.l - o.x, t: box.t - o.y, r: box.r - o.x, b: box.b - o.y }, br);
+        this.draw.fillRect(
+          dc,
+          { l: box.l - o.x, t: box.t - o.y, r: box.r - o.x, b: box.b - o.y },
+          br
+        );
         return 1;
       }
       case WM.SETTEXT:
         w.text = lp ? host.str(lp) : '';
-        if ((w.style & WS.caption) === WS.caption) this.ncPaint(w, wm.active === w);
+        if ((w.style & WS.caption) === WS.caption)
+          this.ncPaint(w, wm.active === w);
         return 1;
       case WM.GETTEXT: {
         if (!wp) return 0;
@@ -416,10 +629,22 @@ class Win32User {
         return 0;
       case WM.WINDOWPOSCHANGED: {
         const flags = m.r32(lp + 24);
-        if (!(flags & SWP.noClientMove)) yield* wm.send(w, WM.MOVE, 0, (((w.y + w.cl.t) & 0xffff) << 16) | ((w.x + w.cl.l) & 0xffff));
+        if (!(flags & SWP.noClientMove))
+          yield* wm.send(
+            w,
+            WM.MOVE,
+            0,
+            (((w.y + w.cl.t) & 0xffff) << 16) | ((w.x + w.cl.l) & 0xffff)
+          );
         if (!(flags & SWP.noClientSize)) {
-          const type = w.style & WS.maximize ? 2 : w.style & WS.minimize ? 1 : 0;
-          yield* wm.send(w, WM.SIZE, type, (((w.cl.b - w.cl.t) & 0xffff) << 16) | ((w.cl.r - w.cl.l) & 0xffff));
+          const type =
+            w.style & WS.maximize ? 2 : w.style & WS.minimize ? 1 : 0;
+          yield* wm.send(
+            w,
+            WM.SIZE,
+            type,
+            (((w.cl.b - w.cl.t) & 0xffff) << 16) | ((w.cl.r - w.cl.l) & 0xffff)
+          );
         }
         return 0;
       }
@@ -445,12 +670,22 @@ class Win32User {
           return 0;
         }
         const id = {
-          [HT.left]: 32644, [HT.right]: 32644, [HT.top]: 32645, [HT.bottom]: 32645, [HT.topLeft]: 32642,
-          [HT.bottomRight]: 32642, [HT.topRight]: 32643, [HT.bottomLeft]: 32643,
+          [HT.left]: 32644,
+          [HT.right]: 32644,
+          [HT.top]: 32645,
+          [HT.bottom]: 32645,
+          [HT.topLeft]: 32642,
+          [HT.bottomRight]: 32642,
+          [HT.topRight]: 32643,
+          [HT.bottomLeft]: 32643,
         }[ht];
-        if (id) this.setCursor(this.host.cursors ? this.host.cursors.system(id) : 0);
+        if (id)
+          this.setCursor(this.host.cursors ? this.host.cursors.system(id) : 0);
         else if (ht === HT.client) this.setCursor(w.cls ? w.cls.cursor : 0);
-        else this.setCursor(this.host.cursors ? this.host.cursors.system(32512) : 0);
+        else
+          this.setCursor(
+            this.host.cursors ? this.host.cursors.system(32512) : 0
+          );
         return 1;
       }
       case WM.CTLCOLORMSGBOX:
@@ -481,7 +716,13 @@ class Win32User {
       case WM.NCLBUTTONDOWN:
         return yield* this.ncButtonDown(w, wp, lp);
       case WM.NCLBUTTONDBLCLK:
-        if (wp === HT.caption && w.style & WS.maximizeBox) yield* wm.send(w, WM.SYSCOMMAND, w.style & WS.maximize ? SC.restore : SC.maximize, lp);
+        if (wp === HT.caption && w.style & WS.maximizeBox)
+          yield* wm.send(
+            w,
+            WM.SYSCOMMAND,
+            w.style & WS.maximize ? SC.restore : SC.maximize,
+            lp
+          );
         return 0;
       case WM.NCRBUTTONUP:
         return 0;
@@ -489,12 +730,18 @@ class Win32User {
         const c = wm.clientOrigin(w);
         const x = ((lp << 16) >> 16) + c.x;
         const y = (lp >> 16) + c.y;
-        yield* wm.send(w, WM.CONTEXTMENU, w.hwnd, ((y & 0xffff) << 16) | (x & 0xffff));
+        yield* wm.send(
+          w,
+          WM.CONTEXTMENU,
+          w.hwnd,
+          ((y & 0xffff) << 16) | (x & 0xffff)
+        );
         return 0;
       }
       case WM.CONTEXTMENU:
       case WM.MOUSEWHEEL:
-        if (w.style & WS.child && w.parent && w.parent !== wm.desktop) return yield* wm.send(w.parent, msg, wp, lp);
+        if (w.style & WS.child && w.parent && w.parent !== wm.desktop)
+          return yield* wm.send(w.parent, msg, wp, lp);
         return 0;
       case WM.SYSKEYDOWN:
         if (wp === 0x73 && lp & (1 << 29)) {
@@ -505,19 +752,22 @@ class Win32User {
       case WM.SYSKEYUP:
         if (wp === 0x12 || wp === 0x79) {
           const top = wm.topLevel(w);
-          if (top.menu && this.host.menus) yield* wm.send(top, WM.SYSCOMMAND, SC.keyMenu, 0);
+          if (top.menu && this.host.menus)
+            yield* wm.send(top, WM.SYSCOMMAND, SC.keyMenu, 0);
         }
         return 0;
       case WM.SYSCHAR: {
         const top = wm.topLevel(w);
-        if (top.menu && this.host.menus) yield* wm.send(top, WM.SYSCOMMAND, SC.keyMenu, wp);
+        if (top.menu && this.host.menus)
+          yield* wm.send(top, WM.SYSCOMMAND, SC.keyMenu, wp);
         else if (wm.onBeep) wm.onBeep();
         return 0;
       }
       case WM.KEYUP:
         if (wp === 0x79) {
           const top = wm.topLevel(w);
-          if (top.menu && this.host.menus) yield* wm.send(top, WM.SYSCOMMAND, SC.keyMenu, 0);
+          if (top.menu && this.host.menus)
+            yield* wm.send(top, WM.SYSCOMMAND, SC.keyMenu, 0);
         }
         return 0;
       case WM.CANCELMODE:
@@ -595,22 +845,37 @@ class Win32User {
       case HT.close:
       case HT.minButton:
       case HT.maxButton: {
-        const part = ht === HT.close ? 'close' : ht === HT.minButton ? 'min' : 'max';
+        const part =
+          ht === HT.close ? 'close' : ht === HT.minButton ? 'min' : 'max';
         if (part === 'close' && w.noClose) return 0;
         if (part === 'max' && !(w.style & WS.maximizeBox)) return 0;
         if (part === 'min' && !(w.style & WS.minimizeBox)) return 0;
         const ok = yield* this.trackButton(w, part, ht);
         if (!ok) return 0;
-        const cmd = part === 'close' ? SC.close : part === 'min' ? SC.minimize : w.style & WS.maximize ? SC.restore : SC.maximize;
+        const cmd =
+          part === 'close'
+            ? SC.close
+            : part === 'min'
+              ? SC.minimize
+              : w.style & WS.maximize
+                ? SC.restore
+                : SC.maximize;
         yield* wm.send(w, WM.SYSCOMMAND, cmd, lp);
         return 0;
       }
       case HT.menu:
-        if (this.host.menus) yield* this.host.menus.trackBar(w, (lp << 16) >> 16, lp >> 16);
+        if (this.host.menus)
+          yield* this.host.menus.trackBar(w, (lp << 16) >> 16, lp >> 16);
         return 0;
       case HT.vscroll:
       case HT.hscroll:
-        yield* this.trackScroll(w, ht === HT.vscroll ? 1 : 0, (lp << 16) >> 16, lp >> 16, null);
+        yield* this.trackScroll(
+          w,
+          ht === HT.vscroll ? 1 : 0,
+          (lp << 16) >> 16,
+          lp >> 16,
+          null
+        );
         return 0;
       case HT.left:
       case HT.right:
@@ -659,7 +924,14 @@ class Win32User {
       const code = typeof ch === 'number' ? ch : ch.charCodeAt(0);
       const b = charToCp1252(code);
       if (b < 0) return false;
-      this.wm.queue.unshift({ hwnd: msg.hwnd, msg: msg.msg === WM.KEYDOWN ? WM.CHAR : WM.SYSCHAR, wp: b, lp: msg.lp, time: msg.time, pt: msg.pt });
+      this.wm.queue.unshift({
+        hwnd: msg.hwnd,
+        msg: msg.msg === WM.KEYDOWN ? WM.CHAR : WM.SYSCHAR,
+        wp: b,
+        lp: msg.lp,
+        time: msg.time,
+        pt: msg.pt,
+      });
       return true;
     }
     return false;
@@ -669,11 +941,22 @@ class Win32User {
   *dispatch(msg) {
     const wm = this.wm;
     const host = this.host;
-    if (msg.msg === WM.TIMER && msg.lp) return yield host.callback(msg.lp, [msg.hwnd, WM.TIMER, msg.wp, host.ticks()]);
+    if (msg.msg === WM.TIMER && msg.lp)
+      return yield host.callback(msg.lp, [
+        msg.hwnd,
+        WM.TIMER,
+        msg.wp,
+        host.ticks(),
+      ]);
     const w = wm.win(msg.hwnd);
     if (!w) return 0;
     const r = yield* wm.send(w, msg.msg, msg.wp, msg.lp);
-    if (msg.msg === WM.PAINT && !w.destroyed && (w.upd.length || w.internalPaint)) wm.validate(w, null);
+    if (
+      msg.msg === WM.PAINT &&
+      !w.destroyed &&
+      (w.upd.length || w.internalPaint)
+    )
+      wm.validate(w, null);
     if (msg.msg === WM.PAINT) wm.present();
     return r;
   }
@@ -685,21 +968,24 @@ class Win32User {
     this.ncPaint(w, true);
     yield* wm.setCapture(w);
     let result = false;
-    yield* this.modal(function* (msg) {
-      if (msg.msg === WM.MOUSEMOVE || msg.msg === WM.LBUTTONUP) {
-        const inside = this.hitTest(w, msg.pt.x, msg.pt.y) === ht;
-        if (inside !== this.track.inside) {
-          this.track.inside = inside;
-          this.ncPaint(w, true);
+    // eslint-disable-next-line require-yield
+    yield* this.modal(
+      function* (msg) {
+        if (msg.msg === WM.MOUSEMOVE || msg.msg === WM.LBUTTONUP) {
+          const inside = this.hitTest(w, msg.pt.x, msg.pt.y) === ht;
+          if (inside !== this.track.inside) {
+            this.track.inside = inside;
+            this.ncPaint(w, true);
+          }
+          if (msg.msg === WM.LBUTTONUP) {
+            result = inside;
+            return 'done';
+          }
+          return true;
         }
-        if (msg.msg === WM.LBUTTONUP) {
-          result = inside;
-          return 'done';
-        }
-        return true;
-      }
-      return false;
-    }.bind(this));
+        return false;
+      }.bind(this)
+    );
     this.track = null;
     yield* wm.setCapture(null);
     if (!w.destroyed) this.ncPaint(w, wm.active === w);
@@ -713,34 +999,38 @@ class Win32User {
     const r0 = { x: w.x, y: w.y, w: w.w, h: w.h };
     yield* wm.send(w, WM.ENTERSIZEMOVE, 0, 0);
     yield* wm.setCapture(w);
-    yield* this.modal(function* (msg) {
-      if (msg.msg !== WM.MOUSEMOVE && msg.msg !== WM.LBUTTONUP) return false;
-      const dx = msg.pt.x - start.x;
-      const dy = msg.pt.y - start.y;
-      let { x, y, w: cw, h: ch } = r0;
-      if (ht === HT.caption) {
-        x += dx;
-        y += dy;
-      } else {
-        if (ht === HT.left || ht === HT.topLeft || ht === HT.bottomLeft) {
+    yield* this.modal(
+      function* (msg) {
+        if (msg.msg !== WM.MOUSEMOVE && msg.msg !== WM.LBUTTONUP) return false;
+        const dx = msg.pt.x - start.x;
+        const dy = msg.pt.y - start.y;
+        let { x, y, w: cw, h: ch } = r0;
+        if (ht === HT.caption) {
           x += dx;
-          cw -= dx;
-        }
-        if (ht === HT.right || ht === HT.topRight || ht === HT.bottomRight) cw += dx;
-        if (ht === HT.top || ht === HT.topLeft || ht === HT.topRight) {
           y += dy;
-          ch -= dy;
+        } else {
+          if (ht === HT.left || ht === HT.topLeft || ht === HT.bottomLeft) {
+            x += dx;
+            cw -= dx;
+          }
+          if (ht === HT.right || ht === HT.topRight || ht === HT.bottomRight)
+            cw += dx;
+          if (ht === HT.top || ht === HT.topLeft || ht === HT.topRight) {
+            y += dy;
+            ch -= dy;
+          }
+          if (ht === HT.bottom || ht === HT.bottomLeft || ht === HT.bottomRight)
+            ch += dy;
+          cw = Math.max(cw, 112);
+          ch = Math.max(ch, 27);
         }
-        if (ht === HT.bottom || ht === HT.bottomLeft || ht === HT.bottomRight) ch += dy;
-        cw = Math.max(cw, 112);
-        ch = Math.max(ch, 27);
-      }
-      if (x !== w.x || y !== w.y || cw !== w.w || ch !== w.h) {
-        yield* wm.setPos(w, 0, x, y, cw, ch, SWP.noZOrder | SWP.noActivate);
-        yield* wm.updateNow(wm.desktop, true);
-      }
-      return msg.msg === WM.LBUTTONUP ? 'done' : true;
-    }.bind(this));
+        if (x !== w.x || y !== w.y || cw !== w.w || ch !== w.h) {
+          yield* wm.setPos(w, 0, x, y, cw, ch, SWP.noZOrder | SWP.noActivate);
+          yield* wm.updateNow(wm.desktop, true);
+        }
+        return msg.msg === WM.LBUTTONUP ? 'done' : true;
+      }.bind(this)
+    );
     yield* wm.setCapture(null);
     yield* wm.send(w, WM.EXITSIZEMOVE, 0, 0);
   }
@@ -775,7 +1065,8 @@ class Win32User {
     const lpCtl = ctl ? w.hwnd : 0;
     const code = { 'line-': 0, 'line+': 1, 'page-': 2, 'page+': 3 }[part];
     this.track = { hwnd: w.hwnd, bar: ctl ? 2 : bar, part, inside: true };
-    const repaint = () => (ctl ? ctl.repaint() : this.ncPaint(w, wm.active === wm.topLevel(w)));
+    const repaint = () =>
+      ctl ? ctl.repaint() : this.ncPaint(w, wm.active === wm.topLevel(w));
     repaint();
     yield* wm.setCapture(w);
     const grab = p - t.pos;
@@ -784,50 +1075,67 @@ class Win32User {
     const timerId = 0xfffe;
     wm.setTimer(w.hwnd, timerId, 350, 0);
     let first = true;
-    yield* this.modal(function* (msg) {
-      if (msg.msg === WM.TIMER && msg.hwnd === w.hwnd && msg.wp === timerId) {
-        if (first) {
-          wm.setTimer(w.hwnd, timerId, 50, 0);
-          first = false;
+    yield* this.modal(
+      function* (msg) {
+        if (msg.msg === WM.TIMER && msg.hwnd === w.hwnd && msg.wp === timerId) {
+          if (first) {
+            wm.setTimer(w.hwnd, timerId, 50, 0);
+            first = false;
+          }
+          if (part !== 'thumb' && this.track.inside) {
+            const tt = this.thumb(info, len);
+            const cur = this.track.last ?? p;
+            const still =
+              part === 'page-'
+                ? cur < tt.pos
+                : part === 'page+'
+                  ? cur >= tt.pos + tt.size
+                  : true;
+            if (still) yield* wm.send(notify, msgId, code, lpCtl);
+          }
+          return true;
         }
-        if (part !== 'thumb' && this.track.inside) {
-          const tt = this.thumb(info, len);
-          const cur = this.track.last ?? p;
-          const still = part === 'page-' ? cur < tt.pos : part === 'page+' ? cur >= tt.pos + tt.size : true;
-          if (still) yield* wm.send(notify, msgId, code, lpCtl);
+        if (msg.msg !== WM.MOUSEMOVE && msg.msg !== WM.LBUTTONUP) return false;
+        const q = at(msg.pt.x, msg.pt.y);
+        this.track.last = q;
+        if (part === 'thumb') {
+          const tt = this.thumb({ ...info, track: undefined }, len);
+          const span = info.max - info.min + 1 - Math.max(info.page, 1);
+          const free = Math.max(1, tt.track - tt.size);
+          let k = (q - grab - 16) / free;
+          k = Math.max(0, Math.min(1, k));
+          const pos = Math.round(info.min + k * span);
+          if (msg.msg === WM.LBUTTONUP) {
+            info.track = undefined;
+            yield* wm.send(
+              notify,
+              msgId,
+              (4 | ((pos & 0xffff) << 16)) >>> 0,
+              lpCtl
+            );
+            return 'done';
+          }
+          if (pos !== lastPos) {
+            lastPos = pos;
+            info.track = pos;
+            repaint();
+            yield* wm.send(
+              notify,
+              msgId,
+              (5 | ((pos & 0xffff) << 16)) >>> 0,
+              lpCtl
+            );
+          }
+          return true;
         }
-        return true;
-      }
-      if (msg.msg !== WM.MOUSEMOVE && msg.msg !== WM.LBUTTONUP) return false;
-      const q = at(msg.pt.x, msg.pt.y);
-      this.track.last = q;
-      if (part === 'thumb') {
-        const tt = this.thumb({ ...info, track: undefined }, len);
-        const span = info.max - info.min + 1 - Math.max(info.page, 1);
-        const free = Math.max(1, tt.track - tt.size);
-        let k = (q - grab - 16) / free;
-        k = Math.max(0, Math.min(1, k));
-        const pos = Math.round(info.min + k * span);
-        if (msg.msg === WM.LBUTTONUP) {
-          info.track = undefined;
-          yield* wm.send(notify, msgId, (4 | ((pos & 0xffff) << 16)) >>> 0, lpCtl);
-          return 'done';
-        }
-        if (pos !== lastPos) {
-          lastPos = pos;
-          info.track = pos;
+        const inside = q >= 0 && q < len;
+        if (inside !== this.track.inside) {
+          this.track.inside = inside;
           repaint();
-          yield* wm.send(notify, msgId, (5 | ((pos & 0xffff) << 16)) >>> 0, lpCtl);
         }
-        return true;
-      }
-      const inside = q >= 0 && q < len;
-      if (inside !== this.track.inside) {
-        this.track.inside = inside;
-        repaint();
-      }
-      return msg.msg === WM.LBUTTONUP ? 'done' : true;
-    }.bind(this));
+        return msg.msg === WM.LBUTTONUP ? 'done' : true;
+      }.bind(this)
+    );
     wm.killTimer(w.hwnd, timerId);
     this.track = null;
     info.track = undefined;
@@ -847,21 +1155,44 @@ class Win32User {
       info.min = si.min;
       info.max = si.max;
     }
-    if (mask & 2) info.page = Math.max(0, Math.min(si.page, info.max - info.min + 1));
+    if (mask & 2)
+      info.page = Math.max(0, Math.min(si.page, info.max - info.min + 1));
     if (mask & 4) info.pos = si.pos;
     const span = info.max - info.min + 1 - Math.max(info.page, 1);
-    info.pos = Math.max(info.min, Math.min(info.pos, info.min + Math.max(span, 0)));
-    const need = info.max > info.min && (!info.page || info.page <= info.max - info.min);
+    info.pos = Math.max(
+      info.min,
+      Math.min(info.pos, info.min + Math.max(span, 0))
+    );
+    const need =
+      info.max > info.min && (!info.page || info.page <= info.max - info.min);
     const keep = mask & 8;
-    const show = need || (keep && (bar === 0 ? w.style & WS.hscroll : w.style & WS.vscroll) && info.shown);
-    if (bar < 2 && (mask & 3) && show !== info.shown) {
+    const show =
+      need ||
+      (keep &&
+        (bar === 0 ? w.style & WS.hscroll : w.style & WS.vscroll) &&
+        info.shown);
+    if (bar < 2 && mask & 3 && show !== info.shown) {
       info.shown = !!show;
       if (show) w.style |= bar ? WS.vscroll : WS.hscroll;
       else w.style &= ~(bar ? WS.vscroll : WS.hscroll);
-      yield* this.wm.setPos(w, 0, 0, 0, 0, 0, SWP.noSize | SWP.noMove | SWP.noZOrder | SWP.noActivate | SWP.frameChanged);
-    } else if (redraw && info.shown) this.ncPaint(w, this.wm.active === this.wm.topLevel(w));
+      yield* this.wm.setPos(
+        w,
+        0,
+        0,
+        0,
+        0,
+        0,
+        SWP.noSize |
+          SWP.noMove |
+          SWP.noZOrder |
+          SWP.noActivate |
+          SWP.frameChanged
+      );
+    } else if (redraw && info.shown)
+      this.ncPaint(w, this.wm.active === this.wm.topLevel(w));
     return info.pos;
   }
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { Win32User, SC, WIN_CURSORS };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { Win32User, SC, WIN_CURSORS };

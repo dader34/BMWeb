@@ -4,7 +4,30 @@
  * passes in wParam, parent notifications, colours from WM_CTLCOLOR*).
  */
 
-const BS = { push: 0, defPush: 1, check: 2, autoCheck: 3, radio: 4, state3: 5, auto3: 6, group: 7, autoRadio: 9, ownerDraw: 0xb, typeMask: 0xf, leftText: 0x20, left: 0x100, right: 0x200, center: 0x300, top: 0x400, bottom: 0x800, vcenter: 0xc00, pushLike: 0x1000, multiLine: 0x2000, notify: 0x4000, flat: 0x8000 };
+const BS = {
+  push: 0,
+  defPush: 1,
+  check: 2,
+  autoCheck: 3,
+  radio: 4,
+  state3: 5,
+  auto3: 6,
+  group: 7,
+  autoRadio: 9,
+  ownerDraw: 0xb,
+  typeMask: 0xf,
+  leftText: 0x20,
+  left: 0x100,
+  right: 0x200,
+  center: 0x300,
+  top: 0x400,
+  bottom: 0x800,
+  vcenter: 0xc00,
+  pushLike: 0x1000,
+  multiLine: 0x2000,
+  notify: 0x4000,
+  flat: 0x8000,
+};
 const BST = { checked: 1, indeterminate: 2, pushed: 4, focus: 8 };
 
 /** Helpers shared by the built-in controls. */
@@ -25,13 +48,25 @@ class Win32ControlKit {
     const host = this.host;
     const key = `#${name}Proc`;
     host.define('user32.dll', {
-      [key]: [4, function* (h, msg, wp, lp) {
-        const w = host.wm.win(h);
-        if (!w) return 0;
-        return yield* proc(w, msg, wp, lp);
-      }],
+      [key]: [
+        4,
+        function* (h, msg, wp, lp) {
+          const w = host.wm.win(h);
+          if (!w) return 0;
+          return yield* proc(w, msg, wp, lp);
+        },
+      ],
     });
-    this.wm.registerClass({ name, style, wndProc: host.procAddress('user32.dll', key), clsExtra: 0, wndExtra: extra, background: 0, cursor: host.cursors ? host.cursors.system(32512) : 0, builtin: true });
+    this.wm.registerClass({
+      name,
+      style,
+      wndProc: host.procAddress('user32.dll', key),
+      clsExtra: 0,
+      wndExtra: extra,
+      background: 0,
+      cursor: host.cursors ? host.cursors.system(32512) : 0,
+      builtin: true,
+    });
   }
 
   /** The control's font, or the default GUI font. */
@@ -43,14 +78,24 @@ class Win32ControlKit {
   *notify(w, code) {
     const p = w.parent;
     if (!p || p === this.wm.desktop) return 0;
-    return yield* this.wm.send(p, WM.COMMAND, ((code & 0xffff) << 16) | (w.id & 0xffff), w.hwnd);
+    return yield* this.wm.send(
+      p,
+      WM.COMMAND,
+      ((code & 0xffff) << 16) | (w.id & 0xffff),
+      w.hwnd
+    );
   }
 
   /** Ask the parent for colours (WM_CTLCOLOR*); returns the brush. Yields. */
   *colors(w, hdc, msg) {
     const p = w.parent && w.parent !== this.wm.desktop ? w.parent : w;
     const br = yield* this.wm.send(p, msg, hdc, w.hwnd);
-    return br || this.user.sysBrushes[msg === WM.CTLCOLOREDIT || msg === WM.CTLCOLORLISTBOX ? 5 : 15];
+    return (
+      br ||
+      this.user.sysBrushes[
+        msg === WM.CTLCOLOREDIT || msg === WM.CTLCOLORLISTBOX ? 5 : 15
+      ]
+    );
   }
 
   /** Run a painter on WM_PAINT, into the DC in wParam when one is given. Yields. */
@@ -86,7 +131,12 @@ class Win32ControlKit {
     if (!disabled) return this.draw.text(dc, str, rc, fmt);
     const old = dc.textColor;
     dc.textColor = this.draw.sysColor(20);
-    this.draw.text(dc, str, { l: rc.l + 1, t: rc.t + 1, r: rc.r + 1, b: rc.b + 1 }, fmt);
+    this.draw.text(
+      dc,
+      str,
+      { l: rc.l + 1, t: rc.t + 1, r: rc.r + 1, b: rc.b + 1 },
+      fmt
+    );
     dc.textColor = this.draw.sysColor(16);
     const r = this.draw.text(dc, str, rc, fmt);
     dc.textColor = old;
@@ -112,7 +162,20 @@ class Win32ControlKit {
   *drawItem(w, type, item, action, state, hdc, rc, data) {
     const m = this.host.mem;
     const p = this.host.heap.alloc(48);
-    [type, w.id, item, action, state, w.hwnd, hdc, rc.l, rc.t, rc.r, rc.b, data].forEach((v, i) => m.w32(p + 4 * i, v));
+    [
+      type,
+      w.id,
+      item,
+      action,
+      state,
+      w.hwnd,
+      hdc,
+      rc.l,
+      rc.t,
+      rc.r,
+      rc.b,
+      data,
+    ].forEach((v, i) => m.w32(p + 4 * i, v));
     const r = yield* this.wm.send(w.parent, WM.DRAWITEM, w.id, p);
     this.host.heap.free(p);
     return r;
@@ -127,7 +190,8 @@ class Win32ControlKit {
 function win32ButtonClass(kit) {
   const { wm, draw } = kit;
   const type = (w) => w.style & BS.typeMask;
-  const isCheck = (t) => t === BS.check || t === BS.autoCheck || t === BS.state3 || t === BS.auto3;
+  const isCheck = (t) =>
+    t === BS.check || t === BS.autoCheck || t === BS.state3 || t === BS.auto3;
   const isRadio = (t) => t === BS.radio || t === BS.autoRadio;
   const state = (w) => {
     if (!w.btn) w.btn = { state: 0, image: 0, imageType: 0 };
@@ -138,7 +202,8 @@ function win32ButtonClass(kit) {
     let fmt = 0;
     const st = w.style;
     const h = st & BS.center;
-    if (t === BS.push || t === BS.defPush || st & BS.pushLike) fmt |= h === BS.left ? 0 : h === BS.right ? 2 : 1;
+    if (t === BS.push || t === BS.defPush || st & BS.pushLike)
+      fmt |= h === BS.left ? 0 : h === BS.right ? 2 : 1;
     else fmt |= h === BS.center ? 1 : h === BS.right ? 2 : 0;
     if (st & BS.multiLine) fmt |= 0x10;
     else fmt |= 0x20;
@@ -147,7 +212,12 @@ function win32ButtonClass(kit) {
 
   /** Place text vertically in a rectangle; returns the text rectangle. */
   const placeText = (dc, w, str, rc, fmt) => {
-    const calc = draw.text(dc, str, { ...rc }, fmt | 0x400 | (fmt & 0x10 ? 0 : 0x20));
+    const calc = draw.text(
+      dc,
+      str,
+      { ...rc },
+      fmt | 0x400 | (fmt & 0x10 ? 0 : 0x20)
+    );
     const th = calc.rect.b - calc.rect.t;
     const v = w.style & BS.vcenter;
     let top = rc.t + ((rc.b - rc.t - th) >> 1);
@@ -169,12 +239,19 @@ function win32ButtonClass(kit) {
     const focused = wm.focus === w;
     dc.font = kit.font(w);
     if (t === BS.ownerDraw) {
-      const ods = (s.state & BST.pushed ? 1 : 0) | (disabled ? 4 : 0) | (focused ? 0x10 : 0);
+      const ods =
+        (s.state & BST.pushed ? 1 : 0) |
+        (disabled ? 4 : 0) |
+        (focused ? 0x10 : 0);
       yield* kit.drawItem(w, 4, 0, 1, ods, hdc, rc, 0);
       return;
     }
     const pushLike = t === BS.push || t === BS.defPush || w.style & BS.pushLike;
-    const brush = yield* kit.colors(w, hdc, pushLike ? WM.CTLCOLORBTN : WM.CTLCOLORSTATIC);
+    const brush = yield* kit.colors(
+      w,
+      hdc,
+      pushLike ? WM.CTLCOLORBTN : WM.CTLCOLORSTATIC
+    );
     dc.bkMode = 1;
     const str = w.text;
     if (pushLike) {
@@ -183,7 +260,9 @@ function win32ButtonClass(kit) {
         draw.frameRect(dc, r, kit.gdi.stock[4]);
         r = { l: r.l + 1, t: r.t + 1, r: r.r - 1, b: r.b - 1 };
       }
-      const pushed = s.state & BST.pushed || (w.style & BS.pushLike && s.state & BST.checked);
+      const pushed =
+        s.state & BST.pushed ||
+        (w.style & BS.pushLike && s.state & BST.checked);
       if (w.style & BS.flat) {
         draw.fillColor(dc, r.l, r.t, r.r, r.b, draw.sysColor(15));
         draw.frameRect(dc, r, kit.gdi.stock[pushed ? 2 : 4]);
@@ -199,14 +278,33 @@ function win32ButtonClass(kit) {
           const mem = kit.gdi.newDC({ type: 'memory' });
           const md = kit.host.obj(mem);
           md.bitmap = s.image;
-          kit.gdi.blit(dc, bx, by, b.surface.w, b.surface.h, md, 0, 0, b.surface.w, b.surface.h, 0xcc0020);
+          kit.gdi.blit(
+            dc,
+            bx,
+            by,
+            b.surface.w,
+            b.surface.h,
+            md,
+            0,
+            0,
+            b.surface.w,
+            b.surface.h,
+            0xcc0020
+          );
           kit.host.closeHandle(mem);
         }
       } else if (str) {
         const tr = placeText(dc, w, str, inner, fmt);
-        kit.text(dc, str, { l: tr.l + off, t: tr.t + off, r: tr.r + off, b: tr.b + off }, fmt & ~3, disabled);
+        kit.text(
+          dc,
+          str,
+          { l: tr.l + off, t: tr.t + off, r: tr.r + off, b: tr.b + off },
+          fmt & ~3,
+          disabled
+        );
       }
-      if (focused && kit.cues()) draw.focusRect(dc, { l: r.l + 3, t: r.t + 3, r: r.r - 3, b: r.b - 3 });
+      if (focused && kit.cues())
+        draw.focusRect(dc, { l: r.l + 3, t: r.t + 3, r: r.r - 3, b: r.b - 3 });
       return;
     }
     if (t === BS.group) {
@@ -215,10 +313,19 @@ function win32ButtonClass(kit) {
       const frame = { l: 0, t: (tm.height >> 1) - 1, r: cw, b: ch };
       draw.edge(dc, frame, 6, 15);
       if (str) {
-        const calc = draw.text(dc, str, { l: 0, t: 0, r: cw, b: ch }, 0x20 | 0x400);
+        const calc = draw.text(
+          dc,
+          str,
+          { l: 0, t: 0, r: cw, b: ch },
+          0x20 | 0x400
+        );
         const tw = calc.rect.r - calc.rect.l;
         const tr = { l: 8, t: 0, r: Math.min(cw - 2, 8 + tw), b: tm.height };
-        draw.fillRect(dc, { l: tr.l - 1, t: tr.t, r: tr.r + 1, b: tr.b }, brush);
+        draw.fillRect(
+          dc,
+          { l: tr.l - 1, t: tr.t, r: tr.r + 1, b: tr.b },
+          brush
+        );
         kit.text(dc, str, tr, 0x20, disabled);
       }
       return;
@@ -234,14 +341,28 @@ function win32ButtonClass(kit) {
     else if (v === BS.bottom) by = ch - boxSize;
     const bx = leftText ? cw - boxSize : 0;
     const box = { l: bx, t: by, r: bx + boxSize, b: by + boxSize };
-    const st = (isRadio(t) ? 4 : 0) | (s.state & BST.checked ? 0x400 : 0) | (s.state & BST.indeterminate ? 8 | 0x400 : 0) | (s.state & BST.pushed ? 0x200 : 0) | (disabled ? 0x100 : 0) | (w.style & BS.flat ? 0x4000 : 0);
+    const st =
+      (isRadio(t) ? 4 : 0) |
+      (s.state & BST.checked ? 0x400 : 0) |
+      (s.state & BST.indeterminate ? 8 | 0x400 : 0) |
+      (s.state & BST.pushed ? 0x200 : 0) |
+      (disabled ? 0x100 : 0) |
+      (w.style & BS.flat ? 0x4000 : 0);
     draw.frameControl(dc, box, 4, st);
-    const textRc = leftText ? { l: 0, t: 0, r: cw - boxSize - 4, b: ch } : { l: boxSize + 4, t: 0, r: cw, b: ch };
+    const textRc = leftText
+      ? { l: 0, t: 0, r: cw - boxSize - 4, b: ch }
+      : { l: boxSize + 4, t: 0, r: cw, b: ch };
     if (str) {
       const fmt = textFormat(w, t);
       const tr = placeText(dc, w, str, textRc, fmt);
       kit.text(dc, str, tr, fmt & ~3, disabled);
-      if (focused && kit.cues()) draw.focusRect(dc, { l: tr.l - 1, t: tr.t - 1, r: Math.min(tr.r + 1, cw), b: Math.min(tr.b + 1, ch) });
+      if (focused && kit.cues())
+        draw.focusRect(dc, {
+          l: tr.l - 1,
+          t: tr.t - 1,
+          r: Math.min(tr.r + 1, cw),
+          b: Math.min(tr.b + 1, ch),
+        });
     }
   };
 
@@ -249,8 +370,12 @@ function win32ButtonClass(kit) {
   const click = function* (w) {
     const t = type(w);
     const s = state(w);
-    if (t === BS.autoCheck) s.state = (s.state & ~3) | (s.state & BST.checked ? 0 : 1);
-    else if (t === BS.auto3) s.state = (s.state & ~3) | ((s.state & 3) === 0 ? 1 : (s.state & 3) === 1 ? 2 : 0);
+    if (t === BS.autoCheck)
+      s.state = (s.state & ~3) | (s.state & BST.checked ? 0 : 1);
+    else if (t === BS.auto3)
+      s.state =
+        (s.state & ~3) |
+        ((s.state & 3) === 0 ? 1 : (s.state & 3) === 1 ? 2 : 0);
     else if (t === BS.autoRadio) {
       s.state |= BST.checked;
       for (const sib of groupOf(w)) {
@@ -385,7 +510,12 @@ function win32ButtonClass(kit) {
         return yield* kit.def(w, msg, wp, lp);
       case WM.CHAR:
         if (wp === 0x2b || wp === 0x3d) {
-          if (t === BS.check || t === BS.autoCheck || t === BS.state3 || t === BS.auto3) {
+          if (
+            t === BS.check ||
+            t === BS.autoCheck ||
+            t === BS.state3 ||
+            t === BS.auto3
+          ) {
             s.state = (s.state & ~3) | 1;
             yield* kit.repaint(w);
             yield* kit.notify(w, 0);
@@ -401,7 +531,8 @@ function win32ButtonClass(kit) {
         return yield* kit.def(w, msg, wp, lp);
       case 0xf0: // BM_GETCHECK
         return s.state & 3;
-      case 0xf1: { // BM_SETCHECK
+      case 0xf1: {
+        // BM_SETCHECK
         const v = (t === BS.state3 || t === BS.auto3 ? wp : wp ? 1 : 0) & 3;
         if ((s.state & 3) !== v) {
           s.state = (s.state & ~3) | v;
@@ -415,7 +546,8 @@ function win32ButtonClass(kit) {
       }
       case 0xf2: // BM_GETSTATE
         return s.state;
-      case 0xf3: { // BM_SETSTATE
+      case 0xf3: {
+        // BM_SETSTATE
         const v = wp ? s.state | BST.pushed : s.state & ~BST.pushed;
         if (v !== s.state) {
           s.state = v;
@@ -433,7 +565,8 @@ function win32ButtonClass(kit) {
         return 0;
       case 0xf6: // BM_GETIMAGE
         return s.image;
-      case 0xf7: { // BM_SETIMAGE
+      case 0xf7: {
+        // BM_SETIMAGE
         const old = s.image;
         s.image = lp;
         s.imageType = wp;
@@ -458,7 +591,16 @@ function win32StaticClass(kit) {
     const k = kind(w);
     dc.font = kit.font(w);
     if (k === 0xd) {
-      yield* kit.drawItem(w, 5, 0, 1, w.style & WS.disabled ? 4 : 0, hdc, rc, 0);
+      yield* kit.drawItem(
+        w,
+        5,
+        0,
+        1,
+        w.style & WS.disabled ? 4 : 0,
+        hdc,
+        rc,
+        0
+      );
       return;
     }
     const sunken = w.style & 0x1000;
@@ -497,13 +639,34 @@ function win32StaticClass(kit) {
           if (b) {
             const mem = kit.gdi.newDC({ type: 'memory' });
             host.obj(mem).bitmap = st.image;
-            kit.gdi.blit(dc, 0, 0, b.surface.w, b.surface.h, host.obj(mem), 0, 0, b.surface.w, b.surface.h, 0xcc0020);
+            kit.gdi.blit(
+              dc,
+              0,
+              0,
+              b.surface.w,
+              b.surface.h,
+              host.obj(mem),
+              0,
+              0,
+              b.surface.w,
+              b.surface.h,
+              0xcc0020
+            );
             host.closeHandle(mem);
           }
         }
       }
     } else if (w.text) {
-      let fmt = k === 1 ? 1 | 0x10 : k === 2 ? 2 | 0x10 : k === 0xb ? 0x20 : k === 0xc ? 0x40 : 0x10 | 0x40;
+      let fmt =
+        k === 1
+          ? 1 | 0x10
+          : k === 2
+            ? 2 | 0x10
+            : k === 0xb
+              ? 0x20
+              : k === 0xc
+                ? 0x40
+                : 0x10 | 0x40;
       if (w.style & 0x80) fmt |= 0x800;
       if (w.style & 0x200) fmt = (fmt & ~0x10) | 0x20 | 4;
       const ell = w.style & 0xc000;
@@ -532,7 +695,8 @@ function win32StaticClass(kit) {
         return 0;
       case WM.SETTEXT: {
         const r = yield* kit.def(w, msg, wp, lp);
-        if (kind(w) === 3 && host.icons && lp) w.stat.image = host.icons.fromResource(host.str(lp), false) || 0;
+        if (kind(w) === 3 && host.icons && lp)
+          w.stat.image = host.icons.fromResource(host.str(lp), false) || 0;
         yield* kit.repaint(w);
         return r;
       }
@@ -542,10 +706,12 @@ function win32StaticClass(kit) {
         return 0;
       case WM.LBUTTONDOWN:
       case WM.LBUTTONDBLCLK:
-        if (w.style & 0x100) yield* kit.notify(w, msg === WM.LBUTTONDOWN ? 0 : 1);
+        if (w.style & 0x100)
+          yield* kit.notify(w, msg === WM.LBUTTONDOWN ? 0 : 1);
         return 0;
       case 0x170: // STM_SETICON
-      case 0x172: { // STM_SETIMAGE
+      case 0x172: {
+        // STM_SETIMAGE
         const old = w.stat.image;
         w.stat.image = msg === 0x170 ? wp : lp;
         yield* kit.repaint(w);
@@ -567,7 +733,15 @@ function win32ScrollBarClass(kit) {
   const { wm, user, draw, host } = kit;
   const ctlOf = (w) => {
     if (!w.ctl) {
-      const info = { min: 0, max: 0, page: 0, pos: 0, track: undefined, shown: true, disabled: 0 };
+      const info = {
+        min: 0,
+        max: 0,
+        page: 0,
+        pos: 0,
+        track: undefined,
+        shown: true,
+        disabled: 0,
+      };
       w.ctl = {
         scroll: info,
         info,
@@ -592,21 +766,33 @@ function win32ScrollBarClass(kit) {
     const { w: cw, h: ch } = kit.size(w);
     if (w.style & 0x18) {
       draw.fillColor(dc, 0, 0, cw, ch, draw.sysColor(15));
-      if (w.style & 0x10) draw.frameControl(dc, { l: 0, t: 0, r: cw, b: ch }, 3, 8);
+      if (w.style & 0x10)
+        draw.frameControl(dc, { l: 0, t: 0, r: cw, b: ch }, 3, 8);
       return;
     }
-    user.paintScrollBar(dc, w, c.vert ? 1 : 0, { l: 0, t: 0, r: cw, b: ch }, c.info);
+    user.paintScrollBar(
+      dc,
+      w,
+      c.vert ? 1 : 0,
+      { l: 0, t: 0, r: cw, b: ch },
+      c.info
+    );
   };
+  // eslint-disable-next-line require-yield
   const set = function* (w, si, redraw) {
     const info = ctlOf(w).info;
     if (si.mask & 1) {
       info.min = si.min;
       info.max = si.max;
     }
-    if (si.mask & 2) info.page = Math.max(0, Math.min(si.page, info.max - info.min + 1));
+    if (si.mask & 2)
+      info.page = Math.max(0, Math.min(si.page, info.max - info.min + 1));
     if (si.mask & 4) info.pos = si.pos;
     const span = info.max - info.min + 1 - Math.max(info.page, 1);
-    info.pos = Math.max(info.min, Math.min(info.pos, info.min + Math.max(span, 0)));
+    info.pos = Math.max(
+      info.min,
+      Math.min(info.pos, info.min + Math.max(span, 0))
+    );
     if (redraw) ctlOf(w).repaint();
     return info.pos;
   };
@@ -617,6 +803,7 @@ function win32ScrollBarClass(kit) {
     switch (msg) {
       case WM.PAINT:
       case WM.PRINTCLIENT:
+        // eslint-disable-next-line require-yield
         return yield* kit.paint(w, wp, function* (hdc, dc) {
           paintTo(w, dc);
         });
@@ -633,7 +820,16 @@ function win32ScrollBarClass(kit) {
         return 0;
       }
       case WM.KEYDOWN: {
-        const codes = { 0x21: 2, 0x22: 3, 0x23: 7, 0x24: 6, 0x25: 0, 0x26: 0, 0x27: 1, 0x28: 1 };
+        const codes = {
+          0x21: 2,
+          0x22: 3,
+          0x23: 7,
+          0x24: 6,
+          0x25: 0,
+          0x26: 0,
+          0x27: 1,
+          0x28: 1,
+        };
         const code = codes[wp];
         if (code === undefined) return 0;
         const msgId = c.vert ? WM.VSCROLL : WM.HSCROLL;
@@ -647,7 +843,8 @@ function win32ScrollBarClass(kit) {
         info.disabled = wp ? 0 : 3;
         c.repaint();
         return 0;
-      case 0xe0: { // SBM_SETPOS
+      case 0xe0: {
+        // SBM_SETPOS
         const old = info.pos;
         yield* set(w, { mask: 4, pos: wp | 0 }, !!lp);
         return old;
@@ -666,11 +863,19 @@ function win32ScrollBarClass(kit) {
         info.disabled = wp & 3;
         c.repaint();
         return 1;
-      case 0xe9: { // SBM_SETSCROLLINFO
-        const si = { mask: m.r32(lp + 4), min: m.r32(lp + 8), max: m.r32(lp + 12), page: m.r32(lp + 16) >>> 0, pos: m.r32(lp + 20) };
+      case 0xe9: {
+        // SBM_SETSCROLLINFO
+        const si = {
+          mask: m.r32(lp + 4),
+          min: m.r32(lp + 8),
+          max: m.r32(lp + 12),
+          page: m.r32(lp + 16) >>> 0,
+          pos: m.r32(lp + 20),
+        };
         return yield* set(w, si, !!wp);
       }
-      case 0xea: { // SBM_GETSCROLLINFO
+      case 0xea: {
+        // SBM_GETSCROLLINFO
         const mask = m.r32(lp + 4);
         if (mask & 1) {
           m.w32(lp + 8, info.min);
@@ -700,4 +905,5 @@ function win32Controls(host) {
   if (typeof win32ComboBoxClass === 'function') win32ComboBoxClass(kit);
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { Win32ControlKit, win32Controls, BS, BST };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { Win32ControlKit, win32Controls, BS, BST };

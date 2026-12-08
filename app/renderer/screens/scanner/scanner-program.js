@@ -18,7 +18,8 @@ const SCANNER_PROGRAM_REL = 'scanner/program-1.4.0.9.bin.gz';
 /** Set once the screen has been opened, so later visits start it early. */
 const SCANNER_PROGRAM_USED = 'bmweb.scanner.program.used';
 /** The program's registry key. */
-const SCANNER_PROGRAM_KEY = 'HKEY_CURRENT_USER\\Software\\PASoft\\BMWScannerV14x';
+const SCANNER_PROGRAM_KEY =
+  'HKEY_CURRENT_USER\\Software\\PASoft\\BMWScannerV14x';
 /** Window class of the program's main window. */
 const SCANNER_PROGRAM_MAIN = 'TForm1';
 /** Instructions between yields to the page: while starting unseen, and while on screen. */
@@ -33,7 +34,10 @@ const SCANNER_PROGRAM_START_MS = 2500;
 const scannerProgramText = (s) =>
   s
     .replace(/BMW Scanner/g, 'BMWeb Scanner')
-    .replace(/\s*-\s*P\.A\.Soft, \d{4}(\s*-\s*http:\/\/www\.bmw-scanner\.com\/?)?/g, '')
+    .replace(
+      /\s*-\s*P\.A\.Soft, \d{4}(\s*-\s*http:\/\/www\.bmw-scanner\.com\/?)?/g,
+      ''
+    )
     .replace(/P\.A\.Soft/g, 'BMWeb');
 
 /** Words the cable answers itself with its "done" frame: handshake, bus timing, start-up setting. */
@@ -52,7 +56,12 @@ const scannerProgramBlanks = new WeakMap();
  * @returns {object|null} what to draw instead, or null for the surface itself
  */
 function scannerProgramPicture(s) {
-  if (s.w !== SCANNER_PROGRAM_LOGO.w || s.h !== SCANNER_PROGRAM_LOGO.h || s.mono) return null;
+  if (
+    s.w !== SCANNER_PROGRAM_LOGO.w ||
+    s.h !== SCANNER_PROGRAM_LOGO.h ||
+    s.mono
+  )
+    return null;
   let blank = scannerProgramBlanks.get(s);
   if (!blank) {
     blank = new RgbSurface(s.w, s.h);
@@ -105,7 +114,9 @@ class ScannerProgramPort {
           break;
         }
         if (!r || !r.data) continue;
-        const bytes = ftdiStripStatus(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength));
+        const bytes = ftdiStripStatus(
+          new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength)
+        );
         for (const b of bytes) this.rx.push(b);
         if (bytes.length && this.waiter) this.waiter();
       }
@@ -115,7 +126,10 @@ class ScannerProgramPort {
 
   /** @private */
   ctrl(request, value, index = 0) {
-    return this.dev.controlTransferOut({ requestType: 'vendor', recipient: 'device', request, value, index }, new Uint8Array(0));
+    return this.dev.controlTransferOut(
+      { requestType: 'vendor', recipient: 'device', request, value, index },
+      new Uint8Array(0)
+    );
   }
 
   write(bytes) {
@@ -155,7 +169,10 @@ class ScannerProgramPort {
 
   setLine({ bits, stop, parity }) {
     const code = { none: 0, odd: 1, even: 2, mark: 3, space: 4 }[parity] || 0;
-    return this.ctrl(FTDI_REQ.data, bits | (code << 8) | ((stop === 2 ? 2 : 0) << 11));
+    return this.ctrl(
+      FTDI_REQ.data,
+      bits | (code << 8) | ((stop === 2 ? 2 : 0) << 11)
+    );
   }
 
   setDtr(on) {
@@ -216,11 +233,13 @@ class ScannerProgramKline {
   hello() {
     const plain = new Uint8Array(PASOFT_HELLO_LEN);
     for (let i = 0; i < 8; i++) plain[1 + i] = 0x30 + i;
-    if (this.licence) for (let i = 0; i < 16; i++) plain[10 + i] = this.licence[i] ^ 0x99;
+    if (this.licence)
+      for (let i = 0; i < 16; i++) plain[10 + i] = this.licence[i] ^ 0x99;
     const raw = new Uint8Array(PASOFT_HELLO_LEN);
     raw[0] = 0x5a;
     let x = raw[0];
-    for (let i = 1; i < PASOFT_HELLO_LEN - 1; i++) x ^= raw[i] = plain[i] ^ raw[0];
+    for (let i = 1; i < PASOFT_HELLO_LEN - 1; i++)
+      x ^= raw[i] = plain[i] ^ raw[0];
     raw[PASOFT_HELLO_LEN - 1] = x;
     return raw;
   }
@@ -273,22 +292,31 @@ class ScannerProgramKline {
     const payload = f.slice(4, -1);
     // after a restart the cable takes nothing but the handshake, and says so
     if (word === PASOFT_CMD.hello) this.ready = true;
-    else if (!this.ready) return this.push([0x7a, 0x07, 0x7a, 0x07, 0x7a, 0x07, 0x7d]);
-    if (SCANNER_PROGRAM_CABLE_WORDS.includes(word)) return this.push([0x77, 0x07, 0x77, 0x07, 0x77, 0x07, 0x70]);
+    else if (!this.ready)
+      return this.push([0x7a, 0x07, 0x7a, 0x07, 0x7a, 0x07, 0x7d]);
+    if (SCANNER_PROGRAM_CABLE_WORDS.includes(word))
+      return this.push([0x77, 0x07, 0x77, 0x07, 0x77, 0x07, 0x70]);
     const t = scannerWordTelegram(word, payload);
     if (!t) return;
     const kwp = t.kind === 'kwp';
-    const echo = ScannerProgramKline.summed(kwp ? [0xb8, addr, 0xf1, t.pl.length, ...t.pl] : [addr, t.pl.length + 3, ...t.pl]);
+    const echo = ScannerProgramKline.summed(
+      kwp
+        ? [0xb8, addr, 0xf1, t.pl.length, ...t.pl]
+        : [addr, t.pl.length + 3, ...t.pl]
+    );
     let reply = null;
     try {
-      reply = await (kwp ? this.link.kwp(addr, t.pl) : this.link.ds2(addr, t.pl));
+      reply = await (kwp
+        ? this.link.kwp(addr, t.pl)
+        : this.link.ds2(addr, t.pl));
     } catch {
       // no answer
     }
     // only an answer from the unit asked counts; the request is echoed only with one,
     // so a silent unit reads as absent
     const from = kwp ? reply && reply[2] : reply && reply[0];
-    if (!reply || !reply.length || from !== addr || (kwp && reply[1] === addr)) return;
+    if (!reply || !reply.length || from !== addr || (kwp && reply[1] === addr))
+      return;
     this.push(echo);
     this.push(ScannerProgramKline.answer(reply, kwp));
   }
@@ -347,7 +375,8 @@ class ScannerProgramCable {
     if (!usb) return;
     usb.addEventListener('connect', () => this.refresh());
     usb.addEventListener('disconnect', () => this.refresh());
-    if (typeof window !== 'undefined') window.addEventListener('bmweb-cable', () => this.refresh());
+    if (typeof window !== 'undefined')
+      window.addEventListener('bmweb-cable', () => this.refresh());
     this.refresh();
   }
 
@@ -355,7 +384,11 @@ class ScannerProgramCable {
   async refresh() {
     try {
       const devs = await navigator.usb.getDevices();
-      this.list = devs.filter((d) => d.vendorId === PASOFT_USB.vendorId && d.productId === PASOFT_USB.productId);
+      this.list = devs.filter(
+        (d) =>
+          d.vendorId === PASOFT_USB.vendorId &&
+          d.productId === PASOFT_USB.productId
+      );
     } catch {
       this.list = [];
     }
@@ -363,12 +396,28 @@ class ScannerProgramCable {
 
   /** Whether a K+DCAN cable stands in: one is connected and no PA Soft cable is. */
   kline() {
-    return !this.list.length && typeof webBus !== 'undefined' && !!webBus && !!webBus.connected;
+    return (
+      !this.list.length &&
+      typeof webBus !== 'undefined' &&
+      !!webBus &&
+      !!webBus.connected
+    );
   }
 
   devices() {
-    if (this.kline()) return [{ serial: 'KDCAN', description: SCANNER_PROGRAM_CABLE_NAME, location: 1 }];
-    return this.list.map((d, i) => ({ serial: d.serialNumber || `PA${i}`, description: SCANNER_PROGRAM_CABLE_NAME, location: i + 1 }));
+    if (this.kline())
+      return [
+        {
+          serial: 'KDCAN',
+          description: SCANNER_PROGRAM_CABLE_NAME,
+          location: 1,
+        },
+      ];
+    return this.list.map((d, i) => ({
+      serial: d.serialNumber || `PA${i}`,
+      description: SCANNER_PROGRAM_CABLE_NAME,
+      location: i + 1,
+    }));
   }
 
   /**
@@ -377,10 +426,17 @@ class ScannerProgramCable {
    * @returns {Promise<ScannerProgramPort|null>}
    */
   async open(index) {
-    if (this.kline()) return index === 0 ? new ScannerProgramKline(this.licence, scannerProcLink(webBusRawExchange, withBusLock)) : null;
+    if (this.kline())
+      return index === 0
+        ? new ScannerProgramKline(
+            this.licence,
+            scannerProcLink(webBusRawExchange, withBusLock)
+          )
+        : null;
     const dev = this.list[index];
     if (!dev) return null;
-    if (typeof pasoftCable !== 'undefined' && pasoftCable.connected) await pasoftCable.disconnect(false);
+    if (typeof pasoftCable !== 'undefined' && pasoftCable.connected)
+      await pasoftCable.disconnect(false);
     const port = new ScannerProgramPort(dev);
     await port.start();
     return port;
@@ -423,7 +479,10 @@ class ScannerProgram {
 
   /** Start the program once; later calls return the same promise. */
   start() {
-    if (!this.started) this.started = this.boot().catch((e) => this.set('failed', String((e && e.message) || e)));
+    if (!this.started)
+      this.started = this.boot().catch((e) =>
+        this.set('failed', String((e && e.message) || e))
+      );
     return this.started;
   }
 
@@ -433,11 +492,19 @@ class ScannerProgram {
     const gz = await hfFetchFirst(SCANNER_PROGRAM_REL, { as: 'bytes' });
     if (!gz) throw new Error('the program pack is not available');
     const pack = fflate.gunzipSync(gz);
-    const headLen = new DataView(pack.buffer, pack.byteOffset, 4).getUint32(0, true);
-    const head = JSON.parse(new TextDecoder().decode(pack.subarray(4, 4 + headLen)));
+    const headLen = new DataView(pack.buffer, pack.byteOffset, 4).getUint32(
+      0,
+      true
+    );
+    const head = JSON.parse(
+      new TextDecoder().decode(pack.subarray(4, 4 + headLen))
+    );
     const image = pack.subarray(4 + headLen);
     this.set('starting');
-    RgbSurface.scale = Math.min(3, Math.max(1, Math.round(window.devicePixelRatio || 1)));
+    RgbSurface.scale = Math.min(
+      3,
+      Math.max(1, Math.round(window.devicePixelRatio || 1))
+    );
     const engine = new ScannerEngine(image, { wholeProgram: true });
     const host = new Win32Host(engine);
     const createCanvas = (w, h) => {
@@ -446,17 +513,34 @@ class ScannerProgram {
       c.height = h;
       return c;
     };
-    const tail = Uint8Array.from(head.exe.tail.match(/../g), (h) => parseInt(h, 16));
+    const tail = Uint8Array.from(head.exe.tail.match(/../g), (h) =>
+      parseInt(h, 16)
+    );
     // the protector creates this mutex before the program starts
-    win32Install(host, { image: engine.image, fonts: { createCanvas }, namedObjects: [['aisiyou', 'mutex']], exeFile: { size: head.exe.size, tail } });
+    win32Install(host, {
+      image: engine.image,
+      fonts: { createCanvas },
+      namedObjects: [['aisiyou', 'mutex']],
+      exeFile: { size: head.exe.size, tail },
+    });
     host.bind(head.imports);
     win32Boot(host);
     for (const [name, v] of Object.entries(head.settings || {}))
-      host.registry.set(SCANNER_PROGRAM_KEY, name, v.type, Uint8Array.from(v.hex.match(/../g) || [], (h) => parseInt(h, 16)));
+      host.registry.set(
+        SCANNER_PROGRAM_KEY,
+        name,
+        v.type,
+        Uint8Array.from(v.hex.match(/../g) || [], (h) => parseInt(h, 16))
+      );
     const licence = head.settings && head.settings.Status;
-    host.ftdi = new ScannerProgramCable(licence ? Uint8Array.from(licence.hex.match(/../g), (h) => parseInt(h, 16)) : null);
+    host.ftdi = new ScannerProgramCable(
+      licence
+        ? Uint8Array.from(licence.hex.match(/../g), (h) => parseInt(h, 16))
+        : null
+    );
     host.onShellExecute = (req) => this.open(req);
-    host.onFileDialog = (req) => (req.save ? this.saveAs(req) : this.pickFile(req));
+    host.onFileDialog = (req) =>
+      req.save ? this.saveAs(req) : this.pickFile(req);
     host.files.onChange = (full) => this.written(full);
     host.textFilter = scannerProgramText;
     host.blitFilter = scannerProgramPicture;
@@ -484,9 +568,15 @@ class ScannerProgram {
    * @private
    */
   saveAs(req) {
-    const name = (req.file || 'file').replace(/^.*[\\/]/, '') + (req.defExt && !/\.[^.]+$/.test(req.file || '') ? `.${req.defExt}` : '');
+    const name =
+      (req.file || 'file').replace(/^.*[\\/]/, '') +
+      (req.defExt && !/\.[^.]+$/.test(req.file || '') ? `.${req.defExt}` : '');
     const path = `${req.dir || 'C:\\BMWScan140'}\\${name}`;
-    this.saving = { full: this.host.files.full(path).toUpperCase(), name, timer: 0 };
+    this.saving = {
+      full: this.host.files.full(path).toUpperCase(),
+      name,
+      timer: 0,
+    };
     return { path };
   }
 
@@ -500,7 +590,9 @@ class ScannerProgram {
       this.saving = null;
       const data = this.host.files.readFile(full);
       if (!data) return;
-      const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
+      const url = URL.createObjectURL(
+        new Blob([data], { type: 'application/octet-stream' })
+      );
       const a = document.createElement('a');
       a.href = url;
       a.download = s.name;
@@ -522,7 +614,10 @@ class ScannerProgram {
     return new Promise((resolve) => {
       const input = document.createElement('input');
       input.type = 'file';
-      const exts = req.filters.flatMap((f) => f.spec.split(';')).map((x) => x.trim().replace(/^\*/, '')).filter((x) => /^\.\w+$/.test(x));
+      const exts = req.filters
+        .flatMap((f) => f.spec.split(';'))
+        .map((x) => x.trim().replace(/^\*/, ''))
+        .filter((x) => /^\.\w+$/.test(x));
       if (exts.length) input.accept = exts.join(',');
       let done = false;
       const finish = (v) => {
@@ -536,7 +631,10 @@ class ScannerProgram {
         const file = input.files && input.files[0];
         if (!file) return finish(null);
         const path = `${req.dir || 'C:\\BMWScan140'}\\${file.name.replace(/[\\/:*?"<>|]/g, '_')}`;
-        this.host.files.writeFile(path, new Uint8Array(await file.arrayBuffer()));
+        this.host.files.writeFile(
+          path,
+          new Uint8Array(await file.arrayBuffer())
+        );
         finish({ path });
       });
       input.style.display = 'none';
@@ -562,9 +660,17 @@ class ScannerProgram {
     const name = req.file.slice(req.file.lastIndexOf('\\') + 1);
     const pre = document.createElement('pre');
     pre.className = 'wkfp-logview';
-    pre.textContent = scannerProgramText(new TextDecoder('windows-1252').decode(data)) || '(empty)';
+    pre.textContent =
+      scannerProgramText(new TextDecoder('windows-1252').decode(data)) ||
+      '(empty)';
     const win = this.canvas && this.canvas.parentElement;
-    if (win) wkfpDialog(win, { title: name, cls: 'wkfp-log-dlg', body: pre, buttons: ['OK'] }).then(() => this.canvas.focus());
+    if (win)
+      wkfpDialog(win, {
+        title: name,
+        cls: 'wkfp-log-dlg',
+        body: pre,
+        buttons: ['OK'],
+      }).then(() => this.canvas.focus());
     return 0;
   }
 
@@ -572,9 +678,14 @@ class ScannerProgram {
   mainWindow() {
     return new Promise((resolve) => {
       const look = () => {
-        if (this.state === 'failed' || this.state === 'off') return resolve(null);
+        if (this.state === 'failed' || this.state === 'off')
+          return resolve(null);
         const wm = this.host.wm;
-        const w = wm && wm.desktop.children.find((x) => x.cls.name === SCANNER_PROGRAM_MAIN && wm.visible(x));
+        const w =
+          wm &&
+          wm.desktop.children.find(
+            (x) => x.cls.name === SCANNER_PROGRAM_MAIN && wm.visible(x)
+          );
         if (w) resolve(w);
         else setTimeout(look, 100);
       };
@@ -590,21 +701,30 @@ class ScannerProgram {
   attach(el) {
     if (!this.canvas) {
       const wm = this.host.wm;
-      const main = wm.desktop.children.find((x) => x.cls.name === SCANNER_PROGRAM_MAIN);
+      const main = wm.desktop.children.find(
+        (x) => x.cls.name === SCANNER_PROGRAM_MAIN
+      );
       const at = main ? wm.windowRect(main) : { l: 0, t: 0 };
       this.canvas = document.createElement('canvas');
       this.canvas.className = 'scn-program-screen';
-      this.display = new Win32Display(this.host, this.canvas, { x: at.l, y: at.t, clearDesktop: true });
+      this.display = new Win32Display(this.host, this.canvas, {
+        x: at.l,
+        y: at.t,
+        clearDesktop: true,
+      });
       // Esc leaves the screen; no key typed into the program is one of the app's shortcuts
       this.display.onKey = (e) => {
         if (e.key !== 'Escape') return false;
         if (e.type === 'keydown' && this.onEscape) this.onEscape();
         return true;
       };
-      for (const type of ['keydown', 'keyup']) this.canvas.addEventListener(type, (e) => e.stopPropagation());
+      for (const type of ['keydown', 'keyup'])
+        this.canvas.addEventListener(type, (e) => e.stopPropagation());
     }
     // the element takes the main window's size, so centring it centres the window
-    const main = this.host.wm.desktop.children.find((x) => x.cls.name === SCANNER_PROGRAM_MAIN);
+    const main = this.host.wm.desktop.children.find(
+      (x) => x.cls.name === SCANNER_PROGRAM_MAIN
+    );
     if (main) {
       el.style.width = `${main.w}px`;
       el.style.height = `${main.h}px`;
@@ -617,7 +737,9 @@ class ScannerProgram {
 
   /** Run faster while on screen, gentler when not. */
   shown(on) {
-    this.run.slice = on ? SCANNER_PROGRAM_SLICE.shown : SCANNER_PROGRAM_SLICE.background;
+    this.run.slice = on
+      ? SCANNER_PROGRAM_SLICE.shown
+      : SCANNER_PROGRAM_SLICE.background;
   }
 }
 
@@ -629,7 +751,11 @@ const scannerProgram = new ScannerProgram();
  */
 function showScannerProgram() {
   lastScreen = showScannerProgram;
-  setCrumbs([{ label: 'Vehicles', fn: showChassis }, { label: 'Apps', fn: showApps }, { label: 'BMWeb Scanner' }]);
+  setCrumbs([
+    { label: 'Vehicles', fn: showChassis },
+    { label: 'Apps', fn: showApps },
+    { label: 'BMWeb Scanner' },
+  ]);
   document.body.classList.add('apps-section', 'scn-page');
   sbLeft.textContent = 'scanner';
   view.innerHTML = '';
@@ -681,10 +807,13 @@ function showScannerProgram() {
       p.attach(box);
     } else if (p.state === 'failed') {
       // a program that was running and stopped says why; one that never started gives way to BMWeb's scanner
-      if (p.canvas) note(`BMWeb Scanner stopped: ${p.error}. Reload the page to start it again.`);
+      if (p.canvas)
+        note(
+          `BMWeb Scanner stopped: ${p.error}. Reload the page to start it again.`
+        );
       else classic();
-    }
-    else if (p.state === 'off' && p.started) note('BMWeb Scanner has closed. Reload the page to start it again.');
+    } else if (p.state === 'off' && p.started)
+      note('BMWeb Scanner has closed. Reload the page to start it again.');
     else note('Loading...');
   };
   try {
@@ -707,4 +836,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined')
     }, SCANNER_PROGRAM_START_MS);
   });
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { SCANNER_PROGRAM_REL, ScannerProgramKline, ScannerProgramCable };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = {
+    SCANNER_PROGRAM_REL,
+    ScannerProgramKline,
+    ScannerProgramCable,
+  };

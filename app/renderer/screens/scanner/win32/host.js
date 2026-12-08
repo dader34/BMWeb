@@ -122,11 +122,19 @@ class Win32Host {
     const key = `${dll.toLowerCase()}!${name}`;
     let api = this.apis.get(key);
     if (!api) {
-      api = { dll: dll.toLowerCase(), name, n: -1, fn: null, cdecl: false, addr: 0 };
+      api = {
+        dll: dll.toLowerCase(),
+        name,
+        n: -1,
+        fn: null,
+        cdecl: false,
+        addr: 0,
+      };
       this.apis.set(key, api);
     }
     if (!api.addr) {
-      if (this.nextThunk >= WIN_LAYOUT.thunksEnd) throw new Error('out of import thunks');
+      if (this.nextThunk >= WIN_LAYOUT.thunksEnd)
+        throw new Error('out of import thunks');
       api.addr = this.nextThunk;
       this.nextThunk += 16;
       this.byAddr.set(api.addr, api);
@@ -140,12 +148,15 @@ class Win32Host {
    * @param {Object<string, [string, string]>} imports - slot address (hex) -> [dll, name]
    */
   bind(imports) {
-    for (const [slot, [dll, name]] of Object.entries(imports)) this.mem.w32(parseInt(slot, 16), this.procAddress(dll, name));
+    for (const [slot, [dll, name]] of Object.entries(imports))
+      this.mem.w32(parseInt(slot, 16), this.procAddress(dll, name));
   }
 
   /** Names of bound imports that have no stand-in yet. */
   missing() {
-    return [...this.apis.values()].filter((a) => a.addr && !a.fn).map((a) => `${a.dll}!${a.name}`);
+    return [...this.apis.values()]
+      .filter((a) => a.addr && !a.fn)
+      .map((a) => `${a.dll}!${a.name}`);
   }
 
   // ---- calls in and out --------------------------------------------------
@@ -155,16 +166,31 @@ class Win32Host {
     const cpu = this.cpu;
     const esp = cpu.r[ESP];
     this.dropDeadFrames(esp);
-    if (!api.fn) throw new X86Fault('import', `${api.dll}!${api.name} has no stand-in`, { eip: cpu.mem.r32(esp) >>> 0 });
+    if (!api.fn)
+      throw new X86Fault('import', `${api.dll}!${api.name} has no stand-in`, {
+        eip: cpu.mem.r32(esp) >>> 0,
+      });
     const ret = cpu.mem.r32(esp) >>> 0;
     const args = new Array(Math.max(api.n, 0));
-    for (let i = 0; i < args.length; i++) args[i] = cpu.mem.r32(esp + 4 + 4 * i) >>> 0;
+    for (let i = 0; i < args.length; i++)
+      args[i] = cpu.mem.r32(esp + 4 + 4 * i) >>> 0;
     cpu.r[ESP] = esp + 4 + (api.cdecl ? 0 : 4 * args.length);
     this.calls++;
     if (this.trace) this.trace(api, args, ret);
     this.caller = ret;
     const r = api.fn.apply(this, args);
-    if (r && typeof r.next === 'function') this.step({ gen: r, ret, api, espAfter: 0, cdeclArgs: 0, id: (this.frameIds = (this.frameIds || 0) + 1) }, undefined);
+    if (r && typeof r.next === 'function')
+      this.step(
+        {
+          gen: r,
+          ret,
+          api,
+          espAfter: 0,
+          cdeclArgs: 0,
+          id: (this.frameIds = (this.frameIds || 0) + 1),
+        },
+        undefined
+      );
     else this.finish(ret, r);
   }
 
@@ -208,7 +234,9 @@ class Win32Host {
       cpu.pauseWith = { promise: y, finish: (v) => this.step(frame, v) };
       return;
     }
-    throw new Error(`${frame.api.name} yielded something that is neither a call nor a promise`);
+    throw new Error(
+      `${frame.api.name} yielded something that is neither a call nor a promise`
+    );
   }
 
   /** @private Program code returned to a waiting stand-in. */
@@ -219,8 +247,14 @@ class Win32Host {
     const frame = this.frames.pop();
     if (this.onCallback) this.onCallback('return', frame, esp);
     if (!frame || frame.espAfter !== esp) {
-      const who = frame ? `${frame.api.name} (esp ${(esp >>> 0).toString(16)}, expected ${(frame.espAfter >>> 0).toString(16)}, ${this.frames.length} frames left)` : 'no waiting stand-in';
-      throw new X86Fault('host', `a callback returned with an unbalanced stack: ${who}`, { eip: this.cont });
+      const who = frame
+        ? `${frame.api.name} (esp ${(esp >>> 0).toString(16)}, expected ${(frame.espAfter >>> 0).toString(16)}, ${this.frames.length} frames left)`
+        : 'no waiting stand-in';
+      throw new X86Fault(
+        'host',
+        `a callback returned with an unbalanced stack: ${who}`,
+        { eip: this.cont }
+      );
     }
     cpu.r[ESP] = esp + 4 * frame.cdeclArgs;
     this.step(frame, cpu.r[EAX] >>> 0);
@@ -280,14 +314,20 @@ class Win32Host {
     let frame = m.r32(teb) >>> 0;
     while (frame !== 0xffffffff && frame) {
       const handler = m.r32(frame + 4) >>> 0;
-      const disp = yield this.callback(handler, [rec, frame, ctx, 0], { cdecl: true });
+      const disp = yield this.callback(handler, [rec, frame, ctx, 0], {
+        cdecl: true,
+      });
       if (disp === 0) {
         this.loadContext(ctx);
         return WIN_RESUMED;
       }
       frame = m.r32(frame) >>> 0;
     }
-    throw new X86Fault('exception', `unhandled exception 0x${(code >>> 0).toString(16)} at 0x${(at >>> 0).toString(16)}`, { eip: at });
+    throw new X86Fault(
+      'exception',
+      `unhandled exception 0x${(code >>> 0).toString(16)} at 0x${(at >>> 0).toString(16)}`,
+      { eip: at }
+    );
   }
 
   /**
@@ -302,7 +342,14 @@ class Win32Host {
       m.fill(rec, 0x50, 0);
       m.w32(rec, 0xc0000027);
     }
-    m.w32(rec + 4, (m.r32(rec + 4) | (target ? WIN_EXC.unwinding : WIN_EXC.unwinding | WIN_EXC.exitUnwind)) >>> 0);
+    m.w32(
+      rec + 4,
+      (m.r32(rec + 4) |
+        (target
+          ? WIN_EXC.unwinding
+          : WIN_EXC.unwinding | WIN_EXC.exitUnwind)) >>>
+        0
+    );
     let frame = m.r32(teb) >>> 0;
     while (frame !== 0xffffffff && frame && frame !== target >>> 0) {
       const handler = m.r32(frame + 4) >>> 0;
@@ -465,4 +512,11 @@ class Win32Host {
 }
 
 if (typeof module !== 'undefined' && module.exports)
-  module.exports = { Win32Host, Win32Call, WIN_LAYOUT, WIN_EXC, WIN_RESUMED, WIN_CONTEXT_SIZE };
+  module.exports = {
+    Win32Host,
+    Win32Call,
+    WIN_LAYOUT,
+    WIN_EXC,
+    WIN_RESUMED,
+    WIN_CONTEXT_SIZE,
+  };

@@ -31,10 +31,11 @@ function rgnAndRect(rgn, rc) {
 /** Intersection of two regions. */
 function rgnAnd(a, b) {
   const out = [];
-  for (const x of a) for (const y of b) {
-    const z = rcAnd(x, y);
-    if (z) out.push(z);
-  }
+  for (const x of a)
+    for (const y of b) {
+      const z = rcAnd(x, y);
+      if (z) out.push(z);
+    }
   return out;
 }
 
@@ -64,7 +65,12 @@ function rgnOrRect(rgn, rc) {
 
 /** Region moved by dx, dy. */
 function rgnOffset(rgn, dx, dy) {
-  return rgn.map((a) => ({ l: a.l + dx, t: a.t + dy, r: a.r + dx, b: a.b + dy }));
+  return rgn.map((a) => ({
+    l: a.l + dx,
+    t: a.t + dy,
+    r: a.r + dx,
+    b: a.b + dy,
+  }));
 }
 
 /** Bounding box of a region, or null when empty. */
@@ -218,7 +224,9 @@ class RgbSurface {
     const x0 = Math.max(l, 0);
     const x1 = Math.min(r, this.w);
     const y1 = Math.min(b, this.h);
-    if (x0 < x1) for (let y = Math.max(t, 0); y < y1; y++) this.fine.fill(0, y * this.w + x0, y * this.w + x1);
+    if (x0 < x1)
+      for (let y = Math.max(t, 0); y < y1; y++)
+        this.fine.fill(0, y * this.w + x0, y * this.w + x1);
   }
 
   resize(w, h) {
@@ -230,7 +238,8 @@ class RgbSurface {
     this.w = w;
     this.h = h;
     this.px = new Uint32Array(Math.max(w * h, 1));
-    for (let y = 0; y < Math.min(h, oh); y++) this.px.set(old.subarray(y * ow, y * ow + Math.min(w, ow)), y * w);
+    for (let y = 0; y < Math.min(h, oh); y++)
+      this.px.set(old.subarray(y * ow, y * ow + Math.min(w, ow)), y * w);
   }
 }
 
@@ -268,10 +277,11 @@ function rasterFineGlyph(s, clip, x, y, g, color) {
         const at = ly * k * W + lx * k;
         if (!s.fine[i]) {
           const v = s.px[i];
-          for (let dy = 0; dy < k; dy++) hi.fill(v, at + dy * W, at + dy * W + k);
+          for (let dy = 0; dy < k; dy++)
+            hi.fill(v, at + dy * W, at + dy * W + k);
           s.fine[i] = 1;
         }
-        const ga = ((ly - y) * k) * g.w + (lx - x) * k;
+        const ga = (ly - y) * k * g.w + (lx - x) * k;
         for (let dy = 0; dy < k; dy++)
           for (let dx = 0; dx < k; dx++) {
             const al = g.alpha[ga + dy * g.w + dx];
@@ -286,8 +296,8 @@ function rasterFineGlyph(s, clip, x, y, g, color) {
             // x / 255 as (x * 257 + 257) >> 16, exact for x up to 255 * 255
             hi[o] =
               ((((d & 0xff) * na + cr * al) * 257 + 257) >> 16) |
-              (((((d >> 8) & 0xff) * na + cg * al) * 257 + 257) >> 16) << 8 |
-              (((((d >> 16) & 0xff) * na + cb * al) * 257 + 257) >> 16) << 16;
+              ((((((d >> 8) & 0xff) * na + cg * al) * 257 + 257) >> 16) << 8) |
+              ((((((d >> 16) & 0xff) * na + cb * al) * 257 + 257) >> 16) << 16);
           }
       }
   }
@@ -316,7 +326,8 @@ function rasterGlyph(s, clip, x, y, g, color) {
       if (s.px) {
         const out = py * s.w;
         for (let px = l; px < r; px++) if (g.bits[row + px]) s.px[out + px] = c;
-      } else for (let px = l; px < r; px++) if (g.bits[row + px]) s.put(px, py, c);
+      } else
+        for (let px = l; px < r; px++) if (g.bits[row + px]) s.put(px, py, c);
     }
   }
 }
@@ -333,7 +344,11 @@ function rasterFineCopy(dst, l, t, r, b, src, sx, sy) {
       const DW = dst.w * k;
       const from = (y - t + sy) * k * SW + (x - l + sx) * k;
       const to = y * k * DW + x * k;
-      for (let dy = 0; dy < k; dy++) dst.hi.set(src.hi.subarray(from + dy * SW, from + dy * SW + k), to + dy * DW);
+      for (let dy = 0; dy < k; dy++)
+        dst.hi.set(
+          src.hi.subarray(from + dy * SW, from + dy * SW + k),
+          to + dy * DW
+        );
       dst.fine[y * dst.w + x] = 1;
     }
   }
@@ -387,7 +402,11 @@ class DibSurface {
     this.h = Math.abs(h);
     this.topDown = h < 0;
     this.bpp = bpp;
-    this.mono = bpp === 1 && palette.length === 2 && palette[0] === 0 && palette[1] === 0xffffff;
+    this.mono =
+      bpp === 1 &&
+      palette.length === 2 &&
+      palette[0] === 0 &&
+      palette[1] === 0xffffff;
     this.palette = palette;
     this.stride = (((w * bpp + 31) >> 5) << 2) >>> 0;
     this.masks = masks || (bpp === 16 ? [0x7c00, 0x3e0, 0x1f] : null);
@@ -414,8 +433,17 @@ class DibSurface {
       }
       case 16: {
         const v = u8[r + 2 * x] | (u8[r + 2 * x + 1] << 8);
-        if (this.masks[1] === 0x7e0) return ((v >> 11) * 255 / 31) | ((((v >> 5) & 63) * 255 / 63) << 8) | (((v & 31) * 255 / 31) << 16);
-        return (((v >> 10) & 31) * 255 / 31) | ((((v >> 5) & 31) * 255 / 31) << 8) | (((v & 31) * 255 / 31) << 16);
+        if (this.masks[1] === 0x7e0)
+          return (
+            (((v >> 11) * 255) / 31) |
+            (((((v >> 5) & 63) * 255) / 63) << 8) |
+            ((((v & 31) * 255) / 31) << 16)
+          );
+        return (
+          ((((v >> 10) & 31) * 255) / 31) |
+          (((((v >> 5) & 31) * 255) / 31) << 8) |
+          ((((v & 31) * 255) / 31) << 16)
+        );
       }
       case 8:
         return this.palette[u8[r + x]] || 0;
@@ -472,7 +500,10 @@ class DibSurface {
         const R = c & 0xff;
         const G = (c >> 8) & 0xff;
         const B = (c >> 16) & 0xff;
-        const v = this.masks[1] === 0x7e0 ? ((R >> 3) << 11) | ((G >> 2) << 5) | (B >> 3) : ((R >> 3) << 10) | ((G >> 3) << 5) | (B >> 3);
+        const v =
+          this.masks[1] === 0x7e0
+            ? ((R >> 3) << 11) | ((G >> 2) << 5) | (B >> 3)
+            : ((R >> 3) << 10) | ((G >> 3) << 5) | (B >> 3);
         u8[r + 2 * x] = v & 0xff;
         u8[r + 2 * x + 1] = v >> 8;
         return;
@@ -521,9 +552,12 @@ function rasterFill(s, clip, rc, color, rop2 = 13) {
       const v = color.solid & 0xffffff;
       for (let y = t; y < b; y++) s.px.fill(v, y * s.w + l, y * s.w + r);
     } else if (rop2 === 13) {
-      for (let y = t; y < b; y++) for (let x = l; x < r; x++) s.put(x, y, color(x, y));
+      for (let y = t; y < b; y++)
+        for (let x = l; x < r; x++) s.put(x, y, color(x, y));
     } else {
-      for (let y = t; y < b; y++) for (let x = l; x < r; x++) s.put(x, y, rop2Apply(rop2, color(x, y), s.get(x, y)));
+      for (let y = t; y < b; y++)
+        for (let x = l; x < r; x++)
+          s.put(x, y, rop2Apply(rop2, color(x, y), s.get(x, y)));
     }
     s.touch(l, t, r, b);
   }
@@ -599,7 +633,20 @@ function rasterLine(x0, y0, x1, y1, plot) {
  *   toMono: the source background colour that becomes white;
  *   fromMono: [colour for black, colour for white]
  */
-function rasterBlit(dst, clip, dx, dy, w, h, src, sx, sy, code, pat, conv = {}) {
+function rasterBlit(
+  dst,
+  clip,
+  dx,
+  dy,
+  w,
+  h,
+  src,
+  sx,
+  sy,
+  code,
+  pat,
+  conv = {}
+) {
   const uses = rop3Uses(code);
   const rc = { l: dx, t: dy, r: dx + w, b: dy + h };
   const fast = code === 0xcc && dst.px && src && src.px && src !== dst;
@@ -623,7 +670,8 @@ function rasterBlit(dst, clip, dx, dy, w, h, src, sx, sy, code, pat, conv = {}) 
         dst.px.set(src.px.subarray(so, so + (r - l)), y * dst.w + l);
       }
       dst.touch(l, t, r, b);
-      if (src.fine !== null) rasterFineCopy(dst, l, t, r, b, src, l - dx + sx, t - dy + sy);
+      if (src.fine !== null)
+        rasterFineCopy(dst, l, t, r, b, src, l - dx + sx, t - dy + sy);
       continue;
     }
     const ys = [];
@@ -636,8 +684,10 @@ function rasterBlit(dst, clip, dx, dy, w, h, src, sx, sy, code, pat, conv = {}) 
         let s = 0;
         if (uses.src && src) {
           s = src.get(x - dx + sx, y - dy + sy);
-          if (conv.fromMono && src.mono) s = s ? conv.fromMono[1] : conv.fromMono[0];
-          else if (conv.toMono !== undefined && dst.mono) s = (s & 0xffffff) === (conv.toMono & 0xffffff) ? 0xffffff : 0;
+          if (conv.fromMono && src.mono)
+            s = s ? conv.fromMono[1] : conv.fromMono[0];
+          else if (conv.toMono !== undefined && dst.mono)
+            s = (s & 0xffffff) === (conv.toMono & 0xffffff) ? 0xffffff : 0;
         }
         const p = uses.pat ? pat(x, y) : 0;
         const d = uses.dst ? dst.get(x, y) : 0;
@@ -652,7 +702,22 @@ function rasterBlit(dst, clip, dx, dy, w, h, src, sx, sy, code, pat, conv = {}) 
  * Scale pixels from a source rectangle onto a destination rectangle
  * (nearest pixel; a negative width or height mirrors).
  */
-function rasterStretch(dst, clip, dx, dy, dw, dh, src, sx, sy, sw, sh, code, pat, conv = {}) {
+function rasterStretch(
+  dst,
+  clip,
+  dx,
+  dy,
+  dw,
+  dh,
+  src,
+  sx,
+  sy,
+  sw,
+  sh,
+  code,
+  pat,
+  conv = {}
+) {
   if (!dw || !dh || !sw || !sh) return;
   const uses = rop3Uses(code);
   const l0 = Math.min(dx, dx + dw);
@@ -667,15 +732,19 @@ function rasterStretch(dst, clip, dx, dy, dw, dh, src, sx, sy, sw, sh, code, pat
     const b = Math.min(a.b, dst.h);
     for (let y = t; y < b; y++) {
       const fy = dh > 0 ? y - dy : dy - 1 - y;
-      const syy = sy + Math.floor(((fy + 0.5) * sh) / Math.abs(dh) - (sh < 0 ? 1 : 0));
+      const syy =
+        sy + Math.floor(((fy + 0.5) * sh) / Math.abs(dh) - (sh < 0 ? 1 : 0));
       if (syy < 0 || syy >= src.h) continue;
       for (let x = l; x < r; x++) {
         const fx = dw > 0 ? x - dx : dx - 1 - x;
-        const sxx = sx + Math.floor(((fx + 0.5) * sw) / Math.abs(dw) - (sw < 0 ? 1 : 0));
+        const sxx =
+          sx + Math.floor(((fx + 0.5) * sw) / Math.abs(dw) - (sw < 0 ? 1 : 0));
         if (sxx < 0 || sxx >= src.w) continue;
         let s = src.get(sxx, syy);
-        if (conv.fromMono && src.mono) s = s ? conv.fromMono[1] : conv.fromMono[0];
-        else if (conv.toMono !== undefined && dst.mono) s = (s & 0xffffff) === (conv.toMono & 0xffffff) ? 0xffffff : 0;
+        if (conv.fromMono && src.mono)
+          s = s ? conv.fromMono[1] : conv.fromMono[0];
+        else if (conv.toMono !== undefined && dst.mono)
+          s = (s & 0xffffff) === (conv.toMono & 0xffffff) ? 0xffffff : 0;
         const p = uses.pat ? pat(x, y) : 0;
         const d = uses.dst ? dst.get(x, y) : 0;
         dst.put(x, y, rop3Apply(code, p, s, d));
@@ -697,7 +766,28 @@ const HATCH_ROWS = [
 
 if (typeof module !== 'undefined' && module.exports)
   module.exports = {
-    rcAnd, rgnAndRect, rgnAnd, rgnMinusRect, rgnOrRect, rgnOffset, rgnBox,
-    rop2Apply, rop3Apply, rop3Uses, RgbSurface, MonoSurface, DibSurface, monoOf,
-    rasterFill, solidColor, rasterPixel, rasterLine, rasterBlit, rasterStretch, rasterGlyph, rasterFineGlyph, rasterFineCopy, HATCH_ROWS,
+    rcAnd,
+    rgnAndRect,
+    rgnAnd,
+    rgnMinusRect,
+    rgnOrRect,
+    rgnOffset,
+    rgnBox,
+    rop2Apply,
+    rop3Apply,
+    rop3Uses,
+    RgbSurface,
+    MonoSurface,
+    DibSurface,
+    monoOf,
+    rasterFill,
+    solidColor,
+    rasterPixel,
+    rasterLine,
+    rasterBlit,
+    rasterStretch,
+    rasterGlyph,
+    rasterFineGlyph,
+    rasterFineCopy,
+    HATCH_ROWS,
   };

@@ -36,7 +36,8 @@ class X86Memory {
    * @param {number} size - bytes, a multiple of the page size
    */
   constructor(size) {
-    if (size % X86_PAGE_SIZE) throw new Error('memory size must be page aligned');
+    if (size % X86_PAGE_SIZE)
+      throw new Error('memory size must be page aligned');
     this.size = size;
     this.buf = new ArrayBuffer(size);
     this.u8 = new Uint8Array(this.buf);
@@ -96,7 +97,10 @@ class X86Memory {
   w16(a, v) {
     a >>>= 0;
     if (a > this.size - 2) this.fault(a, 2, true);
-    if (this.codePage[a >>> X86_PAGE_SHIFT] || this.codePage[(a + 1) >>> X86_PAGE_SHIFT])
+    if (
+      this.codePage[a >>> X86_PAGE_SHIFT] ||
+      this.codePage[(a + 1) >>> X86_PAGE_SHIFT]
+    )
       this.touched(a, 2);
     this.dv.setUint16(a, v, true);
   }
@@ -104,7 +108,10 @@ class X86Memory {
   w32(a, v) {
     a >>>= 0;
     if (a > this.size - 4) this.fault(a, 4, true);
-    if (this.codePage[a >>> X86_PAGE_SHIFT] || this.codePage[(a + 3) >>> X86_PAGE_SHIFT])
+    if (
+      this.codePage[a >>> X86_PAGE_SHIFT] ||
+      this.codePage[(a + 3) >>> X86_PAGE_SHIFT]
+    )
       this.touched(a, 4);
     this.dv.setInt32(a, v, true);
   }
@@ -249,7 +256,8 @@ class X86Heap {
    * @returns {number} address
    */
   alloc(n) {
-    if (n < 0 || n > 0x40000000) throw new X86Fault('memory', `heap request of ${n} bytes`);
+    if (n < 0 || n > 0x40000000)
+      throw new X86Fault('memory', `heap request of ${n} bytes`);
     const r = X86Heap.round(n);
     let at = 0;
     if (r <= 4096) {
@@ -278,7 +286,8 @@ class X86Heap {
       }
     }
     if (!at) {
-      if (this.top + r > this.end) throw new X86Fault('memory', `heap exhausted asking for ${n} bytes`);
+      if (this.top + r > this.end)
+        throw new X86Fault('memory', `heap exhausted asking for ${n} bytes`);
       at = this.top;
       this.top += r;
     }
@@ -334,7 +343,11 @@ class X86Heap {
     at >>>= 0;
     if (!at) return this.alloc(n);
     const r = this.sizeOf(at);
-    if (r === undefined) throw new X86Fault('memory', `realloc of unknown block 0x${at.toString(16)}`);
+    if (r === undefined)
+      throw new X86Fault(
+        'memory',
+        `realloc of unknown block 0x${at.toString(16)}`
+      );
     if (X86Heap.round(n) <= r) return at;
     const to = this.alloc(n);
     this.mem.copyForward(to, at, Math.min(r, n));
@@ -348,10 +361,17 @@ class X86Heap {
    */
   sizeOf(at) {
     const a = at >>> 0;
-    if (a < this.base || a >= this.end || (a - this.base) & 15) return undefined;
+    if (a < this.base || a >= this.end || (a - this.base) & 15)
+      return undefined;
     return this.sizes[(a - this.base) >>> 4] || undefined;
   }
 }
 
 if (typeof module !== 'undefined' && module.exports)
-  module.exports = { X86_PAGE_SHIFT, X86_PAGE_SIZE, X86Fault, X86Memory, X86Heap };
+  module.exports = {
+    X86_PAGE_SHIFT,
+    X86_PAGE_SIZE,
+    X86Fault,
+    X86Memory,
+    X86Heap,
+  };

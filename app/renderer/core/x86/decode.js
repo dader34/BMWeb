@@ -47,7 +47,9 @@ class X86Dec {
     return s === 32 ? this.s32() : s === 16 ? this.u16() : this.u8();
   }
   bytes() {
-    return Array.from(this.mem.read(this.start, Math.min(this.p - this.start + 1, 15)));
+    return Array.from(
+      this.mem.read(this.start, Math.min(this.p - this.start + 1, 15))
+    );
   }
 }
 
@@ -142,7 +144,9 @@ function x86MakeEA(base, index, scale, disp, seg) {
   } else if (index < 0) {
     f = disp ? (c) => (c.r[base] + disp) | 0 : (c) => c.r[base];
   } else if (base < 0) {
-    f = disp ? (c) => ((c.r[index] << scale) + disp) | 0 : (c) => c.r[index] << scale;
+    f = disp
+      ? (c) => ((c.r[index] << scale) + disp) | 0
+      : (c) => c.r[index] << scale;
   } else if (disp) {
     f = (c) => (c.r[base] + (c.r[index] << scale) + disp) | 0;
   } else {
@@ -291,7 +295,8 @@ function x86StringOp(kind, s, rep, seg) {
   const wr = s === 32 ? 'w32' : s === 16 ? 'w16' : 'w8';
   const acc = x86RegGet(s, EAX);
   const accSet = x86RegSet(s, EAX);
-  const segOf = seg === 4 ? (c) => c.fsBase : seg === 5 ? (c) => c.gsBase : () => 0;
+  const segOf =
+    seg === 4 ? (c) => c.fsBase : seg === 5 ? (c) => c.gsBase : () => 0;
   switch (kind) {
     case 'movs':
       return (c) => {
@@ -313,12 +318,15 @@ function x86StringOp(kind, s, rep, seg) {
         const dst = di >>> 0;
         if (c.dir > 0) {
           if (!(dst > src && dst < src + total)) m.move(dst, src, total);
-          else for (let k = 0; k < total; k += n) m[wr](dst + k, m[rd](src + k));
+          else
+            for (let k = 0; k < total; k += n) m[wr](dst + k, m[rd](src + k));
         } else {
           const lowSrc = src - total + n;
           const lowDst = dst - total + n;
-          if (lowDst >= lowSrc || lowDst + total <= lowSrc) m.move(lowDst, lowSrc, total);
-          else for (let k = 0; k < total; k += n) m[wr](dst - k, m[rd](src - k));
+          if (lowDst >= lowSrc || lowDst + total <= lowSrc)
+            m.move(lowDst, lowSrc, total);
+          else
+            for (let k = 0; k < total; k += n) m[wr](dst - k, m[rd](src - k));
         }
         c.r[ESI] = si + step * cnt;
         c.r[EDI] = di + step * cnt;
@@ -339,7 +347,9 @@ function x86StringOp(kind, s, rep, seg) {
         if (!cnt) return;
         const total = cnt * n;
         const b0 = v & 0xff;
-        const same = n === 1 || (n === 2 ? (v & 0xffff) === b0 * 0x101 : v >>> 0 === b0 * 0x1010101);
+        const same =
+          n === 1 ||
+          (n === 2 ? (v & 0xffff) === b0 * 0x101 : v >>> 0 === b0 * 0x1010101);
         if (same) m.fill(c.dir > 0 ? di : di - total + n, total, b0);
         else for (let k = 0; k < cnt; k++) m[wr](di + k * step, v);
         c.r[EDI] = di + step * cnt;
@@ -421,10 +431,14 @@ function x86Raise(kind, msg, d) {
   const eip = d.start;
   const bytes = d.bytes();
   return () => {
-    throw new X86Fault(kind, `${msg} at 0x${eip.toString(16)} (${bytes.map((b) => b.toString(16).padStart(2, '0')).join(' ')})`, {
-      eip,
-      bytes,
-    });
+    throw new X86Fault(
+      kind,
+      `${msg} at 0x${eip.toString(16)} (${bytes.map((b) => b.toString(16).padStart(2, '0')).join(' ')})`,
+      {
+        eip,
+        bytes,
+      }
+    );
   };
 }
 
@@ -448,10 +462,19 @@ function x86Decode(cpu, addr) {
     else if (b === 0x65) d.seg = 5;
     else if (b === 0x67) {
       d.p++;
-      return { fn: x86Raise('unsupported', '16-bit addressing', d), len: d.p - addr, flow: true };
+      return {
+        fn: x86Raise('unsupported', '16-bit addressing', d),
+        len: d.p - addr,
+        flow: true,
+      };
     } else break;
     d.p++;
-    if (d.p - addr > 14) return { fn: x86Raise('invalid-opcode', 'too many prefixes', d), len: 1, flow: true };
+    if (d.p - addr > 14)
+      return {
+        fn: x86Raise('invalid-opcode', 'too many prefixes', d),
+        len: 1,
+        flow: true,
+      };
   }
   const op = d.u8();
   const r = x86Op(d, op);
@@ -693,7 +716,8 @@ function x86Op(d, op) {
     }
     case 0x8d: {
       const M = x86ModRM(d);
-      if (!M.lea) return x86Raise('invalid-opcode', 'lea with a register operand', d);
+      if (!M.lea)
+        return x86Raise('invalid-opcode', 'lea with a register operand', d);
       const ea = M.lea;
       const st = x86RegSet(os, M.reg);
       return (c) => st(c, ea(c));
@@ -722,12 +746,17 @@ function x86Op(d, op) {
     case 0x90:
       return () => {};
     case 0x98:
-      if (os === 16) return (c) => (c.r[EAX] = (c.r[EAX] & ~0xffff) | (((c.r[EAX] << 24) >> 24) & 0xffff));
+      if (os === 16)
+        return (c) =>
+          (c.r[EAX] =
+            (c.r[EAX] & ~0xffff) | (((c.r[EAX] << 24) >> 24) & 0xffff));
       return (c) => {
         c.r[EAX] = (c.r[EAX] << 16) >> 16;
       };
     case 0x99:
-      if (os === 16) return (c) => (c.r[EDX] = (c.r[EDX] & ~0xffff) | (c.r[EAX] & 0x8000 ? 0xffff : 0));
+      if (os === 16)
+        return (c) =>
+          (c.r[EDX] = (c.r[EDX] & ~0xffff) | (c.r[EAX] & 0x8000 ? 0xffff : 0));
       return (c) => {
         c.r[EDX] = c.r[EAX] >> 31;
       };
@@ -740,7 +769,8 @@ function x86Op(d, op) {
       if (os === 16) return (c) => c.setFlags(c.pop16(), F_ARITH | F_DF);
       return (c) => c.setFlags(c.pop(), F_ARITH | F_DF | 0x40000 | 0x200000);
     case 0x9e:
-      return (c) => c.setFlags((c.r[EAX] >> 8) & 0xff, F_CF | F_PF | F_AF | F_ZF | F_SF);
+      return (c) =>
+        c.setFlags((c.r[EAX] >> 8) & 0xff, F_CF | F_PF | F_AF | F_ZF | F_SF);
     case 0x9f:
       return (c) => {
         const f = c.getFlags() & 0xd5;
@@ -850,7 +880,7 @@ function x86Op(d, op) {
       return (c) => {
         if (!base) throw new X86Fault('divide', 'aam 0');
         const al = c.r[EAX] & 0xff;
-        const v = ((((al / base) | 0) & 0xff) << 8) | al % base;
+        const v = ((((al / base) | 0) & 0xff) << 8) | (al % base);
         c.r[EAX] = (c.r[EAX] & ~0xffff) | v;
         c.setResult(v & 0xff, 8, 0, 0);
       };
@@ -881,10 +911,13 @@ function x86Op(d, op) {
       const rel = d.s8();
       const next = d.p;
       const to = (next + rel) >>> 0;
-      if (op === 0xe3) return x86Flow((c) => (c.eip = c.r[ECX] === 0 ? to : next));
+      if (op === 0xe3)
+        return x86Flow((c) => (c.eip = c.r[ECX] === 0 ? to : next));
       return x86Flow((c) => {
         const n = (c.r[ECX] = (c.r[ECX] - 1) | 0);
-        const go = n !== 0 && (op === 0xe2 || (op === 0xe1 ? c.zf() === 1 : c.zf() === 0));
+        const go =
+          n !== 0 &&
+          (op === 0xe2 || (op === 0xe1 ? c.zf() === 1 : c.zf() === 0));
         c.eip = go ? to : next;
       });
     }
@@ -963,7 +996,8 @@ function x86Op(d, op) {
         case 1:
           return x86Rmw(s, M, (c, v) => x86Dec(c, v, s));
       }
-      if (op === 0xfe) return x86Raise('invalid-opcode', 'undefined 0xfe form', d);
+      if (op === 0xfe)
+        return x86Raise('invalid-opcode', 'undefined 0xfe form', d);
       const g = x86EGet(32, M);
       const next = d.p;
       switch (M.reg) {
@@ -1093,7 +1127,11 @@ function x86Op0F(d) {
     const n = op - 0xc8;
     return (c) => {
       const v = c.r[n];
-      c.r[n] = ((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | (v >>> 24);
+      c.r[n] =
+        ((v & 0xff) << 24) |
+        ((v & 0xff00) << 8) |
+        ((v >>> 8) & 0xff00) |
+        (v >>> 24);
     };
   }
   switch (op) {
@@ -1146,7 +1184,8 @@ function x86Op0F(d) {
     case 0xba: {
       const M = x86ModRM(d);
       const n = d.u8();
-      if (M.reg < 4) return x86Raise('invalid-opcode', 'undefined 0f ba form', d);
+      if (M.reg < 4)
+        return x86Raise('invalid-opcode', 'undefined 0f ba form', d);
       return x86BitOp(d, M, os, M.reg - 4, () => n, false);
     }
     case 0xa4:
@@ -1156,7 +1195,10 @@ function x86Op0F(d) {
       const M = x86ModRM(d);
       const left = op < 0xa8;
       const rg = x86RegGet(os, M.reg);
-      if (op & 1) return x86Rmw(os, M, (c, v) => c.shiftDouble(left, v, rg(c), c.r[ECX] & 0xff, os));
+      if (op & 1)
+        return x86Rmw(os, M, (c, v) =>
+          c.shiftDouble(left, v, rg(c), c.r[ECX] & 0xff, os)
+        );
       const n = d.u8();
       return x86Rmw(os, M, (c, v) => c.shiftDouble(left, v, rg(c), n, os));
     }
@@ -1237,7 +1279,8 @@ function x86CompileBlock(cpu, start) {
   let at = start;
   let flow = false;
   const hook = cpu.hooks.get(start);
-  if (hook) return { start, end: start + 1, fns: [hook], addrs: [start], flow: true };
+  if (hook)
+    return { start, end: start + 1, fns: [hook], addrs: [start], flow: true };
   const max = Math.min(cpu.maxBlock, X86_MAX_BLOCK);
   while (fns.length < max) {
     if (fns.length && cpu.hooks.has(at)) break;

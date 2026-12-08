@@ -15,7 +15,16 @@ class Win32Icons {
 
   /** @private An icon or cursor object from colour and mask surfaces. */
   make(w, h, color, mask, opts = {}) {
-    return this.host.newHandle({ kind: 'icon', w, h, color, mask, hot: opts.hot || { x: w >> 1, y: h >> 1 }, cursor: !!opts.cursor, css: opts.css || null });
+    return this.host.newHandle({
+      kind: 'icon',
+      w,
+      h,
+      color,
+      mask,
+      hot: opts.hot || { x: w >> 1, y: h >> 1 },
+      cursor: !!opts.cursor,
+      css: opts.css || null,
+    });
   }
 
   /** @private Read an icon or cursor image (DIB with mask) at an address. */
@@ -33,7 +42,15 @@ class Win32Icons {
     const bits = info.colorsAt + 4 * info.palette.length;
     const xorStride = ((w * info.bpp + 31) >> 5) << 2;
     const andAt = bits + xorStride * h;
-    const xorSurf = new DibSurface(m, bits, w, h, info.bpp, info.palette, info.masks);
+    const xorSurf = new DibSurface(
+      m,
+      bits,
+      w,
+      h,
+      info.bpp,
+      info.palette,
+      info.masks
+    );
     const andSurf = new DibSurface(m, andAt, w, h, 1, [0, 0xffffff]);
     const color = new RgbSurface(w, h);
     const mask = new MonoSurface(w, h);
@@ -80,7 +97,11 @@ class Win32Icons {
     if (!img) return 0;
     const d = this.fromImage(res.data(img).at, cursor);
     const css = cursor ? this.cssCursor(d) : null;
-    return this.make(d.w, d.h, d.color, d.mask, { hot: d.hot || undefined, cursor, css });
+    return this.make(d.w, d.h, d.color, d.mask, {
+      hot: d.hot || undefined,
+      cursor,
+      css,
+    });
   }
 
   /** @private A CSS cursor value for a cursor image, when a canvas exists. */
@@ -120,14 +141,35 @@ class Win32Icons {
       mask.put(x, y, 0);
     };
     const disc = (cx, cy, r, c) => {
-      for (let y = 0; y < w; y++) for (let x = 0; x < w; x++) if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r) dot(x, y, c);
+      for (let y = 0; y < w; y++)
+        for (let x = 0; x < w; x++)
+          if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r) dot(x, y, c);
     };
-    const glyph = (rows, x0, y0, c) => rows.forEach((row, y) => [...row].forEach((ch, x) => ch === '#' && dot(x0 + x, y0 + y, c)));
+    const glyph = (rows, x0, y0, c) =>
+      rows.forEach((row, y) =>
+        [...row].forEach((ch, x) => ch === '#' && dot(x0 + x, y0 + y, c))
+      );
     switch (id) {
       case 32513: // hand / error
         disc(16, 16, 15, 0x000000);
         disc(16, 16, 14, 0x0000ff);
-        glyph(['##......##', '###....###', '.###..###.', '..######..', '...####...', '...####...', '..######..', '.###..###.', '###....###', '##......##'], 11, 11, 0xffffff);
+        glyph(
+          [
+            '##......##',
+            '###....###',
+            '.###..###.',
+            '..######..',
+            '...####...',
+            '...####...',
+            '..######..',
+            '.###..###.',
+            '###....###',
+            '##......##',
+          ],
+          11,
+          11,
+          0xffffff
+        );
         break;
       case 32514: // question
       case 32516: // information
@@ -137,21 +179,60 @@ class Win32Icons {
           dot(9 - k, 25 + k, 0);
           dot(10 - k, 25 + k, 0xffffff);
         }
-        if (id === 32514) glyph(['.####.', '##..##', '....##', '...##.', '..##..', '..##..', '......', '..##..', '..##..'], 13, 9, 0x800000);
-        else glyph(['..##..', '..##..', '......', '.###..', '..##..', '..##..', '..##..', '..##..', '.####.'], 13, 8, 0x800000);
+        if (id === 32514)
+          glyph(
+            [
+              '.####.',
+              '##..##',
+              '....##',
+              '...##.',
+              '..##..',
+              '..##..',
+              '......',
+              '..##..',
+              '..##..',
+            ],
+            13,
+            9,
+            0x800000
+          );
+        else
+          glyph(
+            [
+              '..##..',
+              '..##..',
+              '......',
+              '.###..',
+              '..##..',
+              '..##..',
+              '..##..',
+              '..##..',
+              '.####.',
+            ],
+            13,
+            8,
+            0x800000
+          );
         break;
       case 32515: // exclamation
         for (let y = 2; y < 30; y++) {
           const half = ((y - 2) * 14) / 28;
-          for (let x = Math.round(16 - half); x <= Math.round(16 + half); x++) dot(x, y, 0x00ffff);
+          for (let x = Math.round(16 - half); x <= Math.round(16 + half); x++)
+            dot(x, y, 0x00ffff);
           dot(Math.round(16 - half), y, 0);
           dot(Math.round(16 + half), y, 0);
         }
         for (let x = 2; x < 31; x++) dot(x, 29, 0);
-        glyph(['##', '##', '##', '##', '##', '##', '##', '..', '##', '##'], 15, 12, 0);
+        glyph(
+          ['##', '##', '##', '##', '##', '##', '##', '..', '##', '##'],
+          15,
+          12,
+          0
+        );
         break;
       default: // application
-        for (let y = 4; y < 28; y++) for (let x = 2; x < 30; x++) dot(x, y, y < 8 ? 0x800000 : 0xffffff);
+        for (let y = 4; y < 28; y++)
+          for (let x = 2; x < 30; x++) dot(x, y, y < 8 ? 0x800000 : 0xffffff);
         for (let x = 2; x < 30; x++) {
           dot(x, 4, 0);
           dot(x, 27, 0);
@@ -220,7 +301,16 @@ class Win32Cursors {
   system(id) {
     let h = this.ids.get(id);
     if (!h) {
-      h = this.host.newHandle({ kind: 'icon', cursor: true, w: 32, h: 32, color: null, mask: new MonoSurface(32, 32), css: WIN_CURSORS[id] || 'default', hot: { x: 0, y: 0 } });
+      h = this.host.newHandle({
+        kind: 'icon',
+        cursor: true,
+        w: 32,
+        h: 32,
+        color: null,
+        mask: new MonoSurface(32, 32),
+        css: WIN_CURSORS[id] || 'default',
+        hot: { x: 0, y: 0 },
+      });
       this.ids.set(id, h);
     }
     return h;
@@ -242,76 +332,136 @@ function win32IconApis(host) {
   const icons = host.icons;
   const key = (p) => (p < 0x10000 ? p : host.str(p));
   host.define('user32.dll', {
-    LoadIconA: [2, function (inst, name) {
-      if (!inst || (name >= 32512 && name < 32520)) return icons.stock(name);
-      return icons.fromResource(key(name), false) || 0;
-    }],
-    LoadCursorA: [2, function (inst, name) {
-      if (!inst) return this.cursors.system(name);
-      return icons.fromResource(key(name), true) || 0;
-    }],
-    CreateIcon: [7, function (inst, w, h, planes, bpp, andBits, xorBits) {
-      const mask = new MonoSurface(w, h);
-      const color = new RgbSurface(w, h);
-      const stride1 = ((w + 15) >> 4) * 2;
-      for (let y = 0; y < h; y++)
-        for (let x = 0; x < w; x++) {
-          mask.bits[y * w + x] = (m.r8(andBits + y * stride1 + (x >> 3)) >> (7 - (x & 7))) & 1;
-          if (bpp === 1) color.put(x, y, (m.r8(xorBits + y * stride1 + (x >> 3)) >> (7 - (x & 7))) & 1 ? 0xffffff : 0);
-          else if (bpp === 32) {
-            const a = xorBits + (y * w + x) * 4;
-            color.put(x, y, m.r8(a + 2) | (m.r8(a + 1) << 8) | (m.r8(a) << 16));
+    LoadIconA: [
+      2,
+      function (inst, name) {
+        if (!inst || (name >= 32512 && name < 32520)) return icons.stock(name);
+        return icons.fromResource(key(name), false) || 0;
+      },
+    ],
+    LoadCursorA: [
+      2,
+      function (inst, name) {
+        if (!inst) return this.cursors.system(name);
+        return icons.fromResource(key(name), true) || 0;
+      },
+    ],
+    CreateIcon: [
+      7,
+      function (inst, w, h, planes, bpp, andBits, xorBits) {
+        const mask = new MonoSurface(w, h);
+        const color = new RgbSurface(w, h);
+        const stride1 = ((w + 15) >> 4) * 2;
+        for (let y = 0; y < h; y++)
+          for (let x = 0; x < w; x++) {
+            mask.bits[y * w + x] =
+              (m.r8(andBits + y * stride1 + (x >> 3)) >> (7 - (x & 7))) & 1;
+            if (bpp === 1)
+              color.put(
+                x,
+                y,
+                (m.r8(xorBits + y * stride1 + (x >> 3)) >> (7 - (x & 7))) & 1
+                  ? 0xffffff
+                  : 0
+              );
+            else if (bpp === 32) {
+              const a = xorBits + (y * w + x) * 4;
+              color.put(
+                x,
+                y,
+                m.r8(a + 2) | (m.r8(a + 1) << 8) | (m.r8(a) << 16)
+              );
+            }
           }
-        }
-      return icons.make(w, h, color, mask);
-    }],
-    DestroyIcon: [1, function (h) {
-      const o = this.obj(h, 'icon');
-      if (o && ![...icons.system.values()].includes(h)) this.closeHandle(h);
-      return 1;
-    }],
+        return icons.make(w, h, color, mask);
+      },
+    ],
+    DestroyIcon: [
+      1,
+      function (h) {
+        const o = this.obj(h, 'icon');
+        if (o && ![...icons.system.values()].includes(h)) this.closeHandle(h);
+        return 1;
+      },
+    ],
     DestroyCursor: [1, () => 1],
-    DrawIcon: [4, function (hdc, x, y, h) {
-      const dc = this.obj(hdc, 'dc');
-      return dc ? icons.draw(dc, h, x | 0, y | 0, 0, 0, 3) : 0;
-    }],
-    DrawIconEx: [9, function (hdc, x, y, h, cw, ch, step, brush, flags) {
-      const dc = this.obj(hdc, 'dc');
-      if (!dc) return 0;
-      const ic = this.obj(h, 'icon');
-      if (!ic) return 0;
-      if (brush) this.user.draw.fillRect(dc, { l: x | 0, t: y | 0, r: (x | 0) + (cw || ic.w), b: (y | 0) + (ch || ic.h) }, brush);
-      return icons.draw(dc, h, x | 0, y | 0, flags & 8 ? ic.w : cw, flags & 8 ? ic.h : ch, flags & 3 || 3);
-    }],
-    GetIconInfo: [2, function (h, p) {
-      const ic = this.obj(h, 'icon');
-      if (!ic) return 0;
-      const mask = this.gdi.newBitmap(ic.w, ic.h, true);
-      const ms = this.obj(mask).surface;
-      for (let y = 0; y < ic.h; y++) for (let x = 0; x < ic.w; x++) ms.put(x, y, ic.mask.get(x, y));
-      let color = 0;
-      if (ic.color) {
-        color = this.gdi.newBitmap(ic.w, ic.h, false);
-        this.obj(color).surface.px.set(ic.color.px);
-      }
-      m.w32(p, ic.cursor ? 0 : 1);
-      m.w32(p + 4, ic.hot.x);
-      m.w32(p + 8, ic.hot.y);
-      m.w32(p + 12, mask);
-      m.w32(p + 16, color);
-      return 1;
-    }],
-    LoadBitmapA: [2, function (inst, name) {
-      if (!inst) return this.gdi.newBitmap(13, 13, false);
-      const e = this.res.find(2, key(name));
-      if (!e) return 0;
-      const { at } = this.res.data(e);
-      const info = this.gdi.readBmi(at, 0);
-      const handle = this.gdi.newBitmap(info.w, Math.abs(info.h), false);
-      this.gdi.dibToSurface(info, info.colorsAt + 4 * info.palette.length, this.obj(handle).surface);
-      return handle;
-    }],
+    DrawIcon: [
+      4,
+      function (hdc, x, y, h) {
+        const dc = this.obj(hdc, 'dc');
+        return dc ? icons.draw(dc, h, x | 0, y | 0, 0, 0, 3) : 0;
+      },
+    ],
+    DrawIconEx: [
+      9,
+      function (hdc, x, y, h, cw, ch, step, brush, flags) {
+        const dc = this.obj(hdc, 'dc');
+        if (!dc) return 0;
+        const ic = this.obj(h, 'icon');
+        if (!ic) return 0;
+        if (brush)
+          this.user.draw.fillRect(
+            dc,
+            {
+              l: x | 0,
+              t: y | 0,
+              r: (x | 0) + (cw || ic.w),
+              b: (y | 0) + (ch || ic.h),
+            },
+            brush
+          );
+        return icons.draw(
+          dc,
+          h,
+          x | 0,
+          y | 0,
+          flags & 8 ? ic.w : cw,
+          flags & 8 ? ic.h : ch,
+          flags & 3 || 3
+        );
+      },
+    ],
+    GetIconInfo: [
+      2,
+      function (h, p) {
+        const ic = this.obj(h, 'icon');
+        if (!ic) return 0;
+        const mask = this.gdi.newBitmap(ic.w, ic.h, true);
+        const ms = this.obj(mask).surface;
+        for (let y = 0; y < ic.h; y++)
+          for (let x = 0; x < ic.w; x++) ms.put(x, y, ic.mask.get(x, y));
+        let color = 0;
+        if (ic.color) {
+          color = this.gdi.newBitmap(ic.w, ic.h, false);
+          this.obj(color).surface.px.set(ic.color.px);
+        }
+        m.w32(p, ic.cursor ? 0 : 1);
+        m.w32(p + 4, ic.hot.x);
+        m.w32(p + 8, ic.hot.y);
+        m.w32(p + 12, mask);
+        m.w32(p + 16, color);
+        return 1;
+      },
+    ],
+    LoadBitmapA: [
+      2,
+      function (inst, name) {
+        if (!inst) return this.gdi.newBitmap(13, 13, false);
+        const e = this.res.find(2, key(name));
+        if (!e) return 0;
+        const { at } = this.res.data(e);
+        const info = this.gdi.readBmi(at, 0);
+        const handle = this.gdi.newBitmap(info.w, Math.abs(info.h), false);
+        this.gdi.dibToSurface(
+          info,
+          info.colorsAt + 4 * info.palette.length,
+          this.obj(handle).surface
+        );
+        return handle;
+      },
+    ],
   });
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { Win32Icons, Win32Cursors, win32IconApis };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { Win32Icons, Win32Cursors, win32IconApis };

@@ -681,15 +681,11 @@ function istaRead(key, fallback, shapeOk) {
  */
 function istaFavourites() {
   const raw = istaRead(ISTA_FAVS_KEY, [], Array.isArray);
-  return (
-    raw
-      .filter(
-        (f) => f && typeof f.tab === 'string' && typeof f.sub === 'string'
-      )
-      .filter((f) => !!istaSub(f.tab, f.sub))
-      .filter((f) => !f.sub3 || !!istaSub3(f.tab, f.sub, f.sub3))
-      .slice(0, ISTA_FAVS_CAP)
-  );
+  return raw
+    .filter((f) => f && typeof f.tab === 'string' && typeof f.sub === 'string')
+    .filter((f) => !!istaSub(f.tab, f.sub))
+    .filter((f) => !f.sub3 || !!istaSub3(f.tab, f.sub, f.sub3))
+    .slice(0, ISTA_FAVS_CAP);
 }
 
 /**

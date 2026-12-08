@@ -26,13 +26,18 @@ for (const kind of C.KINDS) {
     }
     if (!same(got, p.want)) {
       failed++;
-      if (failed <= 12) console.log(`DIFF ${kind} #${i}\n  want ${JSON.stringify(p.want)}\n  got  ${JSON.stringify(got)}`);
+      if (failed <= 12)
+        console.log(
+          `DIFF ${kind} #${i}\n  want ${JSON.stringify(p.want)}\n  got  ${JSON.stringify(got)}`
+        );
     }
   });
   steps += e.cpu.steps;
 }
 const ms = Date.now() - t0;
-console.log(`${total} cases, ${failed} differ; ${steps} instructions in ${ms} ms`);
+console.log(
+  `${total} cases, ${failed} differ; ${steps} instructions in ${ms} ms`
+);
 if (failed) {
   console.log('FAIL');
   process.exit(1);

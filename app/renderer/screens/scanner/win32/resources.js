@@ -39,12 +39,16 @@ class Win32Resources {
       const e = dir + 16 + 8 * i;
       const nm = m.r32(e) >>> 0;
       const off = m.r32(e + 4) >>> 0;
-      const ent = { at: this.root + (off & 0x7fffffff), dir: !!(off & 0x80000000) };
+      const ent = {
+        at: this.root + (off & 0x7fffffff),
+        dir: !!(off & 0x80000000),
+      };
       if (nm & 0x80000000) {
         const s = this.root + (nm & 0x7fffffff);
         const n = m.r16(s);
         let str = '';
-        for (let k = 0; k < n; k++) str += String.fromCharCode(m.r16(s + 2 + 2 * k));
+        for (let k = 0; k < n; k++)
+          str += String.fromCharCode(m.r16(s + 2 + 2 * k));
         ent.name = str.toUpperCase();
       } else ent.id = nm;
       out.push(ent);
@@ -62,7 +66,11 @@ class Win32Resources {
   /** @private */
   pick(dir, key) {
     const k = Win32Resources.norm(key);
-    return this.entries(dir).find((e) => (typeof k === 'number' ? e.id === k : e.name === k)) || null;
+    return (
+      this.entries(dir).find((e) =>
+        typeof k === 'number' ? e.id === k : e.name === k
+      ) || null
+    );
   }
 
   /**
@@ -79,20 +87,28 @@ class Win32Resources {
     while (e.dir) {
       const langs = this.entries(e.at);
       if (!langs.length) return 0;
-      e = langs.find((l) => l.id === 0x409) || langs.find((l) => l.id === 0) || langs[0];
+      e =
+        langs.find((l) => l.id === 0x409) ||
+        langs.find((l) => l.id === 0) ||
+        langs[0];
     }
     return e.at;
   }
 
   /** Address and size of a resource's bytes from its data entry. */
   data(entry) {
-    return { at: this.base + (this.mem.r32(entry) >>> 0), size: this.mem.r32(entry + 4) >>> 0 };
+    return {
+      at: this.base + (this.mem.r32(entry) >>> 0),
+      size: this.mem.r32(entry + 4) >>> 0,
+    };
   }
 
   /** Names (or ids) of every resource of a type. */
   names(type) {
     const t = this.pick(this.root, type);
-    return t && t.dir ? this.entries(t.at).map((e) => (e.name !== undefined ? e.name : e.id)) : [];
+    return t && t.dir
+      ? this.entries(t.at).map((e) => (e.name !== undefined ? e.name : e.id))
+      : [];
   }
 
   /** String `id` from the string table, or null. */
@@ -103,9 +119,11 @@ class Win32Resources {
     for (let i = 0; i < (id & 15); i++) at += 2 + 2 * this.mem.r16(at);
     const n = this.mem.r16(at);
     let s = '';
-    for (let k = 0; k < n; k++) s += String.fromCharCode(this.mem.r16(at + 2 + 2 * k));
+    for (let k = 0; k < n; k++)
+      s += String.fromCharCode(this.mem.r16(at + 2 + 2 * k));
     return s;
   }
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { Win32Resources, RT };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { Win32Resources, RT };

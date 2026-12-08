@@ -115,7 +115,9 @@ class X86Cpu {
     /** start address -> compiled block */
     this.blocks = new Map();
     /** the same blocks by offset from codeLo, for lookup without hashing */
-    this.table = new Array(Math.min(Math.max(this.codeHi - this.codeLo, 0), 1 << 24)).fill(undefined);
+    this.table = new Array(
+      Math.min(Math.max(this.codeHi - this.codeLo, 0), 1 << 24)
+    ).fill(undefined);
     /** page -> block starts on that page */
     this.pageBlocks = new Map();
     /** page -> how many compiled blocks cover each byte, so writes beside code cost nothing */
@@ -226,11 +228,19 @@ class X86Cpu {
   }
 
   zf() {
-    return this.dirty & F_ZF ? (this.lres === 0 ? 1 : 0) : (this.flags >> 6) & 1;
+    return this.dirty & F_ZF
+      ? this.lres === 0
+        ? 1
+        : 0
+      : (this.flags >> 6) & 1;
   }
 
   sf() {
-    return this.dirty & F_SF ? ((this.lres & x86Sign(this.lsz)) !== 0 ? 1 : 0) : (this.flags >> 7) & 1;
+    return this.dirty & F_SF
+      ? (this.lres & x86Sign(this.lsz)) !== 0
+        ? 1
+        : 0
+      : (this.flags >> 7) & 1;
   }
 
   of() {
@@ -238,7 +248,9 @@ class X86Cpu {
   }
 
   pf() {
-    return this.dirty & F_PF ? X86_PARITY[this.lres & 0xff] : (this.flags >> 2) & 1;
+    return this.dirty & F_PF
+      ? X86_PARITY[this.lres & 0xff]
+      : (this.flags >> 2) & 1;
   }
 
   af() {
@@ -293,7 +305,8 @@ class X86Cpu {
   /** Set CF and OF, keeping the rest. */
   setCFOF(cf, of) {
     this.getFlags();
-    this.flags = (this.flags & ~(F_CF | F_OF)) | (cf ? F_CF : 0) | (of ? F_OF : 0);
+    this.flags =
+      (this.flags & ~(F_CF | F_OF)) | (cf ? F_CF : 0) | (of ? F_OF : 0);
   }
 
   /** Set all six arithmetic flags from a result plus explicit CF/OF/AF. */
@@ -526,7 +539,8 @@ class X86Cpu {
       // 16-bit: shift through a 32-bit concatenation; counts past 16 are undefined
       if (left) {
         const w = ((dst << 16) | src) >>> 0;
-        const x = cnt < 32 ? (w << cnt) | (cnt > 16 ? dst << (cnt - 16) : 0) : 0;
+        const x =
+          cnt < 32 ? (w << cnt) | (cnt > 16 ? dst << (cnt - 16) : 0) : 0;
         r = (x >>> 16) & 0xffff;
         cf = cnt <= 16 ? (dst >>> (16 - cnt)) & 1 : (src >>> (32 - cnt)) & 1;
       } else {
@@ -555,7 +569,8 @@ class X86Cpu {
     const hl = ah * bl;
     const mid = (ll >>> 16) + (lh & 0xffff) + (hl & 0xffff);
     const lo = (((mid & 0xffff) << 16) | (ll & 0xffff)) >>> 0;
-    const hi = (ah * bh + (lh >>> 16) + (hl >>> 16) + Math.floor(mid / 0x10000)) >>> 0;
+    const hi =
+      (ah * bh + (lh >>> 16) + (hl >>> 16) + Math.floor(mid / 0x10000)) >>> 0;
     return [lo, hi];
   }
 
@@ -592,7 +607,9 @@ class X86Cpu {
       }
       r[EAX] = lo;
       r[EDX] = hi;
-      const over = signed ? hi !== (lo & 0x80000000 ? 0xffffffff : 0) : hi !== 0;
+      const over = signed
+        ? hi !== (lo & 0x80000000 ? 0xffffffff : 0)
+        : hi !== 0;
       this.setResult(lo, 32, over, over);
     }
   }
@@ -674,7 +691,8 @@ class X86Cpu {
       q = Number(bq);
       m = Number(n - bq * bd);
     }
-    if (signed ? q < -2147483648 || q > 2147483647 : q > 0xffffffff) fail('overflow');
+    if (signed ? q < -2147483648 || q > 2147483647 : q > 0xffffffff)
+      fail('overflow');
     r[EAX] = q;
     r[EDX] = m;
   }
@@ -717,7 +735,8 @@ class X86Cpu {
       for (let a = lo; a < hi; a++) {
         const page = a >>> X86_PAGE_SHIFT;
         let mask = this.codeBytes.get(page);
-        if (!mask) this.codeBytes.set(page, (mask = new Uint16Array(X86_PAGE_SIZE)));
+        if (!mask)
+          this.codeBytes.set(page, (mask = new Uint16Array(X86_PAGE_SIZE)));
         const i = a & (X86_PAGE_SIZE - 1);
         mask[i] = Math.max(0, mask[i] + delta);
       }
@@ -752,7 +771,10 @@ class X86Cpu {
       seen.add(s);
       const b = this.blocks.get(s);
       if (!b) continue;
-      if (a !== undefined && X86Cpu.spans(b).every(([lo, hi]) => hi <= a || lo >= a + n)) {
+      if (
+        a !== undefined &&
+        X86Cpu.spans(b).every(([lo, hi]) => hi <= a || lo >= a + n)
+      ) {
         keep.push(s);
         continue;
       }
@@ -771,8 +793,15 @@ class X86Cpu {
   /** @private */
   compile(addr) {
     if (addr < this.codeLo || addr >= this.codeHi) {
-      if (!this.hooks.has(addr) && !this.execRanges.some(([lo, hi]) => addr >= lo && addr < hi))
-        throw new X86Fault('exec', `execution left the program at 0x${addr.toString(16)}`, { eip: addr });
+      if (
+        !this.hooks.has(addr) &&
+        !this.execRanges.some(([lo, hi]) => addr >= lo && addr < hi)
+      )
+        throw new X86Fault(
+          'exec',
+          `execution left the program at 0x${addr.toString(16)}`,
+          { eip: addr }
+        );
     }
     const b = x86CompileBlock(this, addr);
     // the two blocks last seen to follow this one; `dead` once dropped
@@ -872,8 +901,10 @@ class X86Cpu {
         if (this.pauseWith !== null) return X86_PAUSED;
       }
     } catch (e) {
-      if (e instanceof X86Fault && e.eip === undefined && b) e.eip = viaFn ? b.taddrs[this.faultAt] : b.addrs[i];
-      if (e instanceof X86Fault && b) e.message += ` (eip 0x${(e.eip >>> 0).toString(16)})`;
+      if (e instanceof X86Fault && e.eip === undefined && b)
+        e.eip = viaFn ? b.taddrs[this.faultAt] : b.addrs[i];
+      if (e instanceof X86Fault && b)
+        e.message += ` (eip 0x${(e.eip >>> 0).toString(16)})`;
       throw e;
     }
     return X86_BUDGET;
@@ -897,7 +928,12 @@ class X86Cpu {
     this.r[ECX] = args.ecx || 0;
     this.eip = fn >>> 0;
     const why = this.run(budget);
-    if (why === X86_BUDGET) throw new X86Fault('steps', `routine 0x${fn.toString(16)} ran past ${budget} instructions`, { eip: this.eip });
+    if (why === X86_BUDGET)
+      throw new X86Fault(
+        'steps',
+        `routine 0x${fn.toString(16)} ran past ${budget} instructions`,
+        { eip: this.eip }
+      );
     return this.r[EAX];
   }
 }

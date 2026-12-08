@@ -10,99 +10,298 @@
  */
 
 const WS = {
-  overlapped: 0, popup: 0x80000000, child: 0x40000000, minimize: 0x20000000, visible: 0x10000000,
-  disabled: 0x8000000, clipSiblings: 0x4000000, clipChildren: 0x2000000, maximize: 0x1000000,
-  caption: 0xc00000, border: 0x800000, dlgFrame: 0x400000, vscroll: 0x200000, hscroll: 0x100000,
-  sysMenu: 0x80000, thickFrame: 0x40000, minimizeBox: 0x20000, maximizeBox: 0x10000, group: 0x20000, tabStop: 0x10000,
+  overlapped: 0,
+  popup: 0x80000000,
+  child: 0x40000000,
+  minimize: 0x20000000,
+  visible: 0x10000000,
+  disabled: 0x8000000,
+  clipSiblings: 0x4000000,
+  clipChildren: 0x2000000,
+  maximize: 0x1000000,
+  caption: 0xc00000,
+  border: 0x800000,
+  dlgFrame: 0x400000,
+  vscroll: 0x200000,
+  hscroll: 0x100000,
+  sysMenu: 0x80000,
+  thickFrame: 0x40000,
+  minimizeBox: 0x20000,
+  maximizeBox: 0x10000,
+  group: 0x20000,
+  tabStop: 0x10000,
 };
 
 const WS_EX = {
-  dlgModalFrame: 1, noParentNotify: 4, topmost: 8, transparent: 0x20, toolWindow: 0x80, windowEdge: 0x100,
-  clientEdge: 0x200, contextHelp: 0x400, staticEdge: 0x20000, appWindow: 0x40000,
+  dlgModalFrame: 1,
+  noParentNotify: 4,
+  topmost: 8,
+  transparent: 0x20,
+  toolWindow: 0x80,
+  windowEdge: 0x100,
+  clientEdge: 0x200,
+  contextHelp: 0x400,
+  staticEdge: 0x20000,
+  appWindow: 0x40000,
 };
 
 /** Message numbers. */
 const WM = {
-  NULL: 0, CREATE: 1, DESTROY: 2, MOVE: 3, SIZE: 5, ACTIVATE: 6, SETFOCUS: 7, KILLFOCUS: 8, ENABLE: 0xa,
-  SETREDRAW: 0xb, SETTEXT: 0xc, GETTEXT: 0xd, GETTEXTLENGTH: 0xe, PAINT: 0xf, CLOSE: 0x10, QUIT: 0x12,
-  ERASEBKGND: 0x14, SYSCOLORCHANGE: 0x15, SHOWWINDOW: 0x18, ACTIVATEAPP: 0x1c, CANCELMODE: 0x1f,
-  SETCURSOR: 0x20, MOUSEACTIVATE: 0x21, GETMINMAXINFO: 0x24, DRAWITEM: 0x2b, MEASUREITEM: 0x2c,
-  DELETEITEM: 0x2d, SETFONT: 0x30, GETFONT: 0x31, WINDOWPOSCHANGING: 0x46, WINDOWPOSCHANGED: 0x47,
-  NOTIFY: 0x4e, HELP: 0x53, CONTEXTMENU: 0x7b, STYLECHANGING: 0x7c, STYLECHANGED: 0x7d, GETICON: 0x7f,
-  SETICON: 0x80, NCCREATE: 0x81, NCDESTROY: 0x82, NCCALCSIZE: 0x83, NCHITTEST: 0x84, NCPAINT: 0x85,
-  NCACTIVATE: 0x86, GETDLGCODE: 0x87, NCMOUSEMOVE: 0xa0, NCLBUTTONDOWN: 0xa1, NCLBUTTONUP: 0xa2,
-  NCLBUTTONDBLCLK: 0xa3, NCRBUTTONDOWN: 0xa4, NCRBUTTONUP: 0xa5, KEYDOWN: 0x100, KEYUP: 0x101, CHAR: 0x102,
-  DEADCHAR: 0x103, SYSKEYDOWN: 0x104, SYSKEYUP: 0x105, SYSCHAR: 0x106, INITDIALOG: 0x110, COMMAND: 0x111,
-  SYSCOMMAND: 0x112, TIMER: 0x113, HSCROLL: 0x114, VSCROLL: 0x115, INITMENU: 0x116, INITMENUPOPUP: 0x117,
-  MENUSELECT: 0x11f, MENUCHAR: 0x120, ENTERIDLE: 0x121, CTLCOLORMSGBOX: 0x132, CTLCOLOREDIT: 0x133,
-  CTLCOLORLISTBOX: 0x134, CTLCOLORBTN: 0x135, CTLCOLORDLG: 0x136, CTLCOLORSCROLLBAR: 0x137,
-  CTLCOLORSTATIC: 0x138, MOUSEMOVE: 0x200, LBUTTONDOWN: 0x201, LBUTTONUP: 0x202, LBUTTONDBLCLK: 0x203,
-  RBUTTONDOWN: 0x204, RBUTTONUP: 0x205, RBUTTONDBLCLK: 0x206, MBUTTONDOWN: 0x207, MBUTTONUP: 0x208,
-  MBUTTONDBLCLK: 0x209, MOUSEWHEEL: 0x20a, PARENTNOTIFY: 0x210, ENTERMENULOOP: 0x211, EXITMENULOOP: 0x212,
-  CAPTURECHANGED: 0x215, ENTERSIZEMOVE: 0x231, EXITSIZEMOVE: 0x232, MOUSELEAVE: 0x2a3, CUT: 0x300,
-  COPY: 0x301, PASTE: 0x302, CLEAR: 0x303, UNDO: 0x304, PRINT: 0x317, PRINTCLIENT: 0x318, USER: 0x400,
+  NULL: 0,
+  CREATE: 1,
+  DESTROY: 2,
+  MOVE: 3,
+  SIZE: 5,
+  ACTIVATE: 6,
+  SETFOCUS: 7,
+  KILLFOCUS: 8,
+  ENABLE: 0xa,
+  SETREDRAW: 0xb,
+  SETTEXT: 0xc,
+  GETTEXT: 0xd,
+  GETTEXTLENGTH: 0xe,
+  PAINT: 0xf,
+  CLOSE: 0x10,
+  QUIT: 0x12,
+  ERASEBKGND: 0x14,
+  SYSCOLORCHANGE: 0x15,
+  SHOWWINDOW: 0x18,
+  ACTIVATEAPP: 0x1c,
+  CANCELMODE: 0x1f,
+  SETCURSOR: 0x20,
+  MOUSEACTIVATE: 0x21,
+  GETMINMAXINFO: 0x24,
+  DRAWITEM: 0x2b,
+  MEASUREITEM: 0x2c,
+  DELETEITEM: 0x2d,
+  SETFONT: 0x30,
+  GETFONT: 0x31,
+  WINDOWPOSCHANGING: 0x46,
+  WINDOWPOSCHANGED: 0x47,
+  NOTIFY: 0x4e,
+  HELP: 0x53,
+  CONTEXTMENU: 0x7b,
+  STYLECHANGING: 0x7c,
+  STYLECHANGED: 0x7d,
+  GETICON: 0x7f,
+  SETICON: 0x80,
+  NCCREATE: 0x81,
+  NCDESTROY: 0x82,
+  NCCALCSIZE: 0x83,
+  NCHITTEST: 0x84,
+  NCPAINT: 0x85,
+  NCACTIVATE: 0x86,
+  GETDLGCODE: 0x87,
+  NCMOUSEMOVE: 0xa0,
+  NCLBUTTONDOWN: 0xa1,
+  NCLBUTTONUP: 0xa2,
+  NCLBUTTONDBLCLK: 0xa3,
+  NCRBUTTONDOWN: 0xa4,
+  NCRBUTTONUP: 0xa5,
+  KEYDOWN: 0x100,
+  KEYUP: 0x101,
+  CHAR: 0x102,
+  DEADCHAR: 0x103,
+  SYSKEYDOWN: 0x104,
+  SYSKEYUP: 0x105,
+  SYSCHAR: 0x106,
+  INITDIALOG: 0x110,
+  COMMAND: 0x111,
+  SYSCOMMAND: 0x112,
+  TIMER: 0x113,
+  HSCROLL: 0x114,
+  VSCROLL: 0x115,
+  INITMENU: 0x116,
+  INITMENUPOPUP: 0x117,
+  MENUSELECT: 0x11f,
+  MENUCHAR: 0x120,
+  ENTERIDLE: 0x121,
+  CTLCOLORMSGBOX: 0x132,
+  CTLCOLOREDIT: 0x133,
+  CTLCOLORLISTBOX: 0x134,
+  CTLCOLORBTN: 0x135,
+  CTLCOLORDLG: 0x136,
+  CTLCOLORSCROLLBAR: 0x137,
+  CTLCOLORSTATIC: 0x138,
+  MOUSEMOVE: 0x200,
+  LBUTTONDOWN: 0x201,
+  LBUTTONUP: 0x202,
+  LBUTTONDBLCLK: 0x203,
+  RBUTTONDOWN: 0x204,
+  RBUTTONUP: 0x205,
+  RBUTTONDBLCLK: 0x206,
+  MBUTTONDOWN: 0x207,
+  MBUTTONUP: 0x208,
+  MBUTTONDBLCLK: 0x209,
+  MOUSEWHEEL: 0x20a,
+  PARENTNOTIFY: 0x210,
+  ENTERMENULOOP: 0x211,
+  EXITMENULOOP: 0x212,
+  CAPTURECHANGED: 0x215,
+  ENTERSIZEMOVE: 0x231,
+  EXITSIZEMOVE: 0x232,
+  MOUSELEAVE: 0x2a3,
+  CUT: 0x300,
+  COPY: 0x301,
+  PASTE: 0x302,
+  CLEAR: 0x303,
+  UNDO: 0x304,
+  PRINT: 0x317,
+  PRINTCLIENT: 0x318,
+  USER: 0x400,
 };
 
 /** Hit-test codes. */
 const HT = {
-  error: -2, transparent: -1, nowhere: 0, client: 1, caption: 2, sysMenu: 3, size: 4, menu: 5, hscroll: 6,
-  vscroll: 7, minButton: 8, maxButton: 9, left: 10, right: 11, top: 12, topLeft: 13, topRight: 14,
-  bottom: 15, bottomLeft: 16, bottomRight: 17, border: 18, close: 20,
+  error: -2,
+  transparent: -1,
+  nowhere: 0,
+  client: 1,
+  caption: 2,
+  sysMenu: 3,
+  size: 4,
+  menu: 5,
+  hscroll: 6,
+  vscroll: 7,
+  minButton: 8,
+  maxButton: 9,
+  left: 10,
+  right: 11,
+  top: 12,
+  topLeft: 13,
+  topRight: 14,
+  bottom: 15,
+  bottomLeft: 16,
+  bottomRight: 17,
+  border: 18,
+  close: 20,
 };
 
 const SWP = {
-  noSize: 1, noMove: 2, noZOrder: 4, noRedraw: 8, noActivate: 0x10, frameChanged: 0x20, showWindow: 0x40,
-  hideWindow: 0x80, noCopyBits: 0x100, noOwnerZOrder: 0x200, noSendChanging: 0x400,
-  noClientSize: 0x800, noClientMove: 0x1000,
+  noSize: 1,
+  noMove: 2,
+  noZOrder: 4,
+  noRedraw: 8,
+  noActivate: 0x10,
+  frameChanged: 0x20,
+  showWindow: 0x40,
+  hideWindow: 0x80,
+  noCopyBits: 0x100,
+  noOwnerZOrder: 0x200,
+  noSendChanging: 0x400,
+  noClientSize: 0x800,
+  noClientMove: 0x1000,
 };
 
 /** Classic Windows colours (COLORREF) by COLOR_* index. */
 const WIN_SYSCOLORS = [
-  0xc8d0d4, 0xa56e3a, 0x6a240a, 0x808080, 0xc8d0d4, 0xffffff, 0x000000, 0x000000, 0x000000, 0xffffff,
-  0xc8d0d4, 0xc8d0d4, 0x808080, 0x6a240a, 0xffffff, 0xc8d0d4, 0x808080, 0x808080, 0x000000, 0xc8d0d4,
-  0xffffff, 0x404040, 0xc8d0d4, 0x000000, 0xe1ffff, 0xb5b5b5, 0x800000, 0xf0caa6, 0xc0c0c0, 0x6a240a,
-  0xc8d0d4,
+  0xc8d0d4, 0xa56e3a, 0x6a240a, 0x808080, 0xc8d0d4, 0xffffff, 0x000000,
+  0x000000, 0x000000, 0xffffff, 0xc8d0d4, 0xc8d0d4, 0x808080, 0x6a240a,
+  0xffffff, 0xc8d0d4, 0x808080, 0x808080, 0x000000, 0xc8d0d4, 0xffffff,
+  0x404040, 0xc8d0d4, 0x000000, 0xe1ffff, 0xb5b5b5, 0x800000, 0xf0caa6,
+  0xc0c0c0, 0x6a240a, 0xc8d0d4,
 ];
 
 /** Metrics by SM_* index. */
 function winMetric(i, screen) {
   switch (i) {
-    case 0: case 16: case 61: case 78: return screen.w;
-    case 1: case 62: case 79: return screen.h;
-    case 17: return screen.h - 19;
-    case 2: case 3: case 20: case 21: case 9: case 10: return 16;
-    case 4: return 19;
-    case 5: case 6: return 1;
-    case 7: case 8: return 3;
-    case 11: case 12: case 13: case 14: return 32;
-    case 15: return 19;
-    case 19: return 1;
-    case 23: return 0;
-    case 28: return 112;
-    case 29: return 27;
-    case 30: case 31: return 18;
-    case 32: case 33: return 4;
-    case 34: return 112;
-    case 35: return 27;
-    case 36: case 37: return 4;
-    case 43: return 3;
-    case 45: case 46: return 2;
-    case 49: case 50: return 16;
-    case 51: return 13;
-    case 52: return 15;
-    case 53: return 12;
-    case 54: return 15;
-    case 55: case 56: return 18;
-    case 57: case 58: return 160;
-    case 59: return screen.w + 8;
-    case 60: return screen.h + 8;
-    case 63: return 0;
-    case 68: case 69: return 4;
-    case 71: case 72: return 13;
-    case 76: case 77: return 0;
-    case 80: return 1;
-    case 81: return 1;
-    default: return 0;
+    case 0:
+    case 16:
+    case 61:
+    case 78:
+      return screen.w;
+    case 1:
+    case 62:
+    case 79:
+      return screen.h;
+    case 17:
+      return screen.h - 19;
+    case 2:
+    case 3:
+    case 20:
+    case 21:
+    case 9:
+    case 10:
+      return 16;
+    case 4:
+      return 19;
+    case 5:
+    case 6:
+      return 1;
+    case 7:
+    case 8:
+      return 3;
+    case 11:
+    case 12:
+    case 13:
+    case 14:
+      return 32;
+    case 15:
+      return 19;
+    case 19:
+      return 1;
+    case 23:
+      return 0;
+    case 28:
+      return 112;
+    case 29:
+      return 27;
+    case 30:
+    case 31:
+      return 18;
+    case 32:
+    case 33:
+      return 4;
+    case 34:
+      return 112;
+    case 35:
+      return 27;
+    case 36:
+    case 37:
+      return 4;
+    case 43:
+      return 3;
+    case 45:
+    case 46:
+      return 2;
+    case 49:
+    case 50:
+      return 16;
+    case 51:
+      return 13;
+    case 52:
+      return 15;
+    case 53:
+      return 12;
+    case 54:
+      return 15;
+    case 55:
+    case 56:
+      return 18;
+    case 57:
+    case 58:
+      return 160;
+    case 59:
+      return screen.w + 8;
+    case 60:
+      return screen.h + 8;
+    case 63:
+      return 0;
+    case 68:
+    case 69:
+      return 4;
+    case 71:
+    case 72:
+      return 13;
+    case 76:
+    case 77:
+      return 0;
+    case 80:
+      return 1;
+    case 81:
+      return 1;
+    default:
+      return 0;
   }
 }
 
@@ -126,15 +325,33 @@ class Win32Window {
     this.menu = 0;
     this.wndProc = cls ? cls.wndProc : 0;
     this.userData = 0;
-    this.extra = new DataView(new ArrayBuffer(Math.max(cls ? cls.wndExtra : 0, 4)));
+    this.extra = new DataView(
+      new ArrayBuffer(Math.max(cls ? cls.wndExtra : 0, 4))
+    );
     this.props = new Map();
     this.upd = [];
     this.erase = false;
     this.ncDirty = false;
     this.internalPaint = false;
     this.scroll = [
-      { min: 0, max: 100, page: 0, pos: 0, track: 0, shown: false, disabled: 0 },
-      { min: 0, max: 100, page: 0, pos: 0, track: 0, shown: false, disabled: 0 },
+      {
+        min: 0,
+        max: 100,
+        page: 0,
+        pos: 0,
+        track: 0,
+        shown: false,
+        disabled: 0,
+      },
+      {
+        min: 0,
+        max: 100,
+        page: 0,
+        pos: 0,
+        track: 0,
+        shown: false,
+        disabled: 0,
+      },
     ];
     this.destroyed = false;
     this.redraw = true;
@@ -157,7 +374,13 @@ class Win32Windows {
     this.nextHwnd = 0x10020;
     host.screen = new RgbSurface(opts.width || 1024, opts.height || 768);
     this.screen = host.screen;
-    this.desktop = new Win32Window(0x10010, { name: '#32769', style: 0, wndExtra: 0, wndProc: 0, background: 2 });
+    this.desktop = new Win32Window(0x10010, {
+      name: '#32769',
+      style: 0,
+      wndExtra: 0,
+      wndProc: 0,
+      background: 2,
+    });
     this.desktop.w = this.screen.w;
     this.desktop.h = this.screen.h;
     this.desktop.cl = { l: 0, t: 0, r: this.screen.w, b: this.screen.h };
@@ -220,18 +443,25 @@ class Win32Windows {
   /** Client rectangle in screen coordinates. */
   clientRect(w) {
     const o = this.clientOrigin(w);
-    return { l: o.x, t: o.y, r: o.x + (w.cl.r - w.cl.l), b: o.y + (w.cl.b - w.cl.t) };
+    return {
+      l: o.x,
+      t: o.y,
+      r: o.x + (w.cl.r - w.cl.l),
+      b: o.y + (w.cl.b - w.cl.t),
+    };
   }
 
   /** Whether a window and all its ancestors are visible. */
   visible(w) {
-    for (let a = w; a && a !== this.desktop; a = a.parent) if (!(a.style & WS.visible) || a.destroyed) return false;
+    for (let a = w; a && a !== this.desktop; a = a.parent)
+      if (!(a.style & WS.visible) || a.destroyed) return false;
     return true;
   }
 
   topLevel(w) {
     let a = w;
-    while (a && a.parent && a.parent !== this.desktop && a.style & WS.child) a = a.parent;
+    while (a && a.parent && a.parent !== this.desktop && a.style & WS.child)
+      a = a.parent;
     return a;
   }
 
@@ -260,19 +490,28 @@ class Win32Windows {
   visRegion(w, o = {}) {
     if (w === this.desktop) {
       let rgn = [{ l: 0, t: 0, r: this.screen.w, b: this.screen.h }];
-      if (o.clipChildren) for (const c of w.children) if (c.style & WS.visible) rgn = rgnMinusRect(rgn, this.windowRect(c));
+      if (o.clipChildren)
+        for (const c of w.children)
+          if (c.style & WS.visible) rgn = rgnMinusRect(rgn, this.windowRect(c));
       return rgn;
     }
     if (!this.visible(w)) return [];
     let rgn = [o.client ? this.clientRect(w) : this.windowRect(w)];
-    for (let a = w; a.parent && a.parent !== this.desktop; a = a.parent) rgn = rgnAndRect(rgn, this.clientRect(a.parent));
+    for (let a = w; a.parent && a.parent !== this.desktop; a = a.parent)
+      rgn = rgnAndRect(rgn, this.clientRect(a.parent));
     rgn = rgnAndRect(rgn, { l: 0, t: 0, r: this.screen.w, b: this.screen.h });
     for (let a = w; a.parent; a = a.parent) {
       const top = a.parent === this.desktop;
-      if (!top && !(a.style & WS.clipSiblings) && !(a === w && o.clipSiblings)) continue;
+      if (!top && !(a.style & WS.clipSiblings) && !(a === w && o.clipSiblings))
+        continue;
       for (const s of a.parent.children) {
         if (s === a) break;
-        const part = s.style & WS.visible && !s.destroyed ? (top ? this.windowRect(s) : rcAnd(this.windowRect(s), this.clientRect(a.parent))) : null;
+        const part =
+          s.style & WS.visible && !s.destroyed
+            ? top
+              ? this.windowRect(s)
+              : rcAnd(this.windowRect(s), this.clientRect(a.parent))
+            : null;
         if (part) rgn = rgnMinusRect(rgn, part);
       }
       if (!rgn.length) break;
@@ -281,7 +520,8 @@ class Win32Windows {
       // a child covers only what its parent's client area lets it show
       const cl = this.clientRect(w);
       for (const c of w.children) {
-        const part = c.style & WS.visible ? rcAnd(this.windowRect(c), cl) : null;
+        const part =
+          c.style & WS.visible ? rcAnd(this.windowRect(c), cl) : null;
         if (part) rgn = rgnMinusRect(rgn, part);
       }
     }
@@ -290,11 +530,16 @@ class Win32Windows {
 
   /** The region a window DC may draw in (gdi32 asks). */
   dcVisible(dc) {
-    if (dc.type === 'screen') return [{ l: 0, t: 0, r: this.screen.w, b: this.screen.h }];
+    if (dc.type === 'screen')
+      return [{ l: 0, t: 0, r: this.screen.w, b: this.screen.h }];
     const w = this.win(dc.hwnd) || this.desktop;
     if (dc.visGen === this.gen && dc.vis) return dc.vis;
     const clipChildren = dc.clipChildren ?? !!(w.style & WS.clipChildren);
-    let rgn = this.visRegion(w, { client: dc.client, clipChildren, clipSiblings: dc.clipSiblings });
+    let rgn = this.visRegion(w, {
+      client: dc.client,
+      clipChildren,
+      clipSiblings: dc.clipSiblings,
+    });
     if (dc.paint) rgn = rgnAnd(rgn, dc.paint);
     dc.vis = rgn;
     dc.visGen = this.gen;
@@ -331,7 +576,13 @@ class Win32Windows {
           if (!(x >= pc.l && x < pc.r && y >= pc.t && y < pc.b)) continue;
         }
         if (c.style & WS.disabled && c.parent !== this.desktop) continue;
-        const h = (yield* this.send(c, WM.NCHITTEST, 0, ((y & 0xffff) << 16) | (x & 0xffff))) | 0;
+        const h =
+          (yield* this.send(
+            c,
+            WM.NCHITTEST,
+            0,
+            ((y & 0xffff) << 16) | (x & 0xffff)
+          )) | 0;
         if (h === HT.transparent) continue;
         hit = c;
         ht = h;
@@ -370,11 +621,25 @@ class Win32Windows {
   *send(w, msg, wp = 0, lp = 0) {
     if (!w || w.destroyed) return 0;
     if (w === this.desktop) return 0;
-    return (yield this.host.callback(w.wndProc, [w.hwnd, msg, wp >>> 0, lp >>> 0])) >>> 0;
+    return (
+      (yield this.host.callback(w.wndProc, [
+        w.hwnd,
+        msg,
+        wp >>> 0,
+        lp >>> 0,
+      ])) >>> 0
+    );
   }
 
   post(hwnd, msg, wp, lp) {
-    this.queue.push({ hwnd: hwnd >>> 0, msg: msg >>> 0, wp: wp >>> 0, lp: lp >>> 0, time: this.host.ticks(), pt: { ...this.cursorPos } });
+    this.queue.push({
+      hwnd: hwnd >>> 0,
+      msg: msg >>> 0,
+      wp: wp >>> 0,
+      lp: lp >>> 0,
+      time: this.host.ticks(),
+      pt: { ...this.cursorPos },
+    });
     this.wake();
   }
 
@@ -400,7 +665,8 @@ class Win32Windows {
 
   nextTimerDue() {
     let best = null;
-    for (const t of this.timers.values()) if (best === null || t.next < best) best = t.next;
+    for (const t of this.timers.values())
+      if (best === null || t.next < best) best = t.next;
     return best;
   }
 
@@ -435,7 +701,14 @@ class Win32Windows {
     if (this.quit && (!lo || lo <= WM.QUIT) && (!hi || hi >= WM.QUIT)) {
       const q = this.quit;
       if (remove) this.quit = null;
-      return { hwnd: 0, msg: WM.QUIT, wp: q.code, lp: 0, time: this.host.ticks(), pt: this.cursorPos };
+      return {
+        hwnd: 0,
+        msg: WM.QUIT,
+        wp: q.code,
+        lp: 0,
+        time: this.host.ticks(),
+        pt: this.cursorPos,
+      };
     }
     while (this.raw.length) {
       const ev = this.raw[0];
@@ -466,7 +739,14 @@ class Win32Windows {
           yield* this.send(p, WM.NCPAINT, 1, 0);
           return yield* this.take(hwnd, lo, hi, remove);
         }
-        return { hwnd: p.hwnd, msg: WM.PAINT, wp: 0, lp: 0, time: this.host.ticks(), pt: this.cursorPos };
+        return {
+          hwnd: p.hwnd,
+          msg: WM.PAINT,
+          wp: 0,
+          lp: 0,
+          time: this.host.ticks(),
+          pt: this.cursorPos,
+        };
       }
     }
     if (!lo || (lo <= WM.TIMER && hi >= WM.TIMER)) {
@@ -475,7 +755,14 @@ class Win32Windows {
         if (t.next > now) continue;
         if (hwnd && t.hwnd !== hwnd) continue;
         if (remove) t.next = now + t.ms;
-        return { hwnd: t.hwnd, msg: WM.TIMER, wp: t.id, lp: t.proc, time: now, pt: this.cursorPos };
+        return {
+          hwnd: t.hwnd,
+          msg: WM.TIMER,
+          wp: t.id,
+          lp: t.proc,
+          time: now,
+          pt: this.cursorPos,
+        };
       }
     }
     return null;
@@ -483,7 +770,8 @@ class Win32Windows {
 
   /** @private First window needing paint, parents before children. */
   paintCandidate(root) {
-    const need = (w) => (w.upd.length || w.ncDirty || w.internalPaint) && this.visible(w);
+    const need = (w) =>
+      (w.upd.length || w.ncDirty || w.internalPaint) && this.visible(w);
     if (root !== this.desktop && need(root)) return root;
     for (const w of this.descendants(root)) if (need(w)) return w;
     return null;
@@ -510,14 +798,29 @@ class Win32Windows {
       const target = this.focus || this.active;
       if (!target) return null;
       const sys = alt || (!this.focus && ev.vk !== undefined);
-      const msg = ev.type === 'keydown' ? (sys ? WM.SYSKEYDOWN : WM.KEYDOWN) : sys ? WM.SYSKEYUP : WM.KEYUP;
+      const msg =
+        ev.type === 'keydown'
+          ? sys
+            ? WM.SYSKEYDOWN
+            : WM.KEYDOWN
+          : sys
+            ? WM.SYSKEYUP
+            : WM.KEYUP;
       const scan = WIN_SCANCODES[ev.vk] || 0;
       let lp = 1 | (scan << 16);
       if (ev.extended) lp |= 1 << 24;
       if (alt) lp |= 1 << 29;
       if (ev.type === 'keydown' && this.keys[ev.vk] & 0x80) lp |= 1 << 30;
       if (ev.type === 'keyup') lp |= (1 << 30) | (1 << 31);
-      ev.cooked = { hwnd: target.hwnd, msg, wp: ev.vk, lp: lp >>> 0, time: ev.time, pt, char: ev.char };
+      ev.cooked = {
+        hwnd: target.hwnd,
+        msg,
+        wp: ev.vk,
+        lp: lp >>> 0,
+        time: ev.time,
+        pt,
+        char: ev.char,
+      };
       return ev.cooked;
     }
     // mouse
@@ -533,9 +836,15 @@ class Win32Windows {
       return null;
     }
     // the page follows the pointer over things it drew
-    if (ev.type === 'mousemove' && this.host.onMouse) this.host.onMouse(target, 'mousemove', pt);
+    if (ev.type === 'mousemove' && this.host.onMouse)
+      this.host.onMouse(target, 'mousemove', pt);
     // the page may take a click on something it drew (host.onMouse returns true)
-    if ((ev.type === 'mousedown' || ev.type === 'mouseup') && !this.capture && this.host.onMouse && this.host.onMouse(target, ev.type, pt)) {
+    if (
+      (ev.type === 'mousedown' || ev.type === 'mouseup') &&
+      !this.capture &&
+      this.host.onMouse &&
+      this.host.onMouse(target, ev.type, pt)
+    ) {
       this.cursorPos = pt;
       return null;
     }
@@ -545,8 +854,19 @@ class Win32Windows {
       if (this.onBeep) this.onBeep();
       return null;
     }
-    if (btnDown && !this.capture && top && top !== this.active && this.isTopLevel(top)) {
-      const ma = yield* this.send(target, WM.MOUSEACTIVATE, top.hwnd, (ht & 0xffff) | (WM_BUTTON_MSG[ev.button][0] << 16));
+    if (
+      btnDown &&
+      !this.capture &&
+      top &&
+      top !== this.active &&
+      this.isTopLevel(top)
+    ) {
+      const ma = yield* this.send(
+        target,
+        WM.MOUSEACTIVATE,
+        top.hwnd,
+        (ht & 0xffff) | (WM_BUTTON_MSG[ev.button][0] << 16)
+      );
       if (ma === 1 || ma === 2 || !ma) yield* this.activate(top, 2);
       if (ma === 4 || ma === 2) return null;
     }
@@ -559,14 +879,35 @@ class Win32Windows {
       msg = msgDown[0];
       const dbl = target.cls && target.cls.style & 8;
       const lc = this.lastClick;
-      if (lc && lc.hwnd === target.hwnd && lc.button === ev.button && ev.time - lc.time < 500 && Math.abs(lc.x - pt.x) <= 2 && Math.abs(lc.y - pt.y) <= 2 && (dbl || nc)) {
+      if (
+        lc &&
+        lc.hwnd === target.hwnd &&
+        lc.button === ev.button &&
+        ev.time - lc.time < 500 &&
+        Math.abs(lc.x - pt.x) <= 2 &&
+        Math.abs(lc.y - pt.y) <= 2 &&
+        (dbl || nc)
+      ) {
         msg = msgDown[2];
         this.lastClick = null;
-      } else this.lastClick = { hwnd: target.hwnd, button: ev.button, time: ev.time, x: pt.x, y: pt.y };
+      } else
+        this.lastClick = {
+          hwnd: target.hwnd,
+          button: ev.button,
+          time: ev.time,
+          x: pt.x,
+          y: pt.y,
+        };
     } else msg = msgDown[1];
     if (nc && msg !== WM.MOUSEWHEEL) msg = msg - WM.MOUSEMOVE + WM.NCMOUSEMOVE;
     if (msg !== WM.MOUSEWHEEL && !this.capture) {
-      const sc = yield* this.send(target, WM.SETCURSOR, target.hwnd, (ht & 0xffff) | ((ev.type === 'mousemove' ? WM.MOUSEMOVE : msgDown[0]) << 16));
+      const sc = yield* this.send(
+        target,
+        WM.SETCURSOR,
+        target.hwnd,
+        (ht & 0xffff) |
+          ((ev.type === 'mousemove' ? WM.MOUSEMOVE : msgDown[0]) << 16)
+      );
       void sc;
     }
     let wp;
@@ -577,14 +918,28 @@ class Win32Windows {
       let sw = target;
       while (sw && sw !== this.desktop && !(sw.style & bar)) sw = sw.parent;
       if (sw && sw !== this.desktop) {
-        ev.cooked = { hwnd: sw.hwnd, msg: ev.axis === 'x' ? WM.HSCROLL : WM.VSCROLL, wp: ev.delta > 0 ? 0 : 1, lp: 0, time: ev.time, pt };
+        ev.cooked = {
+          hwnd: sw.hwnd,
+          msg: ev.axis === 'x' ? WM.HSCROLL : WM.VSCROLL,
+          wp: ev.delta > 0 ? 0 : 1,
+          lp: 0,
+          time: ev.time,
+          pt,
+        };
         return ev.cooked;
       }
       if (ev.axis === 'x') return null;
       wp = ((ev.delta & 0xffff) << 16) | this.mouseKeys(ev);
       lp = ((pt.y & 0xffff) << 16) | (pt.x & 0xffff);
       const f = this.focus || target;
-      ev.cooked = { hwnd: f.hwnd, msg, wp: wp >>> 0, lp: lp >>> 0, time: ev.time, pt };
+      ev.cooked = {
+        hwnd: f.hwnd,
+        msg,
+        wp: wp >>> 0,
+        lp: lp >>> 0,
+        time: ev.time,
+        pt,
+      };
       return ev.cooked;
     }
     if (nc) {
@@ -595,7 +950,15 @@ class Win32Windows {
       wp = this.mouseKeys(ev);
       lp = (((pt.y - c.y) & 0xffff) << 16) | ((pt.x - c.x) & 0xffff);
     }
-    ev.cooked = { hwnd: target.hwnd, msg, wp: wp >>> 0, lp: lp >>> 0, time: ev.time, pt, ht };
+    ev.cooked = {
+      hwnd: target.hwnd,
+      msg,
+      wp: wp >>> 0,
+      lp: lp >>> 0,
+      time: ev.time,
+      pt,
+      ht,
+    };
     return ev.cooked;
   }
 
@@ -603,7 +966,8 @@ class Win32Windows {
   mouseKeys(ev) {
     const k = this.keys;
     let f = 0;
-    const down = (vk) => (vk === ev.vkButton ? ev.type === 'mousedown' : k[vk] & 0x80);
+    const down = (vk) =>
+      vk === ev.vkButton ? ev.type === 'mousedown' : k[vk] & 0x80;
     if (down(1)) f |= 1;
     if (down(2)) f |= 2;
     if (k[0x10] & 0x80 || ev.shift) f |= 4;
@@ -615,13 +979,18 @@ class Win32Windows {
   /** @private Update key state and the cursor once a message is removed. */
   commitInput(ev, m) {
     this.cursorPos = m.pt;
-    if (ev.type === 'keydown') this.keys[ev.vk] = 0x80 | ((this.keys[ev.vk] & 1) ^ 1);
+    if (ev.type === 'keydown')
+      this.keys[ev.vk] = 0x80 | ((this.keys[ev.vk] & 1) ^ 1);
     else if (ev.type === 'keyup') this.keys[ev.vk] &= 1;
-    else if (ev.type === 'mousedown') this.keys[ev.vkButton] = 0x80 | ((this.keys[ev.vkButton] & 1) ^ 1);
+    else if (ev.type === 'mousedown')
+      this.keys[ev.vkButton] = 0x80 | ((this.keys[ev.vkButton] & 1) ^ 1);
     else if (ev.type === 'mouseup') this.keys[ev.vkButton] &= 1;
-    if (ev.shift !== undefined) this.keys[0x10] = ev.shift ? this.keys[0x10] | 0x80 : this.keys[0x10] & 1;
-    if (ev.ctrl !== undefined) this.keys[0x11] = ev.ctrl ? this.keys[0x11] | 0x80 : this.keys[0x11] & 1;
-    if (ev.alt !== undefined && ev.type !== 'keydown' && ev.type !== 'keyup') this.keys[0x12] = ev.alt ? this.keys[0x12] | 0x80 : this.keys[0x12] & 1;
+    if (ev.shift !== undefined)
+      this.keys[0x10] = ev.shift ? this.keys[0x10] | 0x80 : this.keys[0x10] & 1;
+    if (ev.ctrl !== undefined)
+      this.keys[0x11] = ev.ctrl ? this.keys[0x11] | 0x80 : this.keys[0x11] & 1;
+    if (ev.alt !== undefined && ev.type !== 'keydown' && ev.type !== 'keyup')
+      this.keys[0x12] = ev.alt ? this.keys[0x12] | 0x80 : this.keys[0x12] & 1;
   }
 
   // ---- timers ---------------------------------------------------------------
@@ -644,7 +1013,9 @@ class Win32Windows {
   /** Fill the screen where no window covers it. */
   fillDesktop(rc = { l: 0, t: 0, r: this.screen.w, b: this.screen.h }) {
     let rgn = [rc];
-    for (const c of this.desktop.children) if (c.style & WS.visible && !c.destroyed) rgn = rgnMinusRect(rgn, this.windowRect(c));
+    for (const c of this.desktop.children)
+      if (c.style & WS.visible && !c.destroyed)
+        rgn = rgnMinusRect(rgn, this.windowRect(c));
     rasterFill(this.screen, rgn, rc, solidColor(WIN_SYSCOLORS[1]));
     this.present();
   }
@@ -665,7 +1036,11 @@ class Win32Windows {
     if (!w || w.destroyed) return;
     const cw = w.cl.r - w.cl.l;
     const ch = w.cl.b - w.cl.t;
-    const area = rc ? rcAnd(rc, { l: 0, t: 0, r: cw, b: ch }) : cw > 0 && ch > 0 ? { l: 0, t: 0, r: cw, b: ch } : null;
+    const area = rc
+      ? rcAnd(rc, { l: 0, t: 0, r: cw, b: ch })
+      : cw > 0 && ch > 0
+        ? { l: 0, t: 0, r: cw, b: ch }
+        : null;
     if (area) {
       w.upd = rgnOrRect(w.upd, area);
       if (erase) w.erase = true;
@@ -675,11 +1050,21 @@ class Win32Windows {
       for (const c of w.children) {
         if (!(c.style & WS.visible)) continue;
         const wr = this.windowRect(c);
-        const sr = rcAnd(wr, { l: co.x + area.l, t: co.y + area.t, r: co.x + area.r, b: co.y + area.b });
+        const sr = rcAnd(wr, {
+          l: co.x + area.l,
+          t: co.y + area.t,
+          r: co.x + area.r,
+          b: co.y + area.b,
+        });
         if (!sr) continue;
         c.ncDirty = true;
         const cc = this.clientOrigin(c);
-        this.invalidate(c, { l: sr.l - cc.x, t: sr.t - cc.y, r: sr.r - cc.x, b: sr.b - cc.y }, erase, true);
+        this.invalidate(
+          c,
+          { l: sr.l - cc.x, t: sr.t - cc.y, r: sr.r - cc.x, b: sr.b - cc.y },
+          erase,
+          true
+        );
       }
     }
     if (w.upd.length) this.wake();
@@ -697,7 +1082,12 @@ class Win32Windows {
         if (!sr) continue;
         c.ncDirty = true;
         const cc = this.clientOrigin(c);
-        this.invalidate(c, { l: sr.l - cc.x, t: sr.t - cc.y, r: sr.r - cc.x, b: sr.b - cc.y }, true, false);
+        this.invalidate(
+          c,
+          { l: sr.l - cc.x, t: sr.t - cc.y, r: sr.r - cc.x, b: sr.b - cc.y },
+          true,
+          false
+        );
         walk(c.children);
       }
     };
@@ -721,8 +1111,10 @@ class Win32Windows {
       w.ncDirty = false;
       yield* this.send(w, WM.NCPAINT, 1, 0);
     }
-    if (w !== this.desktop && (w.upd.length || w.internalPaint)) yield* this.send(w, WM.PAINT, 0, 0);
-    if (children) for (const c of [...w.children].reverse()) yield* this.updateNow(c, true);
+    if (w !== this.desktop && (w.upd.length || w.internalPaint))
+      yield* this.send(w, WM.PAINT, 0, 0);
+    if (children)
+      for (const c of [...w.children].reverse()) yield* this.updateNow(c, true);
   }
 
   // ---- window state -----------------------------------------------------------
@@ -760,13 +1152,17 @@ class Win32Windows {
     const host = this.host;
     const m = host.mem;
     if (!w || w === this.desktop) return false;
-    if (w.style & WS.visible && flags & SWP.showWindow) flags &= ~SWP.showWindow;
-    if (!(w.style & WS.visible) && flags & SWP.hideWindow) flags &= ~SWP.hideWindow;
+    if (w.style & WS.visible && flags & SWP.showWindow)
+      flags &= ~SWP.showWindow;
+    if (!(w.style & WS.visible) && flags & SWP.hideWindow)
+      flags &= ~SWP.hideWindow;
     if (x === w.x && y === w.y) flags |= SWP.noMove;
     if (cx === w.w && cy === w.h) flags |= SWP.noSize;
     if (!(flags & SWP.noSendChanging)) {
       const wp = host.heap.alloc(28);
-      [w.hwnd, after, x, y, cx, cy, flags].forEach((v, i) => m.w32(wp + 4 * i, v));
+      [w.hwnd, after, x, y, cx, cy, flags].forEach((v, i) =>
+        m.w32(wp + 4 * i, v)
+      );
       yield* this.send(w, WM.WINDOWPOSCHANGING, 0, wp);
       after = m.r32(wp + 4) >>> 0;
       x = m.r32(wp + 8);
@@ -789,12 +1185,23 @@ class Win32Windows {
     const wasVisible = this.visible(w);
     const oldRect = this.windowRect(w);
     const geomChange = !(flags & SWP.noMove && flags & SWP.noSize);
-    let client = { l: w.cl.l, t: w.cl.t, r: w.cl.r - w.w + cx, b: w.cl.b - w.h + cy };
-    if (!(flags & SWP.noSize) || flags & SWP.frameChanged) client = yield* this.calcClient(w, x, y, cx, cy, true);
+    let client = {
+      l: w.cl.l,
+      t: w.cl.t,
+      r: w.cl.r - w.w + cx,
+      b: w.cl.b - w.h + cy,
+    };
+    if (!(flags & SWP.noSize) || flags & SWP.frameChanged)
+      client = yield* this.calcClient(w, x, y, cx, cy, true);
     // Windows adds these so WM_SIZE / WM_MOVE go out only when the client area changed
     const oldCl = w.cl;
-    if (client.r - client.l === oldCl.r - oldCl.l && client.b - client.t === oldCl.b - oldCl.t) flags |= SWP.noClientSize;
-    if (x + client.l === w.x + oldCl.l && y + client.t === w.y + oldCl.t) flags |= SWP.noClientMove;
+    if (
+      client.r - client.l === oldCl.r - oldCl.l &&
+      client.b - client.t === oldCl.b - oldCl.t
+    )
+      flags |= SWP.noClientSize;
+    if (x + client.l === w.x + oldCl.l && y + client.t === w.y + oldCl.t)
+      flags |= SWP.noClientMove;
     w.x = x;
     w.y = y;
     w.w = cx;
@@ -806,18 +1213,36 @@ class Win32Windows {
     this.changed();
     const nowVisible = this.visible(w);
     if (!(flags & SWP.noRedraw)) {
-      if (wasVisible && (geomChange || flags & SWP.hideWindow || !(flags & SWP.noZOrder))) this.invalidateScreen(oldRect);
-      if (nowVisible && (geomChange || flags & (SWP.showWindow | SWP.frameChanged) || !(flags & SWP.noZOrder))) {
+      if (
+        wasVisible &&
+        (geomChange || flags & SWP.hideWindow || !(flags & SWP.noZOrder))
+      )
+        this.invalidateScreen(oldRect);
+      if (
+        nowVisible &&
+        (geomChange ||
+          flags & (SWP.showWindow | SWP.frameChanged) ||
+          !(flags & SWP.noZOrder))
+      ) {
         const nr = this.windowRect(w);
         this.invalidateScreen(nr);
         w.ncDirty = true;
         this.invalidate(w, null, true, true);
       }
     }
-    if (flags & SWP.hideWindow && this.active === w) yield* this.activateNext(w);
-    if (nowVisible && flags & SWP.showWindow && this.isTopLevel(w) && !(flags & SWP.noActivate)) yield* this.activate(w, 1);
+    if (flags & SWP.hideWindow && this.active === w)
+      yield* this.activateNext(w);
+    if (
+      nowVisible &&
+      flags & SWP.showWindow &&
+      this.isTopLevel(w) &&
+      !(flags & SWP.noActivate)
+    )
+      yield* this.activate(w, 1);
     const wp = host.heap.alloc(28);
-    [w.hwnd, after, x, y, cx, cy, flags].forEach((v, i) => m.w32(wp + 4 * i, v));
+    [w.hwnd, after, x, y, cx, cy, flags].forEach((v, i) =>
+      m.w32(wp + 4 * i, v)
+    );
     yield* this.send(w, WM.WINDOWPOSCHANGED, 0, wp);
     host.heap.free(wp);
     return true;
@@ -830,8 +1255,12 @@ class Win32Windows {
     const blk = host.heap.alloc(64);
     [x, y, x + cx, y + cy].forEach((v, i) => m.w32(blk + 4 * i, v));
     if (change) {
-      [w.x, w.y, w.x + w.w, w.y + w.h].forEach((v, i) => m.w32(blk + 16 + 4 * i, v));
-      [w.x + w.cl.l, w.y + w.cl.t, w.x + w.cl.r, w.y + w.cl.b].forEach((v, i) => m.w32(blk + 32 + 4 * i, v));
+      [w.x, w.y, w.x + w.w, w.y + w.h].forEach((v, i) =>
+        m.w32(blk + 16 + 4 * i, v)
+      );
+      [w.x + w.cl.l, w.y + w.cl.t, w.x + w.cl.r, w.y + w.cl.b].forEach((v, i) =>
+        m.w32(blk + 32 + 4 * i, v)
+      );
       m.w32(blk + 48, 0);
     }
     yield* this.send(w, WM.NCCALCSIZE, change ? 1 : 0, blk);
@@ -890,7 +1319,15 @@ class Win32Windows {
           w.restore = null;
           w.style &= ~(WS.minimize | WS.maximize);
           if (!was) yield* this.send(w, WM.SHOWWINDOW, 1, 0);
-          yield* this.setPos(w, 0, r.x, r.y, r.w, r.h, SWP.showWindow | SWP.frameChanged);
+          yield* this.setPos(
+            w,
+            0,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            SWP.showWindow | SWP.frameChanged
+          );
           return was;
         }
         w.style &= ~WS.minimize;
@@ -899,13 +1336,19 @@ class Win32Windows {
         flags |= SWP.showWindow;
     }
     if (show === was && !(flags & SWP.frameChanged)) {
-      if (show && this.isTopLevel(w) && !(flags & SWP.noActivate)) yield* this.activate(w, 1);
+      if (show && this.isTopLevel(w) && !(flags & SWP.noActivate))
+        yield* this.activate(w, 1);
       return was;
     }
     yield* this.send(w, WM.SHOWWINDOW, show ? 1 : 0, 0);
     if (w.destroyed) return was;
     // hiding with ShowWindow takes the focus away; hiding with SetWindowPos leaves it
-    if (!show && this.focus && (this.focus === w || this.isAncestor(w, this.focus))) yield* this.setFocus(null);
+    if (
+      !show &&
+      this.focus &&
+      (this.focus === w || this.isAncestor(w, this.focus))
+    )
+      yield* this.setFocus(null);
     yield* this.setPos(w, 0, 0, 0, 0, 0, flags);
     return was;
   }
@@ -945,15 +1388,22 @@ class Win32Windows {
     this.active = w;
     if (!this.appActive && w) {
       this.appActive = true;
-      for (const t of [...this.desktop.children]) yield* this.send(t, WM.ACTIVATEAPP, 1, 0);
+      for (const t of [...this.desktop.children])
+        yield* this.send(t, WM.ACTIVATEAPP, 1, 0);
     } else if (!w && this.appActive) {
       this.appActive = false;
-      for (const t of [...this.desktop.children]) yield* this.send(t, WM.ACTIVATEAPP, 0, 0);
+      for (const t of [...this.desktop.children])
+        yield* this.send(t, WM.ACTIVATEAPP, 0, 0);
     }
     if (!w) return;
     this.zToTop(w);
     yield* this.send(w, WM.NCACTIVATE, 1, 0);
-    yield* this.send(w, WM.ACTIVATE, ((w.style & WS.minimize ? 1 : 0) << 16) | how, old ? old.hwnd : 0);
+    yield* this.send(
+      w,
+      WM.ACTIVATE,
+      ((w.style & WS.minimize ? 1 : 0) << 16) | how,
+      old ? old.hwnd : 0
+    );
   }
 
   /** @private Raise a top-level window and the windows it owns. */
@@ -961,14 +1411,27 @@ class Win32Windows {
     const sib = this.desktop.children;
     if (sib[0] === w) return;
     this.zOrder(w, 0);
-    for (const o of [...sib].reverse()) if (o.owner === w && o.style & WS.visible) this.zOrder(o, 0);
+    for (const o of [...sib].reverse())
+      if (o.owner === w && o.style & WS.visible) this.zOrder(o, 0);
     this.invalidateScreen(this.windowRect(w));
   }
 
   /** @private Activate something else when the active window goes. */
   *activateNext(gone) {
-    const cand = (gone.owner && !gone.owner.destroyed && this.visible(gone.owner) && !(gone.owner.style & WS.disabled) && gone.owner) ||
-      this.desktop.children.find((c) => c !== gone && c.style & WS.visible && !(c.style & WS.disabled) && !c.destroyed) || null;
+    const cand =
+      (gone.owner &&
+        !gone.owner.destroyed &&
+        this.visible(gone.owner) &&
+        !(gone.owner.style & WS.disabled) &&
+        gone.owner) ||
+      this.desktop.children.find(
+        (c) =>
+          c !== gone &&
+          c.style & WS.visible &&
+          !(c.style & WS.disabled) &&
+          !c.destroyed
+      ) ||
+      null;
     yield* this.activate(cand, 1);
     if (!cand) this.active = null;
   }
@@ -979,15 +1442,22 @@ class Win32Windows {
     if (w === old) return old;
     if (w) {
       const top = this.topLevel(w);
-      if (top !== this.active && this.isTopLevel(top)) yield* this.activate(top, 1);
+      if (top !== this.active && this.isTopLevel(top))
+        yield* this.activate(top, 1);
       for (const h of this.hooks.filter((x) => x.type === 5)) {
-        const r = yield this.host.callback(h.proc, [9, w.hwnd, old ? old.hwnd : 0]);
+        const r = yield this.host.callback(h.proc, [
+          9,
+          w.hwnd,
+          old ? old.hwnd : 0,
+        ]);
         if (r) return old;
       }
     }
     this.focus = w;
-    if (old && !old.destroyed) yield* this.send(old, WM.KILLFOCUS, w ? w.hwnd : 0, 0);
-    if (w && this.focus === w && !w.destroyed) yield* this.send(w, WM.SETFOCUS, old ? old.hwnd : 0, 0);
+    if (old && !old.destroyed)
+      yield* this.send(old, WM.KILLFOCUS, w ? w.hwnd : 0, 0);
+    if (w && this.focus === w && !w.destroyed)
+      yield* this.send(w, WM.SETFOCUS, old ? old.hwnd : 0, 0);
     return old;
   }
 
@@ -996,7 +1466,8 @@ class Win32Windows {
     const old = this.capture;
     if (old === w) return old;
     this.capture = w;
-    if (old && !old.destroyed) yield* this.send(old, WM.CAPTURECHANGED, 0, w ? w.hwnd : 0);
+    if (old && !old.destroyed)
+      yield* this.send(old, WM.CAPTURECHANGED, 0, w ? w.hwnd : 0);
     return old;
   }
 
@@ -1029,7 +1500,11 @@ class Win32Windows {
       if (!(w.style & WS.popup)) w.style |= WS.clipSiblings | WS.caption;
       w.style |= WS.clipSiblings;
     }
-    if (w.ex & WS_EX.dlgModalFrame || ((w.style & WS.caption) === WS.caption && !(w.style & WS.child))) w.ex |= WS_EX.windowEdge;
+    if (
+      w.ex & WS_EX.dlgModalFrame ||
+      ((w.style & WS.caption) === WS.caption && !(w.style & WS.child))
+    )
+      w.ex |= WS_EX.windowEdge;
     const def = 0x80000000 | 0;
     let { x, y, w: cx, h: cy } = a;
     if (x === def) {
@@ -1060,12 +1535,26 @@ class Win32Windows {
     if (w.parent !== this.desktop) sib.push(w);
     else {
       let k = 0;
-      if (!(w.ex & WS_EX.topmost)) while (k < sib.length && sib[k].ex & WS_EX.topmost) k++;
+      if (!(w.ex & WS_EX.topmost))
+        while (k < sib.length && sib[k].ex & WS_EX.topmost) k++;
       sib.splice(k, 0, w);
     }
     this.changed();
     const cs = host.heap.alloc(48 + 8);
-    [a.param, a.inst, a.menu, a.parent, w.h, w.w, w.y, w.x, a.style, a.namePtr, a.clsPtr, a.ex].forEach((v, i) => m.w32(cs + 4 * i, v));
+    [
+      a.param,
+      a.inst,
+      a.menu,
+      a.parent,
+      w.h,
+      w.w,
+      w.y,
+      w.x,
+      a.style,
+      a.namePtr,
+      a.clsPtr,
+      a.ex,
+    ].forEach((v, i) => m.w32(cs + 4 * i, v));
     for (const h of this.hooks.filter((x) => x.type === 5)) {
       m.w32(cs + 48, cs);
       m.w32(cs + 52, 0);
@@ -1080,7 +1569,9 @@ class Win32Windows {
       const mm = host.heap.alloc(40);
       const sw = this.screen.w;
       const sh = this.screen.h;
-      [0, 0, sw, sh, -4, -4, 112, 27, sw + 8, sh + 8].forEach((v, i) => m.w32(mm + 4 * i, v));
+      [0, 0, sw, sh, -4, -4, 112, 27, sw + 8, sh + 8].forEach((v, i) =>
+        m.w32(mm + 4 * i, v)
+      );
       yield* this.send(w, WM.GETMINMAXINFO, 0, mm);
       host.heap.free(mm);
     }
@@ -1098,7 +1589,12 @@ class Win32Windows {
       return null;
     }
     yield* this.sizeMsg(w, 0);
-    yield* this.send(w, WM.MOVE, 0, (((w.y + w.cl.t) & 0xffff) << 16) | ((w.x + w.cl.l) & 0xffff));
+    yield* this.send(
+      w,
+      WM.MOVE,
+      0,
+      (((w.y + w.cl.t) & 0xffff) << 16) | ((w.x + w.cl.l) & 0xffff)
+    );
     if (w.style & WS.child && !(w.ex & WS_EX.noParentNotify)) {
       for (let p = w.parent; p && p !== this.desktop; p = p.parent) {
         yield* this.send(p, WM.PARENTNOTIFY, (w.id << 16) | WM.CREATE, hwnd);
@@ -1118,12 +1614,30 @@ class Win32Windows {
     if (!w || w.destroyed || w === this.desktop) return false;
     if (w.dying) return true;
     w.dying = true;
-    for (const h of this.hooks.filter((x) => x.type === 5)) yield this.host.callback(h.proc, [4, w.hwnd, 0]);
-    if (w.style & WS.child && !(w.ex & WS_EX.noParentNotify) && w.parent) yield* this.send(w.parent, WM.PARENTNOTIFY, (w.id << 16) | WM.DESTROY, w.hwnd);
-    for (const o of [...this.windows.values()]) if (o.owner === w && !o.destroyed) yield* this.destroy(o);
-    if (w.style & WS.visible) yield* this.setPos(w, 0, 0, 0, 0, 0, SWP.hideWindow | SWP.noSize | SWP.noMove | SWP.noZOrder | SWP.noActivate);
+    for (const h of this.hooks.filter((x) => x.type === 5))
+      yield this.host.callback(h.proc, [4, w.hwnd, 0]);
+    if (w.style & WS.child && !(w.ex & WS_EX.noParentNotify) && w.parent)
+      yield* this.send(
+        w.parent,
+        WM.PARENTNOTIFY,
+        (w.id << 16) | WM.DESTROY,
+        w.hwnd
+      );
+    for (const o of [...this.windows.values()])
+      if (o.owner === w && !o.destroyed) yield* this.destroy(o);
+    if (w.style & WS.visible)
+      yield* this.setPos(
+        w,
+        0,
+        0,
+        0,
+        0,
+        0,
+        SWP.hideWindow | SWP.noSize | SWP.noMove | SWP.noZOrder | SWP.noActivate
+      );
     if (this.active === w) yield* this.activateNext(w);
-    if (this.focus && (this.focus === w || this.isAncestor(w, this.focus))) this.focus = null;
+    if (this.focus && (this.focus === w || this.isAncestor(w, this.focus)))
+      this.focus = null;
     if (this.capture === w) yield* this.setCapture(null);
     yield* this.sendDestroy(w);
     yield* this.finalDestroy(w);
@@ -1145,7 +1659,8 @@ class Win32Windows {
       const i = w.parent.children.indexOf(w);
       if (i >= 0) w.parent.children.splice(i, 1);
     }
-    for (const [k, t] of this.timers) if (t.hwnd === w.hwnd) this.timers.delete(k);
+    for (const [k, t] of this.timers)
+      if (t.hwnd === w.hwnd) this.timers.delete(k);
     this.queue = this.queue.filter((q) => q.hwnd !== w.hwnd);
     if (this.active === w) this.active = null;
     if (this.focus === w) this.focus = null;
@@ -1165,12 +1680,32 @@ const WM_BUTTON_MSG = [
 /** Scan codes by virtual key, for key message lParams. */
 const WIN_SCANCODES = (() => {
   const t = {};
-  const row = (vks, start) => [...vks].forEach((c, i) => (t[c.charCodeAt(0)] = start + i));
+  const row = (vks, start) =>
+    [...vks].forEach((c, i) => (t[c.charCodeAt(0)] = start + i));
   row('1234567890', 2);
   row('QWERTYUIOP', 0x10);
   row('ASDFGHJKL', 0x1e);
   row('ZXCVBNM', 0x2c);
-  Object.assign(t, { 8: 0x0e, 9: 0x0f, 13: 0x1c, 16: 0x2a, 17: 0x1d, 18: 0x38, 27: 0x01, 32: 0x39, 33: 0x49, 34: 0x51, 35: 0x4f, 36: 0x47, 37: 0x4b, 38: 0x48, 39: 0x4d, 40: 0x50, 45: 0x52, 46: 0x53 });
+  Object.assign(t, {
+    8: 0x0e,
+    9: 0x0f,
+    13: 0x1c,
+    16: 0x2a,
+    17: 0x1d,
+    18: 0x38,
+    27: 0x01,
+    32: 0x39,
+    33: 0x49,
+    34: 0x51,
+    35: 0x4f,
+    36: 0x47,
+    37: 0x4b,
+    38: 0x48,
+    39: 0x4d,
+    40: 0x50,
+    45: 0x52,
+    46: 0x53,
+  });
   for (let i = 0; i < 10; i++) t[0x70 + i] = 0x3b + i;
   t[0x7a] = 0x57;
   t[0x7b] = 0x58;
@@ -1178,4 +1713,16 @@ const WIN_SCANCODES = (() => {
 })();
 
 if (typeof module !== 'undefined' && module.exports)
-  module.exports = { Win32Windows, Win32Window, WS, WS_EX, WM, HT, SWP, WIN_SYSCOLORS, winMetric, WM_BUTTON_MSG, WIN_SCANCODES };
+  module.exports = {
+    Win32Windows,
+    Win32Window,
+    WS,
+    WS_EX,
+    WM,
+    HT,
+    SWP,
+    WIN_SYSCOLORS,
+    winMetric,
+    WM_BUTTON_MSG,
+    WIN_SCANCODES,
+  };

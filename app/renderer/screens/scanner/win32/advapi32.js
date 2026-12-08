@@ -4,13 +4,19 @@
  */
 
 /** Root key handles. */
-const HKEY_ROOTS = { 0x80000000: 'HKEY_CLASSES_ROOT', 0x80000001: 'HKEY_CURRENT_USER', 0x80000002: 'HKEY_LOCAL_MACHINE', 0x80000003: 'HKEY_USERS' };
+const HKEY_ROOTS = {
+  0x80000000: 'HKEY_CLASSES_ROOT',
+  0x80000001: 'HKEY_CURRENT_USER',
+  0x80000002: 'HKEY_LOCAL_MACHINE',
+  0x80000003: 'HKEY_USERS',
+};
 
 class Win32Registry {
   constructor() {
     /** upper-case path -> {name, values: Map(upper name -> {name, type, data: Uint8Array})} */
     this.keys = new Map();
-    for (const r of Object.values(HKEY_ROOTS)) this.keys.set(r, { name: r, values: new Map() });
+    for (const r of Object.values(HKEY_ROOTS))
+      this.keys.set(r, { name: r, values: new Map() });
     /** called after each change, for saving */
     this.onChange = null;
   }
@@ -46,7 +52,11 @@ class Win32Registry {
   /** Set a value: type 1 string, 3 binary, 4 dword. */
   set(path, name, type, data) {
     const [key] = this.create(path);
-    key.values.set((name || '').toUpperCase(), { name: name || '', type, data: data instanceof Uint8Array ? data : new Uint8Array(data) });
+    key.values.set((name || '').toUpperCase(), {
+      name: name || '',
+      type,
+      data: data instanceof Uint8Array ? data : new Uint8Array(data),
+    });
     if (this.onChange) this.onChange();
   }
 
@@ -55,7 +65,8 @@ class Win32Registry {
     const out = {};
     for (const k of this.keys.values()) {
       const vals = {};
-      for (const v of k.values.values()) vals[v.name] = { type: v.type, data: Array.from(v.data) };
+      for (const v of k.values.values())
+        vals[v.name] = { type: v.type, data: Array.from(v.data) };
       out[k.name] = vals;
     }
     return out;
@@ -65,7 +76,12 @@ class Win32Registry {
   load(obj) {
     for (const [path, vals] of Object.entries(obj || {})) {
       const [key] = this.create(path);
-      for (const [name, v] of Object.entries(vals)) key.values.set(name.toUpperCase(), { name, type: v.type, data: Uint8Array.from(v.data) });
+      for (const [name, v] of Object.entries(vals))
+        key.values.set(name.toUpperCase(), {
+          name,
+          type: v.type,
+          data: Uint8Array.from(v.data),
+        });
     }
   }
 }
@@ -83,55 +99,87 @@ function win32Advapi32(host) {
     return sub ? `${base}\\${sub}` : base;
   };
   host.define('advapi32.dll', {
-    RegOpenKeyExA: [5, function (hk, sub, opts, sam, out) {
-      const path = pathOf(hk, sub ? this.str(sub) : '');
-      if (!path) return 6;
-      const key = reg.get(path);
-      if (host.onRegistry) host.onRegistry('open', path, '', key ? 0 : -1);
-      if (!key) return 2;
-      m.w32(out, this.newHandle({ kind: 'regkey', path: key.name }));
-      return 0;
-    }],
-    RegCreateKeyExA: [9, function (hk, sub, res, cls, opts, sam, sa, out, disp) {
-      const path = pathOf(hk, sub ? this.str(sub) : '');
-      if (!path) return 6;
-      const [key, created] = reg.create(path);
-      m.w32(out, this.newHandle({ kind: 'regkey', path: key.name }));
-      if (disp) m.w32(disp, created ? 1 : 2);
-      return 0;
-    }],
-    RegCloseKey: [1, function (hk) {
-      if (HKEY_ROOTS[hk >>> 0]) return 0;
-      return this.closeHandle(hk) ? 0 : 6;
-    }],
+    RegOpenKeyExA: [
+      5,
+      function (hk, sub, opts, sam, out) {
+        const path = pathOf(hk, sub ? this.str(sub) : '');
+        if (!path) return 6;
+        const key = reg.get(path);
+        if (host.onRegistry) host.onRegistry('open', path, '', key ? 0 : -1);
+        if (!key) return 2;
+        m.w32(out, this.newHandle({ kind: 'regkey', path: key.name }));
+        return 0;
+      },
+    ],
+    RegCreateKeyExA: [
+      9,
+      function (hk, sub, res, cls, opts, sam, sa, out, disp) {
+        const path = pathOf(hk, sub ? this.str(sub) : '');
+        if (!path) return 6;
+        const [key, created] = reg.create(path);
+        m.w32(out, this.newHandle({ kind: 'regkey', path: key.name }));
+        if (disp) m.w32(disp, created ? 1 : 2);
+        return 0;
+      },
+    ],
+    RegCloseKey: [
+      1,
+      function (hk) {
+        if (HKEY_ROOTS[hk >>> 0]) return 0;
+        return this.closeHandle(hk) ? 0 : 6;
+      },
+    ],
     RegFlushKey: [1, () => 0],
-    RegQueryValueExA: [6, function (hk, name, res, typep, data, sizep) {
-      const path = pathOf(hk, '');
-      const key = path && reg.get(path);
-      if (!key) return 6;
-      const v = key.values.get((name ? this.str(name) : '').toUpperCase());
-      if (host.onRegistry) host.onRegistry('query', path, name ? this.str(name) : '', v ? v.data.length : -1);
-      if (!v) return 2;
-      if (typep) m.w32(typep, v.type);
-      const need = v.data.length;
-      if (!sizep) return data ? 87 : 0;
-      const have = m.r32(sizep) >>> 0;
-      m.w32(sizep, need);
-      if (!data) return 0;
-      if (have < need) return 234;
-      m.write(data, v.data);
-      return 0;
-    }],
-    RegSetValueExA: [6, function (hk, name, res, type, data, size) {
-      const path = pathOf(hk, '');
-      if (!path) return 6;
-      let bytes = data ? m.read(data, size) : new Uint8Array(0);
-      if ((type === 1 || type === 2) && (!bytes.length || bytes[bytes.length - 1] !== 0)) bytes = Uint8Array.from([...bytes, 0]);
-      reg.set(path, name ? this.str(name) : '', type, bytes);
-      if (host.onRegistry) host.onRegistry('set', path, name ? this.str(name) : '', bytes.length);
-      return 0;
-    }],
+    RegQueryValueExA: [
+      6,
+      function (hk, name, res, typep, data, sizep) {
+        const path = pathOf(hk, '');
+        const key = path && reg.get(path);
+        if (!key) return 6;
+        const v = key.values.get((name ? this.str(name) : '').toUpperCase());
+        if (host.onRegistry)
+          host.onRegistry(
+            'query',
+            path,
+            name ? this.str(name) : '',
+            v ? v.data.length : -1
+          );
+        if (!v) return 2;
+        if (typep) m.w32(typep, v.type);
+        const need = v.data.length;
+        if (!sizep) return data ? 87 : 0;
+        const have = m.r32(sizep) >>> 0;
+        m.w32(sizep, need);
+        if (!data) return 0;
+        if (have < need) return 234;
+        m.write(data, v.data);
+        return 0;
+      },
+    ],
+    RegSetValueExA: [
+      6,
+      function (hk, name, res, type, data, size) {
+        const path = pathOf(hk, '');
+        if (!path) return 6;
+        let bytes = data ? m.read(data, size) : new Uint8Array(0);
+        if (
+          (type === 1 || type === 2) &&
+          (!bytes.length || bytes[bytes.length - 1] !== 0)
+        )
+          bytes = Uint8Array.from([...bytes, 0]);
+        reg.set(path, name ? this.str(name) : '', type, bytes);
+        if (host.onRegistry)
+          host.onRegistry(
+            'set',
+            path,
+            name ? this.str(name) : '',
+            bytes.length
+          );
+        return 0;
+      },
+    ],
   });
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { Win32Registry, win32Advapi32, HKEY_ROOTS };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { Win32Registry, win32Advapi32, HKEY_ROOTS };

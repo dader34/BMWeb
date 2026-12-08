@@ -289,4 +289,5 @@ const SCANNER_WORD_TELEGRAM = {
   0xf120: 'ds2 41 17',
 };
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { SCANNER_WORD_TELEGRAM };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { SCANNER_WORD_TELEGRAM };

@@ -16,7 +16,16 @@ const SCANNER_PROGRAM_MAP = {
   /** pointer to the pointer to the main form */
   mainForm: 0x6da4a0,
   /** unit records: form + index * size, index from 1 */
-  unit: { size: 0x304, max: 100, name: 0x28c, ident: 0x292, counts: [0x2bc, 0x2c0, 0x404, 0x408], desc: 0x54c, address: [0x580, 0x584, 0x588], flags: 0x58c },
+  unit: {
+    size: 0x304,
+    max: 100,
+    name: 0x28c,
+    ident: 0x292,
+    counts: [0x2bc, 0x2c0, 0x404, 0x408],
+    desc: 0x54c,
+    address: [0x580, 0x584, 0x588],
+    flags: 0x58c,
+  },
   /** number of units, in the form */
   unitCount: 0x13320,
   /** the routines that show a page of 20 units */
@@ -28,7 +37,13 @@ const SCANNER_PROGRAM_MAP = {
    * (reached when Page 1 is not the one on show); where it goes on to
    * Page 3; and the Page 2 menu item with its ticked flag
    */
-  scan: { start: 0x6beb84, afterPage: 0x6bfda7, toPage3: 0x6bfdb3, page2Item: 0x514, checked: 0x38 },
+  scan: {
+    start: 0x6beb84,
+    afterPage: 0x6bfda7,
+    toPage3: 0x6bfdb3,
+    page2Item: 0x514,
+    checked: 0x38,
+  },
   /** in a control object: its Enabled flag */
   controlEnabled: 0x58,
   /** the Page 3 menu command, used until the program has built its menu */
@@ -41,7 +56,15 @@ const SCANNER_PROGRAM_MAP = {
  */
 const SCANNER_PROGRAM_TOOLBAR = {
   panel: 'ButtonsPanel',
-  buttons: ['SpeedButton8', 'SpeedButton5', 'SpeedButton6', 'SpeedButton1', 'SpeedButton2', 'SpeedButton7', 'SpeedButton3'],
+  buttons: [
+    'SpeedButton8',
+    'SpeedButton5',
+    'SpeedButton6',
+    'SpeedButton1',
+    'SpeedButton2',
+    'SpeedButton7',
+    'SpeedButton3',
+  ],
   slot: 4,
   top: 4,
   pitch: 54,
@@ -94,7 +117,9 @@ class ScannerProgramKit {
 
   /** The main window. */
   get window() {
-    return this.host.wm.desktop.children.find((x) => x.cls.name === 'TForm1') || null;
+    return (
+      this.host.wm.desktop.children.find((x) => x.cls.name === 'TForm1') || null
+    );
   }
 
   /**
@@ -136,7 +161,12 @@ class ScannerProgramKit {
   /** A control's place in its parent: {x, y, w, h}. */
   bounds(control) {
     const m = this.mem;
-    return { x: m.r32(control + 0x40), y: m.r32(control + 0x44), w: m.r32(control + 0x48), h: m.r32(control + 0x4c) };
+    return {
+      x: m.r32(control + 0x40),
+      y: m.r32(control + 0x44),
+      w: m.r32(control + 0x48),
+      h: m.r32(control + 0x4c),
+    };
   }
 
   /** Move a control that has no window of its own; its parent repaints. */
@@ -151,7 +181,9 @@ class ScannerProgramKit {
   windowOf(control) {
     const b = this.bounds(control);
     const main = this.window;
-    return (main && main.children.find((c) => c.w === b.w && c.h === b.h)) || null;
+    return (
+      (main && main.children.find((c) => c.w === b.w && c.h === b.h)) || null
+    );
   }
 
   /**
@@ -178,7 +210,12 @@ class ScannerProgramKit {
   /** Whether a part of a window's client area is on screen with nothing over it. */
   inView(win, r) {
     const o = this.host.wm.clientOrigin(win);
-    const rc = { l: o.x + r.x, t: o.y + r.y, r: o.x + r.x + r.w, b: o.y + r.y + r.h };
+    const rc = {
+      l: o.x + r.x,
+      t: o.y + r.y,
+      r: o.x + r.x + r.w,
+      b: o.y + r.y + r.h,
+    };
     let area = 0;
     for (const v of this.host.wm.visRegion(win, { client: true })) {
       const a = rcAnd(v, rc);
@@ -194,7 +231,10 @@ class ScannerProgramKit {
    *   sunken edge and the picture one pixel down and right. Default: as the
    *   pointer has it.
    */
-  paintButton(b, state = this.pressed === b ? 'down' : this.hover === b ? 'hover' : 'up') {
+  paintButton(
+    b,
+    state = this.pressed === b ? 'down' : this.hover === b ? 'hover' : 'up'
+  ) {
     const win = b.win();
     const up = win && b.pixels();
     if (!up) return;
@@ -204,15 +244,17 @@ class ScannerProgramKit {
     if (own) {
       // greyed the way the program greys its own pictures
       px = own;
-      state = 'up';
     } else if (greyed) {
       // until the program's own greyed pictures can be copied: the ink in shadow over a white offset copy
       const { w, h } = b.rect;
       const face = up[0];
       px = new Uint32Array(w * h).fill(face);
-      for (let y = 0; y < h - 1; y++) for (let x = 0; x < w - 1; x++) if (up[y * w + x] !== face) px[(y + 1) * w + x + 1] = SCANNER_PROGRAM_EDGE.light;
-      for (let i = 0; i < w * h; i++) if (up[i] !== face) px[i] = SCANNER_PROGRAM_EDGE.dark;
-      state = 'up';
+      for (let y = 0; y < h - 1; y++)
+        for (let x = 0; x < w - 1; x++)
+          if (up[y * w + x] !== face)
+            px[(y + 1) * w + x + 1] = SCANNER_PROGRAM_EDGE.light;
+      for (let i = 0; i < w * h; i++)
+        if (up[i] !== face) px[i] = SCANNER_PROGRAM_EDGE.dark;
     } else if (state !== 'up') {
       const { w, h } = b.rect;
       const down = state === 'down';
@@ -221,7 +263,8 @@ class ScannerProgramKit {
       px = up.slice();
       if (down) {
         px.fill(up[0]);
-        for (let y = 1; y < h; y++) for (let x = 1; x < w; x++) px[y * w + x] = up[(y - 1) * w + x - 1];
+        for (let y = 1; y < h; y++)
+          for (let x = 1; x < w; x++) px[y * w + x] = up[(y - 1) * w + x - 1];
       }
       for (let x = 0; x < w; x++) {
         px[x] = first;
@@ -241,7 +284,8 @@ class ScannerProgramKit {
       const a = rcAnd(v, rc);
       if (!a) continue;
       for (let sy = Math.max(a.t, 0); sy < Math.min(a.b, s.h); sy++)
-        for (let sx = Math.max(a.l, 0); sx < Math.min(a.r, s.w); sx++) s.px[sy * s.w + sx] = px[(sy - rc.t) * w + (sx - rc.l)];
+        for (let sx = Math.max(a.l, 0); sx < Math.min(a.r, s.w); sx++)
+          s.px[sy * s.w + sx] = px[(sy - rc.t) * w + (sx - rc.l)];
       s.touch(a.l, a.t, a.r, a.b);
     }
     if (wm.onPresent) wm.onPresent();
@@ -253,7 +297,12 @@ class ScannerProgramKit {
       if (b.win() !== w || (b.enabled && !b.enabled())) return false;
       const o = this.host.wm.clientOrigin(w);
       const r = b.rect;
-      return pt.x >= o.x + r.x && pt.x < o.x + r.x + r.w && pt.y >= o.y + r.y && pt.y < o.y + r.y + r.h;
+      return (
+        pt.x >= o.x + r.x &&
+        pt.x < o.x + r.x + r.w &&
+        pt.y >= o.y + r.y &&
+        pt.y < o.y + r.y + r.h
+      );
     });
     if (type === 'mousemove') {
       const old = this.hover;
@@ -280,7 +329,8 @@ class ScannerProgramKit {
   putShort(at, text, max) {
     const s = text.slice(0, max);
     this.mem.w8(at, s.length);
-    for (let i = 0; i < s.length; i++) this.mem.w8(at + 1 + i, s.charCodeAt(i) & 0xff);
+    for (let i = 0; i < s.length; i++)
+      this.mem.w8(at + 1 + i, s.charCodeAt(i) & 0xff);
   }
 
   /** How many units the program knows. */
@@ -317,13 +367,18 @@ class ScannerProgramKit {
    *   while `checked` is true, items matching `unticks` lose their tick
    */
   addMenuItem(menu, item) {
-    this.items.push({ ...item, menu, id: SCANNER_PROGRAM_MENU_BASE + this.items.length });
+    this.items.push({
+      ...item,
+      menu,
+      id: SCANNER_PROGRAM_MENU_BASE + this.items.length,
+    });
   }
 
   /** Command number of one of the program's own menu items, or 0. */
   commandOf(menu, label) {
     const sub = this.submenu(menu);
-    const it = sub && sub.items.find((x) => label.test(ScannerProgramKit.plain(x.text)));
+    const it =
+      sub && sub.items.find((x) => label.test(ScannerProgramKit.plain(x.text)));
     return it ? it.id : 0;
   }
 
@@ -337,7 +392,8 @@ class ScannerProgramKit {
   submenu(title) {
     const w = this.window;
     const bar = w && w.menu ? this.host.menus.menu(w.menu) : null;
-    const top = bar && bar.items.find((x) => ScannerProgramKit.plain(x.text) === title);
+    const top =
+      bar && bar.items.find((x) => ScannerProgramKit.plain(x.text) === title);
     return top && top.sub ? this.host.menus.menu(top.sub) : null;
   }
 
@@ -349,15 +405,31 @@ class ScannerProgramKit {
       if (!sub) continue;
       let mine = sub.items.find((x) => x.id === it.id);
       if (!mine) {
-        mine = { type: 0, state: 0, id: it.id, sub: 0, text: it.label, data: 0, bmpChecked: 0, bmpUnchecked: 0 };
-        const k = it.after ? sub.items.findIndex((x) => it.after.test(ScannerProgramKit.plain(x.text))) : -1;
+        mine = {
+          type: 0,
+          state: 0,
+          id: it.id,
+          sub: 0,
+          text: it.label,
+          data: 0,
+          bmpChecked: 0,
+          bmpUnchecked: 0,
+        };
+        const k = it.after
+          ? sub.items.findIndex((x) =>
+              it.after.test(ScannerProgramKit.plain(x.text))
+            )
+          : -1;
         sub.items.splice(k < 0 ? sub.items.length : k + 1, 0, mine);
       }
       if (!it.checked) continue;
       const on = it.checked();
       mine.state = on ? mine.state | 8 : mine.state & ~8;
       // our tick takes the place of the program's own
-      if (on && it.unticks) for (const x of sub.items) if (x !== mine && it.unticks.test(ScannerProgramKit.plain(x.text))) x.state &= ~8;
+      if (on && it.unticks)
+        for (const x of sub.items)
+          if (x !== mine && it.unticks.test(ScannerProgramKit.plain(x.text)))
+            x.state &= ~8;
     }
   }
 }
@@ -370,7 +442,13 @@ class ScannerProgramKit {
 function scannerProgramPage4(kit) {
   const M = SCANNER_PROGRAM_MAP;
   const own = kit.unitCount();
-  for (const u of SCANNER_EXTRA_MODULES) kit.addUnit({ name: u.name, desc: u.desc, address: u.address, flags: u.flags });
+  for (const u of SCANNER_EXTRA_MODULES)
+    kit.addUnit({
+      name: u.name,
+      desc: u.desc,
+      address: u.address,
+      flags: u.flags,
+    });
   if (kit.unitCount() === own) return;
   // units before each page that the grid shows; the hidden second DME is not one
   const skip = (page) => (page - 1) * SCANNER_PROGRAM_PAGE_ROWS;
@@ -383,7 +461,9 @@ function scannerProgramPage4(kit) {
     pass = false;
   });
   kit.before(M.scan.afterPage, () => {
-    const page2 = kit.mem.r8((kit.mem.r32(kit.form + M.scan.page2Item) >>> 0) + M.scan.checked);
+    const page2 = kit.mem.r8(
+      (kit.mem.r32(kit.form + M.scan.page2Item) >>> 0) + M.scan.checked
+    );
     if (!page2 && !pass) {
       pass = true;
       return M.scan.toPage3;
@@ -400,9 +480,17 @@ function scannerProgramPage4(kit) {
   const page3 = /^Page 3/;
   const show = () => {
     wanted = true;
-    kit.command(kit.commandOf('Scanner', page3) || SCANNER_PROGRAM_MAP.page3Command);
+    kit.command(
+      kit.commandOf('Scanner', page3) || SCANNER_PROGRAM_MAP.page3Command
+    );
   };
-  kit.addMenuItem('Scanner', { label: 'Page 4', after: page3, checked: () => shown, unticks: page3, onClick: show });
+  kit.addMenuItem('Scanner', {
+    label: 'Page 4',
+    after: page3,
+    checked: () => shown,
+    unticks: page3,
+    onClick: show,
+  });
   scannerProgramPage4Button(kit, show);
 }
 
@@ -422,7 +510,9 @@ function scannerProgramPage4Button(kit, onClick) {
   if (!panel || buttons.some((b) => !b) || !digit) return;
   const size = kit.bounds(buttons[0]);
   // every button but the short last one moves up; ours takes the place after Page 3
-  const tops = buttons.map((_, i) => T.top + T.pitch * (i < T.slot ? i : i + 1));
+  const tops = buttons.map(
+    (_, i) => T.top + T.pitch * (i < T.slot ? i : i + 1)
+  );
   buttons.forEach((b, i) => kit.moveTo(b, size.x, tops[i]));
   const rect = { x: size.x, y: T.top + T.pitch * T.slot, w: size.w, h: size.h };
   const win = () => kit.windowOf(panel);
@@ -433,10 +523,17 @@ function scannerProgramPage4Button(kit, onClick) {
     const kind = grey ? 'grey' : 'up';
     if (pictures[kind]) return pictures[kind];
     const w = win();
-    const [p1, p2] = [1, 2].map((i) => ({ x: size.x, y: tops[i], w: size.w, h: size.h }));
+    const [p1, p2] = [1, 2].map((i) => ({
+      x: size.x,
+      y: tops[i],
+      w: size.w,
+      h: size.h,
+    }));
     if (!w || !kit.inView(w, p1) || !kit.inView(w, p2)) return null;
-    const lit = (x, y) => kit.pixel(w, p1.x + T.glyph.x + x, p1.y + T.glyph.y + y);
-    const unlit = (x, y) => kit.pixel(w, p2.x + T.glyph.x + x, p2.y + T.glyph.y + y);
+    const lit = (x, y) =>
+      kit.pixel(w, p1.x + T.glyph.x + x, p1.y + T.glyph.y + y);
+    const unlit = (x, y) =>
+      kit.pixel(w, p2.x + T.glyph.x + x, p2.y + T.glyph.y + y);
     const face = kit.pixel(w, p1.x + 1, p1.y + 1);
     // the program has not drawn its pictures yet while a button is all one colour
     if (lit(G.window.x, G.window.y) === face) return null;
@@ -449,9 +546,15 @@ function scannerProgramPage4Button(kit, onClick) {
     // four windows, back to front; the fourth is the lit one
     for (let k = 3; k >= 0; k--)
       for (let y = 0; y < G.window.h; y++)
-        for (let x = 0; x < G.window.w; x++) put(G.window.x + x + k * G.step.x, G.window.y + y - k * G.step.y, (k === 3 ? lit : unlit)(G.window.x + x, G.window.y + y));
+        for (let x = 0; x < G.window.w; x++)
+          put(
+            G.window.x + x + k * G.step.x,
+            G.window.y + y - k * G.step.y,
+            (k === 3 ? lit : unlit)(G.window.x + x, G.window.y + y)
+          );
     // "Page" from the first button, then the digit
-    for (let y = G.caption.y; y < G.height; y++) for (let x = 0; x < G.caption.numberX; x++) put(x, y, lit(x, y));
+    for (let y = G.caption.y; y < G.height; y++)
+      for (let x = 0; x < G.caption.numberX; x++) put(x, y, lit(x, y));
     // the digit in the caption's own ink, which is lighter while greyed
     let inkRef = 0;
     let darkest = 766;
@@ -465,18 +568,29 @@ function scannerProgramPage4Button(kit, onClick) {
         }
       }
     digit.forEach((row, y) => {
-      for (let x = 0; x < row.length; x++) if (row[x] === '#') put(G.caption.digitX + x, G.caption.digitY + y, inkRef);
+      for (let x = 0; x < row.length; x++)
+        if (row[x] === '#')
+          put(G.caption.digitX + x, G.caption.digitY + y, inkRef);
     });
     pictures[kind] = out;
     return out;
   };
   // greyed whenever the program greys its own page buttons
   const page3Button = buttons[T.buttons.indexOf('SpeedButton1')];
-  const enabled = () => kit.mem.r8(page3Button + SCANNER_PROGRAM_MAP.controlEnabled) !== 0;
+  const enabled = () =>
+    kit.mem.r8(page3Button + SCANNER_PROGRAM_MAP.controlEnabled) !== 0;
   const pageOne = buttons[T.buttons.indexOf('SpeedButton5')];
   const pageTwo = buttons[T.buttons.indexOf('SpeedButton6')];
-  const sourcesGrey = () => !kit.mem.r8(pageOne + SCANNER_PROGRAM_MAP.controlEnabled) && !kit.mem.r8(pageTwo + SCANNER_PROGRAM_MAP.controlEnabled);
-  kit.addButton({ win, rect, pixels: (grey) => (grey && !sourcesGrey() ? null : pixels(grey)), onClick, enabled });
+  const sourcesGrey = () =>
+    !kit.mem.r8(pageOne + SCANNER_PROGRAM_MAP.controlEnabled) &&
+    !kit.mem.r8(pageTwo + SCANNER_PROGRAM_MAP.controlEnabled);
+  kit.addButton({
+    win,
+    rect,
+    pixels: (grey) => (grey && !sourcesGrey() ? null : pixels(grey)),
+    onClick,
+    enabled,
+  });
 }
 
 /** Extensions applied to the program, in order. */
@@ -493,4 +607,11 @@ function scannerProgramExtend(host) {
   return kit;
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { ScannerProgramKit, SCANNER_PROGRAM_MAP, SCANNER_PROGRAM_EXTENSIONS, scannerProgramExtend, scannerProgramPage4 };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = {
+    ScannerProgramKit,
+    SCANNER_PROGRAM_MAP,
+    SCANNER_PROGRAM_EXTENSIONS,
+    scannerProgramExtend,
+    scannerProgramPage4,
+  };

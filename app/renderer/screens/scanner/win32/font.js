@@ -6,16 +6,18 @@
 
 /** CSS family stacks for the faces Windows programs ask for. */
 const FONT_FACES = {
-  'ms sans serif': "'MS Sans Serif', 'Microsoft Sans Serif', Tahoma, Verdana, Arial, sans-serif",
-  'microsoft sans serif': "'Microsoft Sans Serif', Tahoma, Verdana, Arial, sans-serif",
-  tahoma: "Tahoma, Verdana, Arial, sans-serif",
+  'ms sans serif':
+    "'MS Sans Serif', 'Microsoft Sans Serif', Tahoma, Verdana, Arial, sans-serif",
+  'microsoft sans serif':
+    "'Microsoft Sans Serif', Tahoma, Verdana, Arial, sans-serif",
+  tahoma: 'Tahoma, Verdana, Arial, sans-serif',
   arial: 'Arial, Helvetica, sans-serif',
   verdana: 'Verdana, Tahoma, Arial, sans-serif',
   'courier new': "'Courier New', Courier, monospace",
   courier: "'Courier New', Courier, monospace",
   fixedsys: "'Courier New', Courier, monospace",
   'lucida console': "'Lucida Console', 'Courier New', monospace",
-  system: "Tahoma, Verdana, Arial, sans-serif",
+  system: 'Tahoma, Verdana, Arial, sans-serif',
   'times new roman': "'Times New Roman', Times, serif",
   wingdings: 'Wingdings, sans-serif',
   marlett: 'Marlett, sans-serif',
@@ -59,15 +61,31 @@ class Win32Fonts {
     const k = this.key(lf);
     let f = this.cache.get(k);
     if (f) return f;
-    const fixed = (lf.pitch & 3) === 1 || /courier|fixedsys|console|terminal/i.test(lf.face);
-    const family = FONT_FACES[lf.face.toLowerCase()] || (fixed ? FONT_FACES['courier new'] : `'${lf.face.replace(/'/g, '')}', ${FONT_FACES['ms sans serif']}`);
+    const fixed =
+      (lf.pitch & 3) === 1 ||
+      /courier|fixedsys|console|terminal/i.test(lf.face);
+    const family =
+      FONT_FACES[lf.face.toLowerCase()] ||
+      (fixed
+        ? FONT_FACES['courier new']
+        : `'${lf.face.replace(/'/g, '')}', ${FONT_FACES['ms sans serif']}`);
     // Cell height for positive heights, character height for negative ones; 0 means the default.
     const h = lf.height || -11;
     const em = h < 0 ? -h : Math.max(1, Math.round(h * 0.84));
     const weight = lf.weight >= 600 ? 'bold' : 'normal';
     const style = `${lf.italic ? 'italic ' : ''}${weight}`;
     const css = `${style} ${em}px ${family}`;
-    f = { css, style, family, em, fixed, glyphs: new Map(), fine: new Map(), widths: new Map(), bold: lf.weight >= 600 };
+    f = {
+      css,
+      style,
+      family,
+      em,
+      fixed,
+      glyphs: new Map(),
+      fine: new Map(),
+      widths: new Map(),
+      bold: lf.weight >= 600,
+    };
     const ctx = this.context();
     if (ctx) {
       ctx.font = css;
@@ -115,7 +133,16 @@ class Win32Fonts {
     else {
       const narrow = 'iljtf.,;:!|\'"I()[] ';
       const wide = 'mwMW@%';
-      w = Math.round(f.em * (narrow.includes(ch) ? 0.3 : wide.includes(ch) ? 0.8 : /[A-Z0-9]/.test(ch) ? 0.6 : 0.5));
+      w = Math.round(
+        f.em *
+          (narrow.includes(ch)
+            ? 0.3
+            : wide.includes(ch)
+              ? 0.8
+              : /[A-Z0-9]/.test(ch)
+                ? 0.6
+                : 0.5)
+      );
     }
     f.widths.set(ch, w);
     return w;
@@ -161,7 +188,10 @@ class Win32Fonts {
     const f = this.font(lf);
     let g = f.glyphs.get(ch);
     if (g) return g;
-    const w = Math.max(1, this.measure(f, ch) + (lf.italic ? Math.ceil(f.em / 4) : 0));
+    const w = Math.max(
+      1,
+      this.measure(f, ch) + (lf.italic ? Math.ceil(f.em / 4) : 0)
+    );
     const h = f.height;
     const bits = new Uint8Array(w * h);
     const ctx = this.context();
@@ -219,7 +249,15 @@ class Win32Fonts {
 }
 
 /** Code pages of the font character sets whose upper half is not Western. */
-const WIN_CHARSET_CODEPAGE = { 161: 'windows-1253', 162: 'windows-1254', 177: 'windows-1255', 178: 'windows-1256', 186: 'windows-1257', 204: 'windows-1251', 238: 'windows-1250' };
+const WIN_CHARSET_CODEPAGE = {
+  161: 'windows-1253',
+  162: 'windows-1254',
+  177: 'windows-1255',
+  178: 'windows-1256',
+  186: 'windows-1257',
+  204: 'windows-1251',
+  238: 'windows-1250',
+};
 
 /** Upper-half characters per code page, made on first use. */
 const winCharsetTables = new Map();
@@ -236,7 +274,9 @@ function winCharsetText(s, charset) {
   if (!cp || !/[\u0080-\uffff]/.test(s)) return s;
   let table = winCharsetTables.get(cp);
   if (!table) {
-    table = new TextDecoder(cp).decode(Uint8Array.from({ length: 128 }, (_, i) => 128 + i));
+    table = new TextDecoder(cp).decode(
+      Uint8Array.from({ length: 128 }, (_, i) => 128 + i)
+    );
     winCharsetTables.set(cp, table);
   }
   let out = '';
@@ -247,4 +287,5 @@ function winCharsetText(s, charset) {
   return out;
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { winCharsetText, Win32Fonts, readLogFont, FONT_FACES };
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { winCharsetText, Win32Fonts, readLogFont, FONT_FACES };

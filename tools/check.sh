@@ -143,6 +143,7 @@ run node tools/verify/test_scanner_eeprom.js
 run node tools/verify/test_scanner_lcm.js
 run node tools/verify/test_scanner_algorithm.js
 run node tools/verify/test_scanner_bluetooth.js
+run node tools/verify/test_x86_scanner.js
 run node tools/verify/test_scanner_tyre.js
 run node tools/verify/test_shell_globals.js
 
