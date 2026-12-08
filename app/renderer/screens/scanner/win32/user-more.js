@@ -945,7 +945,22 @@ function win32UserMore(host) {
       },
     ],
     DestroyAcceleratorTable: [1, (h) => (host.closeHandle(h) ? 1 : 0)],
-    LoadAcceleratorsA: [2, () => 0],
+    LoadAcceleratorsA: [
+      2,
+      function (h, name) {
+        const res = this.resFor(h);
+        const e = res && res.find(9, name < 0x10000 ? name : this.str(name));
+        if (!e) return 0;
+        const d = res.data(e);
+        const keys = [];
+        for (let at = d.at; at + 8 <= d.at + d.size; at += 8) {
+          const flags = m.r8(at);
+          keys.push({ flags, key: m.r16(at + 2), cmd: m.r16(at + 4) });
+          if (flags & 0x80) break;
+        }
+        return host.newHandle({ kind: 'accel', keys });
+      },
+    ],
     TranslateAcceleratorA: [
       3,
       function* (h, table, msgp) {

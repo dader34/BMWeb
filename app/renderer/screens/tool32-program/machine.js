@@ -19,7 +19,7 @@ const TOOL32_INI = `${TOOL32_DIRS.bin}\\TOOL32.INI`;
 
 /**
  * The real files the program runs from, by name: the folder each sits in
- * and whether it registers controls.
+ * and whether it registers controls or is only read as data.
  */
 const TOOL32_FILES = {
   'Tool32.exe': { dir: 'bin' },
@@ -31,6 +31,7 @@ const TOOL32_FILES = {
   'oleaut32.dll': { dir: 'system' },
   'olepro32.dll': { dir: 'system' },
   'asycfilt.dll': { dir: 'system' },
+  'stdole2.tlb': { dir: 'system', data: true },
 };
 
 /**
@@ -68,7 +69,13 @@ function tool32Machine(files, opts) {
     config: opts.config,
     onBreak: opts.onBreak,
   });
-  win32Loader(host, { files: have, dllLo: L.dllLo, dllHi: L.dllHi });
+  win32Loader(host, {
+    files: Object.fromEntries(
+      Object.entries(have).filter(([n]) => !TOOL32_FILES[n].data)
+    ),
+    dllLo: L.dllLo,
+    dllHi: L.dllHi,
+  });
   for (const d of [
     'C:\\EDIABAS',
     TOOL32_DIRS.bin,

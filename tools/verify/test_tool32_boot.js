@@ -7,6 +7,7 @@
 //   Tool32.exe TOOL32.ini apivb32.dll XTRACT32.DLL                 EDIABAS\Bin
 //   MSFLXGRD.OCX Richtx32.ocx                                      EDIABAS\Bin
 //   msvbvm60.dll oleaut32.dll olepro32.dll asycfilt.dll            vbrun60sp6
+//   stdole2.tlb                                                    vbrun60sp6
 //
 //   node tools/verify/test_tool32_boot.js [trace]
 const fs = require('fs');
@@ -25,6 +26,7 @@ const NEED = [
   'oleaut32.dll',
   'olepro32.dll',
   'asycfilt.dll',
+  'stdole2.tlb',
 ];
 const missing = NEED.filter((n) => !fs.existsSync(path.join(DIR, n)));
 if (missing.length) {
@@ -75,6 +77,7 @@ for (const f of [
 ])
   load(`screens/scanner/win32/${f}.js`);
 load('screens/tool32-program/api32.js');
+load('screens/tool32-program/ediabas.js');
 load('screens/tool32-program/machine.js');
 
 globalThis.T32 = {
@@ -88,14 +91,29 @@ globalThis.T32 = {
 };
 
 vm.runInThisContext(`(async () => {
+  // a small made-up ECU description file, answered by the job bridge
   const asked = [];
+  const backend = {
+    jobs: async (s) =>
+      s.toUpperCase() === 'TESTECU' ? ['INFO', 'IDENT', 'STATUS_LESEN'] : null,
+    comments: async (s, j) => ['Comment for ' + j],
+    args: async () => [],
+    results: async () => [{ name: 'JOB_STATUS', type: 'string', comment: 'OKAY' }],
+    tables: async () => ['JOBRESULT'],
+    table: async () => [['SB', 'STATUS_TEXT'], ['0xA0', 'OKAY']],
+    info: async () => ({ author: 'BMWeb', revision: '1.0' }),
+    run: async () => ({ sets: [{ JOB_STATUS: 'OKAY' }] }),
+  };
+  const runner = tool32JobRunner(backend);
   const { host, run } = tool32Machine(T32.files, {
     ini: T32.ini,
-    job: async (call) => {
+    job: (call) => {
       asked.push(call.ecu + ' ' + call.job);
-      throw new Error('SYS-0005: OBJECT FILE NOT FOUND');
+      return runner(call);
     },
   });
+  host.files.writeFile('C:\\\\EDIABAS\\\\ECU\\\\TESTECU.PRG', new Uint8Array(16));
+  host.onFileDialog = () => ({ path: 'C:\\\\EDIABAS\\\\ECU\\\\TESTECU.PRG' });
   const where = (a) => {
     for (const mod of new Set(host.modules.values()))
       if (mod.base && a >= mod.base && a < mod.base + mod.size)
@@ -163,6 +181,35 @@ vm.runInThisContext(`(async () => {
   for (let y = 300; y < 600; y += 7)
     for (let x = 250; x < 800; x += 7) seen.add(s.px[y * s.w + x]);
   if (seen.size < 200) fail('workspace picture not drawn (' + seen.size + ' colours)');
+  // load an ECU file with the first toolbar button: Tool32 asks EDIABAS
+  // for its jobs and opens its job, result and information windows, the
+  // two ActiveX controls inside them
+  const titled = (re) =>
+    [...host.wm.windows.values()].find((x) => re.test(x.text || ''));
+  for (const type of ['mousemove', 'mousedown', 'mouseup'])
+    host.wm.input({ type, x: 14, y: 52, button: 0, vkButton: 1 });
+  const loaded = await new Promise((done) => {
+    const until = Date.now() + 120000;
+    const t = setInterval(() => {
+      const ok = titled(/^Select Job: TESTECU/) && titled(/^Job-Info/);
+      if (fault || ended || Date.now() > until || (ok && host.wm.waiters.length)) {
+        clearInterval(t);
+        done(!!ok && !fault && !ended);
+      }
+    }, 50);
+  });
+  for (const b of boxes) console.log('message box:', b);
+  if (fault)
+    console.log('stopped: ' + fault.message + ' at ' + where((fault.eip ?? host.cpu.eip) >>> 0));
+  if (!loaded) fail('the ECU file did not open (asked: ' + asked.join(', ') + ')');
+  for (const job of ['_JOBS', '_VERSIONINFO'])
+    if (!asked.includes('TESTECU ' + job)) fail('Tool32 did not ask for ' + job);
+  const all = {};
+  for (const c of host.wm.descendants(w))
+    all[c.cls.name] = (all[c.cls.name] || 0) + 1;
+  for (const cls of ['MSFlexGridWndClass', 'RichTextWndClass'])
+    if (!all[cls]) fail('no ' + cls + ' window');
+  if (!titled(/^Results/)) fail('no Results window');
   console.log('PASS');
   process.exit(0);
 })()`);

@@ -711,18 +711,21 @@ function win32Runtime(host) {
 
   host.define('user32.dll', {
     wsprintfA: [
-      12,
-      function (buf, fmt, ...rest) {
-        const t = sprintf(this.str(fmt), (i) => rest[i] ?? 0, false);
+      2,
+      function (buf, fmt) {
+        // the values follow the two named arguments on the caller's stack
+        const at = this.cpu.r[4] + 8;
+        const t = sprintf(this.str(fmt), (i) => m.r32(at + 4 * i), false);
         aput(buf, t);
         return t.length;
       },
       { cdecl: true },
     ],
     wsprintfW: [
-      12,
-      function (buf, fmt, ...rest) {
-        const t = sprintf(this.wstr(fmt), (i) => rest[i] ?? 0, true);
+      2,
+      function (buf, fmt) {
+        const at = this.cpu.r[4] + 8;
+        const t = sprintf(this.wstr(fmt), (i) => m.r32(at + 4 * i), true);
         wput(buf, t);
         return t.length;
       },
@@ -1213,6 +1216,31 @@ function win32Runtime(host) {
     GetFileVersionInfoW: [4, verInfo(true)],
     VerQueryValueA: [4, verQuery(false)],
     VerQueryValueW: [4, verQuery(true)],
+  });
+
+  // ---- the thread's stack is one allocation, as the runtime measures it
+  const queryPlain = host.apis.get('kernel32.dll!VirtualQuery').fn;
+  host.define('kernel32.dll', {
+    VirtualQuery: [
+      3,
+      function (p, mbi, len) {
+        const teb = this.cpu.fsBase;
+        const hi = m.r32(teb + 4) >>> 0;
+        const lo = m.r32(teb + 8) >>> 0;
+        p >>>= 0;
+        if (len < 28 || p < lo || p >= hi)
+          return queryPlain.call(this, p, mbi, len);
+        const page = p & ~0xfff;
+        m.w32(mbi, page);
+        m.w32(mbi + 4, lo);
+        m.w32(mbi + 8, 4);
+        m.w32(mbi + 12, ((hi + 0xfff) & ~0xfff) - page);
+        m.w32(mbi + 16, 0x1000);
+        m.w32(mbi + 20, 4);
+        m.w32(mbi + 24, 0x20000);
+        return 28;
+      },
+    ],
   });
 }
 

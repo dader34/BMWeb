@@ -171,6 +171,45 @@ function win32Ole32(host) {
   );
   let theMalloc = 0;
 
+  // ---- what a rich-text box offers a control built on it: no embedded
+  // objects, so every count is zero
+  const richOleClass = host.comClass(
+    'IRichEditOle',
+    [
+      [
+        1,
+        (st, out) => {
+          m.w32(out, 0);
+          return HR.notImpl;
+        },
+      ],
+      [0, () => 0],
+      [0, () => 0],
+      [3, () => HR.invalidArg],
+      [1, () => HR.notImpl],
+      [3, () => HR.notImpl],
+      [2, () => HR.notImpl],
+      [2, () => 0],
+      [2, () => 0],
+      [2, () => 0],
+      [1, () => 0],
+      [2, () => 0],
+      [0, () => 0],
+      [1, () => 0],
+      [
+        3,
+        (st, range, how, out) => {
+          m.w32(out, 0);
+          return HR.notImpl;
+        },
+      ],
+      [3, () => HR.notImpl],
+    ],
+    ['00020D00-0000-0000-C000-000000000046']
+  );
+  /** A rich-text box's object interface, with one reference. */
+  host.richEditOle = () => host.comNew(richOleClass, {});
+
   // ---- memory streams
   const IID_ISTREAM = '0000000C-0000-0000-C000-000000000046';
   const streamRoom = (node, n) => {
@@ -446,6 +485,29 @@ function win32Ole32(host) {
     return (yield host.callback(get, [clsidPtr, iidPtr, out])) | 0;
   };
   const IID_ICLASSFACTORY = '00000001-0000-0000-C000-000000000046';
+  const IID_IPERSISTSTREAM = '00000109-0000-0000-C000-000000000046';
+  /** Make an object of a class. Yields; returns a result code. */
+  const createObject = function* (clsid, outer, iid, out) {
+    m.w32(out, 0);
+    const slot = host.heap.alloc(32);
+    putGuid(slot + 8, IID_ICLASSFACTORY);
+    let hr = yield* classObject(clsid, slot + 8, slot);
+    const factory = m.r32(slot) >>> 0;
+    if (hr >= 0 && factory) {
+      hr = (yield invoke(factory, 3, [outer, iid, out])) | 0;
+      yield release(factory);
+    }
+    host.heap.free(slot);
+    return hr;
+  };
+  // the font and picture objects every control uses live in oleaut32
+  for (const id of ['0BE35203', '0BE35204'])
+    reg.set(
+      `HKEY_CLASSES_ROOT\\CLSID\\{${id}-8F91-11CE-9DE3-00AA004BB851}\\InprocServer32`,
+      '',
+      1,
+      Uint8Array.from('oleaut32.dll\0', (c) => c.charCodeAt(0))
+    );
 
   host.define('ole32.dll', {
     CoInitialize: [1, () => 0],
@@ -561,16 +623,55 @@ function win32Ole32(host) {
     CoCreateInstance: [
       5,
       function* (clsid, outer, ctx, iid, out) {
+        return yield* createObject(clsid, outer, iid, out);
+      },
+    ],
+    ReadClassStm: [
+      2,
+      function* (stm, clsid) {
+        const got = host.heap.alloc(4);
+        m.w32(got, 0);
+        const hr = (yield invoke(stm, 3, [clsid, 16, got])) | 0;
+        const n = m.r32(got);
+        host.heap.free(got);
+        return hr < 0 ? hr : n === 16 ? 0 : HR.fail;
+      },
+    ],
+    WriteClassStm: [
+      2,
+      function* (stm, clsid) {
+        return (yield invoke(stm, 4, [clsid, 16, 0])) | 0;
+      },
+    ],
+    // an object kept in a stream as its class followed by its own data
+    OleLoadFromStream: [
+      3,
+      function* (stm, iid, out) {
         m.w32(out, 0);
-        const slot = host.heap.alloc(32);
-        putGuid(slot + 8, IID_ICLASSFACTORY);
-        let hr = yield* classObject(clsid, slot + 8, slot);
-        const factory = m.r32(slot) >>> 0;
-        if (hr >= 0 && factory) {
-          hr = (yield invoke(factory, 3, [outer, iid, out])) | 0;
-          yield release(factory);
+        const a = host.heap.alloc(48);
+        m.w32(a + 32, 0);
+        let hr = (yield invoke(stm, 3, [a, 16, a + 32])) | 0;
+        if (hr >= 0 && m.r32(a + 32) !== 16) hr = HR.fail;
+        putGuid(a + 16, IID_IPERSISTSTREAM);
+        if (hr >= 0) hr = yield* createObject(a, 0, a + 16, a + 36);
+        const obj = m.r32(a + 36) >>> 0;
+        if (hr >= 0 && obj) {
+          hr = (yield invoke(obj, 5, [stm])) | 0;
+          if (hr >= 0) hr = (yield invoke(obj, 0, [iid, out])) | 0;
+          yield release(obj);
         }
-        host.heap.free(slot);
+        host.heap.free(a);
+        return hr;
+      },
+    ],
+    OleSaveToStream: [
+      2,
+      function* (obj, stm) {
+        const a = host.heap.alloc(16);
+        let hr = (yield invoke(obj, 3, [a])) | 0;
+        if (hr >= 0) hr = (yield invoke(stm, 4, [a, 16, 0])) | 0;
+        if (hr >= 0) hr = (yield invoke(obj, 6, [stm, 1])) | 0;
+        host.heap.free(a);
         return hr;
       },
     ],
@@ -622,6 +723,79 @@ function win32Ole32(host) {
     OleSetClipboard: [1, () => 0],
     OleLockRunning: [3, () => 0],
     OleSetContainedObject: [2, () => 0],
+    // in-place menus: the container keeps its own menu bar
+    OleCreateMenuDescriptor: [
+      2,
+      (menu, widths) => host.newHandle({ kind: 'olemenu', menu, widths }),
+    ],
+    OleSetMenuDescriptor: [5, () => 0],
+    OleDestroyMenuDescriptor: [
+      1,
+      (h) => {
+        host.closeHandle(h);
+        return 0;
+      },
+    ],
+    // linking, monikers, conversion and marshalling: not offered
+    OleRegGetMiscStatus: [
+      3,
+      (clsid, aspect, out) => {
+        if (out) m.w32(out, 0);
+        return 0x80040154 | 0;
+      },
+    ],
+    OleRegGetUserType: [
+      3,
+      (clsid, form, out) => {
+        if (out) m.w32(out, 0);
+        return 0x80040154 | 0;
+      },
+    ],
+    OleGetClipboard: [
+      1,
+      (out) => {
+        if (out) m.w32(out, 0);
+        return 0x800401d0 | 0;
+      },
+    ],
+    OleQueryCreateFromData: [1, () => 1],
+    OleQueryLinkFromData: [1, () => 1],
+    OleDuplicateData: [3, () => 0],
+    OleGetIconOfClass: [3, () => 0],
+    OleGetAutoConvert: [2, () => 0x80040154 | 0],
+    OleDoAutoConvert: [2, () => 0x80040154 | 0],
+    WriteFmtUserTypeStg: [3, () => 0],
+    GetClassFile: [2, () => 0x800401e4 | 0],
+    ...Object.fromEntries(
+      [
+        ['OleCreate', 7],
+        ['OleCreateFromData', 7],
+        ['OleCreateFromFile', 8],
+        ['OleCreateLink', 7],
+        ['OleCreateLinkFromData', 7],
+        ['OleCreateLinkToFile', 7],
+        ['OleLoad', 4],
+        ['OleSave', 3],
+        ['OleConvertIStorageToOLESTREAM', 2],
+        ['OleConvertOLESTREAMToIStorage', 3],
+        ['BindMoniker', 4],
+        ['CreateBindCtx', 2],
+        ['CreateItemMoniker', 3],
+        ['MkParseDisplayName', 4],
+        ['GetRunningObjectTable', 2],
+        ['CreateDataAdviseHolder', 1],
+        ['CreateOleAdviseHolder', 1],
+        ['CreateILockBytesOnHGlobal', 3],
+        ['StgCreateDocfileOnILockBytes', 4],
+        ['StgOpenStorageOnILockBytes', 6],
+        ['StgIsStorageILockBytes', 1],
+        ['CoMarshalInterface', 6],
+        ['CoUnmarshalInterface', 3],
+        ['CoMarshalHresult', 2],
+        ['CoUnmarshalHresult', 2],
+      ].map(([name, n]) => [name, [n, () => 0x80004001 | 0]])
+    ),
+    DoDragDrop: [4, () => 0x40101],
     OleRun: [1, () => 0],
     OleIsRunning: [1, () => 1],
     IsAccelerator: [4, () => 0],

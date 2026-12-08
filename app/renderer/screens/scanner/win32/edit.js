@@ -773,6 +773,16 @@ function win32EditClass(kit) {
       }
       case 0x445:
         return 0;
+      case 0x446: // EM_SETOLECALLBACK
+        return 1;
+      case 0x43c: {
+        // EM_GETOLEINTERFACE: a reference for the caller to release
+        if (!host.richEditOle || !lp) return 0;
+        if (!e.ole) e.ole = host.richEditOle();
+        host.comState(e.ole).refs++;
+        m.w32(lp, e.ole);
+        return 1;
+      }
       case 0x443: // EM_SETBKGNDCOLOR
         e.back = wp ? -1 : lp & 0xffffff;
         yield* kit.repaint(w);
