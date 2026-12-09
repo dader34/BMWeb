@@ -888,3 +888,8 @@ html[data-theme='inpa'] .t32-lb {
 .t32p-pick-buttons button:active {
   border-color: #404040 #ffffff #ffffff #404040;
 }
+
+/* the program is drawn finer than the page shows it: scaled down smoothly */
+.t32p .scn-program-screen {
+  image-rendering: auto;
+}

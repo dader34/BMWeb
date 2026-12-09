@@ -209,9 +209,11 @@ class Tool32Program {
     const sgbds =
       typeof tool32SgbdList === 'function' ? await tool32SgbdList() : [];
     this.set('starting');
+    // drawn at twice the size at least: smooth text also on a screen that
+    // has one pixel a point, where the page scales the picture down
     RgbSurface.scale = Math.min(
       3,
-      Math.max(1, Math.round(window.devicePixelRatio || 1))
+      Math.max(2, Math.ceil(window.devicePixelRatio || 1))
     );
     const createCanvas = (w, h) => {
       const c = document.createElement('canvas');
