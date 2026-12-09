@@ -24,6 +24,8 @@ const TOOL32_PROGRAM_MAIN = 'ThunderRT6MDIForm';
 const TOOL32_PROGRAM_SCREEN = { minW: 800, minH: 560, maxW: 1600, maxH: 1100 };
 /** Wait after the program's last write to a saved file before downloading it. */
 const TOOL32_PROGRAM_SAVE_MS = 400;
+/** Where the program's Save dialogs write, and where a file of the user's own is put. */
+const TOOL32_PROGRAM_SAVE_DIR = 'C:\\EDIABAS';
 
 /**
  * The files in a program pack.
@@ -200,6 +202,18 @@ class Tool32Program {
     return this.started;
   }
 
+  /** Start the program afresh after it has closed or stopped. */
+  restart() {
+    if (this.state !== 'off' && this.state !== 'failed') return this.started;
+    if (this.display) this.display.close();
+    this.display = null;
+    this.canvas = null;
+    this.host = null;
+    this.saving = null;
+    this.started = null;
+    return this.start();
+  }
+
   /** @private */
   async boot() {
     this.set('loading');
@@ -314,7 +328,7 @@ class Tool32Program {
     const name =
       (req.file || 'tool32').replace(/^.*[\\/]/, '') +
       (req.defExt && !/\.[^.]+$/.test(req.file || '') ? `.${req.defExt}` : '');
-    const path = `C:\\EDIABAS\\${name}`;
+    const path = `${TOOL32_PROGRAM_SAVE_DIR}\\${name}`;
     this.saving = {
       full: this.host.files.full(path).toUpperCase(),
       name,
@@ -343,7 +357,8 @@ class Tool32Program {
 
   /**
    * The program's Open dialog: a list of the files in the folder it asks
-   * for, with a box to narrow it down.
+   * for and of the files saved in this session, with a box to narrow it
+   * down and a button to bring a file in from this computer.
    * @param {{title: string, dir: string, filters: {name: string, spec: string}[], filterIndex: number}} req
    * @returns {Promise<{path: string, filterIndex?: number}|null>}
    * @private
@@ -351,11 +366,12 @@ class Tool32Program {
   pickFile(req) {
     return new Promise((resolve) => {
       const dir = (req.dir || TOOL32_DIRS.ecu).replace(/\\+$/, '');
-      const names = this.host.files
-        .list(dir)
-        .filter((e) => !e.dir)
-        .map((e) => e.name.replace(/^.*\\/, ''))
-        .sort();
+      // name -> folder; what the program saved lives in its own folder
+      const where = new Map();
+      for (const d of [TOOL32_PROGRAM_SAVE_DIR, dir])
+        for (const e of this.host.files.list(d))
+          if (!e.dir) where.set(e.name.replace(/^.*\\/, ''), d);
+      const names = [...where.keys()].sort();
       const shade = document.createElement('div');
       shade.className = 't32p-shade';
       shade.innerHTML = `
@@ -368,6 +384,8 @@ class Tool32Program {
             <select class="t32p-pick-list" size="14"></select>
             <div class="t32p-pick-count"></div>
             <div class="t32p-pick-buttons">
+              <button type="button" class="t32p-pick-own">From this computer…</button>
+              <input class="t32p-pick-file" type="file" hidden />
               <button type="button" class="t32p-pick-ok">Open</button>
               <button type="button" class="t32p-pick-cancel">Cancel</button>
             </div>
@@ -423,7 +441,10 @@ class Tool32Program {
         if (this.canvas) this.canvas.focus();
         resolve(
           name
-            ? { path: `${dir}\\${name}`, filterIndex: Number(kind.value) + 1 }
+            ? {
+                path: `${where.get(name) || dir}\\${name}`,
+                filterIndex: Number(kind.value) + 1,
+              }
             : null
         );
       };
@@ -434,6 +455,25 @@ class Tool32Program {
         finish(list.value || null)
       );
       $('.t32p-pick-cancel').addEventListener('click', () => finish(null));
+      // a file of the user's own goes on the program's disk and is opened
+      const own = $('.t32p-pick-file');
+      own.accept = filters[Number(kind.value)].spec
+        .split(';')
+        .map((x) => x.trim().replace(/^\*/, ''))
+        .filter((x) => /^\.\w+$/.test(x))
+        .join(',');
+      $('.t32p-pick-own').addEventListener('click', () => own.click());
+      own.addEventListener('change', async () => {
+        const file = own.files && own.files[0];
+        if (!file) return;
+        const name = file.name.replace(/[\\/:*?"<>|]/g, '_').toUpperCase();
+        this.host.files.writeFile(
+          `${TOOL32_PROGRAM_SAVE_DIR}\\${name}`,
+          new Uint8Array(await file.arrayBuffer())
+        );
+        where.set(name, TOOL32_PROGRAM_SAVE_DIR);
+        finish(name);
+      });
       shade.addEventListener('keydown', (e) => {
         e.stopPropagation();
         if (e.key === 'Enter') finish(list.value || null);
@@ -474,6 +514,8 @@ class Tool32Program {
       this.display = new Win32Display(this.host, this.canvas, {});
       // every key typed into the program is the program's, none one of the app's shortcuts
       this.display.onKey = () => false;
+      // F5 starts the selected job
+      this.display.programF5 = true;
       for (const type of ['keydown', 'keyup'])
         this.canvas.addEventListener(type, (e) => e.stopPropagation());
     }
@@ -536,14 +578,17 @@ function showTool32Program() {
       h: fit(window.innerHeight - 190, S.minH, S.maxH),
     };
   }
-  const note = (text) => {
+  const note = (text, again = false) => {
     box.style.width = '';
     box.style.height = '';
     box.innerHTML = `
       <div class="scn-program-note" role="status">
         <div class="scn-program-note-title">Web32</div>
         <div class="scn-program-note-body">${esc(text)}</div>
+        ${again ? '<button type="button" class="t32p-again">Start Tool32 again</button>' : ''}
       </div>`;
+    const b = box.querySelector('.t32p-again');
+    if (b) b.addEventListener('click', () => tool32Program.restart());
   };
   const paint = () => {
     if (!box.isConnected) return;
@@ -554,15 +599,13 @@ function showTool32Program() {
     } else if (p.state === 'failed') {
       // a program that was running and stopped says why; one that never
       // started gives way to BMWeb's own Web32
-      if (p.canvas)
-        note(`Tool32 stopped: ${p.error}. Reload the page to start it again.`);
+      if (p.canvas) note(`Tool32 stopped: ${p.error}.`, true);
       else {
         if (typeof tool32ProgramUnavailable === 'function')
           tool32ProgramUnavailable();
         own();
       }
-    } else if (p.state === 'off' && p.started)
-      note('Tool32 has closed. Reload the page to start it again.');
+    } else if (p.state === 'off' && p.started) note('Tool32 has closed.', true);
     else note('Loading...');
   };
   tool32Program.onState = paint;

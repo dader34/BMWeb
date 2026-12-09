@@ -1333,6 +1333,10 @@ class Win32Windows {
   /** ShowWindow. Yields; returns whether it was visible before. */
   *show(w, cmd) {
     const was = !!(w.style & WS.visible);
+    // a document window on screen is minimised, maximised and restored
+    // inside its workspace
+    if (was && this.showChild && w.ex & 0x40 && (yield* this.showChild(w, cmd)))
+      return was;
     let flags = SWP.noSize | SWP.noMove | SWP.noZOrder;
     let show = true;
     switch (cmd) {

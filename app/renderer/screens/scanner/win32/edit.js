@@ -771,6 +771,54 @@ function win32EditClass(kit) {
         yield* kit.repaint(w);
         return doc.text.length;
       }
+      case 0x44a: {
+        // EM_STREAMOUT: the program takes the text back in pieces
+        const cookie = m.r32(lp);
+        const fn = m.r32(lp + 8) >>> 0;
+        const part = wp & 0x8000 ? text.slice(sel(w)[0], sel(w)[1]) : text;
+        const plain = [...part].map(
+          (c) => charToCp1252(c.charCodeAt(0)) & 0xff
+        );
+        let bytes = plain;
+        if (wp & 2) {
+          const rtf = [
+            '{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fmodern Courier New;}}\\f0 ',
+          ];
+          for (const b of plain)
+            rtf.push(
+              b === 13
+                ? ''
+                : b === 10
+                  ? '\\par\r\n'
+                  : b === 9
+                    ? '\\tab '
+                    : b === 0x5c || b === 0x7b || b === 0x7d
+                      ? `\\${String.fromCharCode(b)}`
+                      : b > 126
+                        ? `\\'${b.toString(16).padStart(2, '0')}`
+                        : String.fromCharCode(b)
+            );
+          rtf.push('}');
+          bytes = Array.from(rtf.join(''), (c) => c.charCodeAt(0));
+        }
+        const buf = host.heap.alloc(4096);
+        const put = host.heap.alloc(4);
+        let at = 0;
+        while (at < bytes.length) {
+          const k = Math.min(4096, bytes.length - at);
+          for (let i = 0; i < k; i++) m.w8(buf + i, bytes[at + i]);
+          m.w32(put, 0);
+          const err = yield host.callback(fn, [cookie, buf, k, put]);
+          if (err) {
+            m.w32(lp + 4, err);
+            break;
+          }
+          at += m.r32(put) || k;
+        }
+        host.heap.free(buf);
+        host.heap.free(put);
+        return at;
+      }
       case 0x445:
         return 0;
       case 0x446: // EM_SETOLECALLBACK

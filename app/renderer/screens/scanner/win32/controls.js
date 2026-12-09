@@ -401,12 +401,17 @@ function win32ButtonClass(kit) {
   const click = function* (w) {
     const t = type(w);
     const s = state(w);
+    // the box sets its new state with a message to itself, which a program
+    // that wraps the control sees and may change
     if (t === BS.autoCheck)
-      s.state = (s.state & ~3) | (s.state & BST.checked ? 0 : 1);
+      yield* kit.wm.send(w, 0xf1, s.state & BST.checked ? 0 : 1, 0);
     else if (t === BS.auto3)
-      s.state =
-        (s.state & ~3) |
-        ((s.state & 3) === 0 ? 1 : (s.state & 3) === 1 ? 2 : 0);
+      yield* kit.wm.send(
+        w,
+        0xf1,
+        (s.state & 3) === 0 ? 1 : (s.state & 3) === 1 ? 2 : 0,
+        0
+      );
     else if (t === BS.autoRadio) {
       s.state |= BST.checked;
       for (const sib of groupOf(w)) {

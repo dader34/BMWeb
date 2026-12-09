@@ -118,6 +118,8 @@ class Win32Display {
     this.image = this.ctx.createImageData(this.vw * this.k, this.vh * this.k);
     this.view = new Uint32Array(this.image.data.buffer);
     this.queued = false;
+    /** true when F5 is the program's key and not the browser's reload */
+    this.programF5 = false;
     /** wheel travel not yet turned into steps */
     this.wheel = { x: 0, y: 0 };
     this.caretOn = true;
@@ -393,9 +395,10 @@ class Win32Display {
         }
       }
       // the browser keeps its own shortcuts: Cmd combinations and reload
+      // (F5 goes to a program that has its own use for it)
       if (
         e.metaKey ||
-        e.key === 'F5' ||
+        (e.key === 'F5' && !this.programF5) ||
         (e.ctrlKey && e.key.toLowerCase() === 'r')
       )
         return;

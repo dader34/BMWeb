@@ -69,6 +69,14 @@ function win32Mdi(host) {
   const nextAfter = (cw, gone) =>
     kids(cw).find((c) => c !== gone && shown(c)) || null;
 
+  /** The frame's menu bar carries the buttons of a maximised child. */
+  const barChild = (cw, child) => {
+    const frame = cw.parent;
+    if (!frame || frame.mdiMax === child) return;
+    frame.mdiMax = child;
+    frame.ncDirty = true;
+    wm.wake();
+  };
   const maximize = function* (cw, child) {
     if (!child.restore)
       child.restore = { x: child.x, y: child.y, w: child.w, h: child.h };
@@ -88,10 +96,12 @@ function win32Mdi(host) {
       SWP.noZOrder | SWP.noActivate | SWP.frameChanged
     );
     yield* wm.sizeMsg(child, 2);
+    barChild(cw, child);
   };
   const restore = function* (cw, child) {
     const r = child.restore;
     child.style &= ~(WS.maximize | WS.minimize);
+    barChild(cw, null);
     if (!r) return;
     child.restore = null;
     yield* wm.setPos(
@@ -104,6 +114,78 @@ function win32Mdi(host) {
       SWP.noZOrder | SWP.noActivate | SWP.frameChanged
     );
     yield* wm.sizeMsg(child, 0);
+  };
+  /** Minimised children sit as title bars along the bottom of the workspace. */
+  const ICON_W = 160;
+  const iconSlot = (cw, child, k) => {
+    const s = size(cw);
+    const h = child.iconH || 24;
+    const per = Math.max(1, Math.floor(s.w / ICON_W));
+    return {
+      x: (k % per) * ICON_W,
+      y: s.h - h * (1 + Math.floor(k / per)),
+      w: ICON_W,
+      h,
+    };
+  };
+  const minimize = function* (cw, child) {
+    if (child.style & WS.minimize) return;
+    const wasMax = child.style & WS.maximize;
+    if (!child.restore)
+      child.restore = { x: child.x, y: child.y, w: child.w, h: child.h };
+    // title bar and frame, nothing of the inside
+    child.iconH = child.cl.t + (child.h - child.cl.b);
+    child.style = (child.style & ~WS.maximize) | WS.minimize;
+    if (wasMax) barChild(cw, null);
+    const taken = kids(cw).filter(
+      (c) => c !== child && shown(c) && c.style & WS.minimize
+    ).length;
+    const r = iconSlot(cw, child, taken);
+    yield* wm.setPos(
+      child,
+      0,
+      r.x,
+      r.y,
+      r.w,
+      r.h,
+      SWP.noZOrder | SWP.noActivate | SWP.frameChanged
+    );
+    yield* wm.sizeMsg(child, 1);
+    const st = state(cw);
+    if (st.active === child) {
+      const next = kids(cw).find(
+        (c) => c !== child && shown(c) && !(c.style & WS.minimize)
+      );
+      if (next) yield* activate(cw, next);
+    }
+  };
+  const arrangeIcons = function* (cw) {
+    let k = 0;
+    for (const c of kids(cw).filter(shown)) {
+      if (!(c.style & WS.minimize)) continue;
+      const r = iconSlot(cw, c, k++);
+      yield* wm.setPos(c, 0, r.x, r.y, r.w, r.h, SWP.noZOrder | SWP.noActivate);
+    }
+  };
+  wm.showChild = function* (w, cmd) {
+    const cw = w.parent;
+    if (!cw || !cw.ctl || !(w.ex & WS_EX_MDICHILD)) return false;
+    if (cmd === 2 || cmd === 6 || cmd === 7 || cmd === 11) {
+      yield* minimize(cw, w);
+      return true;
+    }
+    if (cmd === 3) {
+      if (!(w.style & WS.maximize)) yield* maximize(cw, w);
+      return true;
+    }
+    if (
+      (cmd === 1 || cmd === 9 || cmd === 10) &&
+      w.style & (WS.minimize | WS.maximize)
+    ) {
+      yield* restore(cw, w);
+      return true;
+    }
+    return false;
   };
   /** Where a new child goes when the program leaves it to Windows. */
   const place = (cw) => {
@@ -121,7 +203,7 @@ function win32Mdi(host) {
     const s = size(cw);
     let k = 0;
     for (const c of kids(cw).filter(shown).reverse()) {
-      if (c.style & WS.maximize) yield* restore(cw, c);
+      if (c.style & (WS.maximize | WS.minimize)) yield* restore(cw, c);
       yield* wm.setPos(
         c,
         0,
@@ -140,7 +222,7 @@ function win32Mdi(host) {
     const s = size(cw);
     let i = 0;
     for (const c of list) {
-      if (c.style & WS.maximize) yield* restore(cw, c);
+      if (c.style & (WS.maximize | WS.minimize)) yield* restore(cw, c);
       const n = list.length;
       const x = across ? Math.floor((s.w * i) / n) : 0;
       const y = across ? 0 : Math.floor((s.h * i) / n);
@@ -282,6 +364,7 @@ function win32Mdi(host) {
           yield* tile(w, !!(wp & 1));
           return 1;
         case WM_MDI.ICONARRANGE:
+          yield* arrangeIcons(w);
           return 0;
         case WM_MDI.SETMENU: {
           const frame = w.parent;
@@ -453,6 +536,15 @@ function win32Mdi(host) {
             const cmd = wp & 0xfff0;
             if (cmd === 0xf030) {
               yield* wm.send(cw, WM_MDI.MAXIMIZE, h, 0);
+              return 0;
+            }
+            if (cmd === 0xf020 && !(w.style & WS.minimize)) {
+              yield* minimize(cw, w);
+              return 0;
+            }
+            if ((cmd === 0xf120 || cmd === 0xf020) && w.style & WS.minimize) {
+              yield* restore(cw, w);
+              yield* activate(cw, w);
               return 0;
             }
             if (cmd === 0xf120 && w.style & WS.maximize) {

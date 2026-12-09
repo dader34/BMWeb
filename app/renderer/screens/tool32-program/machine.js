@@ -15,7 +15,7 @@ const TOOL32_DIRS = {
 /** The program's file. */
 const TOOL32_EXE = `${TOOL32_DIRS.bin}\\TOOL32.EXE`;
 /** Its settings file. */
-const TOOL32_INI = `${TOOL32_DIRS.bin}\\TOOL32.INI`;
+const TOOL32_INI = 'C:\\WINDOWS\\TOOL32.INI';
 
 /**
  * The real files the program runs from, by name: the folder each sits in

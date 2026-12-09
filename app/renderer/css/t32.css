@@ -885,6 +885,9 @@ html[data-theme='inpa'] .t32-lb {
   border-radius: 0;
   cursor: default;
 }
+.t32p-pick-buttons .t32p-pick-own {
+  margin-right: auto;
+}
 .t32p-pick-buttons button:active {
   border-color: #404040 #ffffff #ffffff #404040;
 }
@@ -892,4 +895,12 @@ html[data-theme='inpa'] .t32-lb {
 /* the program is drawn finer than the page shows it: scaled down smoothly */
 .t32p .scn-program-screen {
   image-rendering: auto;
+}
+
+.t32p .t32p-again {
+  display: block;
+  margin: 12px auto 8px;
+  padding: 6px 14px;
+  font: inherit;
+  cursor: pointer;
 }

@@ -88,6 +88,8 @@ function win32Api32(host, opts) {
   const config = new Map(
     Object.entries({
       EdiabasVersion: opts.version || '7.3.0',
+      IfhVersion: opts.version || '7.3.0',
+      EdiabasIniPath: opts.dir || 'C:\\EDIABAS\\BIN',
       EcuPath: 'C:\\EDIABAS\\ECU',
       SimulationPath: 'C:\\EDIABAS\\SIM',
       TracePath: 'C:\\EDIABAS\\TRACE',

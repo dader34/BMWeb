@@ -738,7 +738,19 @@ function win32UserMore(host) {
         const q = yield* wm_.take(0, 0, 0, false);
         if (q) return n;
         if (!ms) return 0x102;
+        if (ms >>> 0 === 0xffffffff) {
+          yield wm_.waitAny();
+          return n;
+        }
+        // nothing came in the time given: the caller hears that it ran out
+        let late = false;
+        const timer = setTimeout(() => {
+          late = true;
+          wm_.wake();
+        }, ms >>> 0);
         yield wm_.waitAny();
+        clearTimeout(timer);
+        if (late && !(yield* wm_.take(0, 0, 0, false))) return 0x102;
         return n;
       },
     ],
