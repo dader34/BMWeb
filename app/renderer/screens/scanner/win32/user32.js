@@ -1159,7 +1159,14 @@ function win32User32(host, opts = {}) {
 
     // ---- system information
     GetSystemMetrics: [1, (i) => winMetric(i, wm.screen)],
-    GetSysColor: [1, (i) => WIN_SYSCOLORS[i] ?? 0],
+    GetSysColor: [
+      1,
+      (i) => {
+        const c = WIN_SYSCOLORS[i] ?? 0;
+        // the page may give a program its own system colours (host.sysColorFor)
+        return host.sysColorFor ? host.sysColorFor(i, c) : c;
+      },
+    ],
     GetDoubleClickTime: [0, () => 500],
     SystemParametersInfoA: [
       4,

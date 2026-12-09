@@ -49,6 +49,18 @@ class Win32Fonts {
     this.makeCanvas = opts.createCanvas || null;
     this.cache = new Map();
     this.ctx = null;
+    /**
+     * The page may choose how a font is drawn: (lf, fixed) => null, or
+     * {family, weight?, scale?} (a CSS family, a CSS weight in place of the
+     * font's own, a factor on its size). Call reset() after changing what
+     * it answers.
+     */
+    this.faceFor = null;
+  }
+
+  /** Forget the rendered fonts, so they are made again. */
+  reset() {
+    this.cache.clear();
   }
 
   /** @private */
@@ -64,15 +76,19 @@ class Win32Fonts {
     const fixed =
       (lf.pitch & 3) === 1 ||
       /courier|fixedsys|console|terminal/i.test(lf.face);
+    const pick = (this.faceFor && this.faceFor(lf, fixed)) || null;
     const family =
+      (pick && pick.family) ||
       FONT_FACES[lf.face.toLowerCase()] ||
       (fixed
         ? FONT_FACES['courier new']
         : `'${lf.face.replace(/'/g, '')}', ${FONT_FACES['ms sans serif']}`);
     // Cell height for positive heights, character height for negative ones; 0 means the default.
     const h = lf.height || -11;
-    const em = h < 0 ? -h : Math.max(1, Math.round(h * 0.84));
-    const weight = lf.weight >= 600 ? 'bold' : 'normal';
+    const em0 = h < 0 ? -h : Math.max(1, Math.round(h * 0.84));
+    const em = Math.max(1, Math.round(em0 * ((pick && pick.scale) || 1)));
+    const weight =
+      (pick && pick.weight) || (lf.weight >= 600 ? 'bold' : 'normal');
     const style = `${lf.italic ? 'italic ' : ''}${weight}`;
     const css = `${style} ${em}px ${family}`;
     f = {

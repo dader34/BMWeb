@@ -41,6 +41,39 @@ const WIN_MODERN = {
   windowRadius: 8,
 };
 
+/** The dark look's system colours, in the same order. */
+// none is pure white or black, or a colour a program sets itself (0xf0f0f0,
+// the scanner's grid): a page may show those differently (host.lookColor)
+const WIN_DARK_COLORS = [
+  0x2b2b2b, 0x1a1a1a, 0x202020, 0x202020, 0x2c2c2c, 0x1e1e1e, 0x4a4a4a,
+  0xeeeeee, 0xeeeeee, 0xeeeeee, 0x202020, 0x202020, 0x181818, 0xc06700,
+  0xfefefe, 0x202020, 0x3a3a3a, 0x7a7a7a, 0xeeeeee, 0x9a9a9a, 0x2a2a2a,
+  0x3b3b3b, 0x212121, 0xeeeeee, 0x2c2c2c, 0x5a5a5a, 0xffcd60, 0x222222,
+  0x232323, 0xc06700, 0x242424,
+];
+
+/** The modern look's own colours, light and dark; WIN_MODERN holds the ones in use. */
+const WIN_MODERN_LIGHT = { ...WIN_MODERN };
+const WIN_MODERN_DARK = {
+  ...WIN_MODERN,
+  onAccent: 0xfefefe,
+  control: 0x2d2d2d,
+  controlDown: 0x272727,
+  controlLine: 0x3d3d3d,
+  controlBottom: 0x484848,
+  line: 0x3d3d3d,
+  softLine: 0x2e2e2e,
+  frame: 0x454545,
+  ink: 0xeeeeee,
+  muted: 0x9a9a9a,
+  dim: 0x5c5c5c,
+  track: 0x262626,
+  thumb: 0x8a8a8a,
+  thumbDown: 0xa8a8a8,
+  hover: 0x303030,
+  hoverDown: 0x383838,
+};
+
 /**
  * For each of a corner's rows, from the outermost in, how many pixels lie
  * partly outside a circle of radius `r`.
@@ -583,16 +616,47 @@ class Win32Modern {
 }
 
 /**
- * Pick the look before anything draws: 'modern', or the classic one.
+ * Pick the look before anything draws: 'modern', 'dark' (the modern look
+ * in dark colours), or the classic one.
  * @param {Win32Host} host
  * @param {string} [look]
  */
 function win32Look(host, look) {
-  if (!win32Look.classic) win32Look.classic = WIN_SYSCOLORS.slice();
-  const colors = look === 'modern' ? WIN_MODERN_COLORS : win32Look.classic;
-  for (let i = 0; i < colors.length; i++) WIN_SYSCOLORS[i] = colors[i];
-  host.modern = look === 'modern' ? new Win32Modern(host) : null;
+  const dark = look === 'dark';
+  const modern = dark || look === 'modern';
+  host.look = dark ? 'dark' : modern ? 'modern' : 'classic';
+  win32LookColors(host.look);
+  host.modern = modern ? new Win32Modern(host) : null;
 }
+
+/** @private Put a look's colours in the shared tables. */
+function win32LookColors(look) {
+  if (!win32Look.classic) win32Look.classic = WIN_SYSCOLORS.slice();
+  const colors =
+    look === 'dark'
+      ? WIN_DARK_COLORS
+      : look === 'modern'
+        ? WIN_MODERN_COLORS
+        : win32Look.classic;
+  for (let i = 0; i < colors.length; i++) WIN_SYSCOLORS[i] = colors[i];
+  Object.assign(
+    WIN_MODERN,
+    look === 'dark' ? WIN_MODERN_DARK : WIN_MODERN_LIGHT
+  );
+  win32Look.now = look;
+}
+
+/**
+ * Make a program's look the one in use. The colour tables are shared by
+ * every program on the page, so each takes them back before it runs or draws.
+ * @param {Win32Host} host
+ */
+function win32LookUse(host) {
+  if (host.look && win32Look.now !== host.look) win32LookColors(host.look);
+}
+
+/** WM_SYSCOLORCHANGE. */
+const WM_SYSCOLORCHANGE = 0x15;
 
 /** System colour indexes, most used first: a colour is taken as the first index that has it. */
 const WIN_LOOK_ORDER = [
@@ -605,10 +669,12 @@ const WIN_LOOK_ORDER = [
  * brushes and pens made from system colours recoloured, its own pictures'
  * face colour too, then everything redrawn.
  * @param {Win32Host} host
- * @param {string} look - 'modern' or 'classic'
+ * @param {string} look - 'modern', 'dark' or 'classic'
  */
 function win32SwitchLook(host, look) {
-  if (!!host.modern === (look === 'modern')) return;
+  if (look !== 'modern' && look !== 'dark') look = 'classic';
+  win32LookUse(host);
+  if (host.look === look) return;
   const before = WIN_SYSCOLORS.slice();
   win32Look(host, look);
   const faceOld = before[15];
@@ -644,6 +710,9 @@ function win32SwitchLook(host, look) {
   }
   for (const fn of host.onLook || []) fn(look);
   const wm = host.wm;
+  // as Windows does when its colours change: programs that keep copies read them again
+  for (const w of wm.desktop.children)
+    if (!w.destroyed) wm.post(w.hwnd, WM_SYSCOLORCHANGE, 0, 0);
   wm.changed();
   const all = (w) => {
     if (w !== wm.desktop && wm.visible(w)) {
@@ -662,6 +731,7 @@ if (typeof module !== 'undefined' && module.exports)
     Win32Modern,
     win32Look,
     win32SwitchLook,
+    win32LookUse,
     winModernCornerCut,
     winModernRoundDist,
     WIN_MODERN,

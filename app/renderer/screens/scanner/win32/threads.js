@@ -253,6 +253,7 @@ class Win32Threads {
       }
       let why = null;
       if (this.ready(t)) {
+        if (typeof win32LookUse === 'function') win32LookUse(host);
         why = cpu.run(slice);
         if (why === X86_STOPPED) {
           if (t === this.main) return cpu.r[0] | 0;

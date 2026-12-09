@@ -167,6 +167,22 @@ function win32Mdi(host) {
       yield* wm.setPos(c, 0, r.x, r.y, r.w, r.h, SWP.noZOrder | SWP.noActivate);
     }
   };
+  // a document window's title bar stays where it can be reached: inside the
+  // workspace, or over what the workspace reaches (cw.reach)
+  const setPos = wm.setPos.bind(wm);
+  wm.setPos = function* (w, after, x, y, cx, cy, flags) {
+    if (
+      w.ex & WS_EX_MDICHILD &&
+      !(w.style & (WS.maximize | WS.minimize)) &&
+      !(flags & SWP.noMove)
+    ) {
+      const cw = w.parent;
+      const up = cw.reach ? wm.showRect(cw).t - wm.clientRect(cw).t : 0;
+      x = Math.max(x, 0);
+      y = Math.max(y, up);
+    }
+    return yield* setPos(w, after, x, y, cx, cy, flags);
+  };
   wm.showChild = function* (w, cmd) {
     const cw = w.parent;
     if (!cw || !cw.ctl || !(w.ex & WS_EX_MDICHILD)) return false;

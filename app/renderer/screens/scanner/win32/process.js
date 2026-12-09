@@ -221,6 +221,7 @@ async function win32Run(host, eip, opts = {}) {
   cpu.eip = eip;
   try {
     for (;;) {
+      if (typeof win32LookUse === 'function') win32LookUse(host);
       const why = cpu.run(opts.slice || 2e6);
       if (why === X86_PAUSED) {
         const p = cpu.pauseWith;

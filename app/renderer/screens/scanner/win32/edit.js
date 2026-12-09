@@ -858,8 +858,12 @@ function win32EditClass(kit) {
   };
   kit.register('Edit', 0x88, proc);
   // rich text: the same box, loadable under its usual library and class names
+  // it paints through its own DC whatever DC WM_PAINT names
+  const richProc = function* (w, msg, wp, lp) {
+    return yield* proc(w, msg, msg === WM.PAINT ? 0 : wp, lp);
+  };
   for (const name of ['RICHEDIT', 'RichEdit20A'])
-    kit.register(name, 0x88, proc);
+    kit.register(name, 0x88, richProc);
   if (host.addModule)
     for (const lib of ['riched32.dll', 'riched20.dll']) host.addModule(lib);
 }

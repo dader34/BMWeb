@@ -89,24 +89,20 @@ function tool32Remembered() {
   }
 }
 
-/** Set once the original program could not start, so it is tried once a visit. */
+/** Set once the original program could not start; a reload tries it again. */
 let tool32ProgramOff = false;
 try {
-  tool32ProgramOff = sessionStorage.getItem('bmweb.tool32.program.off') === '1';
+  // a flag an older build left for the whole tab
+  sessionStorage.removeItem('bmweb.tool32.program.off');
 } catch (e) {
   /* storage unavailable */
 }
 /**
- * The original program could not start: BMWeb's own screen from here on.
+ * The original program could not start: BMWeb's own screen until the page loads again.
  * @returns {void}
  */
 function tool32ProgramUnavailable() {
   tool32ProgramOff = true;
-  try {
-    sessionStorage.setItem('bmweb.tool32.program.off', '1');
-  } catch (e) {
-    /* storage unavailable */
-  }
 }
 
 /**

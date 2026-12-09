@@ -158,9 +158,18 @@ const WINKFP_SLICE = 2000000;
 
 /** The look WinKFP is drawn in: classic with the app's classic layout, else modern. */
 function winkfpLook() {
+  if (typeof programLook === 'function' && programLook() === 'dark')
+    return 'dark';
   return typeof inpaScreensNow === 'function' && inpaScreensNow() === 'on'
     ? 'classic'
     : 'modern';
+}
+
+/** CSS classes for the page's own boxes in the look. */
+function winkfpLookClass() {
+  return typeof programLookClass === 'function'
+    ? programLookClass(winkfpLook())
+    : '';
 }
 
 class WinkfpProgram {
@@ -1303,7 +1312,7 @@ class WinkfpProgram {
 
   /**
    * Redraw the running program in another look.
-   * @param {string} look - 'modern' or 'classic'
+   * @param {string} look - 'modern', 'dark' or 'classic'
    */
   setLook(look) {
     if (!this.host) return;
@@ -1346,6 +1355,7 @@ function showWinKfp() {
   sbLeft.textContent = 'webkfp';
   view.innerHTML = '';
   winkfpProgram.setLook(winkfpLook());
+  if (typeof programLookSwitch === 'function') programLookSwitch(showWinKfp);
   const leave = () => away(showApps);
   setActions([
     { key: 'Escape', keyLabel: 'Esc', label: 'Back', kind: 'back', fn: leave },
@@ -1358,14 +1368,14 @@ function showWinKfp() {
   const wrap = document.createElement('div');
   wrap.className = 'scn-program';
   const box = document.createElement('div');
-  box.className = `scn-program-window${winkfpLook() === 'modern' ? ' scn-program-modern' : ''}`;
+  box.className = `scn-program-window${winkfpLookClass()}`;
   wrap.appendChild(box);
   view.appendChild(wrap);
   const note = (title, text) => {
     box.style.width = '';
     box.style.height = '';
     box.innerHTML = `
-      <div class="scn-program-note${winkfpLook() === 'modern' ? ' scn-program-modern' : ''}" role="status">
+      <div class="scn-program-note${winkfpLookClass()}" role="status">
         <div class="scn-program-note-title">${esc(title)}</div>
         <div class="scn-program-note-body">${esc(text)}</div>
       </div>`;

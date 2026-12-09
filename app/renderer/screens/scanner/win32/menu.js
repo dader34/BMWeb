@@ -117,6 +117,22 @@ class Win32Menus {
 
   // ---- menu bar -------------------------------------------------------------
 
+  /** Whether the page keeps a menu bar item off the bar (host.menuBarHidden). */
+  barHidden(it) {
+    return !!(this.host.menuBarHidden && this.host.menuBarHidden(it));
+  }
+
+  /** The next bar item that shows, from `from` in direction `dir`. */
+  barStep(items, from, dir) {
+    const n = items.length;
+    let k = from;
+    for (let i = 0; i < n; i++) {
+      k = (k + dir + n) % n;
+      if (!this.barHidden(items[k])) break;
+    }
+    return k;
+  }
+
   /** Lay out a window's menu bar; rectangles in window coordinates. */
   barLayout(w, bar) {
     const mn = this.menu(w.menu);
@@ -127,6 +143,7 @@ class Win32Menus {
     const out = [];
     for (let i = 0; i < mn.items.length; i++) {
       const it = mn.items[i];
+      if (this.barHidden(it)) continue;
       const tw = fonts.extent(lf, this.label(it).main.replace(/&(.)/g, '$1'));
       const width = it.type & MF.separator ? 6 : tw + 16;
       out.push({
@@ -707,16 +724,16 @@ class Win32Menus {
               const sub = yield* openSub(lv, pw.ctl.sel);
               if (sub) yield* this.select(sub, this.firstSelectable(sub, 0, 1));
             } else if (s.bar) {
-              const n = this.menu(s.barWin.menu).items.length;
-              yield* openBar((s.barIndex + 1) % n, true);
+              const bar = this.menu(s.barWin.menu).items;
+              yield* openBar(this.barStep(bar, s.barIndex, 1), true);
             }
             return true;
           }
           if (vk === 0x25) {
             if (lv > 0) yield* closeFrom(lv);
             else if (s.bar) {
-              const n = this.menu(s.barWin.menu).items.length;
-              yield* openBar((s.barIndex - 1 + n) % n, true);
+              const bar = this.menu(s.barWin.menu).items;
+              yield* openBar(this.barStep(bar, s.barIndex, -1), true);
             }
             return true;
           }
@@ -760,7 +777,9 @@ class Win32Menus {
             }
           } else if (s.bar) {
             const items = this.menu(s.barWin.menu).items;
-            const k = items.findIndex((it) => this.mnemonic(it) === ch);
+            const k = items.findIndex(
+              (it) => !this.barHidden(it) && this.mnemonic(it) === ch
+            );
             if (k >= 0) yield* openBar(k, true);
           }
           return true;
@@ -849,7 +868,9 @@ class Win32Menus {
     let index = 0;
     if (ch) {
       index = items.findIndex(
-        (it) => this.mnemonic(it) === String.fromCharCode(ch).toUpperCase()
+        (it) =>
+          !this.barHidden(it) &&
+          this.mnemonic(it) === String.fromCharCode(ch).toUpperCase()
       );
       if (index < 0) {
         if (this.wm.onBeep) this.wm.onBeep();

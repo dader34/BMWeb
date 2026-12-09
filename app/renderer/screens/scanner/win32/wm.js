@@ -520,6 +520,32 @@ class Win32Windows {
     return rgn;
   }
 
+  /**
+   * Where a window's children may show: its client rectangle, and what its
+   * `reach()` adds to that (a workspace whose document windows may also
+   * cover a neighbouring window, which then names it in `coveredBy`).
+   */
+  showRect(p) {
+    const c = this.clientRect(p);
+    const more = p.reach ? p.reach() : null;
+    if (!more) return c;
+    return {
+      l: Math.min(c.l, more.l),
+      t: Math.min(c.t, more.t),
+      r: Math.max(c.r, more.r),
+      b: Math.max(c.b, more.b),
+    };
+  }
+
+  /** The child of a window's `coveredBy` that lies over a screen point, or null. */
+  coverAt(w, x, y) {
+    const by = w.coveredBy;
+    if (!by || !by.reach) return null;
+    const s = this.showRect(by);
+    if (!(x >= s.l && x < s.r && y >= s.t && y < s.b)) return null;
+    return this.childAt(by, x, y);
+  }
+
   visRegion(w, o = {}) {
     if (w === this.desktop) {
       let rgn = [{ l: 0, t: 0, r: this.screen.w, b: this.screen.h }];
@@ -532,11 +558,21 @@ class Win32Windows {
     if (!this.visible(w)) return [];
     let rgn = [o.client ? this.clientRect(w) : this.windowRect(w)];
     for (let a = w; a.parent && a.parent !== this.desktop; a = a.parent)
-      rgn = rgnAndRect(rgn, this.clientRect(a.parent));
+      rgn = rgnAndRect(rgn, this.showRect(a.parent));
     rgn = rgnAndRect(rgn, { l: 0, t: 0, r: this.screen.w, b: this.screen.h });
     for (const c of this.corners(this.topLevel(w))) rgn = rgnMinusRect(rgn, c);
     for (let a = w; a.parent; a = a.parent) {
       const top = a.parent === this.desktop;
+      if (a.coveredBy && a.coveredBy.reach) {
+        const show = this.showRect(a.coveredBy);
+        for (const s of a.coveredBy.children) {
+          const part =
+            s.style & WS.visible && !s.destroyed
+              ? rcAnd(this.windowRect(s), show)
+              : null;
+          if (part) rgn = rgnMinusRect(rgn, part);
+        }
+      }
       if (!top && !(a.style & WS.clipSiblings) && !(a === w && o.clipSiblings))
         continue;
       for (const s of a.parent.children) {
@@ -545,7 +581,7 @@ class Win32Windows {
           s.style & WS.visible && !s.destroyed
             ? top
               ? this.shapeOf(s)
-              : [rcAnd(this.windowRect(s), this.clientRect(a.parent))]
+              : [rcAnd(this.windowRect(s), this.showRect(a.parent))]
             : [];
         for (const part of parts) if (part) rgn = rgnMinusRect(rgn, part);
       }
@@ -605,19 +641,26 @@ class Win32Windows {
       for (const c of list) {
         if (!(c.style & WS.visible) || c.destroyed) continue;
         const r = this.windowRect(c);
-        if (!(x >= r.l && x < r.r && y >= r.t && y < r.b)) continue;
+        // a workspace is also hit where one of its windows shows past it
+        const past =
+          !(x >= r.l && x < r.r && y >= r.t && y < r.b) &&
+          !!c.reach &&
+          !!this.childAt(c, x, y);
+        if (!past && !(x >= r.l && x < r.r && y >= r.t && y < r.b)) continue;
         if (c.parent !== this.desktop) {
-          const pc = this.clientRect(c.parent);
+          const pc = this.showRect(c.parent);
           if (!(x >= pc.l && x < pc.r && y >= pc.t && y < pc.b)) continue;
         }
         if (c.style & WS.disabled && c.parent !== this.desktop) continue;
-        const h =
-          (yield* this.send(
-            c,
-            WM.NCHITTEST,
-            0,
-            ((y & 0xffff) << 16) | (x & 0xffff)
-          )) | 0;
+        if (this.coverAt(c, x, y)) continue;
+        const h = past
+          ? HT.client
+          : (yield* this.send(
+              c,
+              WM.NCHITTEST,
+              0,
+              ((y & 0xffff) << 16) | (x & 0xffff)
+            )) | 0;
         if (h === HT.transparent) continue;
         hit = c;
         ht = h;
@@ -1157,7 +1200,10 @@ class Win32Windows {
         if (!(c.style & WS.visible) || c.destroyed) continue;
         const wr = this.windowRect(c);
         const sr = rcAnd(wr, rc);
-        if (!sr) continue;
+        if (!sr) {
+          if (c.reach && rcAnd(this.showRect(c), rc)) walk(c.children);
+          continue;
+        }
         c.ncDirty = true;
         const cc = this.clientOrigin(c);
         this.invalidate(

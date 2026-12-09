@@ -263,6 +263,7 @@ class Win32Icons {
     const g = host.gdi;
     const s = g.surface(dc);
     if (!s) return 0;
+    const dark = host.look === 'dark';
     cw = cw || ic.w;
     ch = ch || ic.h;
     const clip = g.clip(dc);
@@ -287,7 +288,10 @@ class Win32Icons {
         if (!inClip) continue;
         let d = s.get(X, Y);
         if (flags & 1) d = masked ? d : 0;
-        if (flags & 2) d = masked ? d ^ col : col;
+        // a pixel that inverts what is under it shows black on a light
+        // window; the dark look keeps it black
+        if (flags & 2)
+          d = !masked ? col : dark && col === 0xffffff ? 0 : d ^ col;
         s.put(X, Y, d);
       }
     }

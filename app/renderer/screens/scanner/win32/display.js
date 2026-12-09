@@ -170,6 +170,10 @@ class Win32Display {
 
   /** Copy changed pixels to the canvas and draw the caret over them. */
   draw() {
+    if (typeof win32LookUse === 'function') win32LookUse(this.host);
+    // the page may touch up what changed before it is shown (this.beforeDraw)
+    if (this.beforeDraw && (this.full || this.wm.screen.dirty))
+      this.beforeDraw(this.full ? null : this.wm.screen.dirty);
     if (this.follow) {
       const at = this.follow();
       if (at && (at.x !== this.ox || at.y !== this.oy)) {

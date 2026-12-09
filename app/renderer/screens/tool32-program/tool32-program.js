@@ -21,11 +21,71 @@ const TOOL32_PROGRAM_SLICE = 3000000;
 /** Window class of the program's main window. */
 const TOOL32_PROGRAM_MAIN = 'ThunderRT6MDIForm';
 /** Smallest and largest screen the program is given, in pixels. */
-const TOOL32_PROGRAM_SCREEN = { minW: 800, minH: 560, maxW: 1600, maxH: 1100 };
+const TOOL32_PROGRAM_SCREEN = { minW: 800, minH: 560, maxW: 2560, maxH: 1600 };
 /** Wait after the program's last write to a saved file before downloading it. */
 const TOOL32_PROGRAM_SAVE_MS = 400;
 /** Where the program's Save dialogs write, and where a file of the user's own is put. */
 const TOOL32_PROGRAM_SAVE_DIR = 'C:\\EDIABAS';
+
+/**
+ * The program's texts as BMWeb shows them.
+ * @param {string} s
+ * @returns {string}
+ */
+const tool32Text = (s) =>
+  s.replace(/EDIABAS(?=\s*Tool ?set)/gi, 'BMWeb').replace(/^BMW AG$/, 'BMWeb');
+
+/**
+ * Colours the program sets itself, as the dark look shows them (COLORREF):
+ * black text, white boxes, the pale yellow of its hint boxes, the blue of
+ * its headline.
+ */
+const TOOL32_DARK_COLORS = new Map([
+  [0x000000, 0xf0f0f0],
+  [0xffffff, 0x1e1e1e],
+  [0xc0ffff, 0x1f3a3a],
+  [0xe1ffff, 0x1f3a3a],
+  [0xff0000, 0xffb45c],
+]);
+/** The accent on the dark look, lighter than on the light one (COLORREF). */
+const TOOL32_ACCENT_DARK = 0xffb45c;
+
+/**
+ * A COLORREF as a CSS colour.
+ * @param {number} c
+ * @returns {string}
+ */
+const tool32Css = (c) =>
+  `rgb(${c & 0xff},${(c >> 8) & 0xff},${(c >> 16) & 0xff})`;
+
+/** Today's fonts for the program's text, off the classic look. */
+const TOOL32_FONTS = {
+  sans: "system-ui, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif",
+  mono: "ui-monospace, 'SF Mono', Menlo, Consolas, 'Courier New', monospace",
+  /** fonts this tall or taller are headlines */
+  headline: 24,
+};
+/** The headline's blue, as the modern look shows it (COLORREF). */
+const TOOL32_HEADLINE = { own: 0xff0000, modern: 0xc06700 };
+/** System colours of raised and sunken edges: btnShadow, btnHighlight, 3dDkShadow, 3dLight. */
+const TOOL32_EDGE_COLORS = { outer: [16, 20], inner: [21, 22] };
+
+/** The colour the program paints its own windows (COLORREF). */
+const TOOL32_OWN_FACE = 0xc0c0c0;
+/**
+ * Picture boxes BMWeb paints over, by their size: the two brand logos' box
+ * goes blank, the language flag gives way to the logo (`logo`: its size).
+ */
+const TOOL32_LOGO_BOXES = [
+  { w: 71, h: 85 },
+  { w: 33, h: 25, logo: { w: 92, h: 22 } },
+];
+/** The header band is at least this tall; the toolbar above it is not. */
+const TOOL32_HEADER_MIN_H = 60;
+/** Where the toolbar's help button starts, inside the toolbar. */
+const TOOL32_HELP_BUTTON = { x: 362, y: 2 };
+/** The picture shown in their place. */
+const TOOL32_LOGO_SRC = 'img/e46fanatics.png';
 
 /**
  * The files in a program pack.
@@ -180,6 +240,10 @@ class Tool32Program {
     this.onState = null;
     /** the element the program's windows are shown in */
     this.box = null;
+    /** called when Esc is pressed with nothing of the program's to close */
+    this.onEscape = null;
+    /** the replacement logo: {img}, img null until it has loaded */
+    this.logo = null;
     /** a file the program is saving: {full, name, timer} */
     this.saving = null;
     /** the screen size the program gets, from the page when it starts */
@@ -250,10 +314,7 @@ class Tool32Program {
       job: tool32JobRunner(backend),
       describe: (sgbd) => tool32Describe(backend, sgbd),
       ini,
-      look:
-        typeof scannerProgramLook === 'function'
-          ? scannerProgramLook()
-          : 'classic',
+      look: programLook(),
       fonts: { createCanvas },
       width: this.size.w,
       height: this.size.h,
@@ -269,6 +330,39 @@ class Tool32Program {
       );
     host.onFileDialog = (req) =>
       req.save ? this.saveAs(req) : this.pickFile(req);
+    host.textFilter = tool32Text;
+    // the grey the program gives its own windows follows the look
+    host.ownFace = TOOL32_OWN_FACE;
+    // the colours it sets itself, readable on the dark look
+    host.lookColor = (c) => {
+      if (host.look === 'dark') return TOOL32_DARK_COLORS.get(c) ?? c;
+      if (host.modern && c === TOOL32_HEADLINE.own)
+        return TOOL32_HEADLINE.modern;
+      return c;
+    };
+    // today's fonts off the classic look; symbol fonts stay
+    host.fonts.faceFor = (lf, fixed) => {
+      if (!host.modern || /wingdings|marlett|symbol/i.test(lf.face))
+        return null;
+      if (fixed) return { family: TOOL32_FONTS.mono };
+      const bold = lf.weight >= 600;
+      // the headline keeps its room; small bold text reads as medium
+      if (Math.abs(lf.height) >= TOOL32_FONTS.headline)
+        return { family: TOOL32_FONTS.sans, weight: '600', scale: 0.82 };
+      return { family: TOOL32_FONTS.sans, weight: bold ? '500' : '400' };
+    };
+    host.onLook = [...(host.onLook || []), () => host.fonts.reset()];
+    // the edges it draws round its text boxes: one flat line off the classic look
+    host.sysColorFor = (i, c) => {
+      if (!host.modern) return c;
+      if (TOOL32_EDGE_COLORS.outer.includes(i)) return WIN_MODERN.line;
+      if (TOOL32_EDGE_COLORS.inner.includes(i)) return WIN_SYSCOLORS[15];
+      return c;
+    };
+    host.onPainted = (w) => this.paintLogo(w);
+    host.onPicture = (w, x) => this.paintToolButton(w, x);
+    // no Help menu
+    host.menuBarHidden = (it) => /^&?(Hilfe|Help|\?)$/i.test(it.text || '');
     host.files.onChange = (full) => {
       this.written(full);
       if (full.toUpperCase() !== TOOL32_INI) return;
@@ -292,6 +386,45 @@ class Tool32Program {
     if (main) {
       // closing the main window would end the program; leaving the screen is the way out
       main.noClose = true;
+      // document windows may be dragged over the header above the workspace
+      const mdi = main.children.find(
+        (c) => c.cls && c.cls.name === 'MDIClient'
+      );
+      if (mdi)
+        mdi.reach = () => {
+          const top = host.wm.windowRect(mdi).t;
+          const head = main.children.find((c) => {
+            if (c === mdi || !(c.style & WS.visible) || c.destroyed)
+              return false;
+            const r = host.wm.windowRect(c);
+            return r.b === top && r.b - r.t >= TOOL32_HEADER_MIN_H;
+          });
+          if (!head) return null;
+          head.coveredBy = mdi;
+          return host.wm.windowRect(head);
+        };
+      // no help button on the toolbar
+      for (const w of host.wm.windows.values()) {
+        if (!w.cls || !/CommandButton/.test(w.cls.name) || !w.parent) continue;
+        const r = host.wm.windowRect(w);
+        const pr = host.wm.windowRect(w.parent);
+        if (
+          r.l - pr.l === TOOL32_HELP_BUTTON.x &&
+          r.t - pr.t === TOOL32_HELP_BUTTON.y &&
+          w.parent.parent === main
+        ) {
+          w.style &= ~WS.visible;
+          host.wm.invalidate(w.parent, null, true);
+        }
+      }
+      // BMWeb's icon in place of the program's
+      const icon =
+        typeof scannerProgramIcon === 'function' &&
+        scannerProgramIcon({ w: 32, h: 32 });
+      if (icon)
+        main.icon = host.icons.make(icon.w, icon.h, icon.color, icon.mask, {
+          small: icon.small,
+        });
       main.ncDirty = true;
       host.wm.wake();
     }
@@ -315,6 +448,184 @@ class Tool32Program {
       };
       look();
     });
+  }
+
+  /**
+   * Blank the brand logos' box and draw the replacement logo where the
+   * language flag was, once a window they sit in has painted.
+   * @private
+   * @param {object} w - the window that painted
+   */
+  paintLogo(w) {
+    const wm = this.host.wm;
+    const slot = (x) => {
+      if (!x.cls || !/PictureBox/.test(x.cls.name)) return null;
+      const r = wm.windowRect(x);
+      return (
+        TOOL32_LOGO_BOXES.find((b) => r.r - r.l === b.w && r.b - r.t === b.h) ||
+        null
+      );
+    };
+    if (slot(w)) this.drawLogo(w, slot(w));
+    else for (const c of w.children) if (slot(c)) this.drawLogo(c, slot(c));
+  }
+
+  /**
+   * Put a canvas drawing on the program's screen, sharp at the screen's
+   * finer scale too.
+   * @private
+   * @param {Array<{l, t, r, b}>} regions - where it may show, screen coordinates
+   * @param {{l, t, r, b}} at - the rectangle it fills
+   * @param {number} back - the colour under it (COLORREF)
+   * @param {(g: OffscreenCanvasRenderingContext2D) => void} draw - draws in pixels of `at`
+   */
+  putDrawing(regions, at, back, draw) {
+    if (typeof OffscreenCanvas === 'undefined') return;
+    const s = this.host.screen;
+    const k = RgbSurface.scale;
+    const w = at.r - at.l;
+    const h = at.b - at.t;
+    const shot = (n) => {
+      const g = new OffscreenCanvas(w * n, h * n).getContext('2d');
+      g.fillStyle = tool32Css(back);
+      g.fillRect(0, 0, w * n, h * n);
+      g.scale(n, n);
+      draw(g);
+      const d = g.getImageData(0, 0, w * n, h * n).data;
+      const px = new Uint32Array(w * n * h * n);
+      for (let i = 0; i < px.length; i++)
+        px[i] = d[4 * i] | (d[4 * i + 1] << 8) | (d[4 * i + 2] << 16);
+      return px;
+    };
+    const plain = shot(1);
+    const fine = k > 1 ? shot(k) : null;
+    if (fine) s.refine();
+    for (const v of regions) {
+      const a = rcAnd(v, at);
+      if (!a) continue;
+      const x0 = Math.max(a.l, 0);
+      const x1 = Math.min(a.r, s.w);
+      const y0 = Math.max(a.t, 0);
+      const y1 = Math.min(a.b, s.h);
+      for (let y = y0; y < y1; y++)
+        for (let x = x0; x < x1; x++) {
+          const i = y * s.w + x;
+          s.px[i] = plain[(y - at.t) * w + (x - at.l)];
+          if (!fine) continue;
+          for (let dy = 0; dy < k; dy++)
+            for (let dx = 0; dx < k; dx++)
+              s.hi[(y * k + dy) * s.w * k + x * k + dx] =
+                fine[((y - at.t) * k + dy) * w * k + (x - at.l) * k + dx];
+          s.fine[i] = 1;
+        }
+      s.forgetText(x0, y0, x1, y1);
+      const keep = s.keepFine;
+      s.keepFine = true;
+      s.touch(x0, y0, x1, y1);
+      s.keepFine = keep;
+    }
+  }
+
+  /**
+   * A toolbar button has had its picture put on it: off the classic look,
+   * a flat button with a line picture takes its place.
+   * @private
+   * @param {object} w - the window drawn on
+   * @param {number} x - where the program put its picture; it moves when pressed
+   */
+  paintToolButton(w, x) {
+    const host = this.host;
+    const wm = host.wm;
+    if (!host.modern || !w.cls || !/CommandButton/.test(w.cls.name)) return;
+    const bar = w.parent;
+    if (!bar || !bar.parent || bar.parent.cls.name !== TOOL32_PROGRAM_MAIN)
+      return;
+    const rc = wm.windowRect(w);
+    const name = TOOL32_TOOLBAR[rc.l - wm.windowRect(bar).l];
+    if (!name) return;
+    const pressed = x > 1;
+    const off = !!(w.style & WS.disabled);
+    const face = WIN_SYSCOLORS[15];
+    const bw = rc.r - rc.l;
+    const bh = rc.b - rc.t;
+    this.putDrawing(wm.visRegion(w, {}), rc, face, (g) => {
+      if (pressed) {
+        g.fillStyle = tool32Css(WIN_MODERN.hoverDown);
+        g.beginPath();
+        g.roundRect(1, 1, bw - 2, bh - 2, WIN_MODERN.radius);
+        g.fill();
+      }
+      tool32ToolbarIcon(g, name, bw, bh, {
+        ink: tool32Css(off ? WIN_MODERN.dim : WIN_MODERN.ink),
+        accent: tool32Css(
+          off
+            ? WIN_MODERN.dim
+            : host.look === 'dark'
+              ? TOOL32_ACCENT_DARK
+              : WIN_MODERN.accent
+        ),
+      });
+    });
+    if (wm.onPresent) wm.onPresent();
+  }
+
+  /**
+   * @private
+   * @param {object} box - the picture box
+   * @param {{w: number, h: number, logo?: {w: number, h: number}}} slot
+   */
+  drawLogo(box, slot) {
+    const host = this.host;
+    const wm = host.wm;
+    const s = host.screen;
+    const rc = wm.windowRect(box);
+    // the colour around the box, from beside it
+    const back = s.px[Math.max(rc.t, 0) * s.w + Math.max(rc.l - 1, 0)];
+    if (!this.logo) {
+      this.logo = { img: null };
+      const img = new Image();
+      img.onload = () => {
+        this.logo.img = img;
+        if (this.host !== host) return;
+        for (const x of wm.windows.values())
+          if (x.cls && /PictureBox/.test(x.cls.name))
+            wm.invalidate(x, null, true);
+        wm.wake();
+      };
+      img.src = TOOL32_LOGO_SRC;
+    }
+    // the box itself goes blank
+    for (const v of wm.visRegion(box, {})) {
+      const a = rcAnd(v, rc);
+      if (!a) continue;
+      for (let y = Math.max(a.t, 0); y < Math.min(a.b, s.h); y++)
+        s.px.fill(
+          back,
+          y * s.w + Math.max(a.l, 0),
+          y * s.w + Math.min(a.r, s.w)
+        );
+      s.touch(a.l, a.t, a.r, a.b);
+    }
+    const img = this.logo.img;
+    const L = slot.logo;
+    if (L && img) {
+      // over the box and the room beside it, in the window the box sits in
+      const room = wm.clientRect(box.parent);
+      const top = (room.t + room.b - L.h) >> 1;
+      this.putDrawing(
+        [
+          ...wm.visRegion(box.parent, { client: true, clipChildren: true }),
+          ...wm.visRegion(box, {}),
+        ],
+        { l: rc.l, t: top, r: rc.l + L.w, b: top + L.h },
+        back,
+        (g) => {
+          g.imageSmoothingQuality = 'high';
+          g.drawImage(img, 0, 0, L.w, L.h);
+        }
+      );
+    }
+    if (wm.onPresent) wm.onPresent();
   }
 
   /**
@@ -373,7 +684,7 @@ class Tool32Program {
           if (!e.dir) where.set(e.name.replace(/^.*\\/, ''), d);
       const names = [...where.keys()].sort();
       const shade = document.createElement('div');
-      shade.className = 't32p-shade';
+      shade.className = `t32p-shade${this.host.modern ? ' t32p-modern' : ''}${this.host.look === 'dark' ? ' t32p-dark' : ''}`;
       shade.innerHTML = `
         <div class="t32p-pick" role="dialog" aria-label="${esc(req.title)}">
           <div class="t32p-pick-title">${esc(req.title.trim())}</div>
@@ -490,7 +801,7 @@ class Tool32Program {
 
   /**
    * Redraw the running program in another look.
-   * @param {string} look - 'modern' or 'classic'
+   * @param {string} look - 'modern', 'dark' or 'classic'
    */
   setLook(look) {
     if (!this.host || typeof win32SwitchLook !== 'function') return;
@@ -512,8 +823,24 @@ class Tool32Program {
       this.canvas = document.createElement('canvas');
       this.canvas.className = 'scn-program-screen';
       this.display = new Win32Display(this.host, this.canvas, {});
-      // every key typed into the program is the program's, none one of the app's shortcuts
-      this.display.onKey = () => false;
+      // every key typed into the program is the program's; Esc with no menu
+      // or dialog of its own open leaves the screen
+      this.display.onKey = (e) => {
+        if (e.key !== 'Escape') return false;
+        const host = this.host;
+        const wm = host.wm;
+        const busy =
+          (host.menus && host.menus.session) ||
+          wm.desktop.children.some(
+            (w) =>
+              wm.visible(w) &&
+              w.cls.name !== TOOL32_PROGRAM_MAIN &&
+              (w.style & WS.caption) === WS.caption
+          );
+        if (busy) return false;
+        if (e.type === 'keydown' && this.onEscape) this.onEscape();
+        return true;
+      };
       // F5 starts the selected job
       this.display.programF5 = true;
       for (const type of ['keydown', 'keyup'])
@@ -541,27 +868,32 @@ function showTool32Program() {
     { label: 'Apps', fn: showApps },
     { label: 'Web32' },
   ]);
-  if (typeof scannerProgramLook === 'function')
-    tool32Program.setLook(scannerProgramLook());
+  tool32Program.setLook(programLook());
   document.body.classList.add('apps-section', 't32p-page');
+  programLookSwitch(showTool32Program);
   sbLeft.textContent = 'tool32';
   view.innerHTML = '';
   const own = () => {
     tool32Program.onState = null;
     showTool32({ classic: true });
   };
+  const leave = () => {
+    tool32Program.onState = null;
+    showApps();
+  };
+  tool32Program.onEscape = leave;
   setActions([
     {
       key: 'Escape',
       keyLabel: 'Esc',
       label: 'Back',
       kind: 'back',
-      fn: () => {
-        tool32Program.onState = null;
-        showApps();
-      },
+      fn: leave,
     },
-    { key: 'b', label: "BMWeb's Web32", fn: own },
+    // a build that is this app alone has no other Web32 to go to
+    ...(window.BMWEB_START_ROUTE
+      ? []
+      : [{ key: 'b', label: "BMWeb's Web32", fn: own }]),
   ]);
   const wrap = document.createElement('div');
   wrap.className = 'scn-program t32p';
@@ -569,20 +901,23 @@ function showTool32Program() {
   box.className = 'scn-program-window';
   wrap.appendChild(box);
   view.appendChild(wrap);
-  // the program's screen takes the room the page has when it first starts
+  // the program has the whole page under the top bar
+  const bar = document.querySelector('.topbar');
+  wrap.style.top = `${bar ? Math.ceil(bar.getBoundingClientRect().bottom) : 0}px`;
+  // its screen takes the room the page has when it first starts
   if (tool32Program.state === 'off' && !tool32Program.started) {
     const S = TOOL32_PROGRAM_SCREEN;
     const fit = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.floor(v)));
     tool32Program.size = {
-      w: fit((view.clientWidth || window.innerWidth) - 16, S.minW, S.maxW),
-      h: fit(window.innerHeight - 190, S.minH, S.maxH),
+      w: fit(wrap.clientWidth || window.innerWidth, S.minW, S.maxW),
+      h: fit(wrap.clientHeight || window.innerHeight - 60, S.minH, S.maxH),
     };
   }
   const note = (text, again = false) => {
     box.style.width = '';
     box.style.height = '';
     box.innerHTML = `
-      <div class="scn-program-note" role="status">
+      <div class="scn-program-note${programLookClass(programLook())}" role="status">
         <div class="scn-program-note-title">Web32</div>
         <div class="scn-program-note-body">${esc(text)}</div>
         ${again ? '<button type="button" class="t32p-again">Start Tool32 again</button>' : ''}
