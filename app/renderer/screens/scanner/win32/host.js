@@ -96,7 +96,10 @@ class Win32Host {
     this.cont = this.nextThunk;
     this.nextThunk += 16;
     this.cpu.hook(this.cont, () => this.resume());
-    this.cpu.execRanges.push([WIN_LAYOUT.virt, WIN_LAYOUT.virtEnd]);
+    /** where VirtualAlloc hands out pages; an engine may give a larger region */
+    this.virtLo = engine.virt ? engine.virt[0] : WIN_LAYOUT.virt;
+    this.virtHi = engine.virt ? engine.virt[1] : WIN_LAYOUT.virtEnd;
+    this.cpu.execRanges.push([this.virtLo, this.virtHi]);
   }
 
   // ---- imports -----------------------------------------------------------
@@ -451,12 +454,12 @@ class Win32Host {
       if (this.virtPages.has(base)) return base;
       return 0;
     }
-    let p = WIN_LAYOUT.virt;
+    let p = this.virtLo;
     for (const [b, s] of [...this.virtPages].sort((x, y) => x[0] - y[0])) {
       if (b - p >= n) break;
       p = Math.max(p, b + s);
     }
-    if (p + n > WIN_LAYOUT.virtEnd) return 0;
+    if (p + n > this.virtHi) return 0;
     this.virtPages.set(p, n);
     this.mem.fill(p, n, 0);
     return p;

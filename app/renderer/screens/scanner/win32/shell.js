@@ -60,6 +60,8 @@ function win32Shell(host) {
     if (m.r32(p + 36))
       host.putStr(m.r32(p + 36) >>> 0, path.slice(slash + 1), m.r32(p + 40));
     if (res.filterIndex) m.w32(p + 24, res.filterIndex);
+    // the dialog leaves the program in the folder that was picked from
+    if (!(req.flags & 8) && slash > 1) host.files.cwd = path.slice(0, slash);
     return 1;
   };
 

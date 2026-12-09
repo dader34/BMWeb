@@ -147,6 +147,23 @@ class Win32Menus {
     return out;
   }
 
+  /**
+   * The buttons of a maximised document window, which sit at the right end
+   * of its frame's menu bar.
+   * @returns {{cmd: number, kind: number, rc: object}[]} window coordinates
+   */
+  barButtons(w, bar) {
+    const c = w.mdiMax;
+    if (!bar || !c || c.destroyed || !(c.style & 0x01000000)) return [];
+    const t = bar.t + 2;
+    const at = (r) => ({ l: r - 16, t, r, b: t + 14 });
+    return [
+      { cmd: 0xf060, kind: 0, rc: at(bar.r - 2) },
+      { cmd: 0xf120, kind: 3, rc: at(bar.r - 20) },
+      { cmd: 0xf020, kind: 1, rc: at(bar.r - 36) },
+    ];
+  }
+
   /** Paint a menu bar into a window DC (window coordinates). */
   paintBar(dc, w, bar) {
     const draw = this.user.draw;
@@ -195,6 +212,8 @@ class Win32Menus {
       draw.text(dc, this.label(it).main, rc, 0x25);
     }
     dc.font = oldFont;
+    for (const b of this.barButtons(w, bar))
+      draw.frameControl(dc, b.rc, 1, b.kind);
   }
 
   /** @private Repaint a menu bar now. */
@@ -776,6 +795,17 @@ class Win32Menus {
   *trackBar(w, x, y) {
     const L = this.barLayout(w, this.user.layout(w).menu);
     const o = this.wm.origin(w);
+    const press = this.barButtons(w, this.user.layout(w).menu).find(
+      (b) =>
+        x >= o.x + b.rc.l &&
+        x < o.x + b.rc.r &&
+        y >= o.y + b.rc.t &&
+        y < o.y + b.rc.b
+    );
+    if (press) {
+      yield* this.wm.send(w.mdiMax, WM.SYSCOMMAND, press.cmd, 0);
+      return;
+    }
     const hit = L.find(
       (b) =>
         x >= o.x + b.rc.l &&

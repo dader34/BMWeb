@@ -1,4 +1,4 @@
-/* exported showTool32 */
+/* exported showTool32, tool32ProgramUnavailable */
 
 // Tool32: the raw SGBD job runner. INPA's screens are a curated frontend over
 // EDIABAS; Tool32 is the opposite -- pick any SGBD, run any job it declares,
@@ -89,12 +89,42 @@ function tool32Remembered() {
   }
 }
 
+/** Set once the original program could not start, so it is tried once a visit. */
+let tool32ProgramOff = false;
+try {
+  tool32ProgramOff = sessionStorage.getItem('bmweb.tool32.program.off') === '1';
+} catch (e) {
+  /* storage unavailable */
+}
 /**
- * Render the Tool32 screen: SGBD list, job list, run panel, and the trace
- * section.
+ * The original program could not start: BMWeb's own screen from here on.
  * @returns {void}
  */
-function showTool32() {
+function tool32ProgramUnavailable() {
+  tool32ProgramOff = true;
+  try {
+    sessionStorage.setItem('bmweb.tool32.program.off', '1');
+  } catch (e) {
+    /* storage unavailable */
+  }
+}
+
+/**
+ * Render the Tool32 screen: SGBD list, job list, run panel, and the trace
+ * section. The original program takes the screen's place when its pack is
+ * there (screens/tool32-program/).
+ * @param {{classic?: boolean}} [opts] - `classic` asks for BMWeb's own screen.
+ * @returns {void}
+ */
+function showTool32(opts) {
+  // The original program runs here unless it could not start, or BMWeb's
+  // own screen was asked for.
+  if (
+    !(opts && opts.classic) &&
+    !tool32ProgramOff &&
+    typeof showTool32Program === 'function'
+  )
+    return showTool32Program();
   lastScreen = showTool32;
   setCrumbs([
     { label: 'Vehicles', fn: showChassis },

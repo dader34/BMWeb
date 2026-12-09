@@ -74,6 +74,7 @@ const ROUTE_FOR_SCREEN = {
   showTool32: 'apps/tool32',
   showWinKfp: 'apps/webkfp',
   showWebKfp: 'apps/webkfp/bmweb',
+  showTool32Program: 'apps/tool32',
   showScanner: 'scanner',
   showScannerProgram: 'apps/scanner',
   showNcsExpert: 'apps/coding',

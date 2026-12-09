@@ -73,22 +73,24 @@ class Win32Atoms {
  * @param {{files?: Win32Files, imageSize?: number, resourceRva?: number, exeFile?: {size: number, tail: Uint8Array}}} [opts]
  */
 function win32Install(host, opts = {}) {
-  const base = SCN_LAYOUT.base;
+  const base = opts.base ?? SCN_LAYOUT.base;
+  const exePath = opts.exePath || WIN_EXE_PATH;
+  host.imageBase = base;
   host.files = opts.files || new Win32Files();
   // the program reads its own file's last 16 bytes as part of a code key
   if (opts.exeFile) {
     const data = new Uint8Array(opts.exeFile.size);
     data.set(opts.exeFile.tail, opts.exeFile.size - opts.exeFile.tail.length);
-    host.files.writeFile(WIN_EXE_PATH, data);
+    host.files.writeFile(exePath, data);
   }
   host.atoms = new Win32Atoms();
   host.res = new Win32Resources(host.mem, base, opts.resourceRva ?? 0x677000);
   host.modules = new Map();
   host.modules.set('', {
-    name: WIN_EXE_PATH.slice(WIN_EXE_PATH.lastIndexOf('\\') + 1).toLowerCase(),
+    name: exePath.slice(exePath.lastIndexOf('\\') + 1).toLowerCase(),
     base,
     size: opts.imageSize ?? 0x7a8000,
-    path: WIN_EXE_PATH,
+    path: exePath,
   });
   /** Add a stand-in DLL that LoadLibrary and GetModuleHandle can find. */
   host.addModule = (name) => {
@@ -108,7 +110,7 @@ function win32Install(host, opts = {}) {
   host.namedObjects = new Map();
   for (const [name, kind] of opts.namedObjects || [])
     host.namedObjects.set(name, { kind });
-  host.commandLine = host.dataStr(`"${WIN_EXE_PATH}"`);
+  host.commandLine = host.dataStr(`"${exePath}"`);
   host.stdHandles = {};
   for (const which of [-10, -11, -12])
     host.stdHandles[which + 12] = host.newHandle({ kind: 'console' });
@@ -126,10 +128,12 @@ function win32Install(host, opts = {}) {
     f.dirty = false;
   };
   if (typeof win32Look === 'function') win32Look(host, opts.look);
+  // the scanner's and WinKFP's extras and the runtime set answer many of the
+  // same calls in their own ways, so a program gets one or the other
   for (const install of [
     typeof win32Kernel32 === 'function' && win32Kernel32,
-    typeof win32Threads === 'function' && win32Threads,
-    typeof win32Ediabas === 'function' && win32Ediabas,
+    !opts.runtime && typeof win32Threads === 'function' && win32Threads,
+    !opts.runtime && typeof win32Ediabas === 'function' && win32Ediabas,
     typeof win32Gdi32 === 'function' && win32Gdi32,
     typeof win32User32 === 'function' && win32User32,
     typeof win32IconApis === 'function' && win32IconApis,
@@ -141,9 +145,14 @@ function win32Install(host, opts = {}) {
     typeof win32OleAut32 === 'function' && win32OleAut32,
     typeof win32Shell === 'function' && win32Shell,
     typeof win32Ftd2xx === 'function' && win32Ftd2xx,
-    typeof win32Kernel32Ext === 'function' && win32Kernel32Ext,
-    typeof win32User32Ext === 'function' && win32User32Ext,
-    typeof win32SystemExt === 'function' && win32SystemExt,
+    !opts.runtime && typeof win32Kernel32Ext === 'function' && win32Kernel32Ext,
+    !opts.runtime && typeof win32User32Ext === 'function' && win32User32Ext,
+    !opts.runtime && typeof win32SystemExt === 'function' && win32SystemExt,
+    // programs made of real files: their libraries' own needs, last so they win
+    opts.runtime && typeof win32Runtime === 'function' && win32Runtime,
+    opts.runtime && typeof win32Ole32 === 'function' && win32Ole32,
+    opts.runtime && typeof win32UserMore === 'function' && win32UserMore,
+    opts.runtime && typeof win32Mdi === 'function' && win32Mdi,
   ])
     if (install) install(host, opts);
 }
@@ -163,7 +172,7 @@ function win32Boot(host) {
   }
   m.fill(host.tlsBlock, 0x2000, 0);
   for (let i = 0; i < 64; i++) m.w32(host.tlsArray + 4 * i, host.tlsBlock);
-  m.w32(host.peb + 8, SCN_LAYOUT.base);
+  m.w32(host.peb + 8, host.imageBase ?? SCN_LAYOUT.base);
   m.w32(teb + 0x20, 0x100);
   m.w32(teb + 0x24, 0x104);
   m.w32(teb + 0x2c, host.tlsArray);
