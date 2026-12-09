@@ -37,16 +37,20 @@ class X86Fault extends Error {
 class X86Memory {
   /**
    * @param {number} size - bytes, a multiple of the page size
+   * @param {ArrayBuffer} [buf] - bytes to use, at least `size` long (a
+   *   WebAssembly memory's, for translated code)
    */
-  constructor(size) {
+  constructor(size, buf) {
     if (size % X86_PAGE_SIZE)
       throw new Error('memory size must be page aligned');
     this.size = size;
-    this.buf = new ArrayBuffer(size);
-    this.u8 = new Uint8Array(this.buf);
-    this.dv = new DataView(this.buf);
+    this.buf = buf || new ArrayBuffer(size);
+    this.u8 = new Uint8Array(this.buf, 0, size);
+    this.dv = new DataView(this.buf, 0, size);
     /** aligned 32-bit access; the host is little-endian like x86 */
-    this.i32 = X86_LITTLE_ENDIAN ? new Int32Array(this.buf) : null;
+    this.i32 = X86_LITTLE_ENDIAN
+      ? new Int32Array(this.buf, 0, size >>> 2)
+      : null;
     /** 1 where decoded code lives @type {Uint8Array} */
     this.codePage = new Uint8Array(size >>> X86_PAGE_SHIFT);
     /** Called with a page number when a write lands on decoded code. */

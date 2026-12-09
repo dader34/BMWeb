@@ -50,6 +50,47 @@ const WINKFP_FAST = {
   moduleState: 0x4c2d5a,
   saveSettings: 0x43b0d0,
 };
+
+/** Background fetches running at once. */
+const WINKFP_FETCHES = 8;
+
+/**
+ * The family table class (KFCONF): its constructor, "next row" routine (this,
+ * row buffer), the point in it right after a row is read, its close routine,
+ * and the table layer's status the program checks after each read.
+ */
+const WINKFP_KF = {
+  construct: 0x46cb50,
+  nextRow: 0x46ce50,
+  rowRead: 0x46ce74,
+  close: 0x46cd20,
+  handle: 0x128,
+  /** the table object's file path */
+  path: 4,
+  pathMax: 260,
+  rowBytes: 4 * 0x22,
+  status: 0x6e160c,
+  statusBytes: 8,
+};
+
+/**
+ * C runtime routines of the 5.3.1 program run natively in their common case
+ * (else the program's own code runs): address and the bytes that start it.
+ */
+const WINKFP_CRT = {
+  fread: [0x5c8af2, '8bff558becff7514ff7510ff750c6aff'],
+  fgets: [0x5c7bf1, '6a1468282e6500e8c36b00008b5d088b'],
+  memmove: [0x5ca740, '558bec57568b750c8b4d108b7d088bc1'],
+  memcpy_s: [0x5c592c, '8bff558bec568b751485f6750433c0eb'],
+  stricmp: [0x5d4bbc, '8bff558bec33c03905303b8900752739'],
+  strnlen: [0x5c5d8e, '8bff558bec33c039450c760f8b4d0880'],
+  getptd: [0x5d1465, '8bff5657ff1510e55f00ff35f4856600'],
+  sscanf: [0x5c8587, '8bff558bec568b75088d4510506a00ff'],
+};
+/** TLS indexes of the runtime's thread data and of its (encoded) slot reader. */
+const WINKFP_PTD = { index: 0x6685f4, getter: 0x6685f8 };
+/** The runtime's locale is in use when this is not zero (_stricmp). */
+const WINKFP_LOCALE_SET = 0x893b30;
 /**
  * The program's texts as BMWeb shows them.
  * @param {string} s
@@ -77,6 +118,8 @@ const WINKFP_PROGRAMMING_JOB =
  * handles, and this one is caught before it gets there.
  */
 const WINKFP_EDIT_INI = 57664;
+/** Edit control style: the text cannot be changed (ES_READONLY). */
+const WINKFP_ES_READONLY = 0x800;
 /** Wait after an ini edit, for it to be stored, before WebKFP starts again. */
 const WINKFP_RESTART_MS = 800;
 /** The program's settings file. */
@@ -85,6 +128,11 @@ const WINKFP_INI = 'C:\\EC-APPS\\NFS\\BIN\\Winkfpt.ini';
 const WINKFP_EXIT = 57665;
 /** Menu command that deletes the assembly line data; not offered. */
 const WINKFP_DELETE_DATA = 32808;
+/** Translated code is on with ?aot=1 in the address, while it is being tried out. */
+const winkfpAotWanted = () =>
+  typeof location !== 'undefined' &&
+  /[?&]aot=1\b/.test(location.search) &&
+  typeof X86Aot === 'function';
 /** EDIABAS's ECU folder, where the program looks for P-SGBDs. */
 const WINKFP_ECU = 'C:\\EDIABAS\\ECU';
 /** Browser storage for the ini files the user changed. */
@@ -135,6 +183,8 @@ class WinkfpProgram {
     this.idle = 0;
     /** Esc on the program, when no dialog of the page wants it */
     this.onEscape = null;
+    /** a programming session is on: its jobs hold the cable */
+    this.programming = false;
   }
 
   /** @private */
@@ -181,7 +231,9 @@ class WinkfpProgram {
     // a bare engine: memory, CPU, heap and thread block
     const L = SCN_LAYOUT;
     const exec = head.sections.filter((s) => s.exec);
-    const mem = new X86Memory(L.memory);
+    // translated code shares the memory, so it lives in a WebAssembly memory
+    const aot = winkfpAotWanted();
+    const mem = aot ? x86MemoryForAot(L.memory) : new X86Memory(L.memory);
     mem.write(head.base, image);
     const cpu = new X86Cpu(mem, {
       codeLo: Math.min(...exec.map((s) => s.start)),
@@ -226,6 +278,18 @@ class WinkfpProgram {
     });
     host.bind(head.imports);
     host.textFilter = winkfpText;
+    // Ini Options: the folders the install is laid out in are not to be changed
+    host.onDialog = (dlg) => {
+      if (!/Ini Options/.test(dlg.text || '')) return;
+      for (const c of dlg.children) {
+        if (c.cls.name === 'Edit' && /\\|^\.\.?\\?$|^$/.test(c.text || ''))
+          c.style |= WINKFP_ES_READONLY;
+        else if (c.cls.name === 'Button' && (c.text || '').trim() === '...')
+          c.style |= WS.disabled;
+        else continue;
+        host.wm.invalidate(c, null, true, false);
+      }
+    };
     // Open: the browser's file picker; Save: the file goes to the browser
     host.onFileDialog = (req) =>
       req.save
@@ -278,7 +342,8 @@ class WinkfpProgram {
       };
       prune(host.menus.menu(h));
     };
-    this.fastPaths(host);
+    this.fastPaths(host, aot);
+    if (!/[?&]nokfrows=1\b/.test(location.search)) this.familyTableRows(host);
     this.mount(host, manifest, develop);
     this.keepSettings(host);
     this.saveOnIdle(host);
@@ -286,11 +351,13 @@ class WinkfpProgram {
     host.ediabas = { run: (ecu, job, arg) => this.job(ecu, job, arg) };
     win32Boot(host);
     this.host = host;
+    if (aot) await this.translate(host);
     win32Run(host, head.entry, { slice: WINKFP_SLICE }).then(
       () => this.set('off'),
       (e) => this.set('failed', String((e && e.message) || e))
     );
     const main = await this.mainWindow();
+    this.fetchAhead();
     if (main) {
       // closing the main window would end the program; leaving the screen is the way out
       main.noClose = true;
@@ -303,7 +370,7 @@ class WinkfpProgram {
   }
 
   /** @private Routines run natively: the same effect as the program's code, in one step. */
-  fastPaths(host) {
+  fastPaths(host, translated = false) {
     const m = host.mem;
     host.cpu.hook(WINKFP_FAST.padStart, (c) => {
       const n = c.r[1] >>> 0;
@@ -314,6 +381,12 @@ class WinkfpProgram {
       c.r[0] = 0;
       c.eip = WINKFP_FAST.padEnd;
     });
+    // translated code runs the loops below as fast itself; only the file
+    // reads, which lock through the system each time, stay in JS
+    if (translated) {
+      this.crtNatives(host, ['fread', 'fgets', 'getptd', 'sscanf']);
+      return;
+    }
     // Hot loops of the family-file reader, run whole; each leaves the
     // registers as its last pass does.
     const F = WINKFP_FAST;
@@ -398,6 +471,7 @@ class WinkfpProgram {
       m.w32(esp - 4, F.getcReturn);
       c.eip = F.getc;
     });
+    this.crtNatives(host);
     host.cpu.hook(WINKFP_FAST.xorBytes, (c) => {
       const esp = c.r[4] >>> 0;
       const at = m.r32(esp + 4) >>> 0;
@@ -517,6 +591,155 @@ class WinkfpProgram {
   }
 
   /**
+   * @private The runtime's file and string routines in JS. Each takes the
+   * common case and otherwise lets the program's code run; a routine whose
+   * bytes differ (another build) is left alone.
+   */
+  crtNatives(host, only = null) {
+    const m = host.mem;
+    const u8 = m.u8;
+    const arg = (c, k) => m.r32((c.r[4] >>> 0) + 4 + 4 * k) >>> 0;
+    // a cdecl routine's return: the caller removes the arguments
+    const ret = (c, v) => {
+      const esp = c.r[4] >>> 0;
+      c.eip = m.r32(esp) >>> 0;
+      c.r[4] = (esp + 4) | 0;
+      c.r[0] = v | 0;
+    };
+    const hexValue = (ch) =>
+      ch >= 0x30 && ch <= 0x39
+        ? ch - 0x30
+        : ch >= 0x41 && ch <= 0x46
+          ? ch - 0x37
+          : ch >= 0x61 && ch <= 0x66
+            ? ch - 0x57
+            : -1;
+    const lower = (ch) => (ch >= 0x41 && ch <= 0x5a ? ch + 0x20 : ch);
+    // FILE: next byte +0, bytes left in the buffer +4, flags +0xc (_IOERR 0x20)
+    const buffered = (f) =>
+      f && !(m.r32(f + 0xc) & 0x20) ? Math.max(0, m.r32(f + 4) | 0) : 0;
+    const take = (f, n) => {
+      m.w32(f, (m.r32(f) + n) >>> 0);
+      m.w32(f + 4, (m.r32(f + 4) | 0) - n);
+    };
+    const tlsGet = host.apis.get('kernel32.dll!TlsGetValue');
+    const tls = (i) => (i < 64 ? m.r32(host.tlsArray + 4 * i) >>> 0 : 0);
+    const routines = {
+      // sscanf(buf, fmt, ...): formats of fixed-width hex fields over hex digits only
+      sscanf: (c) => {
+        let fmt = '';
+        for (let a = arg(c, 1), i = 0; i < 32; i++) {
+          const ch = u8[a + i];
+          if (!ch) break;
+          fmt += String.fromCharCode(ch);
+        }
+        if (!/^(%[1-8][xX])+$/.test(fmt)) return false;
+        const widths = fmt.match(/\d/g).map(Number);
+        const buf = arg(c, 0);
+        let end = buf;
+        for (const w of widths)
+          for (let i = 0; i < w; i++, end++)
+            if (hexValue(u8[end]) < 0) return false;
+        let at = buf;
+        widths.forEach((w, k) => {
+          let v = 0;
+          for (let i = 0; i < w; i++) v = v * 16 + hexValue(u8[at++]);
+          m.w32(arg(c, 2 + k), v);
+        });
+        ret(c, widths.length);
+      },
+      // _getptd_noexit(): the thread's runtime data once it has some
+      getptd: (c) => {
+        if (!tlsGet || tls(m.r32(WINKFP_PTD.getter)) !== tlsGet.addr)
+          return false;
+        const v = tls(m.r32(WINKFP_PTD.index));
+        if (!v) return false;
+        ret(c, v);
+      },
+      // fread(buf, size, count, FILE*): what the buffer already holds
+      fread: (c) => {
+        const f = arg(c, 3);
+        const total = arg(c, 1) * arg(c, 2);
+        if (!total || total > buffered(f)) return false;
+        const at = m.r32(f) >>> 0;
+        m.write(arg(c, 0), u8.subarray(at, at + total));
+        take(f, total);
+        ret(c, arg(c, 2));
+      },
+      // fgets(buf, n, FILE*): a line, or n - 1 bytes, the buffer holds whole
+      fgets: (c) => {
+        const buf = arg(c, 0);
+        const max = (arg(c, 1) | 0) - 1;
+        const f = arg(c, 2);
+        const left = buffered(f);
+        if (max < 1 || !left) return false;
+        const at = m.r32(f) >>> 0;
+        const span = Math.min(max, left);
+        let len = u8.subarray(at, at + span).indexOf(0x0a) + 1;
+        if (!len) {
+          if (left < max) return false;
+          len = max;
+        }
+        m.write(buf, u8.subarray(at, at + len));
+        m.w8(buf + len, 0);
+        take(f, len);
+        ret(c, buf);
+      },
+      // memmove/memcpy(dst, src, n), overlap-safe
+      memmove: (c) => {
+        const dst = arg(c, 0);
+        const src = arg(c, 1);
+        const n = arg(c, 2);
+        if (n) m.write(dst, u8.slice(src, src + n));
+        ret(c, dst);
+      },
+      // memcpy_s(dst, size, src, count) when it fits; errors take the program's path
+      memcpy_s: (c) => {
+        const dst = arg(c, 0);
+        const size = arg(c, 1);
+        const src = arg(c, 2);
+        const count = arg(c, 3);
+        if (count && (!dst || !src || size < count)) return false;
+        if (count) m.write(dst, u8.slice(src, src + count));
+        ret(c, 0);
+      },
+      // _stricmp(a, b) in the "C" locale
+      stricmp: (c) => {
+        let a = arg(c, 0);
+        let b = arg(c, 1);
+        if (m.r32(WINKFP_LOCALE_SET) || !a || !b) return false;
+        let f;
+        let l;
+        do {
+          f = lower(u8[a++]);
+          l = lower(u8[b++]);
+        } while (f && f === l);
+        ret(c, f - l);
+      },
+      // strnlen(s, max)
+      strnlen: (c) => {
+        const at = arg(c, 0);
+        const max = arg(c, 1);
+        let n = 0;
+        while (n < max && u8[at + n]) n++;
+        ret(c, n);
+      },
+    };
+    const hex = (a, n) =>
+      Array.from(u8.subarray(a, a + n), (x) =>
+        x.toString(16).padStart(2, '0')
+      ).join('');
+    for (const [name, [at, sig]] of Object.entries(WINKFP_CRT)) {
+      if (only && !only.includes(name)) continue;
+      if (hex(at, sig.length / 2) !== sig) continue;
+      const fn = routines[name];
+      host.cpu.hook(at, (c) => {
+        if (fn(c) === false) c.stepOriginal();
+      });
+    }
+  }
+
+  /**
    * @private The install on the program's disk; a file is fetched when first
    * read. Expert mode takes its files from DATA\develop, which shows the files
    * of the families that use the PABD loaded last.
@@ -524,6 +747,8 @@ class WinkfpProgram {
   mount(host, manifest, develop = {}) {
     const files = host.files;
     const root = WINKFP_NFS.root;
+    /** fetches to run in the background once the program is up */
+    this.ahead = [];
     const dir = (full) =>
       files.nodes.set(full.toUpperCase(), {
         name: full,
@@ -626,6 +851,19 @@ class WinkfpProgram {
         enumerable: true,
       });
       files.nodes.set(full.toUpperCase(), node);
+      // Update ZUSB reads every family's .DAT; those are fetched ahead
+      const parts = rel.split('/');
+      if (family && !change && /\.dat$/i.test(rel) && parts.length === 3)
+        this.ahead.push(async () => {
+          if (cache) return;
+          for (const url of urls) {
+            const r = await fetch(url).catch(() => null);
+            if (!r || !r.ok) continue;
+            const data = new Uint8Array(await r.arrayBuffer());
+            if (!cache) cache = data;
+            return;
+          }
+        });
       if (family) {
         const fam = rel.split('/')[1].toUpperCase();
         if (!famFiles.has(fam)) famFiles.set(fam, []);
@@ -683,6 +921,127 @@ class WinkfpProgram {
       if (data) saved[up] = String.fromCharCode(...data);
       scannerProgramKeep(WINKFP_SETTINGS, () => JSON.stringify(saved));
     };
+  }
+
+  /**
+   * @private Translate the program's functions (the targets of its direct
+   * calls) to WebAssembly; the CPU enters them where they start.
+   */
+  async translate(host) {
+    const cpu = host.cpu;
+    const u8 = host.mem.u8;
+    const entries = [];
+    for (let a = cpu.codeLo; a < cpu.codeHi - 5; a++) {
+      if (u8[a] !== 0xe8) continue;
+      const to = (a + 5 + host.mem.r32(a + 1)) >>> 0;
+      if (to >= cpu.codeLo && to < cpu.codeHi) entries.push(to);
+    }
+    const t0 = performance.now();
+    const aot = new X86Aot(
+      cpu,
+      [...new Set(entries)].sort((x, y) => x - y)
+    );
+    const t1 = performance.now();
+    cpu.aot = await aot.init();
+    this.aotInfo = {
+      functions: aot.fns.length,
+      blocks: aot.blocks,
+      bytes: aot.bytes.length,
+      translateMs: Math.round(t1 - t0),
+      compileMs: Math.round(performance.now() - t1),
+    };
+  }
+
+  /**
+   * @private The family table is read row by row from its file, start to end,
+   * once per family looked up. The first full pass is kept; later reads take
+   * their rows from it while the file is unchanged.
+   */
+  familyTableRows(host) {
+    const cpu = host.cpu;
+    const m = host.mem;
+    const K = WINKFP_KF;
+    /** per table file: its rows in file order, the last one the end ({code, row, status}) */
+    const tables = new Map();
+    /** per table object: its table and the index of its next row (-1: file closed) */
+    const objs = new Map();
+    const tableOf = (self) => {
+      const path = m.cstring(self + K.path, K.pathMax).toUpperCase();
+      let t = tables.get(path);
+      if (!t)
+        tables.set(path, (t = { path, rows: [], complete: false, data: null }));
+      return t;
+    };
+    // a kept table holds while its file is the one it was read from
+    const current = (t) => {
+      const n = host.files.get(t.path);
+      if (t.complete && n && n.data === t.data) return true;
+      t.rows = [];
+      t.complete = false;
+      t.data = n ? n.data : null;
+      return false;
+    };
+    cpu.hook(K.construct, (c) => {
+      objs.delete(c.r[1] >>> 0);
+      c.stepOriginal();
+    });
+    cpu.hook(K.close, (c) => {
+      const self = c.r[1] >>> 0;
+      const o = objs.get(self);
+      // opening closes first; on the real file that is a close only once it is open
+      if (o && (o.kept || m.r32(self + K.handle))) o.at = -1;
+      c.stepOriginal();
+    });
+    cpu.hook(K.nextRow, (c) => {
+      const self = c.r[1] >>> 0;
+      let o = objs.get(self);
+      if (!o)
+        objs.set(self, (o = { table: tableOf(self), at: -1, kept: false }));
+      if (o.at < 0) {
+        // opening: from the first row, kept rows only if the file is unchanged
+        o.at = 0;
+        o.kept = current(o.table);
+      }
+      if (!o.kept) {
+        c.stepOriginal();
+        return;
+      }
+      const esp = c.r[4] >>> 0;
+      const r = o.table.rows[o.at];
+      m.write(m.r32(esp + 4) >>> 0, r.row);
+      m.write(K.status, r.status);
+      c.r[0] = r.code;
+      o.at = r.code ? -1 : o.at + 1;
+      c.r[4] = (esp + 8) | 0;
+      c.eip = m.r32(esp) >>> 0;
+    });
+    cpu.hook(K.rowRead, (c) => {
+      const o = objs.get(c.r[6] >>> 0);
+      const code = c.r[0] >>> 0;
+      if (o) {
+        const t = o.table;
+        if (!t.complete && o.at === t.rows.length) {
+          const buf = m.r32((c.r[5] >>> 0) + 8) >>> 0;
+          t.rows.push({
+            code,
+            row: m.read(buf, K.rowBytes).slice(),
+            status: m.read(K.status, K.statusBytes).slice(),
+          });
+          if (code) t.complete = true;
+        }
+        o.at = code ? -1 : o.at + 1;
+      }
+      c.stepOriginal();
+    });
+  }
+
+  /** @private Run the queued background fetches, a few at a time. */
+  async fetchAhead() {
+    const todo = this.ahead.splice(0);
+    const worker = async () => {
+      while (todo.length) await todo.shift()();
+    };
+    await Promise.all(Array.from({ length: WINKFP_FETCHES }, worker));
   }
 
   /** @private The program's Save dialog: the file is downloaded once written. */
@@ -749,6 +1108,7 @@ class WinkfpProgram {
 
   /** @private Hold the cable so nothing else sends between flash telegrams. */
   async hold() {
+    this.programming = true;
     if (!this.claim)
       try {
         this.claim = await webClaimBus('WebKFP');
@@ -767,6 +1127,7 @@ class WinkfpProgram {
 
   /** @private */
   release() {
+    this.programming = false;
     clearTimeout(this.idle);
     if (this.claim) this.claim.release();
     this.claim = null;
@@ -962,28 +1323,36 @@ const winkfpProgram = new WinkfpProgram();
  */
 function showWinKfp() {
   lastScreen = showWinKfp;
+  // leaving the screen never stops the program; during a flash it says so
+  const away = (to) => {
+    winkfpProgram.onState = null;
+    to();
+    if (winkfpProgram.programming)
+      messageDialog({
+        title: 'Flash still running',
+        body:
+          'WebKFP keeps programming the ECU in the background. Keep this tab ' +
+          'open, the cable connected and the ignition on until it finishes. ' +
+          'Open WebKFP again to follow it.',
+        danger: true,
+      });
+  };
   setCrumbs([
-    { label: 'Vehicles', fn: showChassis },
-    { label: 'Apps', fn: showApps },
+    { label: 'Vehicles', fn: () => away(showChassis) },
+    { label: 'Apps', fn: () => away(showApps) },
     { label: 'WebKFP' },
   ]);
   document.body.classList.add('apps-section');
   sbLeft.textContent = 'webkfp';
   view.innerHTML = '';
   winkfpProgram.setLook(winkfpLook());
-  const leave = () => {
-    winkfpProgram.onState = null;
-    showApps();
-  };
+  const leave = () => away(showApps);
   setActions([
     { key: 'Escape', keyLabel: 'Esc', label: 'Back', kind: 'back', fn: leave },
     {
       key: 'b',
       label: "BMWeb's WebKFP",
-      fn: () => {
-        winkfpProgram.onState = null;
-        showWebKfp();
-      },
+      fn: () => away(showWebKfp),
     },
   ]);
   const wrap = document.createElement('div');

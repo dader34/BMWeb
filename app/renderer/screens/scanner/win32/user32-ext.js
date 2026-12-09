@@ -297,6 +297,8 @@ function win32User32Ext(host) {
     );
     const r = yield* wm.send(dlg, 0x110, first ? first.hwnd : 0, param);
     if (r && first) yield* wm.setFocus(first);
+    // the page may adjust a program dialog once it is set up (host.onDialog)
+    if (host.onDialog) host.onDialog(dlg);
     if (d.style & 0x10000000) {
       yield* wm.show(dlg, 5);
       yield* wm.activate(dlg, 1);
