@@ -99,6 +99,28 @@ class Win32Files {
     return n && !n.dir ? n.data : null;
   }
 
+  /**
+   * A file's size without reading it: a file fetched on first read gives
+   * the size it was listed with.
+   * @param {{dir: boolean, size?: number, data: Uint8Array|null}} n
+   * @returns {number}
+   */
+  sizeOf(n) {
+    if (n.dir) return 0;
+    return n.size !== undefined ? n.size : n.data ? n.data.length : 0;
+  }
+
+  /**
+   * A promise that settles once a file fetched on first read is here, or
+   * null when its bytes are already in hand.
+   * @param {string} p
+   * @returns {Promise<void>|null}
+   */
+  pending(p) {
+    const n = this.get(p);
+    return n && !n.dir && typeof n.fetch === 'function' ? n.fetch() : null;
+  }
+
   mkdir(p) {
     const full = this.full(p);
     if (this.nodes.has(full.toUpperCase()) || !this.parentExists(full))

@@ -721,7 +721,7 @@ class ScannerProgram {
   /** @private */
   async boot() {
     this.set('loading');
-    const gz = await hfFetchFirst(SCANNER_PROGRAM_REL, { as: 'bytes' });
+    const gz = await hfFetchPack(SCANNER_PROGRAM_REL);
     if (!gz) throw new Error('the program pack is not available');
     const pack = fflate.gunzipSync(gz);
     const headLen = new DataView(pack.buffer, pack.byteOffset, 4).getUint32(

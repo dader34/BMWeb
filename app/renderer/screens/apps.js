@@ -541,7 +541,20 @@ function appsClassicWindow(groups, openable) {
  * Show the home screen.
  * @returns {Promise<void>}
  */
+/** Set while a one-app build reopens its app, so a failing app cannot loop. */
+let appsReopening = false;
+
 async function showApps() {
+  // a one-app offline build has no hub: going back opens its app again
+  if (typeof window.BMWEB_START_ROUTE === 'string' && !appsReopening) {
+    appsReopening = true;
+    try {
+      history.replaceState(null, '', '#' + window.BMWEB_START_ROUTE);
+      if (typeof routeApplyHash === 'function' && routeApplyHash()) return;
+    } finally {
+      appsReopening = false;
+    }
+  }
   lastScreen = showApps;
   setCrumbs([{ label: 'Home' }]);
   const _mine = screenOwner();

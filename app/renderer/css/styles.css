@@ -164,6 +164,22 @@ summary,
 }
 
 /* top bar */
+/* a one-app offline build: the program, the cable status and the look switch */
+.app-only .nav-back,
+.app-only .brand,
+.app-only .breadcrumbs,
+.app-only .nav-action,
+.app-only .nav-fn,
+.app-only #garage-btn,
+.app-only #settings-btn,
+.app-only .mtab-cars,
+.app-only .mtab-settings {
+  display: none !important;
+}
+.app-only .topbar-right {
+  grid-column: -2 / -1;
+  justify-self: end;
+}
 .topbar {
   height: 56px;
   display: grid;
@@ -2304,7 +2320,6 @@ html[data-theme='inpa'] .coding-tab.active {
   padding-left: 10px;
 }
 
-
 @media (max-width: 900px) {
   .cod-row {
     grid-template-columns: 1fr 92px 74px;
@@ -2313,7 +2328,6 @@ html[data-theme='inpa'] .coding-tab.active {
     display: none;
   }
 }
-
 
 /* mark the Shift row of the key bar */
 .fkeys.shifted .fkey {
@@ -2389,7 +2403,6 @@ html[data-theme='inpa'] {
     transform: scale(1);
   }
 }
-
 
 /* confirmation modal */
 .modal-overlay {
@@ -4263,7 +4276,6 @@ body.apps-section .view {
   color: var(--ink-dim);
   margin-right: 6px;
 }
-
 
 .vi-opt-kw {
   color: var(--ink-dim);

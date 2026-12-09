@@ -13,7 +13,7 @@
 /* exported tool32Program, showTool32Program, tool32Unpack, tool32WebBackend */
 
 /** The program pack's path under the data root. */
-const TOOL32_PROGRAM_REL = 'tool32/program.bin.gz';
+const TOOL32_PROGRAM_REL = 'tool32/program-4.0.3.bin.gz';
 /** Where the browser keeps the program's settings file. */
 const TOOL32_PROGRAM_INI_STORE = 'bmweb.tool32.program.ini';
 /** Instructions between yields to the page. */
@@ -281,7 +281,7 @@ class Tool32Program {
   /** @private */
   async boot() {
     this.set('loading');
-    const gz = await hfFetchFirst(TOOL32_PROGRAM_REL, { as: 'bytes' });
+    const gz = await hfFetchPack(TOOL32_PROGRAM_REL);
     if (!gz) throw new Error('the program pack is not available');
     const files = tool32Unpack(gz);
     const sgbds =

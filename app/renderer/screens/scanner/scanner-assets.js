@@ -190,7 +190,10 @@ function scannerAssetsApply(pack) {
  */
 function scannerAssetsLoad() {
   if (!_scannerAssets)
-    _scannerAssets = hfFetchFirst(SCANNER_ASSETS_REL, { as: 'gzjson' })
+    _scannerAssets = hfFetchPack(SCANNER_ASSETS_REL)
+      .then((gz) =>
+        gz ? JSON.parse(fflate.strFromU8(fflate.gunzipSync(gz))) : null
+      )
       .then((pack) => {
         if (!pack || !pack.forms) {
           _scannerAssets = null;

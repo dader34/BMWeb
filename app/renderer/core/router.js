@@ -405,8 +405,13 @@ function routeApplyHash() {
   if (!open) return false;
   _routing = true;
   try {
-    // Apps routes only; #car routes keep the vehicle's own Back order.
-    if (route !== 'apps' && route.startsWith('apps')) {
+    // Apps routes only; #car routes keep the vehicle's own Back order. A
+    // one-app build has no hub.
+    if (
+      route !== 'apps' &&
+      route.startsWith('apps') &&
+      typeof window.BMWEB_START_ROUTE !== 'string'
+    ) {
       history.replaceState(null, '', '#apps');
       history.pushState(null, '', '#' + route);
     }

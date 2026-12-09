@@ -39,6 +39,7 @@
 
 No internet at the car? Get the offline build from the
 [releases](https://github.com/dader34/BMWeb/releases), unzip it and open `index.html`.
+BMWeb Scanner, Tool32 and WebKFP also come as their own smaller zips.
 
 ## Screenshots
 

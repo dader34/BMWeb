@@ -20,6 +20,8 @@ the older ones, so every family the SP-Daten carry is known.
 @ECU/<NAME>.PRG, an empty file in EDIABAS's ECU folder. Its families.json
 and the install's KFCONF10.DA2 also give develop.json beside OUT: for each
 PABD, the families that use it (their files fill DATA\develop in expert mode).
+
+winkfp_install_pack.py then packs the install for the browser.
 """
 import argparse
 import glob

@@ -371,7 +371,7 @@ function win32Kernel32Ext(host) {
         m.fill(out, 36, 0);
         m.w32(out, n.attrs || (n.dir ? 0x10 : 0x20));
         for (const o of [4, 12, 20]) ft(out + o, n.time || Date.now());
-        m.w32(out + 32, n.data ? n.data.length : 0);
+        m.w32(out + 32, host.files.sizeOf(n));
         return 1;
       },
     ],

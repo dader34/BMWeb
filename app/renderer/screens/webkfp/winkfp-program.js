@@ -1,28 +1,31 @@
 /**
  * @file Runs the original WinKFP 5.3.1 program in the WebKFP screen, on the
  * x86 engine and Windows layer, with EDIABAS over the app's job runner.
- * - The program pack and its install (C:\EC-APPS\NFS) come from data/winkfp;
- *   an install file is fetched when the program first opens it.
+ * - The program pack and its install pack (C:\EC-APPS\NFS, with every
+ *   family's small files) come from data/winkfp or the data mirrors.
+ * - A family's program and data files are fetched when the program opens
+ *   one: from data/winkfp/sp-daten, the build's SP-Daten packs, or the
+ *   bmw-files mirrors.
+ * - Its code runs translated to WebAssembly; ?aot=0 in the address runs it
+ *   on the interpreter.
  */
 
 /* exported winkfpProgram, showWinKfp */
 
 /** The program pack's path under the data root. */
 const WINKFP_PROGRAM_REL = 'winkfp/program-5.3.1.bin.gz';
-/** The install: its file list, where its files are served, and its folder on the program's disk. */
-const WINKFP_NFS = {
-  manifest: 'winkfp/nfs-manifest.json',
-  /** for each PABD, the families that use it */
-  develop: 'winkfp/develop.json',
-  files: 'data/winkfp/nfs/',
-  /** ECU family files: a local copy first, then the mirrors */
-  families: ['data/winkfp/sp-daten/'].concat(
-    typeof HF_FILES_MIRRORS !== 'undefined'
-      ? HF_FILES_MIRRORS.map((u) => `${u}sp-daten/`)
-      : []
-  ),
-  root: 'C:\\EC-APPS\\NFS',
-};
+/**
+ * The install pack (tools/export/winkfp_install_pack.py): nfs-manifest.json,
+ * develop.json (for each PABD, the families that use it), nfs/<path> and
+ * sp-daten/<family path> for each family's small files.
+ */
+const WINKFP_INSTALL_REL = 'winkfp/install-5.3.1.zip';
+/** The install's folder on the program's disk. */
+const WINKFP_NFS = { root: 'C:\\EC-APPS\\NFS' };
+/** A local copy of the SP-Daten, as a checkout has it. */
+const WINKFP_SPD_LOCAL = 'data/winkfp/sp-daten/';
+/** Browser storage for family files from the mirrors (shared with BMWeb's WebKFP). */
+const WINKFP_SPD_CACHE = 'bmweb-webkfp-spdaten-v1';
 /** Routines of the 5.3.1 program run natively. */
 const WINKFP_FAST = {
   /** strncpy's zero padding: ecx dwords at edi */
@@ -50,9 +53,6 @@ const WINKFP_FAST = {
   moduleState: 0x4c2d5a,
   saveSettings: 0x43b0d0,
 };
-
-/** Background fetches running at once. */
-const WINKFP_FETCHES = 8;
 
 /**
  * The family table class (KFCONF): its constructor, "next row" routine (this,
@@ -103,6 +103,102 @@ const winkfpText = (s) =>
     // the program's name, but not in file names (WinKFPt.ctl, winkfpt.exe)
     .replace(/\bWinKFPT?\b(?![.\\\w])/gi, 'WebKFP');
 
+/**
+ * @typedef {object} WinKfpFamilySource
+ * @property {(path: string) => Promise<Uint8Array>} get - a family file by
+ *   its path under sp-daten/
+ * @property {(path: string) => Uint8Array} getSync - the same, for a read
+ *   that cannot wait (a loose copy or the mirrors; empty when none answers)
+ */
+
+/**
+ * Where the family program and data files come from: a checkout's local
+ * copy, else the build's SP-Daten packs (an offline build), else the
+ * bmw-files mirrors, kept in the browser once fetched.
+ * @param {Array} manifest - the install's file list
+ * @returns {Promise<WinKfpFamilySource>}
+ */
+async function winkfpFamilySource(manifest) {
+  const real = typeof webRealFetch === 'function' ? webRealFetch : fetch;
+  const enc = (p) => p.split('/').map(encodeURIComponent).join('/');
+  const base = typeof WEB_BASE === 'string' ? WEB_BASE : '';
+  const at = (rel) => `${base}/${rel}`.replace(/([^:])\/\//g, '$1/');
+  const answers = async (url) => {
+    try {
+      const r = await real(url, { method: 'HEAD' });
+      return !!(r && r.ok);
+    } catch {
+      return false;
+    }
+  };
+  const sample = manifest.find((e) => e[2]);
+  const local =
+    !!sample && (await answers(at(WINKFP_SPD_LOCAL + enc(sample[2]))));
+  const packs =
+    !local &&
+    typeof wkfpSpdFetch === 'function' &&
+    (await answers(at('data/sp-daten/index.json')));
+  const mirrors =
+    typeof HF_FILES_MIRRORS !== 'undefined'
+      ? HF_FILES_MIRRORS.map((u) => `${u}sp-daten/`)
+      : [];
+  const syncUrls = (path) =>
+    (local ? [at(WINKFP_SPD_LOCAL)] : mirrors).map((b) => b + enc(path));
+  const getSync = (path) => {
+    for (const url of syncUrls(path)) {
+      const x = new XMLHttpRequest();
+      x.open('GET', url, false);
+      x.overrideMimeType('text/plain; charset=x-user-defined');
+      try {
+        x.send();
+      } catch {
+        continue;
+      }
+      if (x.status !== 200) continue;
+      const t = x.responseText;
+      const out = new Uint8Array(t.length);
+      for (let i = 0; i < t.length; i++) out[i] = t.charCodeAt(i) & 0xff;
+      return out;
+    }
+    return new Uint8Array(0);
+  };
+  const fromUrls = async (urls) => {
+    for (const url of urls) {
+      try {
+        const r = await real(url);
+        if (r && r.ok) return new Uint8Array(await r.arrayBuffer());
+      } catch {
+        /* next source */
+      }
+    }
+    return null;
+  };
+  /** @param {string} path */
+  const get = async (path) => {
+    if (local) {
+      const got = await fromUrls([at(WINKFP_SPD_LOCAL + enc(path))]);
+      if (got) return got;
+      throw new Error('not in the local SP-Daten');
+    }
+    // the packs read it whole and check it; a family left out of them is read online
+    if (packs) return new Uint8Array(await wkfpSpdFetch(path));
+    const key = mirrors[0] + path;
+    let cache;
+    try {
+      cache = await caches.open(WINKFP_SPD_CACHE);
+      const hit = await cache.match(key);
+      if (hit) return new Uint8Array(await hit.arrayBuffer());
+    } catch {
+      cache = null;
+    }
+    const got = await fromUrls(mirrors.map((b) => b + enc(path)));
+    if (!got) throw new Error('no mirror answered');
+    if (cache) cache.put(key, new Response(got.slice())).catch(() => {});
+    return got;
+  };
+  return { get, getSync };
+}
+
 /** Checks, 100 ms apart, the main window must keep still before it is shown. */
 const WINKFP_SETTLE_CHECKS = 3;
 /** Exchange limit for one job; a busy module is polled long (~3.5 min). */
@@ -128,11 +224,11 @@ const WINKFP_INI = 'C:\\EC-APPS\\NFS\\BIN\\Winkfpt.ini';
 const WINKFP_EXIT = 57665;
 /** Menu command that deletes the assembly line data; not offered. */
 const WINKFP_DELETE_DATA = 32808;
-/** Translated code is on with ?aot=1 in the address, while it is being tried out. */
+/** Translated code is on unless ?aot=0 is in the address. */
 const winkfpAotWanted = () =>
-  typeof location !== 'undefined' &&
-  /[?&]aot=1\b/.test(location.search) &&
-  typeof X86Aot === 'function';
+  typeof X86Aot === 'function' &&
+  typeof WebAssembly === 'object' &&
+  !(typeof location !== 'undefined' && /[?&]aot=0\b/.test(location.search));
 /** EDIABAS's ECU folder, where the program looks for P-SGBDs. */
 const WINKFP_ECU = 'C:\\EDIABAS\\ECU';
 /** Browser storage for the ini files the user changed. */
@@ -215,13 +311,13 @@ class WinkfpProgram {
   /** @private */
   async boot() {
     this.set('loading');
-    const [gz, manifestBytes, developBytes] = await Promise.all([
-      hfFetchFirst(WINKFP_PROGRAM_REL, { as: 'bytes' }),
-      hfFetchFirst(WINKFP_NFS.manifest, { as: 'bytes' }),
-      hfFetchFirst(WINKFP_NFS.develop, { as: 'bytes' }),
+    const [gz, zip] = await Promise.all([
+      hfFetchPack(WINKFP_PROGRAM_REL),
+      hfFetchPack(WINKFP_INSTALL_REL),
     ]);
-    if (!gz || !manifestBytes)
+    if (!gz || !zip)
       throw new Error('the WebKFP program or its install is not available');
+    const install = fflate.unzipSync(zip);
     const pack = fflate.gunzipSync(gz);
     const headLen = new DataView(pack.buffer, pack.byteOffset, 4).getUint32(
       0,
@@ -231,10 +327,14 @@ class WinkfpProgram {
       new TextDecoder().decode(pack.subarray(4, 4 + headLen))
     );
     const image = pack.subarray(4 + headLen);
-    const manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
-    const develop = developBytes
-      ? JSON.parse(new TextDecoder().decode(developBytes))
-      : {};
+    const json = (name) =>
+      install[name]
+        ? JSON.parse(new TextDecoder().decode(install[name]))
+        : null;
+    const manifest = json('nfs-manifest.json');
+    if (!manifest) throw new Error('the WebKFP install pack has no file list');
+    const develop = json('develop.json') || {};
+    const families = await winkfpFamilySource(manifest);
     this.set('starting');
 
     // a bare engine: memory, CPU, heap and thread block
@@ -353,20 +453,27 @@ class WinkfpProgram {
     };
     this.fastPaths(host, aot);
     if (!/[?&]nokfrows=1\b/.test(location.search)) this.familyTableRows(host);
-    this.mount(host, manifest, develop);
+    this.mount(host, manifest, develop, install, families);
     this.keepSettings(host);
     this.saveOnIdle(host);
     this.batchControlFile(host);
     host.ediabas = { run: (ecu, job, arg) => this.job(ecu, job, arg) };
     win32Boot(host);
     this.host = host;
-    if (aot) await this.translate(host);
+    if (aot)
+      try {
+        await this.translate(host);
+      } catch (e) {
+        // run on the interpreter, with its fast paths
+        console.warn('WebKFP: translation failed, running interpreted', e);
+        host.cpu.aot = null;
+        this.fastPaths(host, false);
+      }
     win32Run(host, head.entry, { slice: WINKFP_SLICE }).then(
       () => this.set('off'),
       (e) => this.set('failed', String((e && e.message) || e))
     );
     const main = await this.mainWindow();
-    this.fetchAhead();
     if (main) {
       // closing the main window would end the program; leaving the screen is the way out
       main.noClose = true;
@@ -749,15 +856,19 @@ class WinkfpProgram {
   }
 
   /**
-   * @private The install on the program's disk; a file is fetched when first
-   * read. Expert mode takes its files from DATA\develop, which shows the files
-   * of the families that use the PABD loaded last.
+   * @private The install on the program's disk, from the install pack. A
+   * family's program and data files are fetched when first opened. Expert
+   * mode takes its files from DATA\develop, which shows the files of the
+   * families that use the PABD loaded last.
+   * @param {Win32Host} host
+   * @param {Array} manifest - [path, size] or [path, size, family path]
+   * @param {Object<string, string[]>} develop
+   * @param {Object<string, Uint8Array>} install - the install pack's files
+   * @param {WinKfpFamilySource} families
    */
-  mount(host, manifest, develop = {}) {
+  mount(host, manifest, develop, install, families) {
     const files = host.files;
     const root = WINKFP_NFS.root;
-    /** fetches to run in the background once the program is up */
-    this.ahead = [];
     const dir = (full) =>
       files.nodes.set(full.toUpperCase(), {
         name: full,
@@ -768,26 +879,6 @@ class WinkfpProgram {
       });
     dir('C:\\EC-APPS');
     dir(root);
-    /** The first URL that answers; the program reads files without waiting. */
-    const fetchSync = (urls) => {
-      for (const url of urls) {
-        const x = new XMLHttpRequest();
-        x.open('GET', url, false);
-        x.overrideMimeType('text/plain; charset=x-user-defined');
-        try {
-          x.send();
-        } catch {
-          continue;
-        }
-        if (x.status !== 200) continue;
-        const t = x.responseText;
-        const out = new Uint8Array(t.length);
-        for (let i = 0; i < t.length; i++) out[i] = t.charCodeAt(i) & 0xff;
-        return out;
-      }
-      return new Uint8Array(0);
-    };
-    const enc = (p) => p.split('/').map(encodeURIComponent).join('/');
     // P-SGBDs: EDIABAS's ECU folder lists them; the job runner holds their code
     dir('C:\\EDIABAS');
     dir(WINKFP_ECU);
@@ -810,9 +901,13 @@ class WinkfpProgram {
             dir: false,
             attrs: 0x20,
             time: n.time,
+            get size() {
+              return files.sizeOf(n);
+            },
             get data() {
               return n.data;
             },
+            fetch: () => n.fetch(),
           });
           shown.push(key);
         }
@@ -833,18 +928,46 @@ class WinkfpProgram {
         dir(full);
         continue;
       }
-      let cache = null;
-      const urls = family
-        ? WINKFP_NFS.families.map((b) => b + enc(family))
-        : [WINKFP_NFS.files + enc(rel)];
+      const packed = install[family ? `sp-daten/${family}` : `nfs/${rel}`];
       const change = WINKFP_INI_DEFAULTS[rel];
-      const load = () => {
-        const data = fetchSync(urls);
-        if (!change) return data;
-        const t = change(String.fromCharCode(...data));
-        return Uint8Array.from(t, (c) => c.charCodeAt(0) & 0xff);
+      let cache = null;
+      /** @type {Promise<void>|null} */
+      let coming = null;
+      const node = {
+        name: full,
+        dir: false,
+        attrs: 0x20,
+        time: Date.now(),
       };
-      const node = { name: full, dir: false, attrs: 0x20, time: Date.now() };
+      // listings give a size without reading the file (an ini file the
+      // install's defaults change is read instead)
+      if (!change) node.size = packed ? packed.length : family ? size : 0;
+      if (packed || !family) {
+        // in the pack (a manual left out of it reads as empty)
+        const load = () => {
+          const data = packed || new Uint8Array(0);
+          if (!change) return data;
+          const t = change(String.fromCharCode(...data));
+          return Uint8Array.from(t, (c) => c.charCodeAt(0) & 0xff);
+        };
+        node.fetch = () => null;
+        node.load = load;
+      } else {
+        // a program or data file: fetched when the program opens it
+        node.fetch = () =>
+          cache
+            ? null
+            : (coming ||= families.get(family).then(
+                (data) => {
+                  if (!cache) cache = data;
+                },
+                (e) => {
+                  coming = null;
+                  console.warn(`WebKFP: ${family}: ${e.message || e}`);
+                }
+              ));
+        node.load = () => families.getSync(family);
+      }
       // reading a PABD's script is loading it
       const pabdStem = /^SGDAT\/[^/]+\.ipo$/i.test(rel)
         ? rel.slice(6, -4).toLowerCase()
@@ -852,27 +975,19 @@ class WinkfpProgram {
       Object.defineProperty(node, 'data', {
         get: () => {
           if (pabdStem) showFor(pabdStem);
-          return cache || (cache = load());
+          if (cache) return cache;
+          // a family file no source gave is asked for again next time
+          const data = node.load();
+          if (data.length || !family) cache = data;
+          return data;
         },
         set: (v) => {
           cache = v;
+          node.size = v ? v.length : 0;
         },
         enumerable: true,
       });
       files.nodes.set(full.toUpperCase(), node);
-      // Update ZUSB reads every family's .DAT; those are fetched ahead
-      const parts = rel.split('/');
-      if (family && !change && /\.dat$/i.test(rel) && parts.length === 3)
-        this.ahead.push(async () => {
-          if (cache) return;
-          for (const url of urls) {
-            const r = await fetch(url).catch(() => null);
-            if (!r || !r.ok) continue;
-            const data = new Uint8Array(await r.arrayBuffer());
-            if (!cache) cache = data;
-            return;
-          }
-        });
       if (family) {
         const fam = rel.split('/')[1].toUpperCase();
         if (!famFiles.has(fam)) famFiles.set(fam, []);
@@ -1042,15 +1157,6 @@ class WinkfpProgram {
       }
       c.stepOriginal();
     });
-  }
-
-  /** @private Run the queued background fetches, a few at a time. */
-  async fetchAhead() {
-    const todo = this.ahead.splice(0);
-    const worker = async () => {
-      while (todo.length) await todo.shift()();
-    };
-    await Promise.all(Array.from({ length: WINKFP_FETCHES }, worker));
   }
 
   /** @private The program's Save dialog: the file is downloaded once written. */
