@@ -88,8 +88,10 @@ function tool32Machine(files, opts) {
       const d = await opts.describe(sgbd).catch(() => null);
       if (d) {
         described.add(sgbd);
+        // a group file where the folder lists the name as one
+        const grp = `${TOOL32_DIRS.ecu}\\${sgbd}.GRP`;
         host.files.writeFile(
-          `${TOOL32_DIRS.ecu}\\${sgbd}.PRG`,
+          host.files.readFile(grp) ? grp : `${TOOL32_DIRS.ecu}\\${sgbd}.PRG`,
           tool32PrgFile(d)
         );
       }

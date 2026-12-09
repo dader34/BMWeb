@@ -744,7 +744,14 @@ class Win32Windows {
     }
     while (this.raw.length) {
       const ev = this.raw[0];
+      // working an event out sends messages, and a program may look for
+      // input again while answering one: the event is not ready for that
+      // inner look, and is worked out once
+      if (ev.cooking) break;
+      ev.cooking = true;
       const m = yield* this.cook(ev);
+      ev.cooking = false;
+      if (this.raw[0] !== ev) continue;
       if (m === null) {
         this.raw.shift();
         continue;
@@ -901,6 +908,20 @@ class Win32Windows {
       );
       if (ma === 1 || ma === 2 || !ma) yield* this.activate(top, 2);
       if (ma === 4 || ma === 2) return null;
+    } else if (btnDown && !this.capture && top === this.active) {
+      // a press inside a document window of an active frame still asks, so
+      // that the document window under the pointer becomes the current one
+      let doc = target;
+      while (doc && !(doc.ex & 0x40)) doc = doc.parent;
+      if (doc) {
+        const ma = yield* this.send(
+          target,
+          WM.MOUSEACTIVATE,
+          top.hwnd,
+          (ht & 0xffff) | (WM_BUTTON_MSG[ev.button][0] << 16)
+        );
+        if (ma === 4 || ma === 2) return null;
+      }
     }
     const nc = !this.capture && ht !== HT.client;
     const msgDown = WM_BUTTON_MSG[ev.button || 0];

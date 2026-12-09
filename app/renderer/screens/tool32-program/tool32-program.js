@@ -76,6 +76,20 @@ function tool32WebBackend() {
     }
     return jobLists.get(key);
   };
+  /** A file's tables as exported: their names, or all of them by name. */
+  const tableSets = new Map();
+  const tablesOf = (sgbd) => {
+    const key = sgbd.toLowerCase();
+    if (!tableSets.has(key))
+      tableSets.set(
+        key,
+        get(sgbd, 'tables').then(
+          (got) => got || [],
+          () => []
+        )
+      );
+    return tableSets.get(key);
+  };
   return {
     jobs: async (sgbd) => {
       const list = await jobsOf(sgbd);
@@ -116,14 +130,21 @@ function tool32WebBackend() {
       }));
     },
     tables: async (sgbd) => {
-      const got = await get(sgbd, 'tables').catch(() => []);
-      return Array.isArray(got) ? got : Object.keys(got || {});
+      const got = await tablesOf(sgbd);
+      return Array.isArray(got) ? got : Object.keys(got);
     },
     table: async (sgbd, name) => {
-      const got = await get(
-        sgbd,
-        `table/${encodeURIComponent(name.toUpperCase())}`
-      ).catch(() => null);
+      // the export keeps a file's tables together, rows keyed by column
+      const all = await tablesOf(sgbd);
+      const key = Array.isArray(all)
+        ? null
+        : Object.keys(all).find((k) => k.toUpperCase() === name.toUpperCase());
+      const got = key
+        ? all[key]
+        : await get(
+            sgbd,
+            `table/${encodeURIComponent(name.toUpperCase())}`
+          ).catch(() => null);
       if (!got) return null;
       if (Array.isArray(got)) return got;
       // {columns, rows}
