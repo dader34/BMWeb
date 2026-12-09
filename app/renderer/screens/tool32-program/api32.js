@@ -514,6 +514,10 @@ function win32Api32(host, opts) {
     table[`_${name}@${def[0] * 4}`] = def;
   }
   host.define('api32.dll', table);
+  // Tool32 takes the EDIABAS directory from where this library is loaded
+  if (host.addModule && !host.modules.get('api32.dll'))
+    host.addModule('api32.dll').path =
+      `${opts.dir || 'C:\\EDIABAS\\BIN'}\\API32.DLL`;
   host.api32 = { sessions, config };
 }
 

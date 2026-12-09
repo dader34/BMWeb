@@ -807,3 +807,84 @@ html[data-theme='inpa'] .t32-lb {
 :is(.t32-win:fullscreen, .win-max) .t32-card {
   flex: 1;
 }
+
+/* ---- the original program (screens/tool32-program/) ---- */
+.t32p .scn-program-window {
+  box-shadow: 0 0 0 1px #404040;
+}
+/* its Open dialog: a list of the files in the program's folder */
+.t32p-shade {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.25);
+  z-index: 5;
+}
+.t32p-pick {
+  width: 380px;
+  max-width: 92%;
+  padding: 2px;
+  background: #d4d0c8;
+  border: 1px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+  box-shadow: 2px 2px 6px rgba(0, 0, 0, 0.4);
+  color: #000000;
+  font:
+    12px Tahoma,
+    'Segoe UI',
+    Verdana,
+    sans-serif;
+}
+.t32p-pick-title {
+  padding: 3px 6px;
+  background: linear-gradient(90deg, #0a246a, #a6caf0);
+  color: #ffffff;
+  font-weight: bold;
+}
+.t32p-pick-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+}
+.t32p-pick-filter,
+.t32p-pick-kind,
+.t32p-pick-list {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  color: #000000;
+  background: #ffffff;
+  border: 1px solid;
+  border-color: #808080 #ffffff #ffffff #808080;
+  border-radius: 0;
+  padding: 2px 4px;
+}
+.t32p-pick-list {
+  padding: 0;
+  font-family: 'Courier New', monospace;
+}
+.t32p-pick-count {
+  color: #404040;
+}
+.t32p-pick-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.t32p-pick-buttons button {
+  min-width: 75px;
+  padding: 3px 10px;
+  font: inherit;
+  color: #000000;
+  background: #d4d0c8;
+  border: 1px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+  border-radius: 0;
+  cursor: default;
+}
+.t32p-pick-buttons button:active {
+  border-color: #404040 #ffffff #ffffff #404040;
+}

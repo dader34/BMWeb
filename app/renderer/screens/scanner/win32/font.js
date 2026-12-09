@@ -207,7 +207,11 @@ class Win32Fonts {
       ctx.textBaseline = 'alphabetic';
       ctx.fillText(ch, 0, f.ascent);
       const img = ctx.getImageData(0, 0, w, h).data;
-      for (let i = 0; i < w * h; i++) bits[i] = img[4 * i] >= 112 ? 1 : 0;
+      // a hairline such as a small underscore never reaches full strength
+      let peak = 0;
+      for (let i = 0; i < w * h; i++) if (img[4 * i] > peak) peak = img[4 * i];
+      const cut = peak >= 187 ? 112 : Math.max(24, peak * 0.6);
+      for (let i = 0; i < w * h; i++) bits[i] = img[4 * i] >= cut ? 1 : 0;
     }
     g = { w, h, bits, adv: this.measure(f, ch) };
     f.glyphs.set(ch, g);

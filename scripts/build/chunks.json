@@ -25,11 +25,12 @@
     }
   },
   "scanner": {
-    "about": "BMWeb Scanner: loaded the first time the scanner is opened (its reference data pack is fetched from the data mirrors, not bundled).",
-    "include": ["screens/scanner/", "core/x86/"],
+    "about": "BMWeb Scanner and the original Tool32, the two programs run on the x86 engine: loaded the first time either is opened (their packs are fetched from the data mirrors, not bundled).",
+    "include": ["screens/scanner/", "screens/tool32-program/", "core/x86/"],
     "entries": {
       "showScanner": "load",
       "showScannerProgram": "load",
+      "showTool32Program": "load",
       "scannerScansChassis": "load"
     }
   }

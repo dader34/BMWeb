@@ -4,7 +4,7 @@
 //
 // Needs the real files in data/tool32/ (none are in the repo; the test
 // skips without them):
-//   Tool32.exe TOOL32.ini apivb32.dll XTRACT32.DLL                 EDIABAS\Bin
+//   Tool32.exe TOOL32.ini apivb32.dll                              EDIABAS\Bin
 //   MSFLXGRD.OCX Richtx32.ocx                                      EDIABAS\Bin
 //   msvbvm60.dll oleaut32.dll olepro32.dll asycfilt.dll            vbrun60sp6
 //   stdole2.tlb                                                    vbrun60sp6
@@ -19,7 +19,6 @@ const RENDERER = path.join(__dirname, '../../app/renderer');
 const NEED = [
   'Tool32.exe',
   'apivb32.dll',
-  'XTRACT32.DLL',
   'MSFLXGRD.OCX',
   'Richtx32.ocx',
   'msvbvm60.dll',
@@ -78,6 +77,7 @@ for (const f of [
   load(`screens/scanner/win32/${f}.js`);
 load('screens/tool32-program/api32.js');
 load('screens/tool32-program/ediabas.js');
+load('screens/tool32-program/xtract32.js');
 load('screens/tool32-program/machine.js');
 
 globalThis.T32 = {
@@ -107,6 +107,7 @@ vm.runInThisContext(`(async () => {
   const runner = tool32JobRunner(backend);
   const { host, run } = tool32Machine(T32.files, {
     ini: T32.ini,
+    describe: (sgbd) => tool32Describe(backend, sgbd),
     job: (call) => {
       asked.push(call.ecu + ' ' + call.job);
       return runner(call);
@@ -210,6 +211,37 @@ vm.runInThisContext(`(async () => {
   for (const cls of ['MSFlexGridWndClass', 'RichTextWndClass'])
     if (!all[cls]) fail('no ' + cls + ' window');
   if (!titled(/^Results/)) fail('no Results window');
+  // the second job in the list: one click shows what the file says about
+  // it, a double click runs it and lists its results
+  const rich = () =>
+    [...host.wm.windows.values()]
+      .filter((x) => x.cls && x.cls.name === 'RichTextWndClass')
+      .map((x) => x.text || '');
+  const click = (x, y, times) => {
+    host.wm.input({ type: 'mousemove', x, y });
+    for (let i = 0; i < times; i++)
+      for (const type of ['mousedown', 'mouseup'])
+        host.wm.input({ type, x, y, button: 0, vkButton: 1 });
+  };
+  const shows = (re, ms) =>
+    new Promise((done) => {
+      const until = Date.now() + ms;
+      const t = setInterval(() => {
+        const ok = rich().some((text) => re.test(text));
+        if (fault || ended || Date.now() > until || (ok && host.wm.waiters.length)) {
+          clearInterval(t);
+          done(ok && !fault && !ended);
+        }
+      }, 50);
+    });
+  click(40, 239, 1);
+  if (!(await shows(/name\\s*: IDENT[\\s\\S]*Comment for IDENT[\\s\\S]*result\\s*: JOB_STATUS/, 60000)))
+    fail('no job information for IDENT: ' + JSON.stringify(rich()));
+  click(40, 239, 2);
+  if (!(await shows(/apiJob\\("TESTECU","ident"[\\s\\S]*JOB_STATUS\\s*= OKAY/i, 60000)))
+    fail('no results for IDENT: ' + JSON.stringify(rich()));
+  for (const b of boxes) console.log('message box:', b);
+  if (boxes.length) fail('Tool32 reported an error');
   console.log('PASS');
   process.exit(0);
 })()`);

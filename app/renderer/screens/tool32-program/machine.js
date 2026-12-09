@@ -24,7 +24,6 @@ const TOOL32_INI = `${TOOL32_DIRS.bin}\\TOOL32.INI`;
 const TOOL32_FILES = {
   'Tool32.exe': { dir: 'bin' },
   'apivb32.dll': { dir: 'bin' },
-  'XTRACT32.DLL': { dir: 'bin' },
   'MSFLXGRD.OCX': { dir: 'system', controls: true },
   'RICHTX32.OCX': { dir: 'system', controls: true },
   'msvbvm60.dll': { dir: 'system' },
@@ -38,7 +37,12 @@ const TOOL32_FILES = {
  * Build the machine and load the program; nothing runs yet.
  * @param {Object<string, Uint8Array>} files - The real files, by the names
  *   in TOOL32_FILES (any letter case).
- * @param {{job: ApiJobFn, ini?: Uint8Array, look?: string, config?: object, onBreak?: () => void}} opts
+ * @param {{job: ApiJobFn, describe?: (sgbd: string) => Promise<Tool32Description|null>,
+ *   ini?: Uint8Array, look?: string, config?: object, onBreak?: () => void,
+ *   fonts?: object, width?: number, height?: number}} opts - `describe` gives
+ *   what is written to an ECU file's place on the disk when the program
+ *   opens it; `fonts` carries the page's canvas maker for glyphs; `width`
+ *   and `height` size the screen.
  * @returns {{host: Win32Host, start: number, run: (opts?: object) => Promise<number>}}
  *   `start` is the address to run from; `run` runs the program to its end.
  * @throws {Error} A file is missing.
@@ -63,12 +67,41 @@ function tool32Machine(files, opts) {
     imageSize: exeFile.imageSize,
     resourceRva: exeFile.dir(PE_DIR.resources).rva,
     look: opts.look,
+    fonts: opts.fonts,
+    width: opts.width,
+    height: opts.height,
   });
+  // the program reads a file's description from the file itself, so the
+  // file is written before the program hears that it exists
+  const described = new Set();
+  const job = async (call) => {
+    const sgbd = call.ecu
+      .trim()
+      .replace(/\.(prg|grp)$/i, '')
+      .toUpperCase();
+    if (
+      opts.describe &&
+      call.job.trim().toUpperCase() === '_JOBS' &&
+      /^[A-Z0-9_]+$/.test(sgbd) &&
+      !described.has(sgbd)
+    ) {
+      const d = await opts.describe(sgbd).catch(() => null);
+      if (d) {
+        described.add(sgbd);
+        host.files.writeFile(
+          `${TOOL32_DIRS.ecu}\\${sgbd}.PRG`,
+          tool32PrgFile(d)
+        );
+      }
+    }
+    return opts.job(call);
+  };
   win32Api32(host, {
-    job: opts.job,
+    job,
     config: opts.config,
     onBreak: opts.onBreak,
   });
+  win32Xtract32(host);
   win32Loader(host, {
     files: Object.fromEntries(
       Object.entries(have).filter(([n]) => !TOOL32_FILES[n].data)

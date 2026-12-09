@@ -70,6 +70,7 @@ const ROUTE_FOR_SCREEN = {
   showEtk: 'apps/parts',
   showVinDecoder: 'apps/parts/vin',
   showTool32: 'apps/tool32',
+  showTool32Program: 'apps/tool32',
   showWebKfp: 'apps/webkfp',
   showScanner: 'scanner',
   showScannerProgram: 'apps/scanner',
