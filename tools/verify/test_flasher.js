@@ -187,6 +187,8 @@ let log = [];
 let shortAt = null; // KWP chunks from here come back short
 let protocol = 'KWP2000*'; // MSx70 diag protocol
 let failIdent = false;
+// the DS2 DME's hardware number (ID_HW_NR): 19 is an MS43, 15 an MS42
+let ds2Hw = 19;
 let refuseSeed = false; // seed request answers with an error
 
 let connected = null; // other SGBDs fail when set
@@ -237,7 +239,7 @@ global.webRunJob = async (sgbd, job, arg) => {
   } else if (sgbd === 'ms430ds0') {
     if (job === 'IDENT') {
       if (failIdent) return { sets: [{ JOB_STATUS: 'ERROR_ECU_...' }] };
-      set.ID_HW_NR = 4;
+      set.ID_HW_NR = ds2Hw;
       set.ID_SW_NR = 69;
       set.ID_BMW_NR = '7 519 308';
     } else if (job === 'AIF_LESEN') set.AIF_FG_NR = 'WBAMS43';
@@ -364,7 +366,7 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
   const r43 = await F.flashBackup('ms430ds0', { region: 'full' });
   assert.deepStrictEqual(Array.from(r43.bytes), Array.from(MS43_FLASH));
   assert.strictEqual(r43.name, 'MS43_full_WBAMS43.bin');
-  assert.strictEqual(r43.info.hwRef, '4');
+  assert.strictEqual(r43.info.hwRef, '19');
   assert.strictEqual(r43.info.swRef, '69');
   j = jobs('ms430ds0');
   assert.deepStrictEqual(
@@ -396,6 +398,21 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
   ]);
   assert.strictEqual(F.flashRegionSize(MS42.regions[1]), 0x80000);
   ok('MS42 profile: calibration 0x48000–0x4FFFF, full 512 KB');
+
+  // an MS42 answers the MS43's ident telegram too
+  ds2Hw = 15;
+  const as43 = await F.flashIdentify('ms430ds0');
+  assert.strictEqual(as43.profile, null);
+  assert.strictEqual(as43.type, 'unknown');
+  assert.strictEqual(as43.hwRef, '15');
+  await assert.rejects(
+    () => F.flashBackup('ms430ds0', { region: 'data' }),
+    /no flash profile/
+  );
+  ds2Hw = 19;
+  assert.strictEqual(F.flashTypeForHwRef(MS42, '15'), 'MS42');
+  assert.strictEqual(F.flashTypeForHwRef(MS43, '19'), 'MS43');
+  ok('an MS42 is not taken for an MS43: the hardware number decides');
 
   // ── safety rails ──
   console.log('\nsafety rails');

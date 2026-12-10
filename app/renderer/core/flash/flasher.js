@@ -251,16 +251,18 @@ function _msx70Profile(id, label, sgbd, hwRef, key) {
  * @param {string} id - MS42, MS43.
  * @param {string} label
  * @param {string} sgbd
+ * @param {string} hwNr - The ident's hardware number (ID_HW_NR).
  * @param {number} dataStart - Calibration start.
  * @param {number} dataEnd - Calibration end.
  * @returns {FlashProfile}
  */
-function _ds2LinearProfile(id, label, sgbd, dataStart, dataEnd) {
+function _ds2LinearProfile(id, label, sgbd, hwNr, dataStart, dataEnd) {
   return {
     id,
     label,
     sgbd,
-    hwRefs: null,
+    // MS42 and MS43 answer the same ident telegram; only this tells them apart
+    hwRefs: { [hwNr]: id },
     identJobs: {
       hw: ['IDENT', 'ID_HW_NR'],
       sw: ['IDENT', 'ID_SW_NR'],
@@ -356,6 +358,7 @@ const FLASH_PROFILES = [
     'MS43',
     'MS43 (M54, 2001–2005)',
     'ms430ds0',
+    '19',
     0x70000,
     0x7ffff
   ),
@@ -363,6 +366,7 @@ const FLASH_PROFILES = [
     'MS42',
     'MS42 (M52TU, 1999–2000)',
     'ms420ds0',
+    '15',
     0x48000,
     0x4ffff
   ),

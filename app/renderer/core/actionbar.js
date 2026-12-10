@@ -287,7 +287,12 @@ class ActionBar {
       // match the physical digit so Shift+1 still fires; "=" and "_" alias + and -
       const digit = /^Digit(\d)$/.exec(e.code || '');
       const alias = { '=': '+', _: '-' }[key];
+      // the keyboard's own F1 to F10 press the same keys as the digits
+      const fkey = /^F(\d{1,2})$/.exec(key);
+      const fdigit =
+        fkey && +fkey[1] >= 1 && +fkey[1] <= 10 ? String(+fkey[1] % 10) : null;
       const match =
+        (fdigit && this.current.find((a) => a.key === fdigit)) ||
         this.current.find((a) => a.key === key) ||
         (alias && this.current.find((a) => a.key === alias)) ||
         (digit && this.current.find((a) => a.key === digit[1]));
