@@ -147,8 +147,9 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
 
-      # WebKFP's program and data files, packed (about 0.8 GB), which become
-      # their own release asset so that the build itself stays small. OFF
+      # WebKFP's program and data files, packed (about 0.8 GB). They go into
+      # the offline build; the no-wiring build stays small and takes them as
+      # a release asset of their own. OFF
       # until the packed set is on the bmw-files dataset as sp-daten-packed/
       # (tools/export/kfp_spdaten_pack.py makes it): set the repository
       # variable BMWEB_SPDATEN to "true" once it is. The fetch fails loudly
@@ -162,7 +163,7 @@ jobs:
           path: dist-web/data/sp-daten
           key: spdaten-v1-${{ steps.src.outputs.files }}-${{ hashFiles('scripts/build/fetch_spdaten.py', 'scripts/build/ci-fetch-hf-data.sh') }}
 
-      - name: SP-Daten for WebKFP (its own release asset)
+      - name: SP-Daten for WebKFP
         if: vars.BMWEB_SPDATEN == 'true' && steps.spdaten-cache.outputs.cache-hit != 'true'
         run: scripts/build/ci-fetch-hf-data.sh spdaten
         env:
@@ -211,6 +212,12 @@ jobs:
             || gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes \
                  $([[ "${GITHUB_REF_NAME}" == *-* ]] && echo --prerelease)
           gh release upload "${GITHUB_REF_NAME}" release-builds/*.zip --clobber
+          # say in the notes what each file is
+          gh release view "${GITHUB_REF_NAME}" --json body -q .body > notes.md
+          gh release view "${GITHUB_REF_NAME}" --json assets -q .assets > assets.json
+          node scripts/build/release-legend.mjs notes.md assets.json \
+            $([[ "${{ vars.BMWEB_SPDATEN }}" == "true" ]] && echo --spdaten-inside) > notes-new.md
+          gh release edit "${GITHUB_REF_NAME}" --notes-file notes-new.md
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -315,6 +322,21 @@ jobs:
           scripts/build/ci-fetch-hf-data.sh faults
           scripts/build/ci-fetch-hf-data.sh tuning
           scripts/build/ci-fetch-hf-data.sh programs
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+
+      # the set the offline job fetches and caches
+      - name: Restore the SP-Daten
+        if: steps.hf.outputs.ok == 'true' && vars.BMWEB_SPDATEN == 'true'
+        id: spdaten-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: dist-web/data/sp-daten
+          key: spdaten-v1-${{ steps.src.outputs.files }}-${{ hashFiles('scripts/build/fetch_spdaten.py', 'scripts/build/ci-fetch-hf-data.sh') }}
+
+      - name: SP-Daten for WebKFP
+        if: steps.hf.outputs.ok == 'true' && vars.BMWEB_SPDATEN == 'true' && steps.spdaten-cache.outputs.cache-hit != 'true'
+        run: scripts/build/ci-fetch-hf-data.sh spdaten
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
 
