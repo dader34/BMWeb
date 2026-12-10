@@ -92,6 +92,29 @@ if (missing.length) {
   );
   process.exit(1);
 }
+// refuse without the program packs the x86 screens run (their *_REL names)
+const PROGRAM_SCREENS = [
+  'scanner/scanner-program.js',
+  'scanner/scanner-assets.js',
+  'webkfp/winkfp-program.js',
+  'tool32-program/tool32-program.js',
+];
+const programs = PROGRAM_SCREENS.flatMap((f) =>
+  [
+    ...readFileSync(join('app', 'renderer', 'screens', f), 'utf8').matchAll(
+      /_REL = '([^']+)'/g
+    ),
+  ].map((m) => m[1])
+);
+const noPrograms = programs.filter((r) => !existsSync(join(DIST, 'data', r)));
+if (noPrograms.length) {
+  console.error(
+    `error: ${DIST}/data is missing program packs, so Scanner, WebKFP or ` +
+      `Tool32 would not work offline:\n  ${noPrograms.join('\n  ')}\n` +
+      `Fetch them with scripts/build/ci-fetch-hf-data.sh programs.`
+  );
+  process.exit(1);
+}
 if (VARIANTS.some((v) => !v.dropParts)) {
   const n = existsSync(join(DIST, 'data', 'etk'))
     ? readdirSync(join(DIST, 'data', 'etk')).filter((f) => f.endsWith('.etk'))
@@ -140,8 +163,8 @@ const SPDATEN = readSpdaten();
 function spdatenLines(inside) {
   if (!SPDATEN)
     return (
-      `  - NO SP-Daten (BMW's program and data files). WebKFP flashes from a\n` +
-      `    folder you import, or fetches the files when there is internet.\n`
+      `  - NO SP-Daten (BMW's program and data files). WebKFP fetches the\n` +
+      `    files it flashes when there is internet.\n`
     );
   const what =
     `${SPDATEN.families} module families for ${SPDATEN.chassis.join(', ')}` +
@@ -154,7 +177,8 @@ function spdatenLines(inside) {
     : `  - NO SP-Daten in this zip: they are the separate download\n` +
         `    bmweb-${VER}-offline-spdaten.zip, to unzip INTO this folder\n` +
         `    (${what}).\n` +
-        `    Without it WebKFP flashes from a folder you import.\n`;
+        `    Without it WebKFP fetches the files it flashes when there is\n` +
+        `    internet.\n`;
 }
 
 /**
@@ -428,8 +452,8 @@ if (SPDATEN && VARIANTS.some((v) => v.dropParts)) {
       `HOW TO ADD IT\n` +
       `  Unzip this INTO the folder of an offline build (the one holding\n` +
       `  index.html), so that its data folder gains data/sp-daten. Any\n` +
-      `  bmweb-${VER}-offline build takes it. WebKFP then lists the files\n` +
-      `  with no internet.\n\n` +
+      `  bmweb-${VER}-offline build takes it. WebKFP then flashes with no\n` +
+      `  internet.\n\n` +
       `The files are packed (data/sp-daten/packs/*.spk): 40 GB of BMW's\n` +
       `files in a fraction of that. WebKFP unpacks the one it needs and checks\n` +
       `it against the original's length and checksum before using it.\n` +

@@ -714,6 +714,8 @@ function win32User32(host, opts = {}) {
     WaitMessage: [
       0,
       function* () {
+        // the page's own work in the program, while it has nothing to do
+        if (this.onIdle) yield* this.onIdle();
         const q = yield* wm.take(0, 0, 0, false);
         if (!q) yield wm.waitAny();
         return 1;
@@ -1157,7 +1159,14 @@ function win32User32(host, opts = {}) {
 
     // ---- system information
     GetSystemMetrics: [1, (i) => winMetric(i, wm.screen)],
-    GetSysColor: [1, (i) => WIN_SYSCOLORS[i] ?? 0],
+    GetSysColor: [
+      1,
+      (i) => {
+        const c = WIN_SYSCOLORS[i] ?? 0;
+        // the page may give a program its own system colours (host.sysColorFor)
+        return host.sysColorFor ? host.sysColorFor(i, c) : c;
+      },
+    ],
     GetDoubleClickTime: [0, () => 500],
     SystemParametersInfoA: [
       4,

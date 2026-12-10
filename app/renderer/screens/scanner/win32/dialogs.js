@@ -111,7 +111,17 @@ function win32Dialogs(host) {
    * Run a dialog modally with the dialog manager's keys until `end` is set.
    * Yields; returns the result.
    */
+  /** Give the input back to the windows a modal dialog disabled. */
+  const enableOwners = function* (d) {
+    for (const o of d.dlg.owners || []) {
+      if (!(o.style & WS.disabled)) continue;
+      o.style &= ~WS.disabled;
+      yield* wm.send(o, WM.ENABLE, 1, 0);
+    }
+  };
+  host.enableDialogOwners = enableOwners;
   const runModal = function* (d, owners) {
+    d.dlg.owners = owners;
     for (const o of owners) {
       o.style |= WS.disabled;
       yield* wm.send(o, WM.ENABLE, 0, 0);
@@ -181,10 +191,7 @@ function win32Dialogs(host) {
       }
       return d.dlg.end !== undefined ? 'done' : false;
     });
-    for (const o of owners) {
-      o.style &= ~WS.disabled;
-      yield* wm.send(o, WM.ENABLE, 1, 0);
-    }
+    yield* enableOwners(d);
     const result = d.dlg.end;
     if (owners.length && owners[0] && !owners[0].destroyed)
       yield* wm.activate(owners[0], 1);
@@ -396,9 +403,10 @@ function win32Dialogs(host) {
   });
 
   /**
-   * A text file in a window of its own, with Save... and OK. It does not
-   * block the program. Yields.
-   * @param {{title: string, text: string, owner?: number, onSave?: () => void}} o
+   * A text file in a window of its own, with Save... and OK; with onEdit the
+   * text can be changed and Save hands it back. It does not block the
+   * program. Yields.
+   * @param {{title: string, text: string, owner?: number, onSave?: () => void, onEdit?: (text: string) => void}} o
    */
   host.textWindow = function* (o) {
     const font = host.newHandle({
@@ -472,7 +480,8 @@ function win32Dialogs(host) {
         WS.hscroll |
         WS.border |
         ES.multiline |
-        ES.readOnly |
+        // editable: Enter starts a new line (ES_WANTRETURN)
+        (o.onEdit ? 0x1000 : ES.readOnly) |
         0x40 |
         0x80,
       margin,
@@ -484,10 +493,17 @@ function win32Dialogs(host) {
     );
     box.font = font;
     d.dlg.white = box;
-    const buttons = [
-      [3, '&Save...', !!o.onSave],
-      [1, 'OK', true],
-    ].filter(([, , on]) => on);
+    const buttons = (
+      o.onEdit
+        ? [
+            [1, '&Save', true],
+            [2, 'Cancel', true],
+          ]
+        : [
+            [3, '&Save...', !!o.onSave],
+            [1, 'OK', true],
+          ]
+    ).filter(([, , on]) => on);
     const made = [];
     for (let i = 0; i < buttons.length; i++) {
       const [id, name] = buttons[i];
@@ -508,7 +524,7 @@ function win32Dialogs(host) {
       b.font = user.menuFont;
       made.push(b);
     }
-    d.dlg.focus = made[made.length - 1];
+    d.dlg.focus = o.onEdit ? box : made[made.length - 1];
     d.dlg.defButton = made[made.length - 1];
     d.dlg.onCommand = function* (id) {
       if (id === 3) {
@@ -516,6 +532,7 @@ function win32Dialogs(host) {
         return;
       }
       if (id !== 1 && id !== 2) return;
+      if (id === 1 && o.onEdit) o.onEdit(String(box.text || ''));
       if (!d.destroyed) yield* wm.destroy(d);
       host.closeHandle(font);
     };

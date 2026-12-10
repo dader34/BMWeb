@@ -89,7 +89,11 @@ class X86Cpu {
   constructor(mem, opts = {}) {
     this.mem = mem;
     /** eax ecx edx ebx esp ebp esi edi @type {Int32Array} */
-    this.r = new Int32Array(8);
+    // on memory made for translated code, the registers live in its state block
+    this.r =
+      mem.stateAt !== undefined
+        ? new Int32Array(mem.buf, mem.stateAt, 8)
+        : new Int32Array(8);
     this.eip = 0;
     this.fsBase = 0;
     this.gsBase = 0;
@@ -137,6 +141,8 @@ class X86Cpu {
     this.jit = typeof x86JitBlock === 'function';
     /** goes up whenever compiled code is dropped */
     this.gen = 0;
+    /** translated code (X86Aot), entered where it starts @type {X86Aot|null} */
+    this.aot = null;
     /** instruction index within the block, set when a block function throws */
     this.faultAt = 0;
     /** called before every block when set (use maxBlock 1 to see each instruction) */
@@ -748,6 +754,7 @@ class X86Cpu {
    * @private
    */
   invalidatePage(page, a, n) {
+    if (this.aot !== null) this.aot.dropPage(page);
     const starts = this.pageBlocks.get(page);
     if (!starts) return;
     if (a !== undefined) {
@@ -788,6 +795,17 @@ class X86Cpu {
       this.pageBlocks.set(page, keep);
       this.mem.markCode(page << X86_PAGE_SHIFT);
     } else this.pageBlocks.delete(page);
+  }
+
+  /**
+   * Run the program's own instruction at eip, passing over a hook there: a
+   * hook that leaves a call to the program's code calls this and returns.
+   */
+  stepOriginal() {
+    const at = this.eip >>> 0;
+    const d = x86Decode(this, at);
+    d.fn(this);
+    if (!d.flow) this.eip = (at + d.len) >>> 0;
   }
 
   /** @private */
@@ -863,12 +881,24 @@ class X86Cpu {
     let b = null;
     let i = 0;
     let viaFn = false;
+    /** translated code ran in this call (fault reports name the eip as after a block) */
+    let ranBefore = false;
     // a hook may have paused again while finishing the previous pause
     if (this.pauseWith !== null) return X86_PAUSED;
     try {
       while (this.steps < limit) {
         const eip = this.eip;
         if (eip === this.stopAt) return X86_STOPPED;
+        // translated code runs from here; when it runs nothing, this engine takes the step
+        if (this.aot !== null && this.trace === null && this.aot.has(eip)) {
+          const n = this.aot.enter(limit - this.steps);
+          if (n > 0) {
+            this.steps += n;
+            b = null;
+            ranBefore = true;
+            continue;
+          }
+        }
         // follow the remembered successor before searching the map
         let nb = b === null ? null : b.n1;
         if (nb === null || nb.start !== eip || nb.dead) {
@@ -903,7 +933,7 @@ class X86Cpu {
     } catch (e) {
       if (e instanceof X86Fault && e.eip === undefined && b)
         e.eip = viaFn ? b.taddrs[this.faultAt] : b.addrs[i];
-      if (e instanceof X86Fault && b)
+      if (e instanceof X86Fault && (b || (ranBefore && e.eip !== undefined)))
         e.message += ` (eip 0x${(e.eip >>> 0).toString(16)})`;
       throw e;
     }

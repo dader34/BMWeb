@@ -5,6 +5,7 @@
 #   scripts/build/ci-fetch-hf-data.sh tuning   the XDF definition library, ~29 MB
 #   scripts/build/ci-fetch-hf-data.sh ista     the ISTA app's own data, ~360 MB
 #   scripts/build/ci-fetch-hf-data.sh ista-all adds the repair manual, ~1.0 GB
+#   scripts/build/ci-fetch-hf-data.sh programs the Scanner, WebKFP and Tool32 program packs, ~20 MB
 #   scripts/build/ci-fetch-hf-data.sh spdaten  WebKFP's SP-Daten, packed, ~0.8 GB
 #   scripts/build/ci-fetch-hf-data.sh etk      the ETK parts tree, ~5.8 GB
 #   scripts/build/ci-fetch-hf-data.sh wiring   the WDS wiring archives, ~150 MB
@@ -57,6 +58,18 @@ case "${1:-}" in
     rm -rf "$DIST/data/.cache"
     du -sh "$DIST/data/ista"
     ;;
+  programs)
+    # the names the screens ask for (their *_REL constants)
+    echo "==> program packs -> $DIST/data"
+    for rel in $(grep -ho "_REL = '[^']*'" \
+        app/renderer/screens/scanner/scanner-program.js \
+        app/renderer/screens/scanner/scanner-assets.js \
+        app/renderer/screens/webkfp/winkfp-program.js \
+        app/renderer/screens/tool32-program/tool32-program.js \
+        | sed "s/.*'\(.*\)'/\1/"); do
+      get "$rel" "$DIST/data/$rel" 100000
+    done
+    ;;
   spdaten)
     # SPDATEN_MAX_MODULE_MB caps the size of a module family taken
     echo "==> SP-Daten -> $DIST/data/sp-daten"
@@ -94,5 +107,5 @@ PY
     python3 scripts/build/fetch_wiring.py $PHOTOS "${HF_TUNING:-CraigFf/bmw-files}" "$DIST/data/wiring"
     du -sh "$DIST/data/wiring"
     ;;
-  *) echo "usage: $0 faults|tuning|ista|ista-all|spdaten|etk|wiring|wiring-photos" >&2; exit 2 ;;
+  *) echo "usage: $0 faults|tuning|ista|ista-all|programs|spdaten|etk|wiring|wiring-photos" >&2; exit 2 ;;
 esac

@@ -807,3 +807,218 @@ html[data-theme='inpa'] .t32-lb {
 :is(.t32-win:fullscreen, .win-max) .t32-card {
   flex: 1;
 }
+
+/* ---- the original program (screens/tool32-program/) ---- */
+/* it fills the page under the top bar (the page sets `top`) */
+.t32p {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  min-height: 0;
+  justify-content: flex-start;
+  align-items: flex-start;
+  overflow: auto;
+}
+/* its Open dialog: a list of the files in the program's folder */
+.t32p-shade {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.25);
+  z-index: 5;
+}
+.t32p-pick {
+  width: 380px;
+  max-width: 92%;
+  padding: 2px;
+  background: #d4d0c8;
+  border: 1px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+  box-shadow: 2px 2px 6px rgba(0, 0, 0, 0.4);
+  color: #000000;
+  font:
+    12px Tahoma,
+    'Segoe UI',
+    Verdana,
+    sans-serif;
+}
+.t32p-pick-title {
+  padding: 3px 6px;
+  background: linear-gradient(90deg, #0a246a, #a6caf0);
+  color: #ffffff;
+  font-weight: bold;
+}
+.t32p-pick-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+}
+.t32p-pick-filter,
+.t32p-pick-kind,
+.t32p-pick-list {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  color: #000000;
+  background: #ffffff;
+  border: 1px solid;
+  border-color: #808080 #ffffff #ffffff #808080;
+  border-radius: 0;
+  padding: 2px 4px;
+}
+/* a note (loading, stopped) sits in the middle of the page */
+.t32p:has(.scn-program-note) {
+  justify-content: center;
+  align-items: center;
+}
+/* the modern look: flat and light, as the program's windows are then */
+.t32p-modern .t32p-pick {
+  padding: 0;
+  background: #f3f3f3;
+  border: 1px solid #bcbcbc;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  color: #1a1a1a;
+  font:
+    13px 'Segoe UI',
+    system-ui,
+    sans-serif;
+}
+.t32p-modern .t32p-pick-title {
+  padding: 9px 12px;
+  background: #ffffff;
+  color: #1a1a1a;
+  font-weight: 400;
+}
+.t32p-modern .t32p-pick-body {
+  gap: 8px;
+  padding: 12px;
+}
+.t32p-modern .t32p-pick-filter,
+.t32p-modern .t32p-pick-kind,
+.t32p-modern .t32p-pick-list {
+  border: 1px solid #d0d0d0;
+  border-radius: 4px;
+  padding: 5px 8px;
+  background: #ffffff;
+  color: #1a1a1a;
+}
+.t32p-modern .t32p-pick-list {
+  padding: 2px 0;
+  font-family: Consolas, Menlo, monospace;
+}
+.t32p-modern .t32p-pick-filter:focus,
+.t32p-modern .t32p-pick-kind:focus,
+.t32p-modern .t32p-pick-list:focus {
+  border-radius: 4px;
+  outline: 2px solid #0067c0;
+  outline-offset: -1px;
+}
+.t32p-modern .t32p-pick-count {
+  color: #5c5c5c;
+}
+.t32p-modern .t32p-pick-buttons button {
+  padding: 5px 14px;
+  background: #fdfdfd;
+  border: 1px solid #d6d6d6;
+  border-bottom-color: #b7b7b7;
+  border-radius: 4px;
+  color: #1a1a1a;
+  font: inherit;
+}
+.t32p-modern .t32p-pick-buttons button:active {
+  background: #f3f3f3;
+  border-color: #d6d6d6;
+}
+.t32p-modern .t32p-pick-buttons .t32p-pick-ok {
+  background: #0067c0;
+  border-color: #0067c0;
+  color: #ffffff;
+}
+/* the dark look */
+.t32p-dark .t32p-pick {
+  background: #202020;
+  border-color: #454545;
+  color: #f0f0f0;
+}
+.t32p-dark .t32p-pick-title {
+  background: #2c2c2c;
+  color: #f0f0f0;
+}
+.t32p-dark .t32p-pick-filter,
+.t32p-dark .t32p-pick-kind,
+.t32p-dark .t32p-pick-list {
+  background: #1e1e1e;
+  border-color: #3d3d3d;
+  color: #f0f0f0;
+}
+.t32p-dark .t32p-pick-count {
+  color: #9a9a9a;
+}
+.t32p-dark .t32p-pick-buttons button {
+  background: #2d2d2d;
+  border-color: #3d3d3d;
+  border-bottom-color: #484848;
+  color: #f0f0f0;
+}
+.t32p-dark .t32p-pick-buttons .t32p-pick-ok {
+  background: #0067c0;
+  border-color: #0067c0;
+  color: #ffffff;
+}
+/* square when focused too, like the program's own boxes */
+.t32p-pick-filter:focus,
+.t32p-pick-kind:focus,
+.t32p-pick-list:focus {
+  border-radius: 0;
+  outline: 1px solid #0a246a;
+  outline-offset: -1px;
+  box-shadow: none;
+}
+.t32p-pick-list {
+  padding: 0;
+  font-family: 'Courier New', monospace;
+}
+.t32p-pick-count {
+  color: #404040;
+}
+.t32p-pick-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.t32p-pick-buttons button {
+  min-width: 75px;
+  padding: 3px 10px;
+  font: inherit;
+  color: #000000;
+  background: #d4d0c8;
+  border: 1px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+  border-radius: 0;
+  cursor: default;
+}
+.t32p-pick-buttons .t32p-pick-own {
+  margin-right: auto;
+}
+.t32p-pick-buttons button:active {
+  border-color: #404040 #ffffff #ffffff #404040;
+}
+
+/* the program is drawn finer than the page shows it: scaled down smoothly */
+.t32p .scn-program-screen {
+  image-rendering: auto;
+}
+
+.t32p .t32p-again {
+  display: block;
+  margin: 12px auto 8px;
+  padding: 6px 14px;
+  font: inherit;
+  cursor: pointer;
+}

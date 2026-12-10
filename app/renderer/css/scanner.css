@@ -719,12 +719,28 @@ body.scn-program-page #layout-toggle {
   display: none !important;
 }
 
+/* the Dark button shows on the screens that offer it; while it is on, Classic and Modern are not */
+.layout-toggle .program-look {
+  display: none;
+}
+body.program-look-page .layout-toggle .program-look {
+  display: inline-block;
+}
+body.program-look-page
+  .layout-toggle.program-dark-on
+  button[data-layout].active {
+  color: var(--ink-dim);
+  background: transparent;
+}
+
 /* ---- the original program ---- */
 .scn-program {
   display: flex;
   justify-content: center;
   align-items: center;
   min-height: calc(100vh - 180px);
+  /* the canvas reaches past the window to the program's screen edge */
+  overflow: hidden;
 }
 
 .scn-program-window {
@@ -792,6 +808,16 @@ body.scn-program-page #layout-toggle {
   image-rendering: auto;
 }
 /* the modern look: a soft shadow under the main window's round corners */
+/* the dark look: the page's dialogs over the program follow it */
+.scn-program-window.scn-program-dark {
+  --wk-face: #202020;
+  --wk-hi: #3a3a3a;
+  --wk-sh: #3d3d3d;
+  --wk-dk: #4a4a4a;
+  --wk-ink: #f0f0f0;
+  --wk-dis: #7a7a7a;
+  --wk-sel: #0067c0;
+}
 .scn-program-window.scn-program-modern {
   border-radius: 8px;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
@@ -814,4 +840,12 @@ body.scn-program-page #layout-toggle {
   background: none;
   color: #1a1a1a;
   font-weight: normal;
+}
+.scn-program-note.scn-program-dark {
+  background: #202020;
+  border-color: #454545;
+  color: #f0f0f0;
+}
+.scn-program-dark .scn-program-note-title {
+  color: #f0f0f0;
 }

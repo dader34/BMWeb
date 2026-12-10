@@ -49,6 +49,18 @@ class Win32Fonts {
     this.makeCanvas = opts.createCanvas || null;
     this.cache = new Map();
     this.ctx = null;
+    /**
+     * The page may choose how a font is drawn: (lf, fixed) => null, or
+     * {family, weight?, scale?} (a CSS family, a CSS weight in place of the
+     * font's own, a factor on its size). Call reset() after changing what
+     * it answers.
+     */
+    this.faceFor = null;
+  }
+
+  /** Forget the rendered fonts, so they are made again. */
+  reset() {
+    this.cache.clear();
   }
 
   /** @private */
@@ -64,15 +76,19 @@ class Win32Fonts {
     const fixed =
       (lf.pitch & 3) === 1 ||
       /courier|fixedsys|console|terminal/i.test(lf.face);
+    const pick = (this.faceFor && this.faceFor(lf, fixed)) || null;
     const family =
+      (pick && pick.family) ||
       FONT_FACES[lf.face.toLowerCase()] ||
       (fixed
         ? FONT_FACES['courier new']
         : `'${lf.face.replace(/'/g, '')}', ${FONT_FACES['ms sans serif']}`);
     // Cell height for positive heights, character height for negative ones; 0 means the default.
     const h = lf.height || -11;
-    const em = h < 0 ? -h : Math.max(1, Math.round(h * 0.84));
-    const weight = lf.weight >= 600 ? 'bold' : 'normal';
+    const em0 = h < 0 ? -h : Math.max(1, Math.round(h * 0.84));
+    const em = Math.max(1, Math.round(em0 * ((pick && pick.scale) || 1)));
+    const weight =
+      (pick && pick.weight) || (lf.weight >= 600 ? 'bold' : 'normal');
     const style = `${lf.italic ? 'italic ' : ''}${weight}`;
     const css = `${style} ${em}px ${family}`;
     f = {
@@ -207,7 +223,11 @@ class Win32Fonts {
       ctx.textBaseline = 'alphabetic';
       ctx.fillText(ch, 0, f.ascent);
       const img = ctx.getImageData(0, 0, w, h).data;
-      for (let i = 0; i < w * h; i++) bits[i] = img[4 * i] >= 112 ? 1 : 0;
+      // a hairline such as a small underscore never reaches full strength
+      let peak = 0;
+      for (let i = 0; i < w * h; i++) if (img[4 * i] > peak) peak = img[4 * i];
+      const cut = peak >= 187 ? 112 : Math.max(24, peak * 0.6);
+      for (let i = 0; i < w * h; i++) bits[i] = img[4 * i] >= cut ? 1 : 0;
     }
     g = { w, h, bits, adv: this.measure(f, ch) };
     f.glyphs.set(ch, g);
@@ -262,14 +282,39 @@ const WIN_CHARSET_CODEPAGE = {
 /** Upper-half characters per code page, made on first use. */
 const winCharsetTables = new Map();
 
+/** Marlett's symbols, by the letter that draws each. */
+const WIN_MARLETT = {
+  0: '\u2013',
+  1: '\u25a1',
+  2: '\u2750',
+  3: '\u25c0',
+  4: '\u25b6',
+  5: '\u25b2',
+  6: '\u25bc',
+  7: '\u25c2',
+  8: '\u25b8',
+  a: '\u2713',
+  b: '\u2713',
+  h: '\u2022',
+  i: '\u2022',
+  n: '\u25cf',
+  r: '\u2715',
+  t: '\u25b4',
+  u: '\u25be',
+};
+
 /**
  * Text as a font of that character set shows it: the program's bytes, read
  * as Western, read again in the font's own code page.
  * @param {string} s
  * @param {number} charset
+ * @param {string} [face]
  * @returns {string}
  */
-function winCharsetText(s, charset) {
+function winCharsetText(s, charset, face = '') {
+  // Marlett draws window symbols from letters; macOS has no Marlett
+  if (/^marlett$/i.test(face))
+    return [...s].map((ch) => WIN_MARLETT[ch] || ch).join('');
   const cp = WIN_CHARSET_CODEPAGE[charset];
   if (!cp || !/[\u0080-\uffff]/.test(s)) return s;
   let table = winCharsetTables.get(cp);

@@ -130,6 +130,22 @@
     }
   }
 
+  /**
+   * The app folder for a picked folder: itself, or the files folder a
+   * one-app zip keeps beside its index.html.
+   * @param {FileSystemDirectoryHandle} h
+   * @returns {Promise<FileSystemDirectoryHandle|null>}
+   */
+  async function appFolderIn(h) {
+    if (await looksLikeAppFolder(h)) return h;
+    try {
+      const inner = await h.getDirectoryHandle('files');
+      return (await looksLikeAppFolder(inner)) ? inner : null;
+    } catch {
+      return null;
+    }
+  }
+
   // ---- file reads ----
 
   /**
@@ -271,14 +287,15 @@
           msg.textContent = 'Read permission was not granted.';
           return;
         }
-        if (!(await looksLikeAppFolder(h))) {
+        const app = await appFolderIn(h);
+        if (!app) {
           msg.textContent =
             'That folder is not a BMWeb copy (no api/chassis.json). ' +
             'Pick the folder that holds index.html.';
           return;
         }
-        dirHandle = h;
-        await saveHandle(h);
+        dirHandle = app;
+        await saveHandle(app);
         ov.remove();
         resolve(true);
       };

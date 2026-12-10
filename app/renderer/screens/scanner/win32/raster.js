@@ -209,6 +209,13 @@ class RgbSurface {
     this.px[y * this.w + x] = c & 0xffffff;
   }
 
+  /** Text drawn in a rectangle is gone, so it may be drawn again in full. */
+  forgetText(l, t, r, b) {
+    if (!this.textStamps) return;
+    for (const [key, q] of this.textStamps)
+      if (q.l < r && q.r > l && q.t < b && q.b > t) this.textStamps.delete(key);
+  }
+
   /** Mark a rectangle as changed. */
   touch(l, t, r, b) {
     if (!this.dirty) this.dirty = { l, t, r, b };
@@ -219,7 +226,9 @@ class RgbSurface {
       d.r = Math.max(d.r, r);
       d.b = Math.max(d.b, b);
     }
-    if (this.fine === null || this.keepFine) return;
+    if (this.keepFine) return;
+    this.forgetText(l, t, r, b);
+    if (this.fine === null) return;
     // what was just drawn is in `px` only
     const x0 = Math.max(l, 0);
     const x1 = Math.min(r, this.w);
@@ -526,7 +535,168 @@ class DibSurface {
     }
   }
 
-  touch() {}
+  /** Drawing here through GDI drops the sharper copy carried in. */
+  touch(l, t, r, b) {
+    if (!this.fineMark) return;
+    const x0 = Math.max(l, 0);
+    const x1 = Math.min(r, this.w);
+    for (let y = Math.max(t, 0); y < Math.min(b, this.h); y++)
+      if (x0 < x1) this.fineMark.fill(0, y * this.w + x0, y * this.w + x1);
+  }
+}
+
+/**
+ * Carry a surface's sharper copy along a plain copy, as the pixels went.
+ * A DIB section keeps it beside its own pixels with the colour each pixel
+ * had then; on the way out, a change the program made to those pixels is
+ * read as one colour mapping per channel and made to the sharper copy too.
+ * When the change is no such mapping, the sharper copy is dropped.
+ */
+function rasterFineCarry(dst, l, t, r, b, src, sx, sy) {
+  const k = RgbSurface.scale;
+  if (k < 2) return;
+  const fromRgb = src instanceof RgbSurface;
+  if (fromRgb ? !src.fine : !src.fineMark) return;
+  const K = k * k;
+  // the colour change the program made inside the DIB, if any
+  let map = null;
+  if (!fromRgb) {
+    const xs = [[], [], []];
+    const ys = [[], [], []];
+    for (let y = t; y < b; y++)
+      for (let x = l; x < r; x++) {
+        const i = (y - t + sy) * src.w + (x - l + sx);
+        if (!src.fineMark[i]) continue;
+        const was = src.fineBase[i];
+        const now = src.get(x - l + sx, y - t + sy);
+        for (let c = 0; c < 3; c++) {
+          xs[c].push((was >> (8 * c)) & 0xff);
+          ys[c].push((now >> (8 * c)) & 0xff);
+        }
+      }
+    if (!xs[0].length) return;
+    map = [];
+    for (let c = 0; c < 3; c++) {
+      const X = xs[c];
+      const Y = ys[c];
+      const n = X.length;
+      const mx = X.reduce((a, v) => a + v, 0) / n;
+      const my = Y.reduce((a, v) => a + v, 0) / n;
+      let sxx = 0;
+      let sxy = 0;
+      for (let i = 0; i < n; i++) {
+        sxx += (X[i] - mx) * (X[i] - mx);
+        sxy += (X[i] - mx) * (Y[i] - my);
+      }
+      const a = sxx ? sxy / sxx : 1;
+      const off = my - a * mx;
+      for (let i = 0; i < n; i++)
+        if (Math.abs(a * X[i] + off - Y[i]) > 3) return;
+      map.push([a, off]);
+    }
+  }
+  const tone = (v) => {
+    if (!map) return v;
+    let out = 0;
+    for (let c = 0; c < 3; c++) {
+      const [a, off] = map[c];
+      const ch = Math.max(
+        0,
+        Math.min(255, Math.round(a * ((v >> (8 * c)) & 0xff) + off))
+      );
+      out |= ch << (8 * c);
+    }
+    return out;
+  };
+  const toRgb = dst instanceof RgbSurface;
+  if (toRgb) dst.refine();
+  else if (!dst.fineMark) {
+    dst.fineMark = new Uint8Array(dst.w * dst.h);
+    dst.fineBase = new Uint32Array(dst.w * dst.h);
+    dst.fineHi = new Uint32Array(dst.w * dst.h * K);
+  }
+  const srcHi = fromRgb ? src.hi : src.fineHi;
+  const SW = src.w * k;
+  const DW = dst.w * k;
+  for (let y = t; y < b; y++)
+    for (let x = l; x < r; x++) {
+      const si = (y - t + sy) * src.w + (x - l + sx);
+      const di = y * dst.w + x;
+      const has = fromRgb ? src.fine[si] : src.fineMark[si];
+      if (!has) {
+        if (!toRgb) dst.fineMark[di] = 0;
+        continue;
+      }
+      const sxk = (x - l + sx) * k;
+      const syk = (y - t + sy) * k;
+      for (let dy = 0; dy < k; dy++)
+        for (let dx = 0; dx < k; dx++) {
+          const v = tone(
+            fromRgb
+              ? srcHi[(syk + dy) * SW + sxk + dx]
+              : srcHi[si * K + dy * k + dx]
+          );
+          if (toRgb) dst.hi[(y * k + dy) * DW + x * k + dx] = v;
+          else dst.fineHi[di * K + dy * k + dx] = v;
+        }
+      if (toRgb) dst.fine[di] = 1;
+      else {
+        dst.fineMark[di] = 1;
+        dst.fineBase[di] = dst.get(x, y);
+      }
+    }
+}
+
+/**
+ * Copy a rectangle of a surface, sharper copy included.
+ * @param {RgbSurface} sf
+ * @param {{l, t, r, b}} rc
+ */
+function rasterSave(sf, rc) {
+  const l = Math.max(rc.l, 0);
+  const t = Math.max(rc.t, 0);
+  const r = Math.min(rc.r, sf.w);
+  const b = Math.min(rc.b, sf.h);
+  if (r <= l || b <= t) return null;
+  const k = RgbSurface.scale;
+  const rows = [];
+  for (let y = t; y < b; y++) {
+    const row = { px: sf.px.slice(y * sf.w + l, y * sf.w + r) };
+    if (sf.fine) {
+      row.fine = sf.fine.slice(y * sf.w + l, y * sf.w + r);
+      row.hi = [];
+      for (let d = 0; d < k; d++) {
+        const at = (y * k + d) * sf.w * k;
+        row.hi.push(sf.hi.slice(at + l * k, at + r * k));
+      }
+    }
+    rows.push(row);
+  }
+  return { l, t, r, b, w: sf.w, h: sf.h, rows };
+}
+
+/**
+ * Put back a rectangle rasterSave took, if the surface kept its size.
+ * @param {RgbSurface} sf
+ * @param {object} saved
+ */
+function rasterRestore(sf, saved) {
+  if (!saved || saved.w !== sf.w || saved.h !== sf.h) return;
+  const { l, t, r, b, rows } = saved;
+  const k = RgbSurface.scale;
+  rows.forEach((row, i) => {
+    const y = t + i;
+    sf.px.set(row.px, y * sf.w + l);
+    if (sf.fine && row.fine) {
+      sf.fine.set(row.fine, y * sf.w + l);
+      for (let d = 0; d < k; d++)
+        sf.hi.set(row.hi[d], (y * k + d) * sf.w * k + l * k);
+    } else if (sf.fine) sf.fine.fill(0, y * sf.w + l, y * sf.w + r);
+  });
+  const keep = sf.keepFine;
+  sf.keepFine = true;
+  sf.touch(l, t, r, b);
+  sf.keepFine = keep;
 }
 
 // ---- drawing -----------------------------------------------------------------
@@ -695,6 +865,15 @@ function rasterBlit(
       }
     }
     dst.touch(l, t, r, b);
+    // a plain copy brings its sharper copy along, through DIB sections too
+    if (
+      code === 0xcc &&
+      src &&
+      src !== dst &&
+      !conv.fromMono &&
+      conv.toMono === undefined
+    )
+      rasterFineCarry(dst, l, t, r, b, src, l - dx + sx, t - dy + sy);
   }
 }
 
@@ -766,6 +945,8 @@ const HATCH_ROWS = [
 
 if (typeof module !== 'undefined' && module.exports)
   module.exports = {
+    rasterSave,
+    rasterRestore,
     rcAnd,
     rgnAndRect,
     rgnAnd,

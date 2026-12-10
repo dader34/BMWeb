@@ -2,7 +2,7 @@
  * @file Shared data loaders: JSON, gzipped JSON, shared SGBD tables, dataset
  * mirrors and ISTA bundles. They go through the fetch shim.
  */
-/* exported webFetchJson, webFetchGz, loadSharedTables, HF_MIRRORS, HF_FILES_MIRRORS, hfFolderMirrors, hfUrls, hfFetchFirst, istaBundle, istaBundleFile, dataPackedFolder */
+/* exported webFetchJson, webFetchGz, loadSharedTables, HF_MIRRORS, HF_FILES_MIRRORS, hfFolderMirrors, hfUrls, hfFetchFirst, hfFetchPack, istaBundle, istaBundleFile, dataPackedFolder */
 
 /**
  * Fetch a JSON file, or null on any failure.
@@ -140,6 +140,47 @@ async function hfFetchFirst(rel, opts) {
     }
   }
   return null;
+}
+
+/** Browser storage for program packs fetched from the mirrors. */
+const HF_PACK_CACHE = 'bmweb-program-packs-v1';
+
+/**
+ * A program pack's bytes: the copy kept in the browser, else a local copy,
+ * else the mirrors. A pack's file name carries its version, so a kept copy
+ * never goes stale; older versions of it are dropped when a new one is kept.
+ * @param {string} rel - path under the dataset root, e.g. 'winkfp/program-5.3.1.bin.gz'
+ * @returns {Promise<Uint8Array|null>} null when no source answered
+ */
+async function hfFetchPack(rel) {
+  const key = HF_MIRRORS[0] + rel;
+  let cache;
+  try {
+    cache = await caches.open(HF_PACK_CACHE);
+    const hit = await cache.match(key);
+    if (hit) return new Uint8Array(await hit.arrayBuffer());
+  } catch {
+    cache = null;
+  }
+  const r = await hfFetchFirst(rel, { as: 'response' });
+  if (!r) return null;
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  const local =
+    typeof location !== 'undefined' &&
+    (!r.url || new URL(r.url, location.href).origin === location.origin);
+  if (cache && !local) {
+    // the part of the name before its version: 'winkfp/program-'
+    const stem = rel.replace(/-\d[^/]*$/, '-');
+    try {
+      for (const old of await cache.keys())
+        if (old.url !== key && old.url.startsWith(HF_MIRRORS[0] + stem))
+          await cache.delete(old);
+      await cache.put(key, new Response(bytes.slice()));
+    } catch {
+      /* not kept; fetched again next time */
+    }
+  }
+  return bytes;
 }
 
 /**

@@ -1,10 +1,12 @@
 /**
  * @file Windows' LISTBOX class: a list of rows with one chosen, drawn by
- * itself or by its owner. It scrolls by wheel and keys; it has no scroll
- * bar of its own.
+ * itself or by its owner. It scrolls by wheel, keys and its window's scroll
+ * bar, which it keeps in step.
  */
 
 const LBS = { notify: 1, sort: 2, ownerDraw: 0x30, hasStrings: 0x40 };
+/** Pause in typing, in ms, after which typing starts a new search. */
+const LB_TYPE_GAP_MS = 1000;
 /** Notification codes sent to the parent. */
 const LBN = { selChange: 1, dblClk: 2, setFocus: 4, killFocus: 5 };
 
@@ -36,6 +38,25 @@ function win32ListBoxClass(kit) {
     s.sel = to;
     yield* kit.repaint(w);
     if (changed && told) yield* tell(w, LBN.selChange);
+  };
+  /** Put the window's scroll bar in step with the list; redraw it when it moves. */
+  const syncBar = (w) => {
+    const info = w.scroll && w.scroll[1];
+    if (!info || !info.shown) return;
+    const s = lb(w);
+    const want = {
+      min: 0,
+      max: Math.max(0, s.items.length - 1),
+      page: rows(w),
+      pos: s.top,
+    };
+    let moved = false;
+    for (const k of ['min', 'max', 'page', 'pos'])
+      if (info[k] !== want[k]) {
+        info[k] = want[k];
+        moved = true;
+      }
+    if (moved) host.user.ncPaint(w, wm.active === wm.topLevel(w));
   };
   const paint = function* (w, hdc, dc) {
     const s = lb(w);
@@ -111,7 +132,11 @@ function win32ListBoxClass(kit) {
     switch (msg) {
       case WM.PAINT:
       case WM.PRINTCLIENT:
-        return yield* kit.paint(w, wp, (hdc, dc) => paint(w, hdc, dc));
+        try {
+          return yield* kit.paint(w, wp, (hdc, dc) => paint(w, hdc, dc));
+        } finally {
+          syncBar(w);
+        }
       case WM.ERASEBKGND:
         return 1;
       case WM.GETDLGCODE:
@@ -141,11 +166,27 @@ function win32ListBoxClass(kit) {
       }
       case WM.MOUSEWHEEL:
       case WM.VSCROLL: {
-        const up = msg === WM.MOUSEWHEEL ? wp >> 16 > 0 : (wp & 0xffff) === 0;
-        const top = Math.max(
-          0,
-          Math.min(Math.max(0, s.items.length - rows(w)), s.top + (up ? -3 : 3))
-        );
+        const end = Math.max(0, s.items.length - rows(w));
+        const code = wp & 0xffff;
+        const to =
+          msg === WM.MOUSEWHEEL
+            ? s.top + (wp >> 16 > 0 ? -3 : 3)
+            : code === 0
+              ? s.top - 1
+              : code === 1
+                ? s.top + 1
+                : code === 2
+                  ? s.top - rows(w)
+                  : code === 3
+                    ? s.top + rows(w)
+                    : code === 4 || code === 5
+                      ? wp >>> 16
+                      : code === 6
+                        ? 0
+                        : code === 7
+                          ? end
+                          : s.top;
+        const top = Math.max(0, Math.min(end, to));
         if (top !== s.top) {
           s.top = top;
           yield* kit.repaint(w);
@@ -162,6 +203,21 @@ function win32ListBoxClass(kit) {
           0x23: s.items.length,
         }[wp];
         if (step !== undefined) yield* choose(w, s.sel + step, true);
+        return 0;
+      }
+      case WM.CHAR: {
+        // typing picks the first row that starts with what was typed
+        const ch = String.fromCharCode(wp & 0xff);
+        if (wp < 0x20 || !s.items.length || !strings(w)) return 0;
+        const now = host.ticks();
+        s.typed =
+          now - (s.typedAt || 0) < LB_TYPE_GAP_MS ? (s.typed || '') + ch : ch;
+        s.typedAt = now;
+        const want = s.typed.toLowerCase();
+        const i = s.items.findIndex((x) =>
+          x.text.toLowerCase().startsWith(want)
+        );
+        if (i >= 0) yield* choose(w, i, true);
         return 0;
       }
       case 0x180: // LB_ADDSTRING

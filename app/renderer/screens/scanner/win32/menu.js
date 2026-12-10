@@ -117,6 +117,22 @@ class Win32Menus {
 
   // ---- menu bar -------------------------------------------------------------
 
+  /** Whether the page keeps a menu bar item off the bar (host.menuBarHidden). */
+  barHidden(it) {
+    return !!(this.host.menuBarHidden && this.host.menuBarHidden(it));
+  }
+
+  /** The next bar item that shows, from `from` in direction `dir`. */
+  barStep(items, from, dir) {
+    const n = items.length;
+    let k = from;
+    for (let i = 0; i < n; i++) {
+      k = (k + dir + n) % n;
+      if (!this.barHidden(items[k])) break;
+    }
+    return k;
+  }
+
   /** Lay out a window's menu bar; rectangles in window coordinates. */
   barLayout(w, bar) {
     const mn = this.menu(w.menu);
@@ -127,6 +143,7 @@ class Win32Menus {
     const out = [];
     for (let i = 0; i < mn.items.length; i++) {
       const it = mn.items[i];
+      if (this.barHidden(it)) continue;
       const tw = fonts.extent(lf, this.label(it).main.replace(/&(.)/g, '$1'));
       const width = it.type & MF.separator ? 6 : tw + 16;
       out.push({
@@ -145,6 +162,23 @@ class Win32Menus {
       }
     }
     return out;
+  }
+
+  /**
+   * The buttons of a maximised document window, which sit at the right end
+   * of its frame's menu bar.
+   * @returns {{cmd: number, kind: number, rc: object}[]} window coordinates
+   */
+  barButtons(w, bar) {
+    const c = w.mdiMax;
+    if (!bar || !c || c.destroyed || !(c.style & 0x01000000)) return [];
+    const t = bar.t + 2;
+    const at = (r) => ({ l: r - 16, t, r, b: t + 14 });
+    return [
+      { cmd: 0xf060, kind: 0, rc: at(bar.r - 2) },
+      { cmd: 0xf120, kind: 3, rc: at(bar.r - 20) },
+      { cmd: 0xf020, kind: 1, rc: at(bar.r - 36) },
+    ];
   }
 
   /** Paint a menu bar into a window DC (window coordinates). */
@@ -195,6 +229,8 @@ class Win32Menus {
       draw.text(dc, this.label(it).main, rc, 0x25);
     }
     dc.font = oldFont;
+    for (const b of this.barButtons(w, bar))
+      draw.frameControl(dc, b.rc, 1, b.kind);
   }
 
   /** @private Repaint a menu bar now. */
@@ -688,16 +724,16 @@ class Win32Menus {
               const sub = yield* openSub(lv, pw.ctl.sel);
               if (sub) yield* this.select(sub, this.firstSelectable(sub, 0, 1));
             } else if (s.bar) {
-              const n = this.menu(s.barWin.menu).items.length;
-              yield* openBar((s.barIndex + 1) % n, true);
+              const bar = this.menu(s.barWin.menu).items;
+              yield* openBar(this.barStep(bar, s.barIndex, 1), true);
             }
             return true;
           }
           if (vk === 0x25) {
             if (lv > 0) yield* closeFrom(lv);
             else if (s.bar) {
-              const n = this.menu(s.barWin.menu).items.length;
-              yield* openBar((s.barIndex - 1 + n) % n, true);
+              const bar = this.menu(s.barWin.menu).items;
+              yield* openBar(this.barStep(bar, s.barIndex, -1), true);
             }
             return true;
           }
@@ -741,7 +777,9 @@ class Win32Menus {
             }
           } else if (s.bar) {
             const items = this.menu(s.barWin.menu).items;
-            const k = items.findIndex((it) => this.mnemonic(it) === ch);
+            const k = items.findIndex(
+              (it) => !this.barHidden(it) && this.mnemonic(it) === ch
+            );
             if (k >= 0) yield* openBar(k, true);
           }
           return true;
@@ -776,6 +814,17 @@ class Win32Menus {
   *trackBar(w, x, y) {
     const L = this.barLayout(w, this.user.layout(w).menu);
     const o = this.wm.origin(w);
+    const press = this.barButtons(w, this.user.layout(w).menu).find(
+      (b) =>
+        x >= o.x + b.rc.l &&
+        x < o.x + b.rc.r &&
+        y >= o.y + b.rc.t &&
+        y < o.y + b.rc.b
+    );
+    if (press) {
+      yield* this.wm.send(w.mdiMax, WM.SYSCOMMAND, press.cmd, 0);
+      return;
+    }
     const hit = L.find(
       (b) =>
         x >= o.x + b.rc.l &&
@@ -819,7 +868,9 @@ class Win32Menus {
     let index = 0;
     if (ch) {
       index = items.findIndex(
-        (it) => this.mnemonic(it) === String.fromCharCode(ch).toUpperCase()
+        (it) =>
+          !this.barHidden(it) &&
+          this.mnemonic(it) === String.fromCharCode(ch).toUpperCase()
       );
       if (index < 0) {
         if (this.wm.onBeep) this.wm.onBeep();

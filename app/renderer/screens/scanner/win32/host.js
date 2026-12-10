@@ -96,7 +96,10 @@ class Win32Host {
     this.cont = this.nextThunk;
     this.nextThunk += 16;
     this.cpu.hook(this.cont, () => this.resume());
-    this.cpu.execRanges.push([WIN_LAYOUT.virt, WIN_LAYOUT.virtEnd]);
+    /** where VirtualAlloc hands out pages; an engine may give a larger region */
+    this.virtLo = engine.virt ? engine.virt[0] : WIN_LAYOUT.virt;
+    this.virtHi = engine.virt ? engine.virt[1] : WIN_LAYOUT.virtEnd;
+    this.cpu.execRanges.push([this.virtLo, this.virtHi]);
   }
 
   // ---- imports -----------------------------------------------------------
@@ -138,7 +141,10 @@ class Win32Host {
       api.addr = this.nextThunk;
       this.nextThunk += 16;
       this.byAddr.set(api.addr, api);
-      this.cpu.hook(api.addr, () => this.enter(api));
+      this.cpu.hook(
+        api.addr,
+        () => (api.fast !== undefined && this.fastCall(api)) || this.enter(api)
+      );
     }
     return api.addr;
   }
@@ -160,6 +166,40 @@ class Win32Host {
   }
 
   // ---- calls in and out --------------------------------------------------
+
+  /**
+   * Give a stand-in a direct path for its common case, run in the call's
+   * hook without the usual bookkeeping. Plain stdcall functions only.
+   * @param {string} dll
+   * @param {string} name
+   * @param {(...args: number[]) => number|undefined} fn - undefined to take
+   *   the usual path
+   */
+  fastApi(dll, name, fn) {
+    this.procAddress(dll, name);
+    this.apis.get(`${dll.toLowerCase()}!${name}`).fast = fn;
+  }
+
+  /** @private True when the direct path answered the call. */
+  fastCall(api) {
+    if (this.trace) return false;
+    const cpu = this.cpu;
+    const m = cpu.mem;
+    const esp = cpu.r[ESP] >>> 0;
+    const n = api.n;
+    const v =
+      n === 1
+        ? api.fast(m.r32(esp + 4) >>> 0)
+        : api.fast(
+            ...Array.from({ length: n }, (_, i) => m.r32(esp + 4 + 4 * i) >>> 0)
+          );
+    if (v === undefined) return false;
+    cpu.eip = m.r32(esp) >>> 0;
+    cpu.r[ESP] = esp + 4 + 4 * n;
+    cpu.r[EAX] = v | 0;
+    this.calls++;
+    return true;
+  }
 
   /** @private */
   enter(api) {
@@ -414,12 +454,12 @@ class Win32Host {
       if (this.virtPages.has(base)) return base;
       return 0;
     }
-    let p = WIN_LAYOUT.virt;
+    let p = this.virtLo;
     for (const [b, s] of [...this.virtPages].sort((x, y) => x[0] - y[0])) {
       if (b - p >= n) break;
       p = Math.max(p, b + s);
     }
-    if (p + n > WIN_LAYOUT.virtEnd) return 0;
+    if (p + n > this.virtHi) return 0;
     this.virtPages.set(p, n);
     this.mem.fill(p, n, 0);
     return p;

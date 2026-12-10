@@ -338,8 +338,8 @@ function win32ButtonClass(kit) {
       return;
     }
     if (t === BS.group) {
+      // a group box draws its frame and caption only; what it encloses shows through
       const tm = kit.host.fonts.metrics(kit.host.obj(dc.font, 'font').lf);
-      draw.fillRect(dc, rc, brush);
       const frame = { l: 0, t: (tm.height >> 1) - 1, r: cw, b: ch };
       if (kit.host.modern) kit.host.modern.group(dc, frame);
       else draw.edge(dc, frame, 6, 15);
@@ -401,12 +401,17 @@ function win32ButtonClass(kit) {
   const click = function* (w) {
     const t = type(w);
     const s = state(w);
+    // the box sets its new state with a message to itself, which a program
+    // that wraps the control sees and may change
     if (t === BS.autoCheck)
-      s.state = (s.state & ~3) | (s.state & BST.checked ? 0 : 1);
+      yield* kit.wm.send(w, 0xf1, s.state & BST.checked ? 0 : 1, 0);
     else if (t === BS.auto3)
-      s.state =
-        (s.state & ~3) |
-        ((s.state & 3) === 0 ? 1 : (s.state & 3) === 1 ? 2 : 0);
+      yield* kit.wm.send(
+        w,
+        0xf1,
+        (s.state & 3) === 0 ? 1 : (s.state & 3) === 1 ? 2 : 0,
+        0
+      );
     else if (t === BS.autoRadio) {
       s.state |= BST.checked;
       for (const sib of groupOf(w)) {

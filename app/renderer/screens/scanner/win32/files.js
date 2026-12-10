@@ -38,10 +38,13 @@ class Win32Files {
     if (s.startsWith('\\\\?\\')) s = s.slice(4);
     if (/^[A-Za-z]:\\/.test(s)) {
       // absolute
-    } else if (/^[A-Za-z]:$/.test(s)) s += '\\';
-    else if (s.startsWith('\\')) s = this.cwd.slice(0, 2) + s;
-    else if (/^[A-Za-z]:/.test(s)) s = s.slice(0, 2) + '\\' + s.slice(2);
-    else s = this.cwd + '\\' + s;
+    } else if (s.startsWith('\\')) s = this.cwd.slice(0, 2) + s;
+    else if (/^[A-Za-z]:/.test(s)) {
+      // "C:" and "C:name" are relative to the drive's current folder
+      const here =
+        this.cwd.slice(0, 2).toUpperCase() === s.slice(0, 2).toUpperCase();
+      s = (here ? this.cwd : s.slice(0, 2)) + '\\' + s.slice(2);
+    } else s = this.cwd + '\\' + s;
     const parts = [];
     for (const seg of s.slice(3).split('\\')) {
       if (!seg || seg === '.') continue;
@@ -94,6 +97,28 @@ class Win32Files {
   readFile(p) {
     const n = this.get(p);
     return n && !n.dir ? n.data : null;
+  }
+
+  /**
+   * A file's size without reading it: a file fetched on first read gives
+   * the size it was listed with.
+   * @param {{dir: boolean, size?: number, data: Uint8Array|null}} n
+   * @returns {number}
+   */
+  sizeOf(n) {
+    if (n.dir) return 0;
+    return n.size !== undefined ? n.size : n.data ? n.data.length : 0;
+  }
+
+  /**
+   * A promise that settles once a file fetched on first read is here, or
+   * null when its bytes are already in hand.
+   * @param {string} p
+   * @returns {Promise<void>|null}
+   */
+  pending(p) {
+    const n = this.get(p);
+    return n && !n.dir && typeof n.fetch === 'function' ? n.fetch() : null;
   }
 
   mkdir(p) {

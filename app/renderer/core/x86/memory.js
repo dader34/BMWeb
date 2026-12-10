@@ -4,6 +4,9 @@
  * code-page marks that drop decoded instructions when their bytes change.
  */
 
+/** Whether typed arrays here are little-endian, as x86 memory is. */
+const X86_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
 /** Page size for code tracking. */
 const X86_PAGE_SHIFT = 12;
 const X86_PAGE_SIZE = 1 << X86_PAGE_SHIFT;
@@ -34,14 +37,20 @@ class X86Fault extends Error {
 class X86Memory {
   /**
    * @param {number} size - bytes, a multiple of the page size
+   * @param {ArrayBuffer} [buf] - bytes to use, at least `size` long (a
+   *   WebAssembly memory's, for translated code)
    */
-  constructor(size) {
+  constructor(size, buf) {
     if (size % X86_PAGE_SIZE)
       throw new Error('memory size must be page aligned');
     this.size = size;
-    this.buf = new ArrayBuffer(size);
-    this.u8 = new Uint8Array(this.buf);
-    this.dv = new DataView(this.buf);
+    this.buf = buf || new ArrayBuffer(size);
+    this.u8 = new Uint8Array(this.buf, 0, size);
+    this.dv = new DataView(this.buf, 0, size);
+    /** aligned 32-bit access; the host is little-endian like x86 */
+    this.i32 = X86_LITTLE_ENDIAN
+      ? new Int32Array(this.buf, 0, size >>> 2)
+      : null;
     /** 1 where decoded code lives @type {Uint8Array} */
     this.codePage = new Uint8Array(size >>> X86_PAGE_SHIFT);
     /** Called with a page number when a write lands on decoded code. */
@@ -84,6 +93,7 @@ class X86Memory {
   r32(a) {
     a >>>= 0;
     if (a > this.size - 4) this.fault(a, 4, false);
+    if ((a & 3) === 0 && this.i32 !== null) return this.i32[a >>> 2];
     return this.dv.getInt32(a, true);
   }
 
@@ -108,6 +118,11 @@ class X86Memory {
   w32(a, v) {
     a >>>= 0;
     if (a > this.size - 4) this.fault(a, 4, true);
+    if ((a & 3) === 0 && this.i32 !== null) {
+      if (this.codePage[a >>> X86_PAGE_SHIFT]) this.touched(a, 4);
+      this.i32[a >>> 2] = v;
+      return;
+    }
     if (
       this.codePage[a >>> X86_PAGE_SHIFT] ||
       this.codePage[(a + 3) >>> X86_PAGE_SHIFT]

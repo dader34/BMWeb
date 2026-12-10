@@ -129,6 +129,13 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
 
+      # the programs BMWeb Scanner, WebKFP and Tool32 run (about 20 MB):
+      # without them those screens fetch them from Hugging Face
+      - name: Program packs (every variant)
+        run: scripts/build/ci-fetch-hf-data.sh programs
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+
       # the ISTA app's own data. Without it every ISTA screen -- the control
       # unit tree, the whole-car scan, the test plan, wiring, technical data --
       # falls back to fetching from Hugging Face, so an "offline" zip does not
@@ -184,6 +191,10 @@ jobs:
           node scripts/build/offline-build.mjs --dist dist-web --out release-builds
           ls -lh release-builds/*.zip
           cat release-builds/manifest.json
+
+      # BMWeb Scanner, Tool32 and WebKFP, each with only its own data
+      - name: Package the one-app builds
+        run: node scripts/build/offline-app-build.mjs --dist dist-web --out release-builds
 
       - name: Upload as workflow artifacts (manual runs)
         if: github.ref_type != 'tag'
@@ -298,11 +309,12 @@ jobs:
           disown
           echo "wiring fetch started in the background"
 
-      - name: Fault lookup data and the XDF library
+      - name: Fault lookup data, the XDF library and the program packs
         if: steps.hf.outputs.ok == 'true'
         run: |
           scripts/build/ci-fetch-hf-data.sh faults
           scripts/build/ci-fetch-hf-data.sh tuning
+          scripts/build/ci-fetch-hf-data.sh programs
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
 

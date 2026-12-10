@@ -11,7 +11,7 @@
  * - While the program holds the cable, BMWeb's own PA Soft link is closed.
  */
 
-/* exported scannerProgram, showScannerProgram, ScannerProgramCable, ScannerProgramKline */
+/* exported scannerProgram, showScannerProgram, scannerProgramLook, ScannerProgramCable, ScannerProgramKline */
 
 /** The program pack's path under the data root. */
 const SCANNER_PROGRAM_REL = 'scanner/program-1.4.0.9.bin.gz';
@@ -72,6 +72,44 @@ function scannerProgramSettings(reg) {
     }
   }
   return out;
+}
+
+/**
+ * A program's Open dialog: the browser's file picker; the chosen file is put
+ * on the program's disk and its path given back.
+ * @param {Win32Host} host
+ * @param {{filters: {spec: string}[], dir: string}} req
+ * @param {string} folder - where the file goes when the dialog names none
+ * @returns {Promise<{path: string}|null>}
+ */
+function scannerProgramPickFile(host, req, folder) {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    const exts = req.filters
+      .flatMap((f) => f.spec.split(';'))
+      .map((x) => x.trim().replace(/^\*/, ''))
+      .filter((x) => /^\.\w+$/.test(x));
+    if (exts.length) input.accept = exts.join(',');
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      input.remove();
+      resolve(v);
+    };
+    input.addEventListener('cancel', () => finish(null));
+    input.addEventListener('change', async () => {
+      const file = input.files && input.files[0];
+      if (!file) return finish(null);
+      const path = `${req.dir || folder}\\${file.name.replace(/[\\/:*?"<>|]/g, '_')}`;
+      host.files.writeFile(path, new Uint8Array(await file.arrayBuffer()));
+      finish({ path });
+    });
+    input.style.display = 'none';
+    document.body.appendChild(input);
+    input.click();
+  });
 }
 
 /** Put back the settings the user changed last time, over the bundled ones. */
@@ -232,6 +270,38 @@ function scannerProgramIcon(own) {
   if (!big) return null;
   return { ...big, hot: null, small: scannerProgramIconAt(16) };
 }
+
+/**
+ * The button panel's pictures on the dark look. `panel`: the colour the
+ * program gives the panel. `inkMax`: their black has every channel at most
+ * this. `lineRun`, `paleRun`: black, or pale grey, this long in a row is
+ * a frame line, shown as `frame`. `paleMin`, `paleSpread`: a pale grey has every channel at least
+ * `paleMin`, within `paleSpread` of each other. `rim`: how deep the pale rim
+ * round a picture goes.
+ */
+const SCANNER_PROGRAM_PICTURES = {
+  panel: 0xf0f0f0,
+  inkMax: 0x1b,
+  lineRun: 24,
+  paleRun: 60,
+  frame: 0x5a5a5a,
+  paleMin: 0xb4,
+  paleSpread: 0x20,
+  rim: 2,
+};
+/** The button panel is narrower than this; the panels of the unit rows are not. */
+const SCANNER_PROGRAM_PANEL_MAX_W = 140;
+
+/**
+ * Colours the program sets itself, as the dark look shows them (COLORREF):
+ * the white of its panels, the grey of its unit rows, the black of its
+ * frame lines.
+ */
+const SCANNER_PROGRAM_DARK = new Map([
+  [0xffffff, 0x1e1e1e],
+  [0xf0f0f0, 0x262626],
+  [0x000000, 0x4a4a4a],
+]);
 
 /** Quiet time after the program's last write to a file it is saving, before the download. */
 const SCANNER_PROGRAM_SAVE_SETTLE_MS = 400;
@@ -651,7 +721,7 @@ class ScannerProgram {
   /** @private */
   async boot() {
     this.set('loading');
-    const gz = await hfFetchFirst(SCANNER_PROGRAM_REL, { as: 'bytes' });
+    const gz = await hfFetchPack(SCANNER_PROGRAM_REL);
     if (!gz) throw new Error('the program pack is not available');
     const pack = fflate.gunzipSync(gz);
     const headLen = new DataView(pack.buffer, pack.byteOffset, 4).getUint32(
@@ -684,8 +754,15 @@ class ScannerProgram {
       fonts: { createCanvas },
       namedObjects: [['aisiyou', 'mutex']],
       exeFile: { size: head.exe.size, tail },
-      look: scannerProgramLook(),
+      look: programLook(),
     });
+    // the colours the program sets itself, as the dark look shows them
+    host.lookColor = (c, use) => {
+      if (host.look !== 'dark') return c;
+      // black is its text and its frame lines: text stays readable
+      if (c === 0 && use === 'text') return WIN_SYSCOLORS[18];
+      return SCANNER_PROGRAM_DARK.get(c) ?? c;
+    };
     host.bind(head.imports);
     win32Boot(host);
     for (const [name, v] of Object.entries(head.settings || {}))
@@ -775,44 +852,9 @@ class ScannerProgram {
     }, SCANNER_PROGRAM_SAVE_SETTLE_MS);
   }
 
-  /**
-   * The program's Open dialog: the browser's file picker; the chosen file
-   * is put on the program's disk and its path given back.
-   * @param {{filters: {spec: string}[], dir: string}} req
-   * @returns {Promise<{path: string}|null>}
-   * @private
-   */
+  /** @private The program's Open dialog: the browser's file picker. */
   pickFile(req) {
-    return new Promise((resolve) => {
-      const input = document.createElement('input');
-      input.type = 'file';
-      const exts = req.filters
-        .flatMap((f) => f.spec.split(';'))
-        .map((x) => x.trim().replace(/^\*/, ''))
-        .filter((x) => /^\.\w+$/.test(x));
-      if (exts.length) input.accept = exts.join(',');
-      let done = false;
-      const finish = (v) => {
-        if (done) return;
-        done = true;
-        input.remove();
-        resolve(v);
-      };
-      input.addEventListener('cancel', () => finish(null));
-      input.addEventListener('change', async () => {
-        const file = input.files && input.files[0];
-        if (!file) return finish(null);
-        const path = `${req.dir || 'C:\\BMWScan140'}\\${file.name.replace(/[\\/:*?"<>|]/g, '_')}`;
-        this.host.files.writeFile(
-          path,
-          new Uint8Array(await file.arrayBuffer())
-        );
-        finish({ path });
-      });
-      input.style.display = 'none';
-      document.body.appendChild(input);
-      input.click();
-    });
+    return scannerProgramPickFile(this.host, req, 'C:\\BMWScan140');
   }
 
   /**
@@ -882,8 +924,119 @@ class ScannerProgram {
   }
 
   /**
+   * On the dark look, tidy the pictures on the button panel before a
+   * change there shows: their black (captions, outlines) turns light, the frame round
+   * a button stays a quiet line, and the pale rim left from the white they
+   * were drawn for is taken off.
+   * @private
+   * @param {{l, t, r, b}|null} dirty - what changed on the screen; null for all of it
+   */
+  darkPictures(dirty) {
+    const host = this.host;
+    if (host.look !== 'dark') return;
+    const wm = host.wm;
+    const main = this.kit && this.kit.window;
+    const w =
+      main &&
+      main.children.find(
+        (c) =>
+          c.cls.name === 'TPanel' &&
+          wm.visible(c) &&
+          c.w <= SCANNER_PROGRAM_PANEL_MAX_W &&
+          c.h > c.w
+      );
+    if (!w) return;
+    const rc = wm.clientRect(w);
+    if (dirty && !rcAnd(dirty, rc)) return;
+    const s = host.screen;
+    const P = SCANNER_PROGRAM_PICTURES;
+    const ink = WIN_SYSCOLORS[18];
+    const back = host.lookColor(P.panel);
+    const dark = (p) =>
+      (p & 0xff) <= P.inkMax &&
+      ((p >> 8) & 0xff) <= P.inkMax &&
+      p >> 16 <= P.inkMax;
+    const pale = (p) => {
+      const r = p & 0xff;
+      const g = (p >> 8) & 0xff;
+      const b = p >> 16;
+      const lo = Math.min(r, g, b);
+      // the light the captions were given is not rim
+      return (
+        p !== ink && lo >= P.paleMin && Math.max(r, g, b) - lo <= P.paleSpread
+      );
+    };
+    for (const v of wm.visRegion(w, { client: true })) {
+      const x0 = Math.max(v.l, 0);
+      const x1 = Math.min(v.r, s.w);
+      const y0 = Math.max(v.t, 0);
+      const y1 = Math.min(v.b, s.h);
+      const at = (x, y) => y * s.w + x;
+      // long straight runs are the frame round a button, the rest is picture
+      const W = x1 - x0;
+      const runs = (is, least) => {
+        const line = new Uint8Array(W * (y1 - y0));
+        for (let y = y0; y < y1; y++)
+          for (let x = x0, run = 0; x <= x1; x++) {
+            if (x < x1 && is(s.px[at(x, y)])) run++;
+            else {
+              if (run >= least)
+                line.fill(
+                  1,
+                  (y - y0) * W + x - run - x0,
+                  (y - y0) * W + x - x0
+                );
+              run = 0;
+            }
+          }
+        for (let x = x0; x < x1; x++)
+          for (let y = y0, run = 0; y <= y1; y++) {
+            if (y < y1 && is(s.px[at(x, y)])) run++;
+            else {
+              if (run >= least)
+                for (let k = y - run; k < y; k++)
+                  line[(k - y0) * W + x - x0] = 1;
+              run = 0;
+            }
+          }
+        return line;
+      };
+      const darkLine = runs(dark, P.lineRun);
+      const paleLine = runs(pale, P.paleRun);
+      for (let y = y0; y < y1; y++)
+        for (let x = x0; x < x1; x++) {
+          const i = at(x, y);
+          const k = (y - y0) * W + x - x0;
+          if (dark(s.px[i])) s.px[i] = darkLine[k] ? P.frame : ink;
+          else if (paleLine[k]) s.px[i] = P.frame;
+        }
+      // pale pixels beside the panel's own colour are rim, a pixel or two deep
+      for (let pass = 0; pass < P.rim; pass++) {
+        const off = [];
+        for (let y = y0 + 1; y < y1 - 1; y++)
+          for (let x = x0 + 1; x < x1 - 1; x++) {
+            const i = at(x, y);
+            if (
+              pale(s.px[i]) &&
+              (s.px[i - 1] === back ||
+                s.px[i + 1] === back ||
+                s.px[i - s.w] === back ||
+                s.px[i + s.w] === back)
+            )
+              off.push(i);
+          }
+        for (const i of off) s.px[i] = back;
+      }
+      const keep = s.keepFine;
+      s.keepFine = true;
+      s.touch(v.l, v.t, v.r, v.b);
+      s.keepFine = keep;
+    }
+  }
+
+  /**
    * Redraw the running program in another look.
-   * @param {string} look - 'modern' or 'classic'
+   * @param {string} look - 'modern', 'dark' or 'classic'
    */
   setLook(look) {
     if (!this.host) return;
@@ -936,6 +1089,8 @@ class ScannerProgram {
         y: at.t,
         clearDesktop: true,
       });
+      // the button panel's pictures, tidied for the dark look before they show
+      this.display.beforeDraw = (dirty) => this.darkPictures(dirty);
       // Esc leaves full screen, else the screen; no key typed into the program is one of the app's shortcuts
       this.display.onKey = (e) => {
         // F1 opens About, which is taken out of the Help menu
@@ -986,8 +1141,9 @@ function showScannerProgram() {
     { label: 'Apps', fn: showApps },
     { label: 'BMWeb Scanner' },
   ]);
-  scannerProgram.setLook(scannerProgramLook());
+  scannerProgram.setLook(programLook());
   document.body.classList.add('apps-section', 'scn-page', 'scn-program-page');
+  programLookSwitch(showScannerProgram);
   sbLeft.textContent = 'scanner';
   view.innerHTML = '';
   const leave = () => {
@@ -1010,7 +1166,7 @@ function showScannerProgram() {
   const wrap = document.createElement('div');
   wrap.className = 'scn-program';
   const box = document.createElement('div');
-  box.className = `scn-program-window${scannerProgramLook() === 'modern' ? ' scn-program-modern' : ''}`;
+  box.className = `scn-program-window${programLookClass(programLook())}`;
   wrap.appendChild(box);
   view.appendChild(wrap);
 
@@ -1019,7 +1175,7 @@ function showScannerProgram() {
     box.style.width = '';
     box.style.height = '';
     box.innerHTML = `
-      <div class="scn-program-note${scannerProgramLook() === 'modern' ? ' scn-program-modern' : ''}" role="status">
+      <div class="scn-program-note${programLookClass(programLook())}" role="status">
         <div class="scn-program-note-title">BMWeb Scanner</div>
         <div class="scn-program-note-body">${esc(text)}</div>
       </div>`;

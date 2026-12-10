@@ -268,6 +268,8 @@ function win32ComboBoxClass(kit) {
 
   kit.register('ComboBox', 0x8, function* (w, msg, wp, lp) {
     const s = cb(w);
+    // scroll bar styles belong to the drop-down list, not to the box
+    if (msg === WM.NCCREATE) w.style &= ~(WS.vscroll | WS.hscroll);
     switch (msg) {
       case WM.CREATE: {
         const r = yield* kit.def(w, msg, wp, lp);

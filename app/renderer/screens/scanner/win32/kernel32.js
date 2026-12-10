@@ -332,8 +332,45 @@ function win32Kernel32(host) {
     put64(p + 4, ft);
     put64(p + 12, ft);
     put64(p + 20, ft);
-    m.w32(p + 32, n.dir ? 0 : n.data.length);
+    m.w32(p + 32, files.sizeOf(n));
     host.putStr(p + 44, n.name.slice(n.name.lastIndexOf('\\') + 1), 260);
+  };
+  /** Open a file by its CreateFile disposition; its bytes must be here. */
+  const openFile = (full, access, disp) => {
+    const node = files.get(full);
+    if (node && node.dir) return fail(WIN_ERR.accessDenied, WIN_INVALID);
+    if (!files.parentExists(full))
+      return fail(WIN_ERR.pathNotFound, WIN_INVALID);
+    let data;
+    let err = 0;
+    if (disp === 1) {
+      if (node) return fail(WIN_ERR.fileExists, WIN_INVALID);
+      data = new Uint8Array(0);
+    } else if (disp === 2) {
+      if (node) err = WIN_ERR.alreadyExists;
+      data = new Uint8Array(0);
+    } else if (disp === 3) {
+      if (!node) return fail(WIN_ERR.fileNotFound, WIN_INVALID);
+      data = node.data;
+    } else if (disp === 4) {
+      if (node) err = WIN_ERR.alreadyExists;
+      data = node ? node.data : new Uint8Array(0);
+    } else if (disp === 5) {
+      if (!node) return fail(WIN_ERR.fileNotFound, WIN_INVALID);
+      data = new Uint8Array(0);
+    } else return fail(WIN_ERR.invalidParameter, WIN_INVALID);
+    const f = {
+      kind: 'file',
+      path: full,
+      data: data.slice(),
+      size: data.length,
+      pos: 0,
+      write: !!(access & 0x40000000),
+      dirty: disp !== 3 && disp !== 4,
+    };
+    if (f.dirty) files.writeFile(full, f.data.subarray(0, 0));
+    setErr(err);
+    return host.newHandle(f);
   };
   const atoms = host.atoms;
 
@@ -899,40 +936,15 @@ function win32Kernel32(host) {
         const dev = this.openDevice ? this.openDevice(path, access) : null;
         if (dev) return ok(this.newHandle(dev));
         const full = files.full(path);
-        const node = files.get(full);
-        if (node && node.dir) return fail(WIN_ERR.accessDenied, WIN_INVALID);
-        if (!files.parentExists(full))
-          return fail(WIN_ERR.pathNotFound, WIN_INVALID);
-        let data;
-        let err = 0;
-        if (disp === 1) {
-          if (node) return fail(WIN_ERR.fileExists, WIN_INVALID);
-          data = new Uint8Array(0);
-        } else if (disp === 2) {
-          if (node) err = WIN_ERR.alreadyExists;
-          data = new Uint8Array(0);
-        } else if (disp === 3) {
-          if (!node) return fail(WIN_ERR.fileNotFound, WIN_INVALID);
-          data = node.data;
-        } else if (disp === 4) {
-          if (node) err = WIN_ERR.alreadyExists;
-          data = node ? node.data : new Uint8Array(0);
-        } else if (disp === 5) {
-          if (!node) return fail(WIN_ERR.fileNotFound, WIN_INVALID);
-          data = new Uint8Array(0);
-        } else return fail(WIN_ERR.invalidParameter, WIN_INVALID);
-        const f = {
-          kind: 'file',
-          path: full,
-          data: data.slice(),
-          size: data.length,
-          pos: 0,
-          write: !!(access & 0x40000000),
-          dirty: disp !== 3 && disp !== 4,
-        };
-        if (f.dirty) files.writeFile(full, f.data.subarray(0, 0));
-        setErr(err);
-        return this.newHandle(f);
+        // a file fetched on first read: the program waits until it is here
+        const wait = disp === 3 || disp === 4 ? files.pending(full) : null;
+        const open = () => openFile(full, access, disp);
+        return wait
+          ? (function* () {
+              yield wait;
+              return open();
+            })()
+          : open();
       },
     ],
     ReadFile: [
@@ -1101,13 +1113,23 @@ function win32Kernel32(host) {
     CopyFileA: [
       3,
       function (a, b, failIfExists) {
-        const src = files.readFile(this.str(a));
-        if (!src) return fail(WIN_ERR.fileNotFound);
-        if (failIfExists && files.get(this.str(b)))
-          return fail(WIN_ERR.fileExists);
-        return files.writeFile(this.str(b), src.slice())
-          ? ok(1)
-          : fail(WIN_ERR.pathNotFound);
+        const from = this.str(a);
+        const to = this.str(b);
+        const copy = () => {
+          const src = files.readFile(from);
+          if (!src) return fail(WIN_ERR.fileNotFound);
+          if (failIfExists && files.get(to)) return fail(WIN_ERR.fileExists);
+          return files.writeFile(to, src.slice())
+            ? ok(1)
+            : fail(WIN_ERR.pathNotFound);
+        };
+        const wait = files.pending(from);
+        return wait
+          ? (function* () {
+              yield wait;
+              return copy();
+            })()
+          : copy();
       },
     ],
     SetCurrentDirectoryA: [

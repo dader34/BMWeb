@@ -66,6 +66,9 @@ const GDI_DASHES = {
   4: [9, 3, 3, 3, 3, 3],
 };
 
+/** Pictures up to this many pixels a side take the look's face colour (toolbar pictures, not photographs). */
+const GDI_FACE_PICTURE_MAX = 64;
+
 class Win32Gdi {
   /**
    * @param {Win32Host} host
@@ -281,11 +284,48 @@ class Win32Gdi {
     };
   }
 
+  /**
+   * A small picture just drawn: the colour the program gives its own
+   * windows follows the look there too (host.ownFace).
+   */
+  facePicture(dc, x, y, w, h) {
+    const own = this.host.ownFace;
+    if (own === undefined || !this.host.modern) return;
+    // on a window only: pictures put together in memory keep their colours
+    if (dc.type !== 'window') return;
+    if (
+      Math.abs(w) > GDI_FACE_PICTURE_MAX ||
+      Math.abs(h) > GDI_FACE_PICTURE_MAX
+    )
+      return;
+    const s = this.surface(dc);
+    if (!s || !s.px) return;
+    const rc = this.toSurf(dc, x, y, x + w, y + h);
+    const face = WIN_SYSCOLORS[15];
+    // black lines would not show on the dark look's face
+    const ink = this.host.look === 'dark' ? WIN_SYSCOLORS[18] : 0;
+    for (const c of this.clip(dc)) {
+      const a = rcAnd(c, rc);
+      if (!a) continue;
+      const x1 = Math.min(a.r, s.w);
+      for (let py = Math.max(a.t, 0); py < Math.min(a.b, s.h); py++)
+        for (let px = Math.max(a.l, 0); px < x1; px++) {
+          const i = py * s.w + px;
+          if (s.px[i] === own) s.px[i] = face;
+          else if (s.px[i] === 0) s.px[i] = ink;
+        }
+    }
+  }
+
   /** Colour value of a COLORREF (palette-relative forms reduced to RGB). */
-  rgb(c) {
+  rgb(c, use) {
     c >>>= 0;
-    if (c >>> 24 === 1) return GDI_SYSTEM_PALETTE[c & 0xffff] ?? 0;
-    return c & 0xffffff;
+    c = c >>> 24 === 1 ? (GDI_SYSTEM_PALETTE[c & 0xffff] ?? 0) : c & 0xffffff;
+    // the colour a program gives its own windows follows the look (host.ownFace)
+    if (c === this.host.ownFace && this.host.modern) return WIN_SYSCOLORS[15];
+    // the page may show a program's own colours differently in a look
+    // (host.lookColor; `use` is 'text' for the colour of text)
+    return this.host.lookColor ? this.host.lookColor(c, use) : c;
   }
 
   /**
@@ -308,7 +348,7 @@ class Win32Gdi {
     const bm = this.host.obj(b.bitmap, 'bitmap');
     if (!bm) return solidColor(0);
     const s = bm.surface;
-    const fg = this.rgb(dc.textColor);
+    const fg = this.rgb(dc.textColor, 'text');
     const bg = this.rgb(dc.bkColor);
     return (x, y) => {
       const px = (((x - ox) % s.w) + s.w) % s.w;
@@ -390,7 +430,7 @@ class Win32Gdi {
     if (!s) return;
     const f = host.obj(dc.font, 'font');
     const lf = f.lf;
-    str = winCharsetText(str, lf.charset);
+    str = winCharsetText(str, lf.charset, lf.face);
     const fonts = host.fonts;
     const tm = fonts.metrics(lf);
     let clip = this.clip(dc);
@@ -408,7 +448,7 @@ class Win32Gdi {
     const p = this.toDev(dc, x, y);
     let px = p.x + dc.org.x;
     const py = p.y + dc.org.y;
-    const fg = this.rgb(dc.textColor);
+    const fg = this.rgb(dc.textColor, 'text');
     const widths = [];
     for (let i = 0; i < str.length; i++)
       widths.push(opts.dx ? opts.dx[i] : fonts.width(lf, str[i]));
@@ -422,10 +462,31 @@ class Win32Gdi {
       );
     const x0 = px;
     const k = s.px ? RgbSurface.scale : 1;
+    // smooth glyphs blend into what is there: the same text drawn again on
+    // its own copy would thicken it, so a repeat leaves the sharper copy be
+    let smooth = k > 1;
+    if (smooth && dc.bkMode !== 2) {
+      const stamp = [
+        x0,
+        py,
+        str,
+        f.key || JSON.stringify(lf),
+        fg,
+        clip.map((c) => `${c.l},${c.t},${c.r},${c.b}`).join(';'),
+      ].join('|');
+      if (s.textStamps && s.textStamps.has(stamp)) smooth = false;
+      else
+        (s.textStamps || (s.textStamps = new Map())).set(stamp, {
+          l: x0,
+          t: py,
+          r: x0 + total,
+          b: py + tm.height,
+        });
+    }
     // the sharper copy takes the smooth glyphs; it is kept while the plain ones go in under it
     if (k > 1) s.keepFine = true;
     for (let i = 0; i < str.length; i++) {
-      const fine = k > 1 ? fonts.fineGlyph(lf, str[i], k) : null;
+      const fine = smooth ? fonts.fineGlyph(lf, str[i], k) : null;
       if (fine) rasterFineGlyph(s, clip, px, py, fine, fg);
       rasterGlyph(s, clip, px, py, fonts.glyph(lf, str[i]), fg);
       px += widths[i];
@@ -450,7 +511,10 @@ class Win32Gdi {
   extent(dc, str) {
     const f = this.host.obj(dc.font, 'font');
     return {
-      cx: this.host.fonts.extent(f.lf, str),
+      cx: this.host.fonts.extent(
+        f.lf,
+        winCharsetText(str, f.lf.charset, f.lf.face)
+      ),
       cy: this.host.fonts.metrics(f.lf).height,
     };
   }
@@ -467,8 +531,17 @@ class Win32Gdi {
     const code = (rop >>> 16) & 0xff;
     const uses = rop3Uses(code);
     const d0 = this.toSurf(dst, x, y, x + w, y + h);
-    const flipX = w < 0 !== sw < 0;
-    const flipY = h < 0 !== sh < 0;
+    // mirrored when the two rectangles run opposite ways on their devices
+    // (a mapping mode with a negative extent turns a rectangle over)
+    const turned = (dc, a, b, c, d) => {
+      const p = this.toDev(dc, a, b);
+      const q = this.toDev(dc, a + c, b + d);
+      return { x: q.x < p.x, y: q.y < p.y };
+    };
+    const dt = turned(dst, x, y, w, h);
+    const st = src ? turned(src, sx, sy, sw, sh) : dt;
+    const flipX = dt.x !== st.x;
+    const flipY = dt.y !== st.y;
     let ss = null;
     let s0 = null;
     if (uses.src) {
@@ -487,7 +560,7 @@ class Win32Gdi {
     const patFn = pat ? (px, py) => Math.max(0, pat(px, py)) : null;
     const conv = {};
     if (ss && ss.mono && !ds.mono)
-      conv.fromMono = [this.rgb(dst.textColor), this.rgb(dst.bkColor)];
+      conv.fromMono = [this.rgb(dst.textColor, 'text'), this.rgb(dst.bkColor)];
     else if (ss && !ss.mono && ds.mono) conv.toMono = this.rgb(src.bkColor);
     const clip = this.clip(dst);
     const dw = d0.r - d0.l;
@@ -1589,42 +1662,50 @@ function win32Gdi32(host) {
       9,
       function (h, x, y, w, hh, hs, sx, sy, rop) {
         const dc = D(h);
-        return dc
-          ? gdi.blit(
-              dc,
-              x | 0,
-              y | 0,
-              w | 0,
-              hh | 0,
-              D(hs),
-              sx | 0,
-              sy | 0,
-              w | 0,
-              hh | 0,
-              rop >>> 0
-            )
-          : 0;
+        if (!dc) return 0;
+        const r = gdi.blit(
+          dc,
+          x | 0,
+          y | 0,
+          w | 0,
+          hh | 0,
+          D(hs),
+          sx | 0,
+          sy | 0,
+          w | 0,
+          hh | 0,
+          rop >>> 0
+        );
+        if (hs) gdi.facePicture(dc, x | 0, y | 0, w | 0, hh | 0);
+        // the page may draw over a picture put on a window (host.onPicture)
+        if (hs && dc.type === 'window' && host.onPicture)
+          host.onPicture(host.wm.win(dc.hwnd), x | 0, y | 0);
+        return r;
       },
     ],
     StretchBlt: [
       11,
       function (h, x, y, w, hh, hs, sx, sy, sw, sh, rop) {
         const dc = D(h);
-        return dc
-          ? gdi.blit(
-              dc,
-              x | 0,
-              y | 0,
-              w | 0,
-              hh | 0,
-              D(hs),
-              sx | 0,
-              sy | 0,
-              sw | 0,
-              sh | 0,
-              rop >>> 0
-            )
-          : 0;
+        if (!dc) return 0;
+        const r = gdi.blit(
+          dc,
+          x | 0,
+          y | 0,
+          w | 0,
+          hh | 0,
+          D(hs),
+          sx | 0,
+          sy | 0,
+          sw | 0,
+          sh | 0,
+          rop >>> 0
+        );
+        if (hs) gdi.facePicture(dc, x | 0, y | 0, w | 0, hh | 0);
+        // the page may draw over a picture put on a window (host.onPicture)
+        if (hs && dc.type === 'window' && host.onPicture)
+          host.onPicture(host.wm.win(dc.hwnd), x | 0, y | 0);
+        return r;
       },
     ],
     MaskBlt: [

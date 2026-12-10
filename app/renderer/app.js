@@ -716,6 +716,14 @@ function setScreenLayout(v) {
   const openStart = async () => {
     // a deep link wins
     if (typeof routeApplyHash === 'function' && routeApplyHash()) return;
+    // a one-app offline build opens its app
+    if (
+      typeof window.BMWEB_START_ROUTE === 'string' &&
+      typeof routeApplyHash === 'function'
+    ) {
+      history.replaceState(null, '', '#' + window.BMWEB_START_ROUTE);
+      if (routeApplyHash()) return;
+    }
     if (startChassis) {
       const ids = await api('/api/chassis').catch(() => []);
       if (ids.includes(startChassis)) {

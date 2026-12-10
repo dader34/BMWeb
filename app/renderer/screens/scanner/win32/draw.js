@@ -443,7 +443,7 @@ class Win32Draw {
     if (host.textFilter) str = host.textFilter(str);
     const font = host.obj(dc.font, 'font');
     const lf = font.lf;
-    str = winCharsetText(str, lf.charset);
+    str = winCharsetText(str, lf.charset, lf.face);
     const fonts = host.fonts;
     const tm = fonts.metrics(lf);
     const lh = tm.height + (fmt & 0x200 ? tm.external : 0);
