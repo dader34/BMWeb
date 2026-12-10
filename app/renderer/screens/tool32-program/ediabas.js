@@ -18,7 +18,7 @@
  * @property {(sgbd: string, name: string) => Promise<Array<object|string[]>|null>} table
  * @property {(sgbd: string, job: string) => Promise<string[]>} [comments]
  * @property {(sgbd: string) => Promise<object|null>} [info]
- * @property {(sgbd: string, job: string, para: string) => Promise<{sets: object[], system?: object}>} run
+ * @property {(sgbd: string, job: string, para: string) => Promise<{sets: object[], system?: object, types?: object[]}>} run
  */
 
 /**
@@ -153,7 +153,13 @@ function tool32JobRunner(backend) {
     const system = { OBJECT: sgbd.toLowerCase(), VARIANTE: sgbd.toUpperCase() };
     if (own[job]) return { system, ...(await own[job](sgbd, call.para)) };
     const r = await backend.run(sgbd, job, call.para);
-    return { sets: r.sets || [], system: { ...system, ...(r.system || {}) } };
+    // each result's format, which sizes the number shown
+    const types = Object.assign({}, ...(r.types || []));
+    return {
+      sets: r.sets || [],
+      system: { ...system, ...(r.system || {}) },
+      types,
+    };
   };
 }
 

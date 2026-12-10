@@ -43,14 +43,16 @@ function win32ComboBoxClass(kit) {
   const fontH = (w) =>
     host.fonts.metrics(host.obj(kit.font(w), 'font').lf).height;
   const boxH = (w) => fontH(w) + 8;
-  /** Keep the window one line high. Yields. */
+  /** Keep the window one line high and its edit field filling it. Yields. */
   const fix = function* (w) {
     const s = cb(w);
     const want = boxH(w);
-    if (s.fixing || w.h === want) return;
-    s.fixing = true;
-    yield* wm.setPos(w, 0, 0, 0, w.w, want, 0x16);
-    s.fixing = false;
+    if (s.fixing) return;
+    if (w.h !== want) {
+      s.fixing = true;
+      yield* wm.setPos(w, 0, 0, 0, w.w, want, 0x16);
+      s.fixing = false;
+    }
     if (s.edit)
       yield* wm.setPos(
         s.edit,

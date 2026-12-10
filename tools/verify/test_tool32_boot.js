@@ -102,7 +102,7 @@ vm.runInThisContext(`(async () => {
     tables: async () => ['JOBRESULT'],
     table: async () => [['SB', 'STATUS_TEXT'], ['0xA0', 'OKAY']],
     info: async () => ({ author: 'BMWeb', revision: '1.0' }),
-    run: async () => ({ sets: [{ JOB_STATUS: 'OKAY' }] }),
+    run: async () => ({ sets: [{ ID_SG_ADR: 18, JOB_STATUS: 'OKAY' }], types: [{ ID_SG_ADR: 2 }] }),
   };
   const runner = tool32JobRunner(backend);
   const { host, run } = tool32Machine(T32.files, {
@@ -238,7 +238,8 @@ vm.runInThisContext(`(async () => {
   if (!(await shows(/name\\s*: IDENT[\\s\\S]*Comment for IDENT[\\s\\S]*result\\s*: JOB_STATUS/, 60000)))
     fail('no job information for IDENT: ' + JSON.stringify(rich()));
   click(40, 239, 2);
-  if (!(await shows(/apiJob\\("TESTECU","ident"[\\s\\S]*JOB_STATUS\\s*= OKAY/i, 60000)))
+  // a number is followed by its bytes in hex
+  if (!(await shows(/apiJob\\("TESTECU","ident"[\\s\\S]*JOB_STATUS\\s*= OKAY[\\s\\S]*ID_SG_ADR\\s*= 18\\s+00 12\\s/i, 60000)))
     fail('no results for IDENT: ' + JSON.stringify(rich()));
   for (const b of boxes) console.log('message box:', b);
   if (boxes.length) fail('Tool32 reported an error');

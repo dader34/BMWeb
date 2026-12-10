@@ -388,6 +388,8 @@ function win32Dialogs(host) {
         d.dlg.onCommand = function* (id) {
           if (id === 2 && !cancel) return;
           d.dlg.end = id === 2 ? cancel : id;
+          // wakes the modal loop, which ends on its next message
+          wm.post(d.hwnd, 0, 0, 0);
         };
         let owners = [];
         if (ownerWin && !(ownerWin.style & WS.disabled)) owners = [ownerWin];
