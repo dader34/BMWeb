@@ -583,16 +583,22 @@ class Tool32Program {
     const back = s.px[Math.max(rc.t, 0) * s.w + Math.max(rc.l - 1, 0)];
     if (!this.logo) {
       this.logo = { img: null };
-      const img = new Image();
-      img.onload = () => {
-        this.logo.img = img;
-        if (this.host !== host) return;
-        for (const x of wm.windows.values())
-          if (x.cls && /PictureBox/.test(x.cls.name))
-            wm.invalidate(x, null, true);
-        wm.wake();
-      };
-      img.src = TOOL32_LOGO_SRC;
+      // from its bytes: a picture a page opened from disk loads by address
+      // cannot be read back off a canvas
+      fetch(TOOL32_LOGO_SRC)
+        .then((r) => (r.ok ? r.blob() : Promise.reject(new Error('no logo'))))
+        .then((b) => createImageBitmap(b))
+        .then((img) => {
+          this.logo.img = img;
+          if (this.host !== host) return;
+          for (const x of wm.windows.values())
+            if (x.cls && /PictureBox/.test(x.cls.name))
+              wm.invalidate(x, null, true);
+          wm.wake();
+        })
+        .catch(() => {
+          /* the program runs without the logo */
+        });
     }
     // the box itself goes blank
     for (const v of wm.visRegion(box, {})) {
