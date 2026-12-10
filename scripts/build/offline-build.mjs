@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * @file Package a built dist-web into offline .zip builds: the default,
- * -no-wiring, -complete (with parts catalogue) and an -spdaten add-on.
+ * -no-wiring, -complete (with parts catalogue) and an -spdaten add-on for
+ * the builds without SP-Daten (the default and complete builds hold them).
  *
  * - Refuses without the fault lookup data in dist-web/data.
  * - Repacks data with pack_offline.py unless --no-pack.
@@ -60,11 +61,11 @@ function readVersion() {
 }
 const VER = readVersion();
 
-// variant name -> which data trees to drop
+// variant name -> which data trees to drop, and whether it holds SP-Daten
 const ALL_VARIANTS = [
-  { name: '', dropWiring: false, dropParts: true },
-  { name: '-no-wiring', dropWiring: true, dropParts: true },
-  { name: '-complete', dropWiring: false, dropParts: false },
+  { name: '', dropWiring: false, dropParts: true, spdaten: true },
+  { name: '-no-wiring', dropWiring: true, dropParts: true, spdaten: false },
+  { name: '-complete', dropWiring: false, dropParts: false, spdaten: true },
 ];
 const WANT = arg('variant', 'github'); // github = the two release-asset zips
 const VARIANTS =
@@ -342,8 +343,8 @@ for (const v of VARIANTS) {
     writeFresh(join(stage, 'index.html'), html);
   }
 
-  // release-asset variants leave SP-Daten to their own zip
-  const spdInside = !!SPDATEN && !v.dropParts;
+  // the small variant leaves SP-Daten to their own zip
+  const spdInside = !!SPDATEN && v.spdaten;
   if (SPDATEN && !spdInside)
     rmSync(join(stage, 'data', 'sp-daten'), { recursive: true, force: true });
 
@@ -425,7 +426,7 @@ for (const v of VARIANTS) {
   results.push({ name: v.name, zip: basename(zipPath), size: zsize });
 }
 
-// the SP-Daten add-on, rooted to unzip into an offline build
+// the SP-Daten add-on, rooted to unzip into a build without them
 if (SPDATEN && VARIANTS.some((v) => v.dropParts)) {
   const stageName = `bmweb-${VER}-offline-spdaten`;
   const stage = join(OUT, stageName);
@@ -450,10 +451,11 @@ if (SPDATEN && VARIANTS.some((v) => v.dropParts)) {
       `BMW's program and data files, which WebKFP flashes a module from:\n` +
       `${SPDATEN.families} module families for ${SPDATEN.chassis.join(', ')}.\n\n` +
       `HOW TO ADD IT\n` +
-      `  Unzip this INTO the folder of an offline build (the one holding\n` +
-      `  index.html), so that its data folder gains data/sp-daten. Any\n` +
-      `  bmweb-${VER}-offline build takes it. WebKFP then flashes with no\n` +
-      `  internet.\n\n` +
+      `  Unzip this INTO the folder of an offline build that has none (the\n` +
+      `  folder holding index.html), so that its data folder gains\n` +
+      `  data/sp-daten: the no-wiring build, or the files folder of the\n` +
+      `  WebKFP build. WebKFP then flashes with no internet. The\n` +
+      `  bmweb-${VER}-offline build already holds them.\n\n` +
       `The files are packed (data/sp-daten/packs/*.spk): 40 GB of BMW's\n` +
       `files in a fraction of that. WebKFP unpacks the one it needs and checks\n` +
       `it against the original's length and checksum before using it.\n` +
