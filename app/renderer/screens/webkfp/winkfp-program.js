@@ -24,6 +24,8 @@ const WINKFP_INSTALL_REL = 'winkfp/install-5.3.1.zip';
 const WINKFP_NFS = { root: 'C:\\EC-APPS\\NFS' };
 /** A local copy of the SP-Daten, as a checkout has it. */
 const WINKFP_SPD_LOCAL = 'data/winkfp/sp-daten/';
+/** How long after an export's last file its zip is made. */
+const WINKFP_EXPORT_SETTLE_MS = 1500;
 /** Browser storage for family files from the mirrors (shared with BMWeb's WebKFP). */
 const WINKFP_SPD_CACHE = 'bmweb-webkfp-spdaten-v1';
 /** Routines of the 5.3.1 program run natively. */
@@ -281,6 +283,8 @@ class WinkfpProgram {
     this.onState = null;
     /** programming SGBDs looked up, by name */
     this.provided = new Map();
+    /** an export in progress: the files written so far */
+    this.exporting = null;
     /** a file the program is saving, sent to the browser once written */
     this.saving = null;
     /** the cable, held through a programming session */
@@ -404,6 +408,8 @@ class WinkfpProgram {
       req.save
         ? this.saveAs(req)
         : scannerProgramPickFile(host, req, 'C:\\TEMP');
+    // a folder to import from: the browser's folder picker
+    host.onFolderDialog = () => this.pickFolder();
     // files the program opens in a text editor, shown in a window with Save
     host.onShellExecute = (req) => {
       // a file that is not there opens empty, as in the editor
@@ -1173,8 +1179,45 @@ class WinkfpProgram {
     return { path };
   }
 
+  /**
+   * @private A folder from the user's computer. When one folder inside it
+   * holds an export's log, that folder is the one the program is given.
+   */
+  async pickFolder() {
+    const got = await scannerProgramPickFolder(this.host, 'C:\\TEMP');
+    if (!got) return null;
+    const under = `${got.path}\\`.toUpperCase();
+    const logs = [...this.host.files.nodes.keys()].filter(
+      (k) => k.startsWith(under) && /EXPORT\.LOG$/.test(k)
+    );
+    if (logs.length !== 1) return got;
+    return { path: logs[0].slice(0, logs[0].lastIndexOf('\\')) };
+  }
+
+  /** @private An export's files go to the browser as one zip once the export settles. */
+  exported(full) {
+    const base = `${WINKFP_NFS.root}\\BACKUP\\`.toUpperCase();
+    if (!full.toUpperCase().startsWith(base)) return;
+    const batch = (this.exporting ||= { paths: new Set(), timer: 0 });
+    batch.paths.add(full);
+    clearTimeout(batch.timer);
+    batch.timer = setTimeout(() => {
+      this.exporting = null;
+      const entries = [];
+      for (const path of batch.paths) {
+        const data = this.host.files.readFile(path);
+        if (data)
+          entries.push([path.slice(base.length).replace(/\\/g, '/'), data]);
+      }
+      if (!entries.length) return;
+      const name = entries[0][0].split('/').slice(0, 2).join('-') || 'export';
+      scannerProgramDownload(`webkfp-${name}.zip`, scannerProgramZip(entries));
+    }, WINKFP_EXPORT_SETTLE_MS);
+  }
+
   /** @private A file the program wrote; one it is saving goes to the browser once it settles. */
   written(full) {
+    this.exported(full);
     const s = this.saving;
     if (!s || full.toUpperCase() !== s.full) return;
     clearTimeout(s.timer);

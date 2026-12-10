@@ -48,13 +48,73 @@ function win32SystemExt(host) {
       },
     ],
   });
+  // the shell's memory allocator, as the object programs free picked folders with
+  host.define('bmweb.shmalloc', {
+    QueryInterface: [3, (self, iid, out) => (m.w32(out, self), 0)],
+    AddRef: [1, () => 1],
+    Release: [1, () => 1],
+    Alloc: [2, (self, n) => host.heap.alloc(Math.max(n, 1))],
+    Realloc: [3, () => 0],
+    Free: [2, (self, p) => (p && host.heap.free(p), 0)],
+    GetSize: [2, (self, p) => host.heap.sizeOf(p)],
+    DidAlloc: [2, () => 1],
+    HeapMinimize: [1, () => 0],
+  });
+  const shMalloc = host.dataAlloc(4);
+  {
+    const names = [
+      'QueryInterface',
+      'AddRef',
+      'Release',
+      'Alloc',
+      'Realloc',
+      'Free',
+      'GetSize',
+      'DidAlloc',
+      'HeapMinimize',
+    ];
+    const table = host.dataAlloc(4 * names.length);
+    names.forEach((n, i) =>
+      m.w32(table + 4 * i, host.procAddress('bmweb.shmalloc', n))
+    );
+    m.w32(shMalloc, table);
+  }
+  /** picked folders: item list address -> path */
+  const picked = new Map();
   host.define('shell32.dll', {
     SHGetSpecialFolderLocation: fail(3),
-    SHGetPathFromIDListA: [2, () => 0],
+    SHGetPathFromIDListA: [
+      2,
+      (list, buf) => {
+        const path = picked.get(list);
+        if (path === undefined) return 0;
+        host.putStr(buf, path, 260);
+        return 1;
+      },
+    ],
     SHGetDesktopFolder: fail(1),
-    SHGetMalloc: fail(1),
+    SHGetMalloc: [1, (out) => (m.w32(out, shMalloc), 0)],
     SHGetFileInfoA: [5, () => 0],
-    SHBrowseForFolderA: [1, () => 0],
+    // the page picks the folder through `host.onFolderDialog`
+    SHBrowseForFolderA: [
+      1,
+      function* (info) {
+        if (!host.onFolderDialog) return 0;
+        const title = m.r32(info + 12) ? s(m.r32(info + 12) >>> 0) : '';
+        const res = yield Promise.resolve(host.onFolderDialog({ title }));
+        if (!res || !res.path) return 0;
+        const list = host.heap.alloc(8);
+        picked.set(list, res.path);
+        const name = m.r32(info + 8) >>> 0;
+        if (name)
+          host.putStr(
+            name,
+            res.path.slice(res.path.lastIndexOf('\\') + 1),
+            260
+          );
+        return list;
+      },
+    ],
     SHAddToRecentDocs: [2, () => 0],
     SHAppBarMessage: [2, () => 0],
     ExtractIconA: [3, () => 0],

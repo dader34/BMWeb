@@ -199,8 +199,11 @@ function win32Kernel32Ext(host) {
             : String.fromCharCode(
                 ...Array.from({ length: n }, (_, i) => m.r16(src + 2 * i))
               );
-        if (flags & 0x100) s = s.toLowerCase();
-        if (flags & 0x200) s = s.toUpperCase();
+        // one character in, one out: a letter whose other case is longer stays
+        const each = (f) =>
+          Array.from(s, (c) => (f(c).length === 1 ? f(c) : c)).join('');
+        if (flags & 0x100) s = each((c) => c.toLowerCase());
+        if (flags & 0x200) s = each((c) => c.toUpperCase());
         if (!dn) return s.length;
         for (let i = 0; i < Math.min(s.length, dn); i++)
           m.w16(dst + 2 * i, s.charCodeAt(i));

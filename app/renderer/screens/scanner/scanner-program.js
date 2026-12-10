@@ -11,7 +11,7 @@
  * - While the program holds the cable, BMWeb's own PA Soft link is closed.
  */
 
-/* exported scannerProgram, showScannerProgram, scannerProgramLook, ScannerProgramCable, ScannerProgramKline */
+/* exported scannerProgram, showScannerProgram, scannerProgramLook, ScannerProgramCable, ScannerProgramKline, scannerProgramPickFolder, scannerProgramZip */
 
 /** The program pack's path under the data root. */
 const SCANNER_PROGRAM_REL = 'scanner/program-1.4.0.9.bin.gz';
@@ -110,6 +110,118 @@ function scannerProgramPickFile(host, req, folder) {
     document.body.appendChild(input);
     input.click();
   });
+}
+
+/**
+ * The browser's folder picker: the folder's files are written under `folder`
+ * in the program's file system.
+ * @param {Win32Host} host
+ * @param {string} folder
+ * @returns {Promise<{path: string}|null>} the picked folder's path there
+ */
+function scannerProgramPickFolder(host, folder) {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.webkitdirectory = true;
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      input.remove();
+      resolve(v);
+    };
+    input.addEventListener('cancel', () => finish(null));
+    input.addEventListener('change', async () => {
+      const list = [...(input.files || [])];
+      if (!list.length) return finish(null);
+      const clean = (n) => n.replace(/[\\:*?"<>|]/g, '_');
+      for (const file of list) {
+        const parts = clean(file.webkitRelativePath || file.name).split('/');
+        let dir = folder;
+        if (!host.files.get(dir)) host.files.mkdir(dir);
+        for (const part of parts.slice(0, -1)) {
+          dir += `\\${part}`;
+          if (!host.files.get(dir)) host.files.mkdir(dir);
+        }
+        host.files.writeFile(
+          `${dir}\\${parts[parts.length - 1]}`,
+          new Uint8Array(await file.arrayBuffer())
+        );
+      }
+      const top = clean(list[0].webkitRelativePath || '').split('/')[0];
+      finish({ path: top ? `${folder}\\${top}` : folder });
+    });
+    input.style.display = 'none';
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+/** @private CRC-32 of bytes, as zip files carry it. */
+function scannerProgramCrc(data) {
+  let c = ~0;
+  for (let i = 0; i < data.length; i++) {
+    c ^= data[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return ~c >>> 0;
+}
+
+/**
+ * A zip file of the given files, stored without compression.
+ * @param {Array<[string, Uint8Array]>} entries - [path with forward slashes, bytes]
+ * @returns {Uint8Array}
+ */
+function scannerProgramZip(entries) {
+  const enc = new TextEncoder();
+  const parts = [];
+  const central = [];
+  let at = 0;
+  for (const [path, data] of entries) {
+    const name = enc.encode(path);
+    const crc = scannerProgramCrc(data);
+    const local = new Uint8Array(30 + name.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x800, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, name.length, true);
+    local.set(name, 30);
+    const cen = new Uint8Array(46 + name.length);
+    const cv = new DataView(cen.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x800, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, name.length, true);
+    cv.setUint32(42, at, true);
+    cen.set(name, 46);
+    parts.push(local, data);
+    central.push(cen);
+    at += local.length + data.length;
+  }
+  const size = central.reduce((n, c) => n + c.length, 0);
+  const end = new Uint8Array(22);
+  const ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, size, true);
+  ev.setUint32(16, at, true);
+  const out = new Uint8Array(at + size + 22);
+  let o = 0;
+  for (const p of [...parts, ...central, end]) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
 }
 
 /** Put back the settings the user changed last time, over the bundled ones. */
