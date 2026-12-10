@@ -50,6 +50,9 @@ const scannerProgramText = (s) =>
 /** Words the cable answers itself with its "done" frame: handshake, bus timing, start-up setting. */
 const SCANNER_PROGRAM_CABLE_WORDS = [0xa77a, 0x83f0, 0xb318];
 
+/** How long the program is left to finish laying out before it is shown, ms. */
+const SCANNER_PROGRAM_SETTLE_MS = 250;
+
 /** Size of the maker's logo the unit windows show while they work. */
 const SCANNER_PROGRAM_LOGO = { w: 238, h: 62 };
 
@@ -927,8 +930,33 @@ class ScannerProgram {
       main.onZoom = (on) => this.fullScreen(on);
       main.ncDirty = true;
       host.wm.wake();
+      // shown once the window has taken the additions and stopped moving
+      await this.settled();
     }
     if (this.state === 'starting') this.set('running');
+  }
+
+  /**
+   * A promise for the program having drawn what is queued and gone quiet.
+   * @returns {Promise<void>}
+   * @private
+   */
+  settled() {
+    const wm = this.host.wm;
+    return new Promise((resolve) => {
+      const was = wm.onIdle;
+      const done = () => {
+        if (wm.onIdle === idle) wm.onIdle = was;
+        setTimeout(resolve, SCANNER_PROGRAM_SETTLE_MS);
+      };
+      const idle = () => {
+        if (was) was();
+        done();
+      };
+      wm.onIdle = idle;
+      // a program that never idles is shown all the same
+      setTimeout(done, 1000);
+    });
   }
 
   /**
