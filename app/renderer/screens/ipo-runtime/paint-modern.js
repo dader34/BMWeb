@@ -60,6 +60,15 @@ function ipoLineRows(p) {
       byRow.get(el.row).push(el);
     }
     let first = true;
+    // Readings side by side, each a caption over its unit and value: one row each.
+    const stacked = ipoStackedColumns(els, cellOf);
+    if (stacked) {
+      for (const r of stacked) {
+        rows.push({ ...r, band: first });
+        first = false;
+      }
+      continue;
+    }
     const groups = [...byRow.values()];
     for (let gi = 0; gi < groups.length; gi++) {
       const group = groups[gi];
@@ -118,6 +127,49 @@ function ipoLineRows(p) {
     }
   }
   return rows;
+}
+
+/**
+ * Rows for a line of two or more columns, each texts over one value; null if not that shape.
+ * @param {IpoElement[]} els - the line's elements, sorted by row then column
+ * @param {(el: IpoElement) => IpoCell|undefined} cellOf - painted cell for an element
+ * @returns {Array<{caption: string, parts: string[], cells: IpoRowCell[], trailer: string}>|null}
+ */
+function ipoStackedColumns(els, cellOf) {
+  const textOf = (el) => ((cellOf(el) || {}).text || '').trim();
+  const byCol = new Map();
+  for (const el of els) {
+    if (el.t === 'text' && !textOf(el)) continue;
+    if (!byCol.has(el.col)) byCol.set(el.col, []);
+    byCol.get(el.col).push(el);
+  }
+  if (byCol.size < 2) return null;
+  const out = [];
+  for (const col of [...byCol.keys()].sort((a, b) => a - b)) {
+    const stack = byCol.get(col);
+    const value = stack[stack.length - 1];
+    const texts = stack.slice(0, -1);
+    if (value.t === 'text' || !texts.length) return null;
+    if (texts.some((el) => el.t !== 'text')) return null;
+    const c = cellOf(value);
+    const caption = textOf(texts[0]);
+    out.push({
+      caption,
+      parts: [caption],
+      cells: [
+        {
+          kind: value.t,
+          key: value.key || null,
+          text: c ? c.text : '',
+          on: value.on,
+          off: value.off,
+          meta: c ? c.meta : null,
+        },
+      ],
+      trailer: texts.slice(1).map(textOf).join(' '),
+    });
+  }
+  return out;
 }
 
 /**
