@@ -831,11 +831,12 @@ function win32Kernel32(host) {
         return 1;
       },
     ],
-    // really waits, so timers fall due while the program sleeps
+    // really waits, so timers fall due while the program sleeps, unless
+    // onSleep(ms) returns true: it has passed the time itself
     Sleep: [
       1,
       function* (ms) {
-        if (this.onSleep) return this.onSleep(ms);
+        if (this.onSleep && this.onSleep(ms)) return;
         if (ms) yield new Promise((r) => setTimeout(r, ms));
       },
     ],

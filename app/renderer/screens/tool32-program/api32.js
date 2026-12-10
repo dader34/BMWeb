@@ -40,10 +40,11 @@ function apiErrorNumber(text) {
 /**
  * The format a result value is reported in.
  * @param {any} v
- * @param {string} [declared] - The type the job declares, when known.
+ * @param {string|number} [declared] - The type the job declares or its format, when known.
  * @returns {number}
  */
 function apiResultFormat(v, declared) {
+  if (typeof declared === 'number') return declared;
   const d = String(declared || '').toLowerCase();
   if (typeof v === 'string') return API_FORMAT.text;
   if (v && typeof v === 'object') return API_FORMAT.binary;
@@ -67,6 +68,49 @@ function apiRealText(v) {
   const [mant, exp] = v.toExponential(6).split('e');
   const n = Number(exp);
   return `${mant}E${n < 0 ? '-' : '+'}${String(Math.abs(n)).padStart(3, '0')}`;
+}
+
+/** Integer result types of a text format: [bits, signed]. */
+const API_TEXT_INTEGER = {
+  C: [8, true],
+  B: [8, false],
+  I: [16, true],
+  W: [16, false],
+  L: [32, true],
+  D: [32, false],
+};
+
+/**
+ * A number in an EDIABAS text format, `[-][0][width][.digits]type` with the
+ * type one of C B I W L D (integers), R (real), T (text) or X (hex).
+ * @param {number} v
+ * @param {string} format
+ * @returns {string|null} The text, or null when the format is not one.
+ */
+function apiFormatText(v, format) {
+  const f = /^(-)?(0)?(\d+)?(?:\.(\d+))?([CBIWLDRTX])$/i.exec(format.trim());
+  if (!f) return null;
+  const type = f[5].toUpperCase();
+  let t;
+  if (type === 'X') {
+    t = (v >>> 0).toString(16);
+    t = f[5] === 'X' ? t.toUpperCase() : t;
+  } else if (type === 'R') {
+    t = f[4] === undefined ? apiRealText(v) : v.toFixed(Number(f[4]));
+  } else if (type === 'T') {
+    t = Number.isInteger(v) ? String(v) : apiRealText(v);
+  } else {
+    const [bits, signed] = API_TEXT_INTEGER[type];
+    const n = Math.trunc(v);
+    if (bits === 32) t = String(signed ? n | 0 : n >>> 0);
+    else {
+      const low = n & ((1 << bits) - 1);
+      t = String(signed && low >> (bits - 1) ? low - (1 << bits) : low);
+    }
+  }
+  const width = Number(f[3] || 0);
+  if (f[1]) return t.padEnd(width, ' ');
+  return t.padStart(width, f[2] ? '0' : ' ');
 }
 
 /**
@@ -223,7 +267,8 @@ function win32Api32(host, opts) {
     if (v && typeof v === 'object')
       return Array.from(v, (b) => String.fromCharCode(b & 0xff)).join('');
     if (typeof v === 'boolean') return v ? '1' : '0';
-    if (format && host.sprintfText) return host.sprintfText(format, [v]);
+    const formatted = format ? apiFormatText(v, format) : null;
+    if (formatted !== null) return formatted;
     return Number.isInteger(v) ? String(v) : apiRealText(v);
   };
   const put = (buf, s, max = 1024) => {
@@ -531,4 +576,5 @@ if (typeof module !== 'undefined' && module.exports)
     apiErrorNumber,
     apiResultFormat,
     apiRealText,
+    apiFormatText,
   };

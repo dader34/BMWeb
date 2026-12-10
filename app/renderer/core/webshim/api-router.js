@@ -624,6 +624,8 @@ async function routeRun(rel, sgbd, jobRaw) {
     return jsonResponse({
       job: jobRaw,
       sets: r.sets,
+      // each set's result formats (APIFORMAT_*), where the job gave them
+      types: r.sets.map((set) => set.$types || {}),
       system: systemSet(r.sets, variant),
     });
   } catch (e) {

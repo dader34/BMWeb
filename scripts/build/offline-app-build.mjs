@@ -343,7 +343,7 @@ for (const id of WANT) {
     `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n` +
       `<meta name="viewport" content="width=device-width, initial-scale=1">\n` +
       `<title>${app.title}</title>\n` +
-      `<script>location.replace('${APP_FOLDER}/index.html' + location.hash);</script>\n` +
+      `<script>location.replace('${APP_FOLDER}/index.html' + location.search + location.hash);</script>\n` +
       `</head>\n<body>\n<p><a href="${APP_FOLDER}/index.html">Open ${app.title}</a></p>\n` +
       `</body>\n</html>\n`
   );
