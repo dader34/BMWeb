@@ -463,6 +463,7 @@ class WinkfpProgram {
     this.keepSettings(host);
     this.saveOnIdle(host);
     this.batchControlFile(host);
+    this.noCableWaits(host);
     host.ediabas = { run: (ecu, job, arg) => this.job(ecu, job, arg) };
     win32Boot(host);
     this.host = host;
@@ -489,6 +490,27 @@ class WinkfpProgram {
       host.wm.wake();
     }
     if (this.state === 'starting') this.set('running');
+  }
+
+  /**
+   * @private With no cable the main thread's waits pass at once, since
+   * nothing can answer; with a cable every wait is real. Other threads keep
+   * real time, so a polling thread cannot spin.
+   * @param {object} host
+   */
+  noCableWaits(host) {
+    const clock = host.ticks;
+    let skipped = 0;
+    host.ticks = () => clock() + skipped;
+    host.onSleep = (ms) => {
+      const cable = typeof webBus !== 'undefined' && webBus.connected;
+      const th = host.threads;
+      if (cable || (th && th.current !== th.main)) return false;
+      // INFINITE (0xFFFFFFFF) waits for something else to happen
+      if (ms >= 0xffffffff) return false;
+      skipped += ms;
+      return true;
+    };
   }
 
   /** @private Routines run natively: the same effect as the program's code, in one step. */
