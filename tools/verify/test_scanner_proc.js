@@ -356,6 +356,17 @@ const ok = async (name, fn) => {
           w.toString(16)
         );
       }
+      // a whole-payload word carries any length but never none
+      assert.deepStrictEqual(
+        p.scannerWordTelegram(0x26e3, [1, 2, 3]).pl,
+        [9, 1, 2, 3]
+      );
+      assert.strictEqual(p.scannerWordTelegram(0x26e3, []), null);
+      assert.deepStrictEqual(p.scannerPasoftWord('ds2', [0x54, 7, 8]), {
+        word: 0x9658,
+        payload: [7, 8],
+        mode: 2,
+      });
       // a short payload never fills the cable's other slots with a guess
       assert.strictEqual(p.scannerWordTelegram(0x4769, [0, 1]), null);
       assert.deepStrictEqual(

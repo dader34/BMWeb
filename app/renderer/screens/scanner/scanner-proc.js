@@ -530,7 +530,10 @@ function scannerWordTelegram(word, payload = []) {
   const pl = [];
   for (const x of row.bytes) {
     if (typeof x === 'number') pl.push(x);
-    else if (x.p < payload.length) pl.push(payload[x.p] & 0xff);
+    else if (x.rest) {
+      if (!payload.length) return null;
+      for (const b of payload) pl.push(b & 0xff);
+    } else if (x.p < payload.length) pl.push(payload[x.p] & 0xff);
     // the cable would send stale bytes here: never guess them
     else return null;
   }
@@ -543,7 +546,7 @@ let scannerWordRows = null;
 /**
  * One parsed row of the word table.
  * @param {number} word
- * @returns {{kind: 'ds2'|'kwp', bytes: Array<number|{p: number}>, slots: number}|null}
+ * @returns {{kind: 'ds2'|'kwp', bytes: Array<number|{p?: number, rest?: boolean}>, slots: number, whole: boolean}|null}
  */
 function scannerWordRow(word) {
   if (!scannerWordRows) {
@@ -555,13 +558,18 @@ function scannerWordRow(word) {
     for (const [w, text] of Object.entries(table)) {
       const [kind, ...rest] = text.split(' ');
       const bytes = rest.map((t) =>
-        t[0] === 'p' ? { p: Number(t.slice(1)) } : parseInt(t, 16)
+        t === 'p*'
+          ? { rest: true }
+          : t[0] === 'p'
+            ? { p: Number(t.slice(1)) }
+            : parseInt(t, 16)
       );
       const slots = bytes.reduce(
-        (n, x) => (typeof x === 'number' ? n : Math.max(n, x.p + 1)),
+        (n, x) => (x.p == null ? n : Math.max(n, x.p + 1)),
         0
       );
-      scannerWordRows.set(Number(w), { kind, bytes, slots });
+      const whole = bytes.some((x) => x.rest);
+      scannerWordRows.set(Number(w), { kind, bytes, slots, whole });
     }
   }
   return scannerWordRows.get(word) || null;
@@ -821,7 +829,17 @@ function scannerPasoftWord(kind, pl) {
     );
   }
   for (const [word, row] of scannerWordIndex) {
-    if (row.kind !== kind || row.bytes.length !== pl.length) continue;
+    if (row.kind !== kind) continue;
+    if (row.whole) {
+      const head = row.bytes.length - 1;
+      if (
+        pl.length > head &&
+        row.bytes.every((x, i) => i === head || x === pl[i])
+      )
+        return { word, payload: pl.slice(head), mode: 2 };
+      continue;
+    }
+    if (row.bytes.length !== pl.length) continue;
     const payload = new Array(row.slots).fill(null);
     const fits = row.bytes.every((x, i) => {
       if (typeof x === 'number') return x === pl[i];
