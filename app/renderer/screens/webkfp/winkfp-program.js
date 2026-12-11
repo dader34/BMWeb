@@ -300,7 +300,14 @@ class WinkfpProgram {
   set(state, error = '') {
     this.state = state;
     this.error = error;
+    if (state !== 'loading') this.loaded = null;
     if (this.onState) this.onState(state);
+  }
+
+  /** @private How much of the download is here: 0..1, or null when unknown. */
+  load(fraction) {
+    this.loaded = fraction;
+    if (this.onLoad) this.onLoad(fraction);
   }
 
   /** Start the program once; later calls return the same promise. */
@@ -315,10 +322,10 @@ class WinkfpProgram {
   /** @private */
   async boot() {
     this.set('loading');
-    const [gz, zip] = await Promise.all([
-      hfFetchPack(WINKFP_PROGRAM_REL),
-      hfFetchPack(WINKFP_INSTALL_REL),
-    ]);
+    const [gz, zip] = await scannerProgramPacks(
+      [WINKFP_PROGRAM_REL, WINKFP_INSTALL_REL],
+      (f) => this.load(f)
+    );
     if (!gz || !zip)
       throw new Error('the WebKFP program or its install is not available');
     const install = fflate.unzipSync(zip);
@@ -1542,17 +1549,20 @@ function showWinKfp() {
   box.className = `scn-program-window${winkfpLookClass()}`;
   wrap.appendChild(box);
   view.appendChild(wrap);
-  const note = (title, text) => {
+  const note = (title, text, bar = '') => {
     box.style.width = '';
     box.style.height = '';
     box.innerHTML = `
       <div class="scn-program-note${winkfpLookClass()}" role="status">
         <div class="scn-program-note-title">${esc(title)}</div>
-        <div class="scn-program-note-body">${esc(text)}</div>
+        <div class="scn-program-note-body${bar ? ' scn-program-note-load' : ''}">${esc(text)}${bar}</div>
       </div>`;
   };
+  const loader = scannerProgramLoader(box);
   const render = (state) => {
     if (lastScreen !== showWinKfp) return;
+    if (state === 'starting') loader.starting();
+    else if (state !== 'loading') loader.done();
     if (state === 'running') {
       box.innerHTML = '';
       winkfpProgram.onEscape = leave;
@@ -1560,8 +1570,10 @@ function showWinKfp() {
     } else if (state === 'failed')
       note('WebKFP', `WebKFP could not start: ${winkfpProgram.error}`);
     else if (state === 'off') note('WebKFP', 'WebKFP has closed.');
-    else note('WebKFP', 'Loading...');
+    else if (!box.querySelector('.scn-program-bar'))
+      note('WebKFP', '', SCANNER_PROGRAM_BAR);
   };
+  winkfpProgram.onLoad = (f) => loader.arrived(f);
   winkfpProgram.onState = render;
   winkfpProgram.start();
   render(winkfpProgram.state);

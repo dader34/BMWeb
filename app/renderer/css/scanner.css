@@ -796,6 +796,46 @@ body.program-look-page
   text-align: center;
   font-size: 12px;
 }
+/* the loading note: a bar with its percentage under it, in each look */
+.scn-program-note-body.scn-program-note-load {
+  padding: 20px 14px 18px;
+}
+.scn-program-bar {
+  height: 16px;
+  padding: 1px;
+  background: #fff;
+  border: 1px solid;
+  border-color: #808080 #fff #fff #808080;
+}
+.scn-program-bar-fill {
+  height: 100%;
+  width: 0;
+  background: repeating-linear-gradient(
+    to right,
+    #0a246a 0 8px,
+    transparent 8px 10px
+  );
+}
+.scn-program-bar-pct {
+  margin-top: 10px;
+  text-align: center;
+  font-size: 12px;
+}
+.scn-program-modern .scn-program-bar {
+  height: 6px;
+  padding: 0;
+  background: #d9d9d9;
+  border: 0;
+  border-radius: 3px;
+  overflow: hidden;
+}
+.scn-program-modern .scn-program-bar-fill {
+  background: #0067c0;
+  border-radius: 3px;
+}
+.scn-program-dark .scn-program-bar {
+  background: #3d3d3d;
+}
 /* full screen (the window's maximise button): the program scaled to fit */
 .scn-program.scn-program-full {
   min-height: 0;

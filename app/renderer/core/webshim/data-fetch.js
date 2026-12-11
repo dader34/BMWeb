@@ -142,6 +142,39 @@ async function hfFetchFirst(rel, opts) {
   return null;
 }
 
+/**
+ * A response's bytes, reporting them as they arrive.
+ * @param {Response} r
+ * @param {(loaded: number, total: number) => void} [onProgress]
+ * @returns {Promise<Uint8Array>}
+ */
+async function hfBody(r, onProgress) {
+  if (!onProgress || !r.body || !r.body.getReader)
+    return new Uint8Array(await r.arrayBuffer());
+  // a compressed transfer's length is not the length read
+  const total = r.headers.get('content-encoding')
+    ? 0
+    : Number(r.headers.get('content-length')) || 0;
+  const reader = r.body.getReader();
+  const parts = [];
+  let loaded = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    loaded += value.length;
+    onProgress(loaded, total);
+  }
+  const bytes = new Uint8Array(loaded);
+  let at = 0;
+  for (const p of parts) {
+    bytes.set(p, at);
+    at += p.length;
+  }
+  onProgress(loaded, loaded);
+  return bytes;
+}
+
 /** Browser storage for program packs fetched from the mirrors. */
 const HF_PACK_CACHE = 'bmweb-program-packs-v1';
 
@@ -150,21 +183,26 @@ const HF_PACK_CACHE = 'bmweb-program-packs-v1';
  * else the mirrors. A pack's file name carries its version, so a kept copy
  * never goes stale; older versions of it are dropped when a new one is kept.
  * @param {string} rel - path under the dataset root, e.g. 'winkfp/program-5.3.1.bin.gz'
+ * @param {(loaded: number, total: number) => void} [onProgress] - bytes here so far; total is 0 while unknown
  * @returns {Promise<Uint8Array|null>} null when no source answered
  */
-async function hfFetchPack(rel) {
+async function hfFetchPack(rel, onProgress) {
   const key = HF_MIRRORS[0] + rel;
   let cache;
   try {
     cache = await caches.open(HF_PACK_CACHE);
     const hit = await cache.match(key);
-    if (hit) return new Uint8Array(await hit.arrayBuffer());
+    if (hit) {
+      const kept = new Uint8Array(await hit.arrayBuffer());
+      if (onProgress) onProgress(kept.length, kept.length);
+      return kept;
+    }
   } catch {
     cache = null;
   }
   const r = await hfFetchFirst(rel, { as: 'response' });
   if (!r) return null;
-  const bytes = new Uint8Array(await r.arrayBuffer());
+  const bytes = await hfBody(r, onProgress);
   const local =
     typeof location !== 'undefined' &&
     (!r.url || new URL(r.url, location.href).origin === location.origin);

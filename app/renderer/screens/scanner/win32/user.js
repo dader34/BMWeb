@@ -165,12 +165,17 @@ class Win32User {
     const box = w.painting && rgnBox(w.painting);
     w.painting = null;
     if (box && !(w.style & WS.clipChildren))
-      for (const c of w.children)
-        if (
-          wm.visible(c) &&
-          rcAnd(box, { l: c.x, t: c.y, r: c.x + c.w, b: c.y + c.h })
-        )
-          wm.invalidate(c, null, true, true);
+      for (const c of w.children) {
+        if (!wm.visible(c)) continue;
+        const cx = c.x + c.cl.l;
+        const cy = c.y + c.cl.t;
+        wm.invalidate(
+          c,
+          { l: box.l - cx, t: box.t - cy, r: box.r - cx, b: box.b - cy },
+          true,
+          true
+        );
+      }
     this.showCaret(w);
     this.wm.present();
     return 1;
@@ -883,6 +888,8 @@ class Win32User {
         return 0;
       case SC.move:
       case SC.size:
+        // the page can pin a window in place (w.noMove)
+        if (w.noMove) return 0;
         yield* this.moveSize(w, cmd === SC.move ? HT.caption : lp, lp);
         return 0;
       case SC.keyMenu:
@@ -900,7 +907,8 @@ class Win32User {
       case HT.caption: {
         const top = wm.topLevel(w);
         if (top !== wm.active) yield* wm.activate(top, 2);
-        if (!(w.style & WS.maximize)) yield* this.moveSize(w, HT.caption, lp);
+        if (!(w.style & WS.maximize) && !w.noMove)
+          yield* this.moveSize(w, HT.caption, lp);
         return 0;
       }
       case HT.close:
@@ -1071,6 +1079,12 @@ class Win32User {
         if (ht === HT.caption) {
           x += dx;
           y += dy;
+          // the page can keep a dragged window inside an area (host.dragArea)
+          const area = this.host.dragArea && this.host.dragArea(w);
+          if (area) {
+            x = Math.max(area.l, Math.min(x, area.r - cw));
+            y = Math.max(area.t, Math.min(y, area.b - ch));
+          }
         } else {
           if (ht === HT.left || ht === HT.topLeft || ht === HT.bottomLeft) {
             x += dx;
@@ -1088,7 +1102,8 @@ class Win32User {
           ch = Math.max(ch, 27);
         }
         if (x !== w.x || y !== w.y || cw !== w.w || ch !== w.h) {
-          yield* wm.setPos(w, 0, x, y, cw, ch, SWP.noZOrder | SWP.noActivate);
+          if (cw !== w.w || ch !== w.h || !(yield* this.slide(w, x, y)))
+            yield* wm.setPos(w, 0, x, y, cw, ch, SWP.noZOrder | SWP.noActivate);
           yield* wm.updateNow(wm.desktop, true);
         }
         return msg.msg === WM.LBUTTONUP ? 'done' : true;
@@ -1096,6 +1111,47 @@ class Win32User {
     );
     yield* wm.setCapture(null);
     yield* wm.send(w, WM.EXITSIZEMOVE, 0, 0);
+  }
+
+  /**
+   * @private Move the front window by copying its picture; only what it
+   * uncovers is repainted. Yields; false when the picture cannot be copied.
+   * @param {Win32Window} w
+   * @param {number} x - new place
+   * @param {number} y
+   */
+  *slide(w, x, y) {
+    const wm = this.wm;
+    const sf = wm.screen;
+    const o = wm.windowRect(w);
+    const dx = x - w.x;
+    const dy = y - w.y;
+    const n = { l: o.l + dx, t: o.t + dy, r: o.r + dx, b: o.b + dy };
+    const inside = (rc) =>
+      rc.l >= 0 && rc.t >= 0 && rc.r <= sf.w && rc.b <= sf.h;
+    const front = wm.desktop.children.find((c) => wm.visible(c));
+    if (w.parent !== wm.desktop || front !== w || !inside(o) || !inside(n))
+      return false;
+    const bits = rasterSave(sf, o);
+    yield* wm.setPos(
+      w,
+      0,
+      x,
+      y,
+      w.w,
+      w.h,
+      SWP.noZOrder | SWP.noActivate | SWP.noRedraw
+    );
+    rasterRestore(sf, { ...bits, l: n.l, t: n.t, r: n.r, b: n.b });
+    const apart = n.l >= o.r || n.r <= o.l || n.t >= o.b || n.b <= o.t;
+    if (apart) wm.invalidateScreen(o);
+    else {
+      if (dy > 0) wm.invalidateScreen({ ...o, b: n.t });
+      if (dy < 0) wm.invalidateScreen({ ...o, t: n.b });
+      if (dx > 0) wm.invalidateScreen({ ...o, r: n.l });
+      if (dx < 0) wm.invalidateScreen({ ...o, l: n.r });
+    }
+    return true;
   }
 
   /**

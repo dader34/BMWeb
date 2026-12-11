@@ -112,7 +112,8 @@ const isMobileViewport = () =>
 const inpaFirstScreen = () =>
   (typeof showNcsExpert === 'function' && lastScreen === showNcsExpert) ||
   (typeof showWebKfp === 'function' && lastScreen === showWebKfp) ||
-  (typeof showWinKfp === 'function' && lastScreen === showWinKfp);
+  (typeof showWinKfp === 'function' && lastScreen === showWinKfp) ||
+  (typeof showNcsProgram === 'function' && lastScreen === showNcsProgram);
 
 /**
  * The layout setting for the screen showing: the saved choice, else the screen's default.

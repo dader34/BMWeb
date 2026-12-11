@@ -97,7 +97,7 @@ class Win32Icons {
     const img = res.find(cursor ? 1 : 3, best.id);
     if (!img) return 0;
     const own = this.fromImage(res.data(img).at, cursor);
-    const d = (!cursor && host.iconFilter && host.iconFilter(own)) || own;
+    const d = (!cursor && host.iconFilter && host.iconFilter(own, name)) || own;
     const css = cursor ? this.cssCursor(d) : null;
     return this.make(d.w, d.h, d.color, d.mask, {
       hot: d.hot || undefined,

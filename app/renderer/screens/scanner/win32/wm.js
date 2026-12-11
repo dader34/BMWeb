@@ -1178,8 +1178,15 @@ class Win32Windows {
           b: co.y + area.b,
         });
         if (!sr) continue;
-        c.ncDirty = true;
         const cc = this.clientOrigin(c);
+        // the frame repaints only when the rectangle reaches it
+        if (
+          sr.l < cc.x ||
+          sr.t < cc.y ||
+          sr.r > cc.x + c.cl.r - c.cl.l ||
+          sr.b > cc.y + c.cl.b - c.cl.t
+        )
+          c.ncDirty = true;
         this.invalidate(
           c,
           { l: sr.l - cc.x, t: sr.t - cc.y, r: sr.r - cc.x, b: sr.b - cc.y },
@@ -1204,8 +1211,15 @@ class Win32Windows {
           if (c.reach && rcAnd(this.showRect(c), rc)) walk(c.children);
           continue;
         }
-        c.ncDirty = true;
         const cc = this.clientOrigin(c);
+        // the frame repaints only when the rectangle reaches it
+        if (
+          sr.l < cc.x ||
+          sr.t < cc.y ||
+          sr.r > cc.x + c.cl.r - c.cl.l ||
+          sr.b > cc.y + c.cl.b - c.cl.t
+        )
+          c.ncDirty = true;
         this.invalidate(
           c,
           { l: sr.l - cc.x, t: sr.t - cc.y, r: sr.r - cc.x, b: sr.b - cc.y },
@@ -1363,7 +1377,12 @@ class Win32Windows {
         this.invalidate(w, null, true, true);
       }
     }
-    if (flags & SWP.hideWindow && this.active === w)
+    // hidden without activation, a window stays the active one
+    if (
+      flags & SWP.hideWindow &&
+      !(flags & SWP.noActivate) &&
+      this.active === w
+    )
       yield* this.activateNext(w);
     if (
       nowVisible &&
@@ -1422,7 +1441,7 @@ class Win32Windows {
     switch (cmd) {
       case 0:
         show = false;
-        flags |= SWP.hideWindow | SWP.noActivate;
+        flags |= SWP.hideWindow;
         break;
       case 4:
       case 8:

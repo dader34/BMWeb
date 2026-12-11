@@ -68,11 +68,11 @@ function win32Dialogs(host) {
             if (dlg.onCommand) yield* dlg.onCommand(2, 0, 0);
             return 0;
           case WM.CTLCOLORSTATIC: {
-            // a read-only text box shown white, as a text viewer has it
+            // a read-only text box in the window colour, as a text viewer has it
             const dc = host.obj(wp, 'dc');
             if (dlg.white && lp === dlg.white.hwnd && dc) {
-              dc.bkColor = 0xffffff;
-              return host.gdi.stock[0];
+              dc.bkColor = WIN_SYSCOLORS[5];
+              return user.sysBrushes[5];
             }
             break;
           }
@@ -408,7 +408,8 @@ function win32Dialogs(host) {
    * A text file in a window of its own, with Save... and OK; with onEdit the
    * text can be changed and Save hands it back. It does not block the
    * program. Yields.
-   * @param {{title: string, text: string, owner?: number, onSave?: () => void, onEdit?: (text: string) => void}} o
+   * @param {{title: string, text: string, owner?: number, onSave?: () => void, onEdit?: (text: string) => void, action?: {label: string, run: () => void}}} o
+   *   action: one more button; it closes the window, then runs.
    */
   host.textWindow = function* (o) {
     const font = host.newHandle({
@@ -502,23 +503,28 @@ function win32Dialogs(host) {
             [2, 'Cancel', true],
           ]
         : [
+            [4, o.action ? o.action.label : '', !!o.action, 150],
             [3, '&Save...', !!o.onSave],
             [1, 'OK', true],
           ]
     ).filter(([, , on]) => on);
     const made = [];
+    let right = clientW - margin;
+    const lefts = [];
+    for (let i = buttons.length - 1; i >= 0; i--) {
+      right -= buttons[i][3] || bw;
+      lefts[i] = right;
+      right -= 6;
+    }
     for (let i = 0; i < buttons.length; i++) {
-      const [id, name] = buttons[i];
+      const [id, name, , width] = buttons[i];
       const b = yield* create(
         'Button',
         name,
         WS.child | WS.visible | WS.tabStop | (id === 1 ? 1 : 0),
-        clientW -
-          margin -
-          (buttons.length - i) * bw -
-          (buttons.length - 1 - i) * 6,
+        lefts[i],
         by,
-        bw,
+        width || bw,
         bh,
         d,
         id
@@ -533,7 +539,8 @@ function win32Dialogs(host) {
         if (o.onSave) o.onSave();
         return;
       }
-      if (id !== 1 && id !== 2) return;
+      if (id !== 1 && id !== 2 && id !== 4) return;
+      if (id === 4) setTimeout(o.action.run, 0);
       if (id === 1 && o.onEdit) o.onEdit(String(box.text || ''));
       if (!d.destroyed) yield* wm.destroy(d);
       host.closeHandle(font);
