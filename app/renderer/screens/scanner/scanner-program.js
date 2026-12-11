@@ -11,7 +11,7 @@
  * - While the program holds the cable, BMWeb's own PA Soft link is closed.
  */
 
-/* exported scannerProgram, showScannerProgram, scannerProgramLook, ScannerProgramCable, ScannerProgramKline, scannerProgramPickFolder, scannerProgramZip */
+/* exported scannerProgramPacks, SCANNER_PROGRAM_BAR, scannerProgramLoader, scannerProgram, showScannerProgram, scannerProgramLook, ScannerProgramCable, ScannerProgramKline, scannerProgramPickFolder, scannerProgramZip */
 
 /** The program pack's path under the data root. */
 const SCANNER_PROGRAM_REL = 'scanner/program-1.4.0.9.bin.gz';
@@ -75,6 +75,71 @@ function scannerProgramSettings(reg) {
     }
   }
   return out;
+}
+
+/**
+ * Fetch program packs, reporting how much of them is here.
+ * @param {string[]} rels - paths under the data root
+ * @param {(fraction: number|null) => void} onFraction - 0..1, or null while a size is unknown
+ * @returns {Promise<(Uint8Array|null)[]>}
+ */
+function scannerProgramPacks(rels, onFraction) {
+  const got = rels.map(() => ({ loaded: 0, total: 0 }));
+  return Promise.all(
+    rels.map((rel, i) =>
+      hfFetchPack(rel, (loaded, total) => {
+        got[i] = { loaded, total };
+        const sum = (k) => got.reduce((n, g) => n + g[k], 0);
+        onFraction(
+          got.every((g) => g.total > 0) ? sum('loaded') / sum('total') : null
+        );
+      })
+    )
+  );
+}
+
+/** The bar and percentage of a program's loading note. */
+const SCANNER_PROGRAM_BAR =
+  '<div class="scn-program-bar"><div class="scn-program-bar-fill"></div></div>' +
+  '<div class="scn-program-bar-pct">0%</div>';
+/** The bar's share for the download; starting creeps through the rest. */
+const SCANNER_PROGRAM_BAR_DOWNLOAD = 50;
+/** How far the bar may creep while starting, and the share of the way left it takes per tick. */
+const SCANNER_PROGRAM_BAR_CREEP = { to: 97, rate: 0.02, tickMs: 100 };
+
+/**
+ * Drives the loading bar shown inside an element.
+ * @param {HTMLElement} box
+ * @returns {{arrived: (fraction: number|null) => void, starting: () => void, done: () => void}}
+ */
+function scannerProgramLoader(box) {
+  const C = SCANNER_PROGRAM_BAR_CREEP;
+  let shown = 0;
+  let floor = 0;
+  let ceiling = SCANNER_PROGRAM_BAR_DOWNLOAD;
+  const timer = setInterval(() => {
+    if (!box.isConnected) return clearInterval(timer);
+    const fill = box.querySelector('.scn-program-bar-fill');
+    const pct = box.querySelector('.scn-program-bar-pct');
+    if (!fill || !pct) return;
+    const from = Math.max(shown, floor);
+    shown = from + (ceiling - from) * C.rate;
+    fill.style.width = `${shown.toFixed(1)}%`;
+    pct.textContent = `${Math.floor(shown)}%`;
+  }, C.tickMs);
+  return {
+    arrived(fraction) {
+      if (fraction !== null && ceiling === SCANNER_PROGRAM_BAR_DOWNLOAD)
+        floor = Math.max(floor, SCANNER_PROGRAM_BAR_DOWNLOAD * fraction);
+    },
+    starting() {
+      floor = Math.max(floor, SCANNER_PROGRAM_BAR_DOWNLOAD);
+      ceiling = C.to;
+    },
+    done() {
+      clearInterval(timer);
+    },
+  };
 }
 
 /**
@@ -821,7 +886,14 @@ class ScannerProgram {
   set(state, error = '') {
     this.state = state;
     this.error = error;
+    if (state !== 'loading') this.loaded = null;
     if (this.onState) this.onState();
+  }
+
+  /** @private How much of the download is here: 0..1, or null when unknown. */
+  load(fraction) {
+    this.loaded = fraction;
+    if (this.onLoad) this.onLoad(fraction);
   }
 
   /** Start the program once; later calls return the same promise. */
@@ -836,7 +908,9 @@ class ScannerProgram {
   /** @private */
   async boot() {
     this.set('loading');
-    const gz = await hfFetchPack(SCANNER_PROGRAM_REL);
+    const [gz] = await scannerProgramPacks([SCANNER_PROGRAM_REL], (f) =>
+      this.load(f)
+    );
     if (!gz) throw new Error('the program pack is not available');
     const pack = fflate.gunzipSync(gz);
     const headLen = new DataView(pack.buffer, pack.byteOffset, 4).getUint32(
@@ -1311,15 +1385,16 @@ function showScannerProgram() {
   view.appendChild(wrap);
 
   // a message window drawn like the program's own dialogs
-  const note = (text) => {
+  const note = (text, bar = '') => {
     box.style.width = '';
     box.style.height = '';
     box.innerHTML = `
       <div class="scn-program-note${programLookClass(programLook())}" role="status">
         <div class="scn-program-note-title">BMWeb Scanner</div>
-        <div class="scn-program-note-body">${esc(text)}</div>
+        <div class="scn-program-note-body${bar ? ' scn-program-note-load' : ''}">${esc(text)}${bar}</div>
       </div>`;
   };
+  const loader = scannerProgramLoader(box);
   const classic = () => {
     scannerProgram.onState = null;
     scannerProgram.shown(false);
@@ -1328,6 +1403,8 @@ function showScannerProgram() {
   const paint = () => {
     if (!box.isConnected) return;
     const p = scannerProgram;
+    if (p.state === 'starting') loader.starting();
+    else if (p.state !== 'loading') loader.done();
     if (p.state === 'running') {
       box.innerHTML = '';
       p.shown(true);
@@ -1341,8 +1418,10 @@ function showScannerProgram() {
       else classic();
     } else if (p.state === 'off' && p.started)
       note('BMWeb Scanner has closed. Reload the page to start it again.');
-    else note('Loading...');
+    else if (!box.querySelector('.scn-program-bar'))
+      note('', SCANNER_PROGRAM_BAR);
   };
+  scannerProgram.onLoad = (f) => loader.arrived(f);
   try {
     localStorage.setItem(SCANNER_PROGRAM_USED, '1');
   } catch {

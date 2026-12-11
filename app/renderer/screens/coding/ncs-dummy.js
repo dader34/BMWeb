@@ -3,7 +3,8 @@
  * current parameters and allowed parameters; changes become FSW_PSW.MAN.
  */
 
-/* exported ncsDummyRows, ncsDummyMan, ncsDummyVariant, ncsBindDummy */
+/* exported ncsDummyRows, ncsDummyMan, ncsDummyVariant, ncsDummyEditor,
+   ncsBindDummy */
 /* global ncsFiles, ncsSaveFiles, ncsParseMan, ncsParamHex, ncsDownload,
    datLabel, datI18n, moduleFunctions, ncsSlots, ncsDatenFile */
 
@@ -116,6 +117,147 @@ function ncsDummyVariant(daten, chassis, trc) {
 }
 
 /**
+ * The editor table in its own window.
+ * @param {HTMLElement} win - element the window is put in
+ * @param {{mod: object, file: string|null}} desc - the module the trace is from
+ * @param {object[]} rows - from ncsDummyRows
+ * @param {string[]} unknown - trace functions not described
+ * @param {string} origin - where the trace came from, for the header
+ * @param {boolean} canCode - offer Save & code ECU
+ * @returns {Promise<{button: string, man: {text: string, count: number}}|null>}
+ */
+function ncsDummyEditor(win, desc, rows, unknown, origin, canCode) {
+  return new Promise((resolve) => {
+    const picks = new Map();
+    const shade = document.createElement('div');
+    shade.className = 'wkfp-shade';
+    const dlg = document.createElement('div');
+    dlg.className = 'wkfp-dlg ncsd-dlg';
+    dlg.setAttribute('role', 'dialog');
+    const sg = String(desc.mod.umrsg || desc.mod.sgbd).toUpperCase();
+    dlg.innerHTML =
+      `<div class="wkfp-dlg-title"><span>Trace editor - ${esc(sg)}${
+        desc.file ? ` (${esc(desc.file)})` : ''
+      }</span><button class="wkfp-x" aria-label="Close">&#x2715;</button></div>` +
+      '<div class="wkfp-dlg-body ncsd-body">' +
+      '<div class="ncsd-bar">' +
+      '<input class="wkfp-input ncsd-filter" type="search" placeholder="Filter (English or keyword)">' +
+      '<label class="ncsd-only"><input type="checkbox" class="ncsd-changed"> Changed only</label>' +
+      `<span class="ncsd-count"></span></div>` +
+      `<div class="ncsd-origin">${esc(rows.length)} functions from ${esc(origin)}${
+        unknown.length
+          ? ` · ${esc(unknown.length)} in the trace not in this coding file`
+          : ''
+      }</div>` +
+      '<div class="ncsd-scroll"><table class="ncsd-table"><thead><tr>' +
+      '<th>Function</th><th>Holds</th><th>Set to</th></tr></thead>' +
+      '<tbody></tbody></table></div></div>' +
+      '<div class="wkfp-dlg-btns">' +
+      (canCode
+        ? '<button class="wkfp-btn" data-b="code">Save &amp; code ECU</button>'
+        : '') +
+      '<button class="wkfp-btn" data-b="save">Save FSW_PSW.MAN</button>' +
+      '<button class="wkfp-btn" data-b="download">Save &amp; download</button>' +
+      '<button class="wkfp-btn" data-b="cancel">Cancel</button></div>';
+    shade.appendChild(dlg);
+    win.appendChild(shade);
+    if (typeof wkfpDraggable === 'function') wkfpDraggable(dlg);
+
+    const body = dlg.querySelector('tbody');
+    const filter = dlg.querySelector('.ncsd-filter');
+    const onlyChanged = dlg.querySelector('.ncsd-changed');
+    const count = dlg.querySelector('.ncsd-count');
+    const optText = (o) =>
+      o.label
+        ? `${o.label}  (${o.name})`
+        : `${o.name}${o.hex && !/^wert_/i.test(o.name) ? `  = ${o.hex}` : ''}`;
+
+    const trs = rows.map((r) => {
+      const tr = document.createElement('tr');
+      const cur = r.options.find(
+        (o) => o.name.toLowerCase() === r.psw.toLowerCase()
+      );
+      tr.innerHTML =
+        `<td><div class="ncsd-en">${esc(r.label || r.fsw)}</div>` +
+        (r.label ? `<div class="ncsd-kw">${esc(r.fsw)}</div>` : '') +
+        '</td>' +
+        `<td><div>${esc(cur && cur.label ? cur.label : r.psw)}</div>` +
+        `<div class="ncsd-kw">${esc(cur && cur.label ? r.psw : '')}${
+          r.hex ? ` ${esc(r.hex)}` : ''
+        }</div></td>` +
+        '<td><select class="wkfp-input ncsd-sel"></select></td>';
+      const sel = tr.querySelector('select');
+      r.options.forEach((o, i) => {
+        const op = document.createElement('option');
+        op.value = String(i);
+        op.textContent = optText(o);
+        if (cur === o) op.selected = true;
+        sel.appendChild(op);
+      });
+      sel.onchange = () => {
+        const o = r.options[Number(sel.value)];
+        // the held parameter, or another name for the same data
+        if (
+          o.name.toLowerCase() === r.psw.toLowerCase() ||
+          (r.hex && o.hex === r.hex)
+        )
+          picks.delete(r.fsw);
+        else picks.set(r.fsw, o.name);
+        tr.classList.toggle('ncsd-changed-row', picks.has(r.fsw));
+        refresh();
+      };
+      tr.dataset.text = `${r.label} ${r.fsw} ${r.options
+        .map((o) => `${o.label} ${o.name}`)
+        .join(' ')}`.toLowerCase();
+      body.appendChild(tr);
+      return { tr, r };
+    });
+
+    function refresh() {
+      const q = filter.value.trim().toLowerCase();
+      let shown = 0;
+      for (const { tr, r } of trs) {
+        const on =
+          (!q || tr.dataset.text.includes(q)) &&
+          (!onlyChanged.checked || picks.has(r.fsw));
+        tr.hidden = !on;
+        if (on) shown++;
+      }
+      count.textContent = `${shown} shown · ${picks.size} changed`;
+      const code = dlg.querySelector('[data-b="code"]');
+      if (code) code.disabled = !picks.size;
+    }
+    filter.oninput = refresh;
+    onlyChanged.onchange = refresh;
+    refresh();
+
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close('cancel');
+      } else if (/^F\d$/.test(e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    function close(button) {
+      shade.remove();
+      document.removeEventListener('keydown', onKey, true);
+      resolve(
+        button === 'cancel' ? null : { button, man: ncsDummyMan(rows, picks) }
+      );
+    }
+    dlg.querySelector('.wkfp-x').onclick = () => close('cancel');
+    dlg
+      .querySelectorAll('.wkfp-dlg-btns .wkfp-btn')
+      .forEach((b) => (b.onclick = () => close(b.dataset.b)));
+    filter.focus();
+  });
+}
+
+/**
  * Bind the trace editor action to the NCS window.
  * @param {object} ctx - render context
  * @param {object} actions - the window's other actions
@@ -223,7 +365,14 @@ function ncsBindDummy(ctx, actions) {
       !!state.read &&
       String(state.read.mod.umrsg || state.read.mod.sgbd) ===
         String(desc.mod.umrsg || desc.mod.sgbd);
-    const result = await editorWindow(desc, rows, unknown, origin, sameModule);
+    const result = await ncsDummyEditor(
+      win,
+      desc,
+      rows,
+      unknown,
+      origin,
+      sameModule
+    );
     if (!result) return;
     const f = ncsFiles();
     f.man = result.man.text;
@@ -244,141 +393,6 @@ function ncsBindDummy(ctx, actions) {
         ? 'Code the control unit with Execute job (SG_CODIEREN).'
         : 'Read the control unit (Process ECU), then Execute job (SG_CODIEREN).'
     );
-  }
-
-  /**
-   * The editor table in its own window.
-   * @returns {Promise<{button: string, man: {text: string, count: number}}|null>}
-   */
-  function editorWindow(desc, rows, unknown, origin, canCode) {
-    return new Promise((resolve) => {
-      const picks = new Map();
-      const shade = document.createElement('div');
-      shade.className = 'wkfp-shade';
-      const dlg = document.createElement('div');
-      dlg.className = 'wkfp-dlg ncsd-dlg';
-      dlg.setAttribute('role', 'dialog');
-      const sg = String(desc.mod.umrsg || desc.mod.sgbd).toUpperCase();
-      dlg.innerHTML =
-        `<div class="wkfp-dlg-title"><span>Trace editor - ${esc(sg)}${
-          desc.file ? ` (${esc(desc.file)})` : ''
-        }</span><button class="wkfp-x" aria-label="Close">&#x2715;</button></div>` +
-        '<div class="wkfp-dlg-body ncsd-body">' +
-        '<div class="ncsd-bar">' +
-        '<input class="wkfp-input ncsd-filter" type="search" placeholder="Filter (English or keyword)">' +
-        '<label class="ncsd-only"><input type="checkbox" class="ncsd-changed"> Changed only</label>' +
-        `<span class="ncsd-count"></span></div>` +
-        `<div class="ncsd-origin">${esc(rows.length)} functions from ${esc(origin)}${
-          unknown.length
-            ? ` · ${esc(unknown.length)} in the trace not in this coding file`
-            : ''
-        }</div>` +
-        '<div class="ncsd-scroll"><table class="ncsd-table"><thead><tr>' +
-        '<th>Function</th><th>Holds</th><th>Set to</th></tr></thead>' +
-        '<tbody></tbody></table></div></div>' +
-        '<div class="wkfp-dlg-btns">' +
-        (canCode
-          ? '<button class="wkfp-btn" data-b="code">Save &amp; code ECU</button>'
-          : '') +
-        '<button class="wkfp-btn" data-b="save">Save FSW_PSW.MAN</button>' +
-        '<button class="wkfp-btn" data-b="download">Save &amp; download</button>' +
-        '<button class="wkfp-btn" data-b="cancel">Cancel</button></div>';
-      shade.appendChild(dlg);
-      win.appendChild(shade);
-      if (typeof wkfpDraggable === 'function') wkfpDraggable(dlg);
-
-      const body = dlg.querySelector('tbody');
-      const filter = dlg.querySelector('.ncsd-filter');
-      const onlyChanged = dlg.querySelector('.ncsd-changed');
-      const count = dlg.querySelector('.ncsd-count');
-      const optText = (o) =>
-        o.label
-          ? `${o.label}  (${o.name})`
-          : `${o.name}${o.hex && !/^wert_/i.test(o.name) ? `  = ${o.hex}` : ''}`;
-
-      const trs = rows.map((r) => {
-        const tr = document.createElement('tr');
-        const cur = r.options.find(
-          (o) => o.name.toLowerCase() === r.psw.toLowerCase()
-        );
-        tr.innerHTML =
-          `<td><div class="ncsd-en">${esc(r.label || r.fsw)}</div>` +
-          (r.label ? `<div class="ncsd-kw">${esc(r.fsw)}</div>` : '') +
-          '</td>' +
-          `<td><div>${esc(cur && cur.label ? cur.label : r.psw)}</div>` +
-          `<div class="ncsd-kw">${esc(cur && cur.label ? r.psw : '')}${
-            r.hex ? ` ${esc(r.hex)}` : ''
-          }</div></td>` +
-          '<td><select class="wkfp-input ncsd-sel"></select></td>';
-        const sel = tr.querySelector('select');
-        r.options.forEach((o, i) => {
-          const op = document.createElement('option');
-          op.value = String(i);
-          op.textContent = optText(o);
-          if (cur === o) op.selected = true;
-          sel.appendChild(op);
-        });
-        sel.onchange = () => {
-          const o = r.options[Number(sel.value)];
-          // the held parameter, or another name for the same data
-          if (
-            o.name.toLowerCase() === r.psw.toLowerCase() ||
-            (r.hex && o.hex === r.hex)
-          )
-            picks.delete(r.fsw);
-          else picks.set(r.fsw, o.name);
-          tr.classList.toggle('ncsd-changed-row', picks.has(r.fsw));
-          refresh();
-        };
-        tr.dataset.text = `${r.label} ${r.fsw} ${r.options
-          .map((o) => `${o.label} ${o.name}`)
-          .join(' ')}`.toLowerCase();
-        body.appendChild(tr);
-        return { tr, r };
-      });
-
-      function refresh() {
-        const q = filter.value.trim().toLowerCase();
-        let shown = 0;
-        for (const { tr, r } of trs) {
-          const on =
-            (!q || tr.dataset.text.includes(q)) &&
-            (!onlyChanged.checked || picks.has(r.fsw));
-          tr.hidden = !on;
-          if (on) shown++;
-        }
-        count.textContent = `${shown} shown · ${picks.size} changed`;
-        const code = dlg.querySelector('[data-b="code"]');
-        if (code) code.disabled = !picks.size;
-      }
-      filter.oninput = refresh;
-      onlyChanged.onchange = refresh;
-      refresh();
-
-      const onKey = (e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          close('cancel');
-        } else if (/^F\d$/.test(e.key)) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
-      };
-      document.addEventListener('keydown', onKey, true);
-      function close(button) {
-        shade.remove();
-        document.removeEventListener('keydown', onKey, true);
-        resolve(
-          button === 'cancel' ? null : { button, man: ncsDummyMan(rows, picks) }
-        );
-      }
-      dlg.querySelector('.wkfp-x').onclick = () => close('cancel');
-      dlg
-        .querySelectorAll('.wkfp-dlg-btns .wkfp-btn')
-        .forEach((b) => (b.onclick = () => close(b.dataset.b)));
-      filter.focus();
-    });
   }
 
   return { traceEditor };

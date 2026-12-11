@@ -281,7 +281,9 @@ class Tool32Program {
   /** @private */
   async boot() {
     this.set('loading');
-    const gz = await hfFetchPack(TOOL32_PROGRAM_REL);
+    const [gz] = await scannerProgramPacks([TOOL32_PROGRAM_REL], (f) => {
+      if (this.onLoad) this.onLoad(f);
+    });
     if (!gz) throw new Error('the program pack is not available');
     const files = tool32Unpack(gz);
     const sgbds =
@@ -919,21 +921,30 @@ function showTool32Program() {
       h: fit(wrap.clientHeight || window.innerHeight - 60, S.minH, S.maxH),
     };
   }
-  const note = (text, again = false) => {
+  const note = (text, again = false, bar = '') => {
     box.style.width = '';
     box.style.height = '';
     box.innerHTML = `
       <div class="scn-program-note${programLookClass(programLook())}" role="status">
         <div class="scn-program-note-title">Web32</div>
-        <div class="scn-program-note-body">${esc(text)}</div>
+        <div class="scn-program-note-body${bar ? ' scn-program-note-load' : ''}">${esc(text)}${bar}</div>
         ${again ? '<button type="button" class="t32p-again">Start Tool32 again</button>' : ''}
       </div>`;
     const b = box.querySelector('.t32p-again');
     if (b) b.addEventListener('click', () => tool32Program.restart());
   };
+  // one per start: the program can be started again
+  let loader = null;
   const paint = () => {
     if (!box.isConnected) return;
     const p = tool32Program;
+    const busy = p.state === 'loading' || p.state === 'starting';
+    if (busy && !loader) loader = scannerProgramLoader(box);
+    if (p.state === 'starting') loader.starting();
+    if (!busy && loader) {
+      loader.done();
+      loader = null;
+    }
     if (p.state === 'running') {
       box.innerHTML = '';
       p.attach(box);
@@ -947,8 +958,10 @@ function showTool32Program() {
         own();
       }
     } else if (p.state === 'off' && p.started) note('Tool32 has closed.', true);
-    else note('Loading...');
+    else if (!box.querySelector('.scn-program-bar'))
+      note('', false, SCANNER_PROGRAM_BAR);
   };
+  tool32Program.onLoad = (f) => loader && loader.arrived(f);
   tool32Program.onState = paint;
   tool32Program.start();
   paint();

@@ -33,6 +33,87 @@ function win32User32Ext(host) {
     [r.l, r.t, r.r, r.b].forEach((v, i) => m.w32(p + 4 * i, v));
   const WM_QUIT = 0x12;
 
+  // ---- keyboard shortcuts and dialog keys ------------------------------------
+  // Both are off unless the program's page sets host.dialogKeys.
+  /** Shortcut table from the program's resources. */
+  function loadAccel(name) {
+    let key = name < 0x10000 ? name : host.str(name);
+    // the page may point a table the program asks for at another it has
+    if (host.accelNames && host.accelNames[key] !== undefined)
+      key = host.accelNames[key];
+    const res = host.res.find(9, key);
+    const rows = [];
+    if (res) {
+      const { at, size } = host.res.data(res);
+      for (let p = at; p + 8 <= at + size; p += 8)
+        rows.push({
+          flags: m.r16(p),
+          key: m.r16(p + 2),
+          cmd: m.r16(p + 4),
+        });
+    }
+    return host.newHandle({ kind: 'accel', rows });
+  }
+  const held = (vk) => !!(wm.keys[vk] & 0x80);
+  /** Send the command of a shortcut that matches the key message. */
+  function* translateAccel(h, acc, pmsg) {
+    const t = host.dialogKeys ? host.obj(acc, 'accel') : null;
+    const w = W(h);
+    if (!t || !t.rows || !w || w.style & WS.disabled) return 0;
+    const msg = m.r32(pmsg + 4);
+    const key = m.r32(pmsg + 8) & 0xffff;
+    const virt = msg === WM.KEYDOWN || msg === WM.SYSKEYDOWN;
+    if (!virt && msg !== WM.CHAR) return 0;
+    const row = t.rows.find(
+      (r) =>
+        !!(r.flags & 1) === virt &&
+        r.key === key &&
+        (!virt ||
+          (!!(r.flags & 4) === held(0x10) &&
+            !!(r.flags & 8) === held(0x11) &&
+            !!(r.flags & 0x10) === held(0x12)))
+    );
+    if (!row) return 0;
+    yield* wm.send(w, WM.COMMAND, (0x10000 | row.cmd) >>> 0, 0);
+    return 1;
+  }
+  /** Enter, Esc and Tab in a dialog the program runs itself. */
+  function* dialogKey(h, pmsg) {
+    const d = host.dialogKeys ? W(h) : null;
+    const target = W(m.r32(pmsg));
+    if (!d || !target || m.r32(pmsg + 4) !== WM.KEYDOWN) return 0;
+    if (target !== d && !wm.isAncestor(d, target)) return 0;
+    const vk = m.r32(pmsg + 8);
+    if (vk !== 0x0d && vk !== 0x1b && vk !== 9) return 0;
+    const wants = yield* wm.send(target, WM.GETDLGCODE, vk, pmsg);
+    if (wants & 4 || (vk === 9 && wants & 2)) return 0;
+    const live = (c) => wm.visible(c) && !(c.style & WS.disabled);
+    const button = (c) => c.cls.name.toLowerCase() === 'button';
+    if (vk === 9) {
+      const stops = [...d.children]
+        .reverse()
+        .filter((c) => c.style & WS.tabStop && live(c));
+      const i = stops.indexOf(wm.focus);
+      const next =
+        stops[(i + (held(0x10) ? -1 : 1) + stops.length) % stops.length];
+      if (next) yield* wm.setFocus(next);
+      return 1;
+    }
+    let c;
+    if (vk === 0x1b) c = d.children.find((x) => x.id === 2);
+    else {
+      const push = (x) => button(x) && (x.style & 0xf) <= 1;
+      c =
+        (wm.focus && wm.focus.parent === d && push(wm.focus) && wm.focus) ||
+        d.children.find((x) => button(x) && (x.style & 0xf) === 1) ||
+        d.children.find((x) => x.id === 1);
+    }
+    if (c && !live(c)) return 1;
+    if (c || vk === 0x1b)
+      yield* wm.send(d, WM.COMMAND, c ? c.id : 2, c ? c.hwnd : 0);
+    return 1;
+  }
+
   // ---- menus from resources -------------------------------------------------
   /** A menu built from the program's menu resource (standard or extended template). */
   function loadMenu(name) {
@@ -297,8 +378,10 @@ function win32User32Ext(host) {
     );
     const r = yield* wm.send(dlg, 0x110, first ? first.hwnd : 0, param);
     if (r && first) yield* wm.setFocus(first);
-    // the page may adjust a program dialog once it is set up (host.onDialog)
-    if (host.onDialog) host.onDialog(dlg);
+    // the page may adjust a program dialog once it is set up (host.onDialog);
+    // a routine it returns runs here
+    const adjust = host.onDialog && host.onDialog(dlg);
+    if (adjust && typeof adjust.next === 'function') yield* adjust;
     if (d.style & 0x10000000) {
       yield* wm.show(dlg, 5);
       yield* wm.activate(dlg, 1);
@@ -348,11 +431,21 @@ function win32User32Ext(host) {
         if (w.dlg) w.dlg.end = r;
         // the owner takes input again before the dialog hides, as on Windows
         if (w.dlg && host.enableDialogOwners) yield* host.enableDialogOwners(w);
+        const wasActive = wm.active === w;
         yield* wm.show(w, 0);
+        // its owner becomes the active window, enabled yet or not
+        const o = w.owner;
+        if (wasActive && o && !o.destroyed && wm.active !== o)
+          yield* wm.activate(o, 1);
         return 1;
       },
     ],
-    IsDialogMessageA: [2, () => 0],
+    IsDialogMessageA: [
+      2,
+      function* (h, pmsg) {
+        return yield* dialogKey(h, pmsg);
+      },
+    ],
     GetMessageA: [
       4,
       function* (p, h, lo, hi) {
@@ -400,12 +493,17 @@ function win32User32Ext(host) {
     ],
     LoadMenuA: [2, (inst, name) => loadMenu(name)],
     LoadMenuW: [2, (inst, name) => loadMenu(wa(name))],
-    LoadAcceleratorsA: [2, () => host.newHandle({ kind: 'accel' })],
-    LoadAcceleratorsW: [2, () => host.newHandle({ kind: 'accel' })],
+    LoadAcceleratorsA: [2, (inst, name) => loadAccel(name)],
+    LoadAcceleratorsW: [2, (inst, name) => loadAccel(wa(name))],
     CreateAcceleratorTableA: [2, () => host.newHandle({ kind: 'accel' })],
     CopyAcceleratorTableA: [3, () => 0],
     DestroyAcceleratorTable: [1, () => 1],
-    TranslateAcceleratorA: [3, () => 0],
+    TranslateAcceleratorA: [
+      3,
+      function* (h, acc, pmsg) {
+        return yield* translateAccel(h, acc, pmsg);
+      },
+    ],
     GetClassInfoExA: [
       3,
       (inst, name, p) => {

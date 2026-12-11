@@ -26,6 +26,9 @@ const APPS_ROUTES = {
     typeof showScanner === 'function' ? showScanner() : null,
   'apps/coding': () =>
     typeof showNcsExpert === 'function' ? showNcsExpert() : null,
+  // the original coding program; no tile opens it yet
+  'apps/coding/program': () =>
+    typeof showNcsProgram === 'function' ? showNcsProgram() : null,
   'apps/job-search': () =>
     typeof showJobSearch === 'function' ? showJobSearch('') : null,
   'apps/backup': () =>
@@ -77,6 +80,7 @@ const ROUTE_FOR_SCREEN = {
   showTool32Program: 'apps/tool32',
   showScanner: 'scanner',
   showScannerProgram: 'apps/scanner',
+  showNcsProgram: 'apps/coding/program',
   showNcsExpert: 'apps/coding',
   showJobSearch: 'apps/job-search',
   showFlashing: 'apps/flashing',
