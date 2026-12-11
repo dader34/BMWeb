@@ -6,6 +6,11 @@ const SHELL_CACHE = 'bmweb-shell-dev';
 // Bump only to force every cached payload to be fetched again.
 const DATA_CACHE = 'bmweb-data-v1';
 
+// Program packs fetched from the mirrors, and the Workshop program's files; kept across releases.
+const PACK_CACHE = 'bmweb-program-packs-v1';
+const WORKSHOP_CACHE = 'bmweb-workshop-program-v1';
+const KEPT_CACHES = [DATA_CACHE, PACK_CACHE, WORKSHOP_CACHE];
+
 const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest'];
 
 // Large data payloads; checked before the shell test since data/ holds .js files too.
@@ -45,7 +50,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k !== SHELL_CACHE && k !== DATA_CACHE)
+            .filter((k) => k !== SHELL_CACHE && !KEPT_CACHES.includes(k))
             .map((k) => caches.delete(k))
         )
       )
@@ -129,11 +134,46 @@ async function cacheFirst(request) {
   return fresh;
 }
 
+// The Workshop's pages share memory with their worker, which a browser allows
+// only under these headers; the host sends none, so they are added here.
+function isolated(res) {
+  if (!res || res.status === 0) return res;
+  const headers = new Headers(res.headers);
+  headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+  headers.set('Cross-Origin-Embedder-Policy', 'require-corp');
+  headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
+
+// A file of the Workshop: the kept program first, then the site.
+async function workshopFile(request, url) {
+  const kept = await caches.match(url.origin + url.pathname, {
+    cacheName: WORKSHOP_CACHE,
+  });
+  if (kept) return isolated(kept);
+  if (request.method === 'GET' && isShellRequest(request, url))
+    return isolated(await networkFirst(request));
+  return isolated(await fetch(request));
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  if (request.method !== 'GET' || request.url.startsWith('ws')) return;
-
+  if (request.url.startsWith('ws')) return;
   const url = new URL(request.url);
+  if (
+    url.origin === self.location.origin &&
+    url.pathname.includes('/workshop/') &&
+    (request.method === 'GET' || request.method === 'HEAD')
+  ) {
+    event.respondWith(workshopFile(request, url));
+    return;
+  }
+  if (request.method !== 'GET') return;
+
   if (request.mode !== 'navigate' && isDataRequest(url)) {
     event.respondWith(cacheFirst(request));
   } else if (isShellRequest(request, url)) {

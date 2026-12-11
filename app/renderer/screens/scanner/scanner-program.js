@@ -639,6 +639,8 @@ class ScannerProgramKline {
     this.key = 0;
     this.dtr = false;
     this.busy = Promise.resolve();
+    /** Set when the unit asked did not answer: the program's next wait for it ends at once. */
+    this.silent = false;
   }
 
   /** @private The 27 bytes the cable sends after a DTR pulse. */
@@ -692,6 +694,7 @@ class ScannerProgramKline {
       if (this.frame.length === this.frame[0] + 2) {
         const f = this.frame;
         this.frame = [];
+        this.silent = false;
         this.busy = this.busy.then(() => this.command(f)).catch(() => {});
       }
     }
@@ -727,15 +730,27 @@ class ScannerProgramKline {
     // only an answer from the unit asked counts; the request is echoed only with one,
     // so a silent unit reads as absent
     const from = kwp ? reply && reply[2] : reply && reply[0];
-    if (!reply || !reply.length || from !== addr || (kwp && reply[1] === addr))
+    if (
+      !reply ||
+      !reply.length ||
+      from !== addr ||
+      (kwp && reply[1] === addr)
+    ) {
+      // nothing will come: the program need not wait out its own timeout
+      this.silent = true;
+      if (this.waiter) this.waiter();
       return;
+    }
     this.push(echo);
     this.push(ScannerProgramKline.answer(reply, kwp));
   }
 
   read(n, ms) {
-    const take = () => Uint8Array.from(this.rx.splice(0, n));
-    if (this.rx.length >= n || !(ms > 0)) return take();
+    const take = () => {
+      this.silent = false;
+      return Uint8Array.from(this.rx.splice(0, n));
+    };
+    if (this.rx.length >= n || !(ms > 0) || this.silent) return take();
     return new Promise((resolve) => {
       const end = () => {
         clearTimeout(timer);
@@ -744,7 +759,7 @@ class ScannerProgramKline {
       };
       const timer = setTimeout(end, ms);
       this.waiter = () => {
-        if (this.rx.length >= n) end();
+        if (this.rx.length >= n || this.silent) end();
       };
     });
   }

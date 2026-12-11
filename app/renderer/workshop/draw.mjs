@@ -1,0 +1,1528 @@
+// Draws a screen ISTA built, from the JSON the page's .NET side writes:
+// {t: class, a: attributes, x: text, c: children, "Owner.Property": [nodes]}.
+
+const num = (v) =>
+  v === undefined || v === 'Auto' || v === 'NaN' ? null : parseFloat(v);
+
+/** How long the moving highlight of a progress bar takes to cross it. */
+const SWEEP_MS = 1600;
+document.head.append(
+  Object.assign(document.createElement('style'), {
+    textContent:
+      '@keyframes ista-sweep { from { left: -35% } to { left: 100% } }',
+  })
+);
+
+/**
+ * A progress bar: filled as far as its value says, with a highlight moving
+ * across it while it is shown. The highlight keeps its place across redraws.
+ */
+function progressBar(el, a) {
+  const s = el.style;
+  s.position = 'relative';
+  s.overflow = 'hidden';
+  s.boxSizing = 'border-box';
+  s.background = colour(a.Background) || '#fff';
+  s.border = `1px solid ${colour(a.BorderBrush) || '#a9a9a9'}`;
+  if (!s.height) s.height = '19px';
+  const tint = colour(a.Foreground) || '#699';
+  const low = num(a.Minimum) ?? 0,
+    high = num(a.Maximum) ?? 100,
+    value = num(a.Value) ?? 0;
+  const unknown = /^true$/i.test(a.IsIndeterminate || '');
+  const part = unknown
+    ? 0
+    : Math.max(0, Math.min(1, (value - low) / (high - low || 1)));
+  const fill = document.createElement('div');
+  fill.style.cssText = `position:absolute;left:0;top:0;bottom:0;width:${part * 100}%;background:${tint}`;
+  const moving = document.createElement('div');
+  moving.style.cssText = `position:absolute;top:0;bottom:0;width:35%;opacity:.45;background:linear-gradient(90deg, transparent, ${tint} 40%, #fff 50%, ${tint} 60%, transparent);animation:ista-sweep ${SWEEP_MS}ms linear infinite;animation-delay:-${Math.round(performance.now() % SWEEP_MS)}ms`;
+  el.dataset.bar_value = unknown ? 'unknown' : String(value);
+  el.append(fill, moving);
+  return el;
+}
+
+/** A WPF colour (#AARRGGBB or a name) as CSS. */
+function colour(v) {
+  if (!v) return null;
+  const m = /^#([0-9a-f]{2})([0-9a-f]{6})$/i.exec(v);
+  return m ? `#${m[2]}${m[1]}` : v;
+}
+
+/** "l,t,r,b", "h,v" or "all" as CSS lengths. */
+function sides(v) {
+  const p = String(v)
+    .split(/[ ,]+/)
+    .filter(Boolean)
+    .map((x) => parseFloat(x) || 0);
+  if (p.length === 1) return `${p[0]}px`;
+  if (p.length === 2) return `${p[1]}px ${p[0]}px`;
+  return `${p[1]}px ${p[2]}px ${p[3]}px ${p[0]}px`;
+}
+
+/** A grid track: Auto, a star weight or pixels. */
+function track(v) {
+  if (!v || v === '*') return 'minmax(0, 1fr)';
+  if (v === 'Auto') return 'auto';
+  return v.endsWith('*')
+    ? `minmax(0, ${parseFloat(v)}fr)`
+    : `${parseFloat(v)}px`;
+}
+
+/** Product names, shown as BMWeb's. */
+const NAMES = {
+  'ISTA+': 'BMWeb Workshop',
+  ISTA: 'BMWeb Workshop',
+  'BMW Service': 'BMWeb Service',
+  Werkstattsystem: 'Workshop System',
+};
+const named = (text) => NAMES[text] ?? text;
+
+const TEXT = new Set([
+  'TextBlock',
+  'Label',
+  'Run',
+  'Button',
+  'IstaButton',
+  'ToggleButton',
+  'RadioButton',
+  'CheckBox',
+  'TextBox',
+  'Paragraph',
+]);
+/** Pieces of running text: they flow in a line instead of stacking. */
+const INLINE = new Set([
+  'Run',
+  'Span',
+  'Bold',
+  'Italic',
+  'Underline',
+  'Hyperlink',
+  'LineBreak',
+]);
+
+function node(n, parent) {
+  if (typeof n === 'string') return document.createTextNode(n);
+  let a = n.a || {};
+  if (a.Visibility === 'Collapsed' || a.Visibility === 'Hidden') return null;
+  // BMWeb leaves out ISTA's history and feedback buttons; the settings button takes the freed place next to close
+  if (n.t === 'Button' && parent === 'Grid' && n.tpl) {
+    const icon = (JSON.stringify(n.tpl).match(/img:[^"]*/) || [''])[0];
+    if (a.Name === 'btnHistory' || /\/(history|mail|help)_\w+\.\w+$/.test(icon))
+      return null;
+    // print and settings move up one place, into the gap the help button leaves
+    if (/\/(print|settings)_\w+\.\w+$/.test(icon))
+      a = { ...a, 'Grid.Column': +a['Grid.Column'] + 1 };
+    // in place of ISTA's operation settings: the car cable, chosen and shown here
+    if (/\/operationsettings_\w+\.\w+$/.test(icon)) return cableButton();
+  }
+  // shown only on hover or when opened, which is not drawn yet
+  if (n.t === 'Popup' || n.t === 'ToolTip') return null;
+  // a page in a frame scrolls by itself
+  if (n.t === 'ScrollBar') return null;
+  if (n.t === 'LineBreak') return document.createElement('br');
+  if (a.TreeItem && parent !== 'TreeRow') return treeItem(n, 0);
+  const el = document.createElement(INLINE.has(n.t) ? 'span' : 'div');
+  el.dataset.t = n.t;
+  if (n.t === 'Bold') el.style.fontWeight = 'bold';
+  if (n.t === 'Paragraph') el.style.margin = '0 0 6px';
+  if (a.Name) el.dataset.name = a.Name;
+  if (n.t === 'ScrollViewer') el.style.overflow = 'auto';
+  if (n.k) {
+    el.dataset.id = n.i;
+    el.style.cursor = 'pointer';
+  }
+  const s = el.style;
+  s.boxSizing = 'border-box';
+  s.minWidth = '0';
+  s.minHeight = '0';
+  if (num(a.Width) !== null) s.width = `${num(a.Width)}px`;
+  if (num(a.Height) !== null) s.height = `${num(a.Height)}px`;
+  if (num(a.MinWidth) !== null) s.minWidth = `${num(a.MinWidth)}px`;
+  if (num(a.MinHeight) !== null) s.minHeight = `${num(a.MinHeight)}px`;
+  if (num(a.MaxWidth) !== null) s.maxWidth = `${num(a.MaxWidth)}px`;
+  if (num(a.MaxHeight) !== null) s.maxHeight = `${num(a.MaxHeight)}px`;
+  if (a.Margin) s.margin = sides(a.Margin);
+  if (a.Padding) s.padding = sides(a.Padding);
+  if (a.Background) s.background = colour(a.Background);
+  if (a.Foreground) s.color = colour(a.Foreground);
+  if (parseFloat(a.FontSize) > 0) s.fontSize = `${parseFloat(a.FontSize)}px`;
+  if (a.FontWeight) s.fontWeight = a.FontWeight.toLowerCase();
+  if (a.FontFamily) s.fontFamily = `${a.FontFamily}, Arial, sans-serif`;
+  if (a.Opacity) s.opacity = a.Opacity;
+  if (a['Panel.ZIndex']) {
+    s.zIndex = a['Panel.ZIndex'];
+    s.position = 'relative';
+  }
+  if (a.BorderThickness) {
+    s.borderStyle = 'solid';
+    s.borderWidth = sides(a.BorderThickness);
+    s.borderColor = colour(a.BorderBrush) || 'transparent';
+  }
+  if (a.CornerRadius) s.borderRadius = sides(a.CornerRadius);
+  if (a.TextAlignment || a.HorizontalContentAlignment)
+    s.textAlign = (
+      a.TextAlignment || a.HorizontalContentAlignment
+    ).toLowerCase();
+  if (a.TextWrapping === 'Wrap') s.whiteSpace = 'normal';
+  const h = {
+    Left: 'start',
+    Right: 'end',
+    Center: 'center',
+    Stretch: 'stretch',
+  }[a.HorizontalAlignment];
+  const v = {
+    Top: 'start',
+    Bottom: 'end',
+    Center: 'center',
+    Stretch: 'stretch',
+  }[a.VerticalAlignment];
+  if (h) s.justifySelf = h;
+  if (v) s.alignSelf = v;
+  // in a stack, only the alignment across the stack's direction places a child
+  if (parent === 'StackPanel') s.alignSelf = h || 'stretch';
+  if (parent === 'StackPanelH') s.alignSelf = v || 'stretch';
+
+  // where this sits in its parent
+  if (parent === 'Grid') {
+    // a grid inside a grid writes its own place without the "Grid." prefix
+    const at = (name) =>
+      +(a[`Grid.${name}`] ?? (n.t === 'Grid' ? a[name] : undefined)) || 0;
+    s.gridRow = `${at('Row') + 1} / span ${at('RowSpan') || 1}`;
+    s.gridColumn = `${at('Column') + 1} / span ${at('ColumnSpan') || 1}`;
+  }
+
+  hover(el, n);
+  if (n.e) {
+    // a text box: what is typed goes to ISTA
+    const box = document.createElement('input');
+    box.value = a.Text || '';
+    box.dataset.id = n.i;
+    box.dataset.edit = '1';
+    if (a.MaxLength) box.maxLength = +a.MaxLength;
+    if (a.CharacterCasing === 'Upper') box.style.textTransform = 'uppercase';
+    box.style.cssText +=
+      ';width:100%;box-sizing:border-box;font:inherit;padding:4px 6px;border:1px solid #888';
+    el.append(box);
+    return el;
+  }
+  if (n.t === 'ProgressBar') return progressBar(el, a);
+  if (n.tpl) {
+    // a control with a template: the template is what is seen; this box only places it
+    s.background = '';
+    s.borderStyle = '';
+    s.borderWidth = '';
+    s.padding = '';
+    // the close button always works inside BMWeb: it leaves for BMWeb's home screen
+    const leaves =
+      BMWEB_HOME &&
+      LEAVES.test(
+        '/' +
+          (JSON.stringify(n.tpl).match(/img:[^"]*/) || [''])[0].split('/').pop()
+      );
+    if (a.IsEnabled === 'False' && !leaves) {
+      el.style.cursor = 'default';
+      el.style.opacity = '.6';
+      delete el.dataset.id;
+    }
+    s.display = 'grid';
+    const inner = node(n.tpl, n.t);
+    if (inner) {
+      inner.style.margin = inner.style.margin || '0';
+      el.append(inner);
+    }
+    return el;
+  }
+  // a border holds one child and places it by the child's own alignment
+  if (/Border$/.test(n.t)) s.display = 'grid';
+  if (n.t === 'Polyline' || n.t === 'Polygon') {
+    // a drawn outline, such as the cut corner of a tab
+    const pts = String(a.Points || '')
+      .trim()
+      .split(/\s+/)
+      .map((p) => p.split(',').map(Number))
+      .filter((p) => p.length === 2);
+    if (!pts.length) return null;
+    const w = Math.max(...pts.map((p) => p[0])),
+      h = Math.max(...pts.map((p) => p[1]));
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', w);
+    svg.setAttribute('height', h);
+    svg.style.cssText = 'display:block;flex:0 0 auto;overflow:visible';
+    const shape = document.createElementNS(
+      'http://www.w3.org/2000/svg',
+      n.t === 'Polygon' ? 'polygon' : 'polyline'
+    );
+    shape.setAttribute('points', pts.map((p) => p.join(',')).join(' '));
+    shape.setAttribute('fill', colour(a.Fill) || 'none');
+    shape.setAttribute('stroke', colour(a.Stroke) || 'none');
+    shape.setAttribute('stroke-width', a.StrokeThickness || 1);
+    svg.append(shape);
+    if (v)
+      svg.style.alignSelf = {
+        start: 'flex-start',
+        end: 'flex-end',
+        center: 'center',
+        stretch: 'stretch',
+      }[v];
+    return svg;
+  }
+  if (n.html !== undefined) {
+    // a document ISTA wrote as a web page, shown apart from this page
+    const page = document.createElement('iframe');
+    // its scripts run apart from this page; what they call on ISTA's script object is passed on
+    page.sandbox = 'allow-scripts';
+    page.dataset.browser = n.i;
+    page.srcdoc = SCRIPT_OBJECT + n.html + SCRIPT_AFTER;
+    page.istaHtml = n.html;
+    page.style.cssText = 'width:100%;height:100%;border:0;background:#fff';
+    el.style.display = 'grid';
+    el.append(page);
+    return el;
+  }
+  if (n.grid) return table(el, n);
+  if (n.t === 'ListView') return listView(el, n);
+  if (n.t === 'Path') {
+    // a drawn shape, scaled to the size its markup gives
+    const data = String(a.Data || '').replace(/^\s*F[01]\s*/, '');
+    const nums = (data.match(/-?\d*\.?\d+(?:e-?\d+)?/gi) || []).map(Number);
+    if (nums.length < 4) return null;
+    const xs = nums.filter((_, i) => i % 2 === 0),
+      ys = nums.filter((_, i) => i % 2 === 1);
+    const x0 = Math.min(...xs),
+      y0 = Math.min(...ys),
+      bw = Math.max(...xs) - x0 || 1,
+      bh = Math.max(...ys) - y0 || 1;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', `${x0} ${y0} ${bw} ${bh}`);
+    svg.setAttribute('width', num(a.Width) ?? bw);
+    svg.setAttribute('height', num(a.Height) ?? bh);
+    if (a.Stretch === 'Fill') svg.setAttribute('preserveAspectRatio', 'none');
+    svg.style.cssText = 'display:block;flex:0 0 auto;overflow:visible';
+    if (a.Margin) svg.style.margin = sides(a.Margin);
+    const flipped = JSON.stringify(
+      n['UIElement.RenderTransform'] || ''
+    ).includes('"ScaleX":"-1"');
+    if (flipped) svg.style.transform = 'scaleX(-1)';
+    const shape = document.createElementNS(
+      'http://www.w3.org/2000/svg',
+      'path'
+    );
+    shape.setAttribute('d', data);
+    shape.setAttribute('fill', colour(a.Fill) || (a.Stroke ? 'none' : '#666'));
+    if (a.Stroke) {
+      shape.setAttribute('stroke', colour(a.Stroke));
+      shape.setAttribute('stroke-width', a.StrokeThickness || 1);
+    }
+    svg.append(shape);
+    return svg;
+  }
+  if (n.t === 'Line') {
+    const x1 = +a.X1 || 0,
+      x2 = +a.X2 || 0,
+      y1 = +a.Y1 || 0,
+      y2 = +a.Y2 || 0;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', Math.max(x1, x2) + 1);
+    svg.setAttribute('height', Math.max(y1, y2) + 1);
+    svg.style.cssText = 'display:block;overflow:visible';
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    for (const [k, v] of [
+      ['x1', x1],
+      ['x2', x2],
+      ['y1', y1],
+      ['y2', y2],
+    ])
+      line.setAttribute(k, v);
+    line.setAttribute('stroke', colour(a.Stroke) || '#000');
+    line.setAttribute('stroke-width', a.StrokeThickness || 1);
+    svg.append(line);
+    return placed(svg, s);
+  }
+  if (n.t === 'Rectangle') {
+    if (a.Fill) s.background = colour(a.Fill);
+    if (a.Stroke)
+      s.border = `${parseFloat(a.StrokeThickness) || 1}px solid ${colour(a.Stroke)}`;
+    return el;
+  }
+  if (n.t === 'Ellipse') {
+    if (!a.Fill && !a.Stroke) return null;
+    s.borderRadius = '50%';
+    if (a.Fill) s.background = colour(a.Fill);
+    if (a.Stroke)
+      s.border = `${parseFloat(a.StrokeThickness) || 1}px solid ${colour(a.Stroke)}`;
+    return el;
+  }
+  if (n.t === 'Image') {
+    if (
+      !a.Source ||
+      !(a.Source.startsWith('img:') || a.Source.startsWith('data:'))
+    )
+      return null;
+    const img = document.createElement('img');
+    img.src = a.Source.startsWith('data:')
+      ? a.Source
+      : 'img/' + a.Source.slice(4);
+    img.style.cssText = 'max-width:100%;max-height:100%;display:block';
+    if (a.Stretch === 'None') img.style.maxWidth = img.style.maxHeight = 'none';
+    // a picture with a largest width and height grows to the biggest size that fits both
+    const mw = num(a.MaxWidth),
+      mh = num(a.MaxHeight);
+    if (mw !== null && mh !== null && a.Stretch !== 'None') {
+      img.style.maxWidth = img.style.maxHeight = 'none';
+      s.maxWidth = s.maxHeight = '';
+      const size = () => {
+        const k = Math.min(mw / img.naturalWidth, mh / img.naturalHeight);
+        if (k > 0 && isFinite(k)) {
+          img.style.width = `${img.naturalWidth * k}px`;
+          img.style.height = `${img.naturalHeight * k}px`;
+        }
+      };
+      img.addEventListener('load', size);
+      if (img.complete) size();
+    }
+    el.append(img);
+    return el;
+  }
+  const kids = n.c || [];
+  if (
+    n.t === 'Grid' ||
+    n['Grid.RowDefinitions'] ||
+    n['Grid.ColumnDefinitions']
+  ) {
+    s.display = 'grid';
+    const rows = n['Grid.RowDefinitions'] || [],
+      cols = n['Grid.ColumnDefinitions'] || [];
+    s.gridTemplateRows = rows.length
+      ? rows.map((r) => track(r.a.Height)).join(' ')
+      : 'minmax(0, 1fr)';
+    s.gridTemplateColumns = cols.length
+      ? cols.map((c) => track(c.a.Width)).join(' ')
+      : 'minmax(0, 1fr)';
+    for (const k of kids) {
+      const c = node(k, 'Grid');
+      if (c) el.append(c);
+    }
+  } else if (/TabControl$/.test(n.t)) {
+    tabs(el, n, kids);
+  } else if (n.t === 'TreeView') {
+    s.overflow = 'auto';
+    s.background = s.background || '#fff';
+    for (const k of kids) {
+      const c = node(k, n.t);
+      if (c) el.append(c);
+    }
+  } else if (n.t === 'BulletDecorator') {
+    // a mark, then what it marks
+    s.display = 'flex';
+    s.alignItems = 'center';
+    for (const k of kids) {
+      const c = node(k, n.t);
+      if (c) {
+        c.style.flex = '0 0 auto';
+        el.append(c);
+      }
+    }
+  } else if (n.t === 'DockPanel') {
+    dock(el, kids, a.LastChildFill !== 'False');
+  } else {
+    // a list lays its items out with the panel its markup names
+    const panel = ((Object.entries(n).find(([k]) =>
+      k.endsWith('.ItemsPanel')
+    ) || [])[1] || [])[0];
+    // items on a canvas lie over each other, each with the whole canvas
+    const layered = panel && panel.a && panel.a.Panel === 'Canvas';
+    const gridded = panel && panel.a && panel.a.Panel === 'Grid';
+    if (layered) {
+      s.display = 'block';
+      s.position = 'relative';
+    } else if (gridded) {
+      // a grid whose tracks the list's data gives; each item sits in the cell its style names
+      s.display = 'grid';
+      s.justifyContent = 'start';
+      s.alignContent = 'start';
+      if (panel.a.Cols)
+        s.gridTemplateColumns = panel.a.Cols.split(' ').map(track).join(' ');
+      if (panel.a.Rows)
+        s.gridTemplateRows = panel.a.Rows.split(' ').map(track).join(' ');
+      if (panel.a.Margin) s.padding = sides(panel.a.Margin);
+    } else if (panel && panel.a && panel.a.Panel) {
+      s.display = 'flex';
+      const wrap = panel.a.Panel === 'WrapPanel';
+      s.flexDirection =
+        (panel.a.Orientation || (wrap ? 'Horizontal' : 'Vertical')) ===
+        'Horizontal'
+          ? 'row'
+          : 'column';
+      if (wrap) s.flexWrap = 'wrap';
+    }
+    if (n.t === 'StackPanel' || n.t === 'WrapPanel') {
+      s.display = 'flex';
+      s.flexDirection = a.Orientation === 'Horizontal' ? 'row' : 'column';
+      if (n.t === 'WrapPanel') {
+        s.flexWrap = 'wrap';
+        s.flexDirection = a.Orientation === 'Vertical' ? 'column' : 'row';
+      }
+    }
+    // a holder of one thing gives it all its room, placed by the thing's own alignment
+    else if (!TEXT.has(n.t) && !INLINE.has(n.t) && kids.length && !panel) {
+      s.display = 'grid';
+      if (n.t === 'Viewbox') s.placeItems = 'center';
+    }
+    const text = a.Text ?? a.Content ?? a.Header ?? n.x;
+    if ((text !== undefined && TEXT.has(n.t)) || n.x)
+      el.append(named(String(text).replace(/^[?#]/, '')));
+    if (n.t === 'Button' || n.t === 'ToggleButton') {
+      s.cursor = 'default';
+      if (!a.Background) s.background = '#e6e6e6';
+      if (!a.Padding) s.padding = '4px 10px';
+    }
+    // ISTA's own button class, drawn as its content buttons are
+    if (n.t === 'IstaButton') {
+      s.cursor = 'pointer';
+      s.background = '#ccc';
+      s.minWidth = '141px';
+      s.height = '45px';
+      s.display = 'grid';
+      s.placeItems = 'center';
+      s.textAlign = 'center';
+      s.margin = s.margin || '0 0 0 1px';
+    }
+    for (const k of kids) {
+      const c = node(
+        k,
+        gridded
+          ? 'Grid'
+          : n.t === 'StackPanel'
+            ? a.Orientation === 'Horizontal'
+              ? 'StackPanelH'
+              : 'StackPanel'
+            : n.t
+      );
+      if (!c) continue;
+      el.append(c);
+      // a canvas places each child at its own left and top
+      // the row of buttons under a document: each in the column its markup gives, from the right
+      if (n.t === 'FooterButtonBar')
+        c.style.order = (k.a || {})['Grid.Column'] || 0;
+      if (layered) {
+        c.style.position = 'absolute';
+        c.style.inset = '0';
+        c.style.width = '100%';
+        c.style.height = '100%';
+      }
+      if (n.t === 'Canvas') {
+        c.style.position = 'absolute';
+        c.style.left = `${num((k.a || {})['Canvas.Left']) ?? 0}px`;
+        c.style.top = `${num((k.a || {})['Canvas.Top']) ?? 0}px`;
+      }
+    }
+    if (n.t === 'Canvas') {
+      s.display = 'block';
+      s.position = 'relative';
+    }
+    if (n.t === 'FooterButtonBar') {
+      s.display = 'flex';
+      s.justifyContent = 'flex-end';
+    }
+  }
+  return el;
+}
+
+/**
+ * Put around a document so that what it asks of ISTA reaches this page:
+ * its links are "javascript:" calls to two functions, which a frame kept
+ * apart from this page does not run by itself. A click on such a link is
+ * caught and the call made here; the two functions send it on.
+ */
+const SCRIPT_OBJECT =
+  `<script>window.istaCall = (name, args) => parent.postMessage({ ista: String(name), args: args.map(String) }, '*');</` +
+  `script>`;
+const SCRIPT_AFTER =
+  `<script>
+  window.rg_showLink = (id, isNews) => window.istaCall('RG_Show', [id, isNews]);
+  window.rg_showPicture = (id) => window.istaCall('RG_ShowPicture', [id]);
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest && e.target.closest('a[href]');
+    const m = a && /^javascript:\\s*(rg_showLink|rg_showPicture)\\((.*)\\)/.exec(a.getAttribute('href'));
+    if (!m) return;
+    e.preventDefault();
+    const args = m[2].split(',').map((x) => x.trim().replace(/^['"]|['"]$/g, ''));
+    window[m[1]](...args);
+  }, true);
+</` + `script>`;
+
+// a document's script called ISTA's script object: ISTA gets the call
+addEventListener('message', (e) => {
+  if (!e.data || typeof e.data.ista !== 'string') return;
+  const from = [...document.querySelectorAll('iframe[data-browser]')].find(
+    (f) => f.contentWindow === e.source
+  );
+  if (from)
+    send({
+      k: 'script',
+      id: Number(from.dataset.browser),
+      text: JSON.stringify({ name: e.data.ista, args: e.data.args || [] }),
+    });
+});
+
+// for tests: sends ISTA an event as the page itself would
+document.addEventListener('ista-send', (e) => send(e.detail));
+
+/** A table: a header row, then a row per item; the selected row in the brand colour. */
+function table(el, n) {
+  const brand = colour(n.grid.brand) || BRAND.colour;
+  BRAND.colour = brand;
+  el.style.overflow = 'auto';
+  el.style.background = '#fff';
+  const t = document.createElement('table');
+  t.style.cssText =
+    'border-collapse:collapse;width:100%;font:14px Arial,sans-serif';
+  // a list whose columns have no titles has no header row
+  const head = n.grid.cols.some((c) => String(c.h).trim())
+    ? t.insertRow()
+    : document.createElement('tr');
+  for (const c of n.grid.cols) {
+    const th = document.createElement('th');
+    th.textContent = named(String(c.h).replace(/^[?#]/, ''));
+    th.style.cssText = `text-align:left;padding:0 10px;height:36px;background:#666;color:#fff;font-weight:normal;white-space:nowrap${c.w === '*' ? ';width:100%' : parseFloat(c.w) ? `;min-width:${parseFloat(c.w)}px` : ''}`;
+    head.append(th);
+  }
+  // the version list names BMWeb first
+  const listed =
+    (n.a || {}).Name === 'lvContentVersion'
+      ? [{ c: ['BMWeb', 'Workshop', bmwebVersion, '', ''] }, ...n.grid.rows]
+      : n.grid.rows;
+  listed.forEach((r, at) => {
+    const tr = t.insertRow();
+    if (r.i !== undefined) tr.dataset.id = r.i;
+    tr.style.cssText = `cursor:pointer;height:35px;border-top:1px solid #ccc;background:${r.s ? brand : at % 2 ? '#f4f4f4' : '#fff'};color:${r.s ? '#fff' : '#000'}`;
+    for (const text of r.c) {
+      const td = tr.insertCell();
+      td.textContent = text;
+      td.style.padding = '0 10px';
+    }
+  });
+  el.append(t);
+  return el;
+}
+
+/** A plain list: its column headers, then a row per item; the selected one in the brand colour. */
+function listView(el, n) {
+  el.style.background = '#fff';
+  el.style.overflow = 'auto';
+  const view = (n['ListView.View'] || [])[0];
+  const heads = [];
+  const find = (x) => {
+    if (!x || typeof x === 'string') return;
+    if (x.t === 'GridViewColumnHeader') heads.push((x.a || {}).Content || '');
+    for (const k of Object.keys(x)) if (Array.isArray(x[k])) x[k].forEach(find);
+  };
+  find(view);
+  if (heads.length) {
+    const head = document.createElement('div');
+    head.style.cssText =
+      'display:flex;height:36px;align-items:center;background:#666;color:#fff;padding:0 10px';
+    for (const text of heads) {
+      const h = document.createElement('div');
+      h.style.flex = '1 1 0';
+      h.textContent = named(String(text).replace(/^[?#]/, ''));
+      head.append(h);
+    }
+    el.append(head);
+  }
+  for (const k of n.c || []) {
+    if (typeof k === 'string') continue;
+    const a = k.a || {};
+    if (a.Visibility === 'Collapsed' || a.Visibility === 'Hidden') continue;
+    const row = document.createElement('div');
+    const on = a.IsSelected === 'True';
+    row.style.cssText = `min-height:35px;display:flex;align-items:center;padding:0 10px;border-top:1px solid #ccc;cursor:pointer;background:${on ? BRAND.colour : '#fff'};color:${on ? '#fff' : '#000'}`;
+    if (k.k) row.dataset.id = k.i;
+    row.textContent = named(String(a.Content ?? '').replace(/^[?#]/, ''));
+    el.append(row);
+  }
+  return el;
+}
+
+/** The colour ISTA's current skin marks selected things with, as last seen in a drawing. */
+const BRAND = { colour: '#669999' };
+
+/** A tree item: a row with its open/closed mark, then its children indented under it. */
+function treeItem(n, depth) {
+  const a = n.a || {};
+  const box = document.createElement('div');
+  const row = document.createElement('div');
+  row.dataset.id = n.i;
+  row.dataset.tree = a.TreeItem;
+  row.style.cssText = `display:flex;align-items:center;min-height:35px;border-top:1px solid #ccc;cursor:pointer;padding-left:${depth * 22}px;background:${a.TreeSelected ? colour(a.TreeSelected) : depth % 2 ? '#f4f4f4' : '#fff'}`;
+  const open = a.TreeItem === 'open',
+    kids = n.kids || [];
+  const mark = document.createElement('div');
+  mark.style.cssText = `flex:0 0 35px;text-align:center;color:${a.TreeSelected ? '#fff' : '#000'}`;
+  mark.textContent =
+    a.TreeItem === 'leaf'
+      ? ''
+      : open
+        ? kids.length
+          ? '\u25BE'
+          : ''
+        : '\u25B8';
+  const label = node(n, 'TreeRow');
+  if (label) {
+    label.style.flex = '1 1 auto';
+    label.style.padding = '0 10px 0 0';
+    label.style.margin = '0';
+    row.append(mark, label);
+  }
+  box.append(row);
+  for (const k of kids) box.append(treeItem(k, depth + 1));
+  return box;
+}
+
+/** The car cable this page holds. */
+const cable = {
+  connected: false,
+  label: '',
+  note: 'Starting…',
+  picking: false,
+};
+
+/** What the cable button says: the connected cable, or why there is none. */
+const cableText = () =>
+  cable.connected ? cable.label || 'Cable connected' : cable.note || 'No cable';
+
+/** Shows the cable's state on a drawn cable button. */
+function cableShow(el) {
+  el.title = cable.connected
+    ? `Cable: ${cable.label}. Click to choose another.`
+    : `${cableText()}. Click to choose a cable.`;
+  el.querySelector('[data-cable-label]').textContent = cableText();
+  el.querySelector('[data-cable-lamp]').style.display = cable.connected
+    ? ''
+    : 'none';
+}
+
+/** The button that picks the car cable and shows which is connected, beside ISTA's close button. */
+function cableButton() {
+  const el = document.createElement('div');
+  el.dataset.cable = '1';
+  el.style.cssText =
+    'grid-row:1;grid-column:10 / span 6;justify-self:end;align-self:center;display:flex;align-items:center;gap:8px;cursor:pointer;margin-right:8px;font:12px Arial,sans-serif;color:#666';
+  // drawn like ISTA's own icon buttons: same size, frame and two greys
+  el.innerHTML =
+    '<span data-cable-label></span>' +
+    '<svg viewBox="0 0 33 32" width="33" height="32" shape-rendering="crispEdges" style="flex:none;display:block">' +
+    '<rect x=".5" y=".5" width="32" height="31" fill="#ccc" stroke="#666"/>' +
+    '<path fill="#666" d="M11 5h3v6h-3zM19 5h3v6h-3zM8 11h17v3h-17zM15 22h3v5h-3z"/>' +
+    '<path fill="#666" shape-rendering="geometricPrecision" d="M8 14h17a8.5 8.5 0 0 1-17 0z"/>' +
+    '<circle data-cable-lamp shape-rendering="geometricPrecision" cx="25.5" cy="24.5" r="4" fill="#2e9e4f" stroke="#ccc" stroke-width="1.5"/></svg>';
+  cableShow(el);
+  // the same drawn size as the close button next to it
+  requestAnimationFrame(() => {
+    const twin = document.querySelector('#screen img[src*="close_small_"]'),
+      svg = el.querySelector('svg');
+    if (twin && twin.clientWidth) {
+      svg.setAttribute('width', twin.clientWidth);
+      svg.setAttribute('height', twin.clientHeight);
+    }
+  });
+  return el;
+}
+
+/**
+ * Opens the car cable: the gateway set in BMWeb, else a serial port the user
+ * picks. Needs a click.
+ */
+async function cablePick() {
+  if (!car || cable.picking) return;
+  const bus = car.webBus;
+  cable.picking = true;
+  try {
+    if (!car.gatewaySetting()) {
+      if (!('serial' in navigator))
+        throw new Error('This browser has no Web Serial');
+      try {
+        await navigator.serial.requestPort();
+      } catch {
+        cable.picking = false;
+        return;
+      }
+    }
+    if (bus.connected) await bus.disconnect();
+    cable.note = 'Connecting…';
+    cableRead();
+    await bus.reconnect();
+    cable.note = bus.connected ? '' : 'The cable could not be opened';
+  } catch (e) {
+    cable.note = String((e && e.message) || e);
+  }
+  cable.picking = false;
+  cableRead();
+}
+
+const cableRefresh = () =>
+  document.querySelectorAll('[data-cable]').forEach(cableShow);
+
+/** A drawn shape takes the place worked out for its element: its grid cell, alignment and layer. */
+function placed(svg, s) {
+  for (const k of [
+    'gridRow',
+    'gridColumn',
+    'justifySelf',
+    'alignSelf',
+    'zIndex',
+    'margin',
+  ])
+    if (s[k]) svg.style[k] = s[k];
+  if (s.zIndex) svg.style.position = 'relative';
+  return svg;
+}
+
+/** Keeps an element's hover text, drawn when the pointer is over it. */
+function hover(el, n) {
+  const key = Object.keys(n).find((k) => k.endsWith('.ToolTip'));
+  const plain = (n.a || {}).ToolTip;
+  if (!key && !plain) return;
+  el.dataset.tip = '1';
+  el.tip = () => {
+    const box = document.createElement('div');
+    if (plain) box.append(named(String(plain).replace(/^[?#]/, '')));
+    for (const k of key ? n[key] : []) {
+      const a = k.a || {};
+      if (
+        a.Visibility === 'Collapsed' ||
+        a.Visibility === 'Hidden' ||
+        a['ToolTipService.IsEnabled'] === 'False'
+      )
+        continue;
+      if (k.t !== 'ToolTip') {
+        const c = node(k, null);
+        if (c) box.append(c);
+        continue;
+      }
+      if (a.Content) box.append(String(a.Content));
+      for (const inner of k.c || []) {
+        const c = node(inner, null);
+        if (c) box.append(c);
+      }
+    }
+    return box.textContent.trim() || box.querySelector('img') ? box : null;
+  };
+}
+
+const tipBox = document.createElement('div');
+tipBox.style.cssText =
+  'position:fixed;display:none;z-index:20;max-width:420px;padding:6px 9px;background:#ffffe1;border:1px solid #666;color:#000;font:13px Arial,sans-serif;pointer-events:none;box-shadow:2px 2px 4px rgba(0,0,0,.3)';
+document.body.append(tipBox);
+document.addEventListener('mouseover', (e) => {
+  const at = e.target.closest ? e.target.closest('[data-tip]') : null;
+  const box = at && at.tip();
+  if (!box) {
+    tipBox.style.display = 'none';
+    return;
+  }
+  tipBox.replaceChildren(box);
+  tipBox.style.display = 'block';
+  const r = at.getBoundingClientRect();
+  tipBox.style.left = `${Math.max(4, Math.min(r.left, innerWidth - tipBox.offsetWidth - 4))}px`;
+  tipBox.style.top = `${r.bottom + 6 + tipBox.offsetHeight > innerHeight ? r.top - tipBox.offsetHeight - 6 : r.bottom + 6}px`;
+});
+
+/** A tab control: a row of headers, then the selected tab's content. */
+const LEFT_OUT_TABS = ['admDealer', 'admProblem'];
+function tabs(el, n, kids) {
+  const items = kids.filter((k) => typeof k !== 'string');
+  // fed from data: its one child is the selected item's content
+  if (items.length && !items.some((k) => /TabItem$/.test(k.t))) {
+    el.style.display = 'grid';
+    for (const k of items) {
+      const c = node(k, 'Tab');
+      if (c) el.append(c);
+    }
+    return;
+  }
+  // BMWeb leaves out the Administration tabs for dealer data and initial operation settings
+  const shown = items.filter(
+    (k) =>
+      (k.a || {}).Visibility !== 'Collapsed' &&
+      (k.a || {}).Visibility !== 'Hidden' &&
+      !LEFT_OUT_TABS.includes((k.a || {}).Name)
+  );
+  const picked = items[n.sel] || shown[0];
+  el.style.display = 'flex';
+  el.style.flexDirection = 'column';
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex;flex:0 0 auto;gap:2px;background:#e6e6e6';
+  for (const k of shown) {
+    const a = k.a || {};
+    const label = a.Header ?? a.HeaderPar;
+    if (!label || a.Width === '0') continue;
+    if (k.h) {
+      // the tab's own template draws its header
+      const own = node(k.h, 'TabHeader');
+      if (own) {
+        own.dataset.tab = a.TabName || '';
+        own.dataset.id = k.i;
+        own.style.cursor = 'pointer';
+        if (a.Width && !own.style.width)
+          own.style.minWidth = `${parseFloat(a.Width)}px`;
+        if (a.Margin) own.style.margin = sides(a.Margin);
+        row.append(own);
+        continue;
+      }
+    }
+    const h = document.createElement('div');
+    h.dataset.tab = a.TabName || '';
+    h.dataset.id = k.i;
+    h.style.cursor = 'pointer';
+    h.textContent = String(label).replace(/^[?#]/, '');
+    h.style.cssText = `padding:6px 14px;white-space:nowrap;${k === picked ? 'background:#fff;font-weight:bold' : 'background:#ccc'}${a.IsEnabled === 'False' ? ';color:#888' : ''}`;
+    if (a.Width) h.style.minWidth = `${parseFloat(a.Width)}px`;
+    row.append(h);
+  }
+  if (row.children.length) el.append(row);
+  if (!picked) return;
+  const body = document.createElement('div');
+  body.style.cssText = 'flex:1 1 auto;min-height:0;display:grid';
+  for (const k of picked.c || []) {
+    const c = node(k, 'Tab');
+    if (c) body.append(c);
+  }
+  el.append(body);
+}
+
+/** A dock panel: each child takes a side of what is left, the last one the rest. */
+function dock(el, kids, fill) {
+  let box = el;
+  const drawn = kids.map((k) => [
+    k,
+    typeof k === 'string'
+      ? null
+      : (k.a || {})['DockPanel.Dock'] || (k.a || {}).Dock || 'Left',
+  ]);
+  drawn.forEach(([k, side], i) => {
+    const c = node(k, 'DockPanel');
+    if (!c) return;
+    const last = fill && i === drawn.length - 1;
+    box.style.display = 'flex';
+    // the last child has the rest, placed in it by its own alignment
+    if (last) {
+      box.style.display = 'grid';
+      box.append(c);
+      return;
+    }
+    const column = side === 'Top' || side === 'Bottom';
+    box.style.flexDirection = column ? 'column' : 'row';
+    const rest = document.createElement('div');
+    rest.style.cssText = 'flex:1 1 auto;min-width:0;min-height:0;display:flex';
+    c.style.flex = '0 0 auto';
+    if (side === 'Top' || side === 'Left') box.append(c, rest);
+    else box.append(rest, c);
+    box = rest;
+  });
+}
+
+/** Draws every window ISTA shows, replacing what was drawn. */
+// ISTA runs in a worker; what the user does goes to it through shared memory
+const queue = new SharedArrayBuffer(1 << 20);
+const q32 = new Int32Array(queue),
+  q8 = new Uint8Array(queue);
+const pending = [];
+let seq = 0;
+const waitingFor = new Set();
+
+/** Hands waiting events over once the worker has taken the last lot. */
+function flush() {
+  if (!pending.length || Atomics.load(q32, 1)) return;
+  const bytes = new TextEncoder().encode(JSON.stringify(pending.splice(0)));
+  q8.set(bytes, 8);
+  Atomics.store(q32, 1, bytes.length);
+  Atomics.add(q32, 0, 1);
+  Atomics.notify(q32, 0);
+}
+setInterval(flush, 20);
+
+/** Sends something the user did to ISTA; the "Working…" note shows until ISTA has dealt with it. */
+function send(event) {
+  event.seq = ++seq;
+  waitingFor.add(event.seq);
+  pending.push(event);
+  flush();
+  working();
+}
+
+function working() {
+  let note = document.querySelector('[data-busy]');
+  if (waitingFor.size && !note) {
+    note = document.createElement('div');
+    note.textContent = 'Working…';
+    note.dataset.busy = '1';
+    note.style.cssText =
+      'position:fixed;top:8px;right:8px;padding:6px 12px;background:#1c69d4;color:#fff;font:14px Arial,sans-serif;z-index:9';
+    document.body.append(note);
+  } else if (!waitingFor.size && note) note.remove();
+}
+
+/**
+ * The loading screen, drawn like the note BMWeb's other programs show while
+ * they load: a small window with the program's name, a bar and a percentage.
+ * "?look=" on the page's address picks its look (classic, modern or dark).
+ * It goes when ISTA shows its first window.
+ */
+const loading = (() => {
+  const look = new URLSearchParams(location.search).get('look') || 'modern';
+  const LOOKS = {
+    classic: {
+      note: 'width:286px;padding:1px;background:#d4d0c8;border:1px solid;border-color:#d4d0c8 #404040 #404040 #d4d0c8;box-shadow:inset 1px 1px 0 #fff,inset -1px -1px 0 #808080;font:11px Tahoma,Verdana,sans-serif;color:#000',
+      title:
+        'margin:2px;padding:2px 3px 3px;background:linear-gradient(to right,#0a246a,#a6caf0);color:#fff;font-weight:bold',
+      track:
+        'height:16px;background:#fff;border:1px solid;border-color:#808080 #fff #fff #808080;padding:1px',
+      bar: 'height:100%;width:0;background:repeating-linear-gradient(to right,#0a246a 0 8px,transparent 8px 10px)',
+    },
+    modern: {
+      note: 'width:286px;background:#f3f3f3;border:1px solid #bcbcbc;border-radius:8px;box-shadow:0 8px 28px rgba(0,0,0,.45);font:12px "Segoe UI",system-ui,sans-serif;color:#1a1a1a',
+      title: 'padding:7px 10px;color:#1a1a1a',
+      track: 'height:6px;background:#d9d9d9;border-radius:3px;overflow:hidden',
+      bar: 'height:100%;width:0;background:#0067c0;border-radius:3px',
+    },
+    dark: {
+      note: 'width:286px;background:#202020;border:1px solid #454545;border-radius:8px;box-shadow:0 8px 28px rgba(0,0,0,.45);font:12px "Segoe UI",system-ui,sans-serif;color:#f0f0f0',
+      title: 'padding:7px 10px;color:#f0f0f0',
+      track: 'height:6px;background:#3d3d3d;border-radius:3px;overflow:hidden',
+      bar: 'height:100%;width:0;background:#0067c0;border-radius:3px',
+    },
+  };
+  const L = LOOKS[look] || LOOKS.modern;
+  const box = document.createElement('div');
+  box.style.cssText =
+    'position:fixed;inset:0;z-index:50;display:grid;place-items:center;background:radial-gradient(circle at 50% 40%,#1a212b,#090c10 70%)';
+  box.innerHTML =
+    `<div role="status" style='${L.note}'><div style='${L.title}'>BMWeb Workshop</div>` +
+    `<div style="padding:20px 14px 18px"><div style='${L.track}'><div data-bar style='${L.bar}'></div></div>` +
+    '<div data-note style="margin-top:10px;text-align:center;font-size:12px">0%</div></div></div>';
+  document.body.append(box);
+  const bar = box.querySelector('[data-bar]'),
+    note = box.querySelector('[data-note]');
+  // each stage fills the bar up to its share; within a stage it creeps towards the next one
+  let shown = 0,
+    floor = 0,
+    ceiling = 35,
+    gone = false;
+  const timer = setInterval(() => {
+    shown = Math.max(shown, floor) + (ceiling - Math.max(shown, floor)) * 0.02;
+    bar.style.width = `${shown.toFixed(1)}%`;
+    note.textContent = `${Math.floor(shown)}%`;
+  }, 100);
+  const stage = (from, to) => {
+    if (from < floor) return;
+    floor = from;
+    ceiling = to;
+  };
+  return {
+    /** Part of the program has arrived. */
+    arrived(loaded, total) {
+      if (total > 0 && floor < 35)
+        floor = Math.max(floor, (35 * loaded) / total);
+    },
+    /** Part of the start-up data has arrived. */
+    data(loaded, total) {
+      if (total > 0 && floor < 50) {
+        floor = Math.max(floor, 35 + (15 * loaded) / total);
+        ceiling = Math.max(ceiling, 50);
+      }
+    },
+    /** A line ISTA's start-up printed: some mark the start of a stage. */
+    said(line) {
+      if (/APP {2}starting/.test(line)) stage(50, 55);
+      else if (/DB {3}provider/.test(line)) stage(55, 60);
+      else if (/OK {3}APP {2}new App\(\)/.test(line)) stage(60, 97);
+      else if (/OK {3}APP {2}App\.OnStartup/.test(line)) stage(97, 100);
+    },
+    /** Start-up cannot go on: the bar stops and the note says why. */
+    fail(why) {
+      clearInterval(timer);
+      gone = true;
+      note.textContent = why;
+    },
+    /** ISTA shows a window: the loading screen goes. */
+    done() {
+      if (gone) return;
+      gone = true;
+      clearInterval(timer);
+      box.remove();
+    },
+  };
+})();
+
+globalThis.istaOut = [];
+/** Where BMWeb says the databases are: left in the site's storage, so the address bar stays short. */
+const DATA_KEY = 'bmweb-workshop-data';
+const options = new URLSearchParams(location.search);
+if (!options.has('data') && localStorage.getItem(DATA_KEY))
+  options.set('data', localStorage.getItem(DATA_KEY));
+
+/** Marks one reload made to get the page under BMWeb's service worker. */
+const RELOADED = 'bmweb-workshop-reloaded';
+/**
+ * The page shares memory with its worker, which needs headers BMWeb's
+ * service worker adds. Without them the page loads once more under it.
+ */
+async function sharedMemory() {
+  if (crossOriginIsolated) {
+    sessionStorage.removeItem(RELOADED);
+    return true;
+  }
+  if (!('serviceWorker' in navigator) || sessionStorage.getItem(RELOADED))
+    return false;
+  sessionStorage.setItem(RELOADED, '1');
+  try {
+    const site = await navigator.serviceWorker.register('../sw.js');
+    await navigator.serviceWorker.ready;
+    // a newer service worker takes over first
+    const next = site.installing || site.waiting;
+    if (next)
+      await new Promise((taken) => {
+        next.addEventListener('statechange', () => {
+          if (next.state === 'activated') taken();
+        });
+        setTimeout(taken, 5000);
+      });
+  } catch {
+    return false;
+  }
+  location.reload();
+  return new Promise(() => {});
+}
+
+/** The program's pack in a data folder, the browser storage its files are kept in, and the entry naming the pack kept. */
+const PROGRAM_PACK = 'program-1.zip',
+  PROGRAM_STORE = 'bmweb-workshop-program-v1',
+  PROGRAM_MARK = 'program-kept';
+const PROGRAM_TYPES = {
+  js: 'text/javascript',
+  json: 'application/json',
+  wasm: 'application/wasm',
+  png: 'image/png',
+  gif: 'image/gif',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  bmp: 'image/bmp',
+};
+
+/**
+ * Makes sure the program is here: part of this build, kept from an earlier
+ * visit, or fetched now as one pack from the first data folder that has it.
+ * BMWeb's service worker serves the kept files.
+ */
+async function programHere(folders) {
+  if (!('caches' in globalThis)) return;
+  const store = await caches.open(PROGRAM_STORE);
+  const mark = await store.match(PROGRAM_MARK);
+  if (mark && (await mark.text()) === PROGRAM_PACK) return;
+  // another pack's files go
+  for (const old of await store.keys()) await store.delete(old);
+  const here = await fetch('_framework/dotnet.js', { method: 'HEAD' }).catch(
+    () => null
+  );
+  if (here && here.ok) return;
+  let pack = null;
+  for (const folder of folders) {
+    try {
+      const r = await fetch(folder + PROGRAM_PACK);
+      if (!r.ok) continue;
+      const total = Number(r.headers.get('Content-Length')) || 0,
+        parts = [];
+      let loaded = 0;
+      for (const reader = r.body.getReader(); ;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        loaded += value.length;
+        loading.arrived(loaded, total);
+      }
+      pack = new Uint8Array(await new Blob(parts).arrayBuffer());
+      break;
+    } catch {
+      /* the next folder */
+    }
+  }
+  if (!pack) throw new Error('The Workshop program could not be downloaded.');
+  await new Promise((loaded, failed) => {
+    const tag = document.createElement('script');
+    tag.src = '../vendor/fflate.min.js';
+    tag.onload = loaded;
+    tag.onerror = () =>
+      failed(new Error('The Workshop program could not be unpacked.'));
+    document.head.append(tag);
+  });
+  for (const [name, bytes] of Object.entries(
+    globalThis.fflate.unzipSync(pack)
+  )) {
+    if (name.endsWith('/')) continue;
+    const type =
+      PROGRAM_TYPES[name.slice(name.lastIndexOf('.') + 1).toLowerCase()] ||
+      'application/octet-stream';
+    await store.put(
+      new URL(name, location.href).href,
+      new Response(bytes, { headers: { 'Content-Type': type } })
+    );
+  }
+  await store.put(PROGRAM_MARK, new Response(PROGRAM_PACK));
+}
+
+if (!(await sharedMemory())) {
+  loading.fail(
+    'This browser does not give the Workshop the shared memory it needs.'
+  );
+  await new Promise(() => {});
+}
+try {
+  await programHere((options.get('data') || '').split(',').filter(Boolean));
+} catch (e) {
+  loading.fail(String((e && e.message) || e));
+  await new Promise(() => {});
+}
+const worker = new Worker('main.mjs?' + options, { type: 'module' });
+worker.onmessage = (e) => {
+  const m = e.data;
+  if (m.progress) loading.arrived(m.progress.loaded, m.progress.total);
+  if (m.seed) loading.data(m.seed.loaded, m.seed.total);
+  if (m.pieces) globalThis.istaPieces = m.pieces;
+  if (m.job) carJob(m.job);
+  if (m.keep) keep(m.keep);
+  if (m.log !== undefined) {
+    loading.said(m.log);
+    globalThis.istaOut.push(m.log);
+    document.getElementById('out').textContent += m.log + '\n';
+    console.log(m.log);
+  }
+  if (m.show) globalThis.istaShow(m.show);
+  if (m.done) {
+    waitingFor.delete(m.done);
+    working();
+  }
+  if (m.ready) globalThis.istaReady = true;
+  // ISTA is waiting for the user: nothing is "working"
+  if (m.waiting) {
+    waitingFor.clear();
+    working();
+  }
+};
+worker.onerror = (e) => console.log('[worker failed] ' + (e.message || e));
+/** The answer to the car job ISTA waits for: a counter, a length, then the JSON text. */
+const answer = new SharedArrayBuffer(1 << 23);
+const a32 = new Int32Array(answer),
+  a8 = new Uint8Array(answer);
+const answerJob = (json) => {
+  const bytes = new TextEncoder().encode(json).subarray(0, a8.length - 8);
+  a8.set(bytes, 8);
+  Atomics.store(a32, 1, bytes.length);
+  Atomics.add(a32, 0, 1);
+  Atomics.notify(a32, 0);
+};
+
+/** BMWeb's home screen, when this page is part of a BMWeb build: ISTA's close button goes there. */
+const BMWEB_HOME = /\/workshop\/[^/]*$/.test(location.pathname)
+  ? new URL('../index.html#apps', location.href).href
+  : null;
+
+/**
+ * BMWeb's car engine, in a hidden page of its own (car.html): the Workshop
+ * holds the cable itself. Answers with that page's window.
+ */
+const engine = new Promise((loaded, failed) => {
+  if (!BMWEB_HOME) {
+    failed(
+      new Error('no car connection: this page is not part of a BMWeb build')
+    );
+    return;
+  }
+  const frame = document.createElement('iframe');
+  frame.style.display = 'none';
+  frame.onload = () =>
+    frame.contentWindow.webBus
+      ? loaded(frame.contentWindow)
+      : failed(new Error('the car engine did not load'));
+  frame.src = 'car.html';
+  document.body.append(frame);
+});
+let car = null;
+// a cable used before (or the gateway set in BMWeb) is opened again without asking
+engine
+  .then((w) => {
+    car = w;
+    return w.webBus.reconnect();
+  })
+  .then(
+    () => {
+      cable.note = 'No cable connected';
+    },
+    (e) => {
+      cable.note = String((e && e.message) || e);
+    }
+  )
+  .finally(() => {
+    cableRead();
+    setInterval(cableRead, 1000);
+  });
+
+/** Reads the cable's state off the engine and shows it. */
+function cableRead() {
+  const bus = car && car.webBus;
+  cable.connected = !!(bus && bus.connected);
+  cable.label = cable.connected ? bus.portLabel() : '';
+  cableRefresh();
+}
+
+/** Runs one of ISTA's car jobs on this page's cable. A write job is refused. */
+async function carJob(job) {
+  const bytes = (_, v) => (v instanceof Uint8Array ? Array.from(v) : v);
+  let answer;
+  try {
+    const w = await engine;
+    if (w.isWriteJob(job.job))
+      throw new Error(
+        `${job.job} writes to the car: not run from the Workshop`
+      );
+    const arg = job.arg ? `?arg=${encodeURIComponent(job.arg)}` : '';
+    // ISTA asks for every module the model can have: absent ones get one try
+    w.setQuickProbe(true);
+    const d = await w.api(
+      `/api/ecu/${encodeURIComponent(job.sgbd)}/run/${encodeURIComponent(job.job)}${arg}`,
+      { method: 'POST' }
+    );
+    answer = { sets: (d && d.sets) || [], system: (d && d.system) || {} };
+  } catch (e) {
+    answer = { error: String((e && e.message) || e) };
+  } finally {
+    if (car) car.setQuickProbe(false);
+  }
+  answerJob(JSON.stringify(answer, bytes));
+}
+
+/**
+ * The files ISTA writes (operations, settings) are kept in the site's own
+ * database and given back to it at the next start.
+ */
+const keptFiles = new Promise((ready) => {
+  let asked;
+  try {
+    asked = indexedDB.open('bmweb-workshop', 1);
+  } catch {
+    ready(null);
+    return;
+  }
+  asked.onupgradeneeded = () =>
+    asked.result.createObjectStore('files', { keyPath: 'path' });
+  asked.onsuccess = () => ready(asked.result);
+  asked.onerror = () => ready(null);
+});
+async function keptRead() {
+  const db = await keptFiles;
+  if (!db) return [];
+  return new Promise((done) => {
+    const all = db.transaction('files').objectStore('files').getAll();
+    all.onsuccess = () => done(all.result || []);
+    all.onerror = () => done([]);
+  });
+}
+async function keep(file) {
+  const db = await keptFiles;
+  if (!db) return;
+  const files = db.transaction('files', 'readwrite').objectStore('files');
+  if (file.gone) files.delete(file.path);
+  else files.put({ path: file.path, bytes: file.bytes });
+}
+// ?fresh on the address starts without what earlier visits kept
+keptRead().then((stored) =>
+  worker.postMessage({
+    queue,
+    answer,
+    stored: new URLSearchParams(location.search).has('fresh') ? [] : stored,
+  })
+);
+/** Asks the worker which database pieces were read; the answer lands in globalThis.istaPieces. */
+globalThis.istaAskPieces = () => worker.postMessage({ pieces: true });
+
+// the screen keeps ISTA's smallest size and is scaled down to a smaller window
+const MIN_W = 1024,
+  MIN_H = 768;
+function fit() {
+  const host = document.getElementById('screen');
+  const scale = Math.min(1, innerWidth / MIN_W, innerHeight / MIN_H);
+  host.style.cssText = `position:fixed;left:0;top:0;width:${innerWidth / scale}px;height:${innerHeight / scale}px;zoom:${scale};overflow:hidden;background:#fff`;
+}
+addEventListener('resize', fit);
+fit();
+// printing: the whole screen at ISTA's own size, scaled to the width of a landscape page
+const PRINT_W = 1280,
+  PRINT_H = 800,
+  PAGE_W = 1000;
+addEventListener('beforeprint', () => {
+  document.getElementById('screen').style.cssText =
+    `position:static;width:${PRINT_W}px;height:${PRINT_H}px;zoom:${PAGE_W / PRINT_W};overflow:hidden;background:#fff`;
+});
+addEventListener('afterprint', fit);
+// the log shows under ?log only
+if (!new URLSearchParams(location.search).has('log'))
+  document.getElementById('out').style.display = 'none';
+
+let shown = '';
+globalThis.istaShow = (json) => {
+  if (json === shown) return;
+  shown = json;
+  const editing =
+    document.activeElement &&
+    document.activeElement.dataset &&
+    document.activeElement.dataset.edit
+      ? {
+          id: document.activeElement.dataset.id,
+          at: document.activeElement.selectionStart,
+          value: document.activeElement.value,
+        }
+      : null;
+  queueMicrotask(() => {
+    if (!editing) return;
+    const again = document.querySelector(
+      `[data-edit][data-id="${editing.id}"]`
+    );
+    // what is being typed stays as typed: ISTA may be a keystroke behind
+    if (again) {
+      again.value = editing.value;
+      if (document.activeElement !== again) {
+        again.focus();
+        again.setSelectionRange(editing.at, editing.at);
+      }
+    }
+  });
+  const windows = JSON.parse(json);
+  globalThis.istaDrawings = windows;
+  const host = document.getElementById('screen');
+  host.replaceChildren();
+  tipBox.style.display = 'none';
+  windows.forEach((tree, at) => {
+    const frame = document.createElement('div');
+    frame.dataset.window = tree.t;
+    frame.style.cssText =
+      'width:100%;height:100%;overflow:hidden;position:relative;background:#fff;font:14px Arial,sans-serif;display:grid';
+    const root = node(tree, null);
+    if (root) {
+      root.style.width = '100%';
+      root.style.height = '100%';
+      frame.append(root);
+    }
+    if (!at) {
+      host.append(frame);
+      return;
+    }
+    // a window opened over the main one: centred, at its own size, with the rest dimmed
+    const a = tree.a || {};
+    const over = document.createElement('div');
+    over.style.cssText = `position:fixed;inset:0;z-index:${10 + at};background:rgba(0,0,0,.35);display:grid;place-items:center`;
+    // its own size when it names one, else as big as its content needs; never past the screen, scrolling instead
+    frame.style.width =
+      num(a.Width) !== null ? `${num(a.Width)}px` : 'max-content';
+    frame.style.minWidth = `${num(a.MinWidth) ?? 320}px`;
+    frame.style.height =
+      num(a.Height) !== null ? `${num(a.Height)}px` : 'max-content';
+    frame.style.minHeight = `${num(a.MinHeight) ?? 160}px`;
+    frame.style.maxWidth = 'calc(100% - 40px)';
+    frame.style.maxHeight = 'calc(100% - 40px)';
+    frame.style.overflow = 'auto';
+    frame.style.boxShadow = '0 6px 30px rgba(0,0,0,.5)';
+    over.append(frame);
+    host.append(over);
+  });
+  // start on the page a vehicle is entered on: the loading screen stays until that page shows
+  if (!started) {
+    const tab = host.querySelector('[data-tab=Operations]');
+    if (tab && !opening) {
+      opening = true;
+      send({ k: 'click', id: Number(tab.dataset.id) });
+    } else if (opening && (host.querySelector('[data-edit]') || ++waited > 3))
+      started = true;
+  }
+  if (started) loading.done();
+};
+let opening = false,
+  started = false,
+  waited = 0;
+
+// typing goes to ISTA
+document.getElementById('screen').addEventListener('input', (e) => {
+  const box = e.target.closest('[data-edit]');
+  if (!box) return;
+  const text =
+    box.style.textTransform === 'uppercase'
+      ? box.value.toUpperCase()
+      : box.value;
+  send({ k: 'type', id: Number(box.dataset.id), text });
+});
+
+// Enter in a text box presses the screen's default button
+document.getElementById('screen').addEventListener('keydown', (e) => {
+  const box = e.target.closest('[data-edit]');
+  if (!box || e.key !== 'Enter') return;
+  e.preventDefault();
+  send({ k: 'enter', id: Number(box.dataset.id) });
+});
+
+// a click goes to ISTA, which answers with the new drawing
+document.getElementById('screen').addEventListener('click', (e) => {
+  if (e.target.closest('[data-cable]')) {
+    cablePick();
+    return;
+  }
+  // two of ISTA's top buttons are the page's own business: printing, and leaving
+  const button = e.target.closest('[data-t=Button]');
+  const icon = ((button && button.querySelector('img')) || {}).src || '';
+  if (/\/print_\w+\.\w+$/.test(icon)) {
+    printNow();
+    return;
+  }
+  // back to BMWeb's home
+  if (LEAVES.test(icon) && BMWEB_HOME) {
+    location.assign(BMWEB_HOME);
+    return;
+  }
+  const hit = e.target.closest('[data-id]');
+  if (!hit || hit.dataset.edit) return;
+  send({ k: 'click', id: Number(hit.dataset.id) });
+});
+
+/** The icon of ISTA's close button for the whole program. */
+const LEAVES = /\/close_(active|inactive)\.\w+$/;
+/** BMWeb's own version, read from the build this page is part of. */
+let bmwebVersion = '';
+if (BMWEB_HOME)
+  fetch('../version.js')
+    .then((r) => (r.ok ? r.text() : ''))
+    .then((t) => {
+      bmwebVersion = (t.match(/"([^"]+)"/) || [])[1] || '';
+    })
+    .catch(() => {});
+
+/**
+ * Prints through the browser: the open document when there is one, else the
+ * screen as it shows.
+ */
+function printNow() {
+  const shown = document.querySelector('iframe[data-browser]');
+  if (!shown || !shown.istaHtml) {
+    window.print();
+    return;
+  }
+  // a copy of the document this page may print: no scripts, and taken away afterwards
+  const copy = document.createElement('iframe');
+  copy.sandbox = 'allow-same-origin allow-modals';
+  copy.style.cssText =
+    'position:fixed;width:0;height:0;border:0;visibility:hidden';
+  copy.srcdoc = shown.istaHtml;
+  copy.addEventListener('load', () => {
+    copy.contentWindow.addEventListener('afterprint', () => copy.remove());
+    copy.contentWindow.print();
+  });
+  document.body.append(copy);
+}

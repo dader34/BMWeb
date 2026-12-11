@@ -19,6 +19,37 @@
  * @property {() => Promise<boolean>} [hasData] - data shipped? Absent = always
  */
 
+/** The Workshop program's page, and the mirror folder its databases and program pack are read from. */
+const WORKSHOP_PAGE = 'workshop/index.html';
+const WORKSHOP_DATA = 'ista/workshop/4.15.12/';
+/** The storage key the Workshop page reads its database addresses from. */
+const WORKSHOP_DATA_KEY = 'bmweb-workshop-data';
+
+/**
+ * Opens the Workshop program in this tab. A page opened from a file cannot
+ * run it and gets the built-in workshop screens.
+ */
+async function workshopOpen() {
+  const can =
+    /^https?:$/.test(location.protocol) && 'serviceWorker' in navigator;
+  if (!can) {
+    if (typeof showIsta === 'function') showIsta();
+    return;
+  }
+  // its loading note follows the look the other programs are shown in
+  const look = typeof programLook === 'function' ? programLook() : 'modern';
+  // where its databases and program are: every mirror, read from the first that answers;
+  // handed over in the site's storage, not the address
+  localStorage.setItem(
+    WORKSHOP_DATA_KEY,
+    HF_MIRRORS.map((mirror) => mirror + WORKSHOP_DATA).join(',')
+  );
+  // the Workshop opens the cable itself, so this page lets go of it first
+  if (typeof webBus !== 'undefined' && webBus.connected)
+    await webBus.disconnect();
+  location.assign(`${WORKSHOP_PAGE}?look=${look}`);
+}
+
 /** Stagger step (ms) of the app cards. */
 const APPS_STAGGER = 20;
 
@@ -42,7 +73,7 @@ const APP_REGISTRY = [
     short: 'Dealership diagnostics',
     desc: "Every read on one vehicle behind one set of tabs, ISTA's way",
     tag: 'ISTA',
-    open: () => (typeof showIsta === 'function' ? showIsta() : null),
+    open: () => workshopOpen(),
     // tab availability is decided per car inside the app
     hasData: async () => typeof showIsta === 'function',
   },

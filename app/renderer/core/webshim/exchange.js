@@ -3,7 +3,7 @@
  * response-pending polling, pacing and retransmission. Each transport
  * supplies only exchangeRaw and ensureConfig.
  */
-/* exported readFrame, runExchange */
+/* exported readFrame, runExchange, setQuickProbe */
 
 /** Idle between empty reads. */
 const RX_POLL_MS = 4;
@@ -25,6 +25,32 @@ const SLOW_ANSWER_MS = 200;
 const HIDDEN_PAGE_ALLOWANCE_MS = 500;
 /** Send once, retransmit once. */
 const EXCHANGE_ATTEMPTS = 2;
+/** Per port, the modules that have answered: concept and address. */
+const answeredOn = new WeakMap();
+/** While set, a module that has never answered is asked once, without retransmits. */
+let quickProbe = false;
+
+/**
+ * Turns quick probing on or off: a sweep over modules a car may not have
+ * then spends one timeout on each absent one. Modules that have answered
+ * keep their retransmits.
+ * @param {boolean} on
+ * @returns {void}
+ */
+function setQuickProbe(on) {
+  quickProbe = !!on;
+}
+
+/**
+ * The set of modules that have answered on the bus's port.
+ * @param {object} bus
+ * @returns {Set<string>}
+ */
+function answeredModules(bus) {
+  const port = (bus && bus.port) || bus;
+  if (!answeredOn.has(port)) answeredOn.set(port, new Set());
+  return answeredOn.get(port);
+}
 /** Wait for an answer the SGBD set no limit on (a long flash erase). */
 const UNBOUNDED_ANSWER_MS = 90000;
 /** KWP negative response service id. */
@@ -234,6 +260,8 @@ async function runExchange(bus, out, comm) {
   // The SGBD's retransmit count; a garbled answer always gets one retransmit.
   const repeats = Math.max(0, (comm && comm.repeats) | 0);
   // Never resend a telegram marked noRetransmit.
+  const who = `${conceptOf(comm)}:${isDs2(conceptOf(comm)) ? framed[0] : framed[1]}`;
+  const unheard = quickProbe && !answeredModules(bus).has(who);
   const attempts =
     comm && comm.noRetransmit ? 1 : Math.max(EXCHANGE_ATTEMPTS, repeats + 1);
   let lastErr;
@@ -301,6 +329,7 @@ async function runExchange(bus, out, comm) {
         throw lastErr || ifhError('IFH-0009', 'ECU stayed busy (no answer)');
       busTrace.add('rx', frame, 'OK');
       bus.lastResponseAt = Date.now();
+      answeredModules(bus).add(who);
       return frame;
     } catch (e) {
       lastErr = e;
@@ -314,6 +343,8 @@ async function runExchange(bus, out, comm) {
       // Counted so a long job can see a marginal line.
       if (garbled && bus) bus.garbles = (bus.garbles || 0) + 1;
       const spent = attempt + 1;
+      // silence from a module never heard from: it is taken as absent
+      if (unheard && !garbled) throw e;
       if (garbled ? spent >= attempts : spent > repeats) throw e;
     }
   }

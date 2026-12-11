@@ -793,17 +793,20 @@ const SCANNER_COMM = {
  * @returns {ScannerLink}
  */
 function scannerProcLink(exchange, lock) {
+  // an identification request gets the short timeouts: most units are not fitted
+  const ds2Ident = (pl) => pl.length === 1 && pl[0] === 0x00;
+  const kwpIdent = (pl) => pl.length === 2 && pl[0] === 0x1a && pl[1] === 0x80;
   return {
     ds2: (addr, payload) =>
       lock(() =>
         exchange([addr, payload.length + 3, ...payload], {
-          ...SCANNER_COMM.ds2,
+          ...(ds2Ident(payload) ? SCANNER_COMM.ds2Ident : SCANNER_COMM.ds2),
         })
       ),
     kwp: (addr, payload) =>
       lock(() =>
         exchange([0xb8, addr, 0xf1, payload.length, ...payload], {
-          ...SCANNER_COMM.kwp,
+          ...(kwpIdent(payload) ? SCANNER_COMM.kwpIdent : SCANNER_COMM.kwp),
         })
       ),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
