@@ -194,6 +194,8 @@ jobs:
           cp -R app/renderer/. dist-web/
           # the site around the app (installer, docs, screenshots) sits beside it
           cp -R app/site/. dist-web/
+          # the wiki is not published
+          rm -rf dist-web/wiki
           # index.html already loads the transport shim (core/webshim/) --
           # both hosts need it.
           test -s dist-web/index.html
