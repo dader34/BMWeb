@@ -1,7 +1,8 @@
 /**
  * @file The telegram the PA Soft cable sends for each command word.
- * `pN` is payload byte N. Words left out break the cable or need a byte
- * the cable computes itself; never send those over K+DCAN.
+ * `pN` is payload byte N; `p*` is the whole payload, one byte or more, and
+ * comes last. Words left out are unknown or need a byte the cable computes
+ * itself; never send those over K+DCAN.
  */
 
 /* exported SCANNER_WORD_TELEGRAM */
@@ -15,6 +16,7 @@ const SCANNER_WORD_TELEGRAM = {
   0x104a: 'kwp 23 00 00 00 07 33',
   0x13ef: 'ds2 06 03 00 01 ff 01',
   0x1448: 'ds2 30',
+  0x15ef: 'ds2 07 03 p0 p1 p2 p3 p4 p5 p6',
   0x1aef: 'ds2 06 03 00 00 30 03',
   0x1b6f: 'ds2 67',
   0x1baf: 'ds2 06 03 00 00 34 0a',
@@ -27,6 +29,8 @@ const SCANNER_WORD_TELEGRAM = {
   0x2096: 'kwp 23 00 00 00 07 12',
   0x209c: 'kwp 22 20 00',
   0x20d4: 'kwp 18 00 00 00',
+  0x2494: 'ds2 15 p*',
+  0x26e3: 'ds2 09 p*',
   0x2733: 'kwp 3b 0e p0 p1 p2 p3 p4 p5',
   0x2763: 'kwp 27 04 p0 p1 p2 p3',
   0x2891: 'ds2 73 01',
@@ -34,6 +38,7 @@ const SCANNER_WORD_TELEGRAM = {
   0x2894: 'ds2 06 01 24 05',
   0x2898: 'ds2 1b 8a 89',
   0x2eb1: 'ds2 44 p0',
+  0x2ee1: 'ds2 41 p*',
   0x3094: 'kwp 23 01 fb 00 02 12',
   0x32ef: 'ds2 0c 02 3d 01',
   0x33af: 'ds2 0c 02 36 01',
@@ -177,8 +182,10 @@ const SCANNER_WORD_TELEGRAM = {
   0x8e76: 'ds2 07 03 00 ce 01 p0',
   0x8ed6: 'ds2 07 01 42 01 p0',
   0x9259: 'ds2 1c p0',
+  0x9370: 'ds2 01 p*',
   0x9391: 'kwp 3b 1e p0 p1 p2 p3 p4 p5',
   0x9398: 'kwp 21 p0',
+  0x9658: 'ds2 54 p*',
   0x9957: 'ds2 0c 02 3e 01',
   0x9973: 'ds2 0c 01 3b 01',
   0x9976: 'ds2 0c 02 3b 01',
@@ -220,6 +227,7 @@ const SCANNER_WORD_TELEGRAM = {
   0xa299: 'ds2 06 03 p0 p1 p2 p3',
   0xa29c: 'ds2 07 03 00 00 2c 01 p0 p1',
   0xa2b1: 'ds2 06 02 p0 p1 p2 p3',
+  0xa2b4: 'ds2 07 p0 p1 p2 p3 p4 p5',
   0xa2b8: 'ds2 06 03 p0 p1 p2',
   0xa345: 'ds2 69 04',
   0xa34c: 'ds2 54 02 00',
@@ -241,6 +249,7 @@ const SCANNER_WORD_TELEGRAM = {
   0xa670: 'ds2 08 22',
   0xa691: 'ds2 08 00 p0 p1',
   0xa694: 'ds2 61 p0 p1',
+  0xa6a3: 'ds2 0f p*',
   0xa6b0: 'ds2 07 03 00 00 20 06 p0 p1 p2 p3 28 14 1a 3e 0a 51 80 p0',
   0xa731: 'kwp 23 00 p0 p1 p2 p3',
   0xa750: 'ds2 07 05 00 03 e8 01 01',
@@ -279,6 +288,7 @@ const SCANNER_WORD_TELEGRAM = {
   0xcca9: 'ds2 0c 01 3c 01',
   0xccb1: 'ds2 08 00 00 0d',
   0xcce1: 'ds2 08 ba',
+  0xcd29: 'ds2 64 p0 p1 p2 p3 p4 p5',
   0xcea1: 'ds2 07 05 00 03 f3 01 01',
   0xcf21: 'ds2 07 03 00 00 3d 03 p0 p1 p2 p3 2f f6',
   0xd124: 'ds2 40 23',
