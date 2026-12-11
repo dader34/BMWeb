@@ -13,7 +13,7 @@
     />
     <meta name="theme-color" content="#0d1217" />
 
-    <link rel="stylesheet" href="fonts/fonts.css">
+    <link rel="stylesheet" href="fonts/fonts.css" />
     <link rel="stylesheet" href="site.css" />
     <style>
       /* Page-specific: the contents rail (shared with the docs page) and the
@@ -287,10 +287,25 @@
       <div class="wrap wrap-wide masthead-in">
         <a class="brand" href="install.html" data-link="home">
           <svg class="logo" viewBox="0 0 100 100" role="img" aria-label="BMWeb">
-            <rect x="1.5" y="1.5" width="97" height="97" rx="21" fill="#11161c" stroke="#9aa6b2" stroke-width="3"/>
+            <rect
+              x="1.5"
+              y="1.5"
+              width="97"
+              height="97"
+              rx="21"
+              fill="#11161c"
+              stroke="#9aa6b2"
+              stroke-width="3"
+            />
             <g transform="translate(17 18.5) scale(0.126)">
-              <path fill="#ff9e2c" d="M88 0 H400 C470 0 520 40 516 100 C512 160 480 196 432 214 C488 236 512 290 500 352 C486 440 420 490 320 490 H0 Z"/>
-              <path fill="#eef2f5" d="M318 26 L128 262 L230 262 L176 452 L384 210 L282 210 Z"/>
+              <path
+                fill="#ff9e2c"
+                d="M88 0 H400 C470 0 520 40 516 100 C512 160 480 196 432 214 C488 236 512 290 500 352 C486 440 420 490 320 490 H0 Z"
+              />
+              <path
+                fill="#eef2f5"
+                d="M318 26 L128 262 L230 262 L176 452 L384 210 L282 210 Z"
+              />
             </g>
           </svg>
           <span class="name"
@@ -333,6 +348,7 @@
             <a href="#tuning">Tuning</a>
             <a href="#coding">Coding</a>
             <a href="#webkfp">WebKFP</a>
+            <a href="#scanner">Scanner</a>
             <a href="#tool32">Job runner</a>
             <a href="#script">Script runner</a>
             <a href="#remote">Remote sessions</a>
@@ -1578,61 +1594,73 @@
             <div class="shots">
               <figure class="wide">
                 <img
-                  src="img/demo/webkfp-modes-modern.webp"
-                  alt="WebKFP: the control unit and its programming data, with Comfort mode, Expert mode, Program, Special and Diagnosis on the F-keys."
+                  src="img/demo/webkfp-classic.webp"
+                  alt="WebKFP 5.3.1: the control unit's address, VIN, assembly and hardware numbers, and Comfort mode and Expert mode on the F-keys."
                   width="1440"
-                  height="749"
+                  height="900"
                   loading="lazy"
                   decoding="async"
                 />
                 <figcaption>
-                  <b>WebKFP.</b> The control unit, its programming data, and the
-                  modes on the F-keys.<span class="tag">modern</span>
+                  <b>WebKFP.</b> The original flash program, running in the
+                  browser.<span class="tag">classic</span>
                 </figcaption>
               </figure>
               <figure class="wide">
                 <img
-                  src="img/demo/webkfp-modes-inpa.webp"
-                  alt="WebKFP: the control unit and its programming data, with Comfort mode, Expert mode, Program, Special and Diagnosis on the F-keys."
+                  src="img/demo/webkfp-dark.webp"
+                  alt="WebKFP 5.3.1: the control unit's address, VIN, assembly and hardware numbers, and Comfort mode and Expert mode on the F-keys."
                   width="1440"
-                  height="749"
+                  height="900"
                   loading="lazy"
                   decoding="async"
                 />
                 <figcaption>
-                  <b>WebKFP.</b> The control unit, its programming data, and the
-                  modes on the F-keys.<span class="tag">classic</span>
+                  <b>WebKFP.</b> The original flash program, running in the
+                  browser.<span class="tag">dark</span>
                 </figcaption>
               </figure>
+            </div>
+          </section>
+
+          <section id="scanner">
+            <h2>BMWeb Scanner</h2>
+            <p class="section-note">
+              Reads every module's fault memory and live data, and clears
+              faults, over a K+DCAN cable.
+            </p>
+            <div class="shots">
               <figure class="wide">
                 <img
-                  src="img/demo/webkfp-zusb-modern.webp"
-                  alt="Choose assembly identification number: ECU family, ZB number and integration position lists."
+                  src="img/demo/scanner-classic.webp"
+                  alt="BMWeb Scanner 1.4.0.9: the module list from DME to BMBT, the toolbar with Car ident, Pages 1 to 4, Scan, Clear DTC and Settings, and the Car identification prompt."
                   width="1440"
-                  height="749"
+                  height="900"
                   loading="lazy"
                   decoding="async"
                 />
                 <figcaption>
-                  <b>Choose ZUSB.</b> ECU family, assembly number and
-                  integration position, from the data.<span class="tag"
-                    >modern</span
+                  <b>BMWeb Scanner.</b> The module list and its toolbar, asking
+                  for the ignition before it identifies the car.<span
+                    class="tag"
+                    >classic</span
                   >
                 </figcaption>
               </figure>
               <figure class="wide">
                 <img
-                  src="img/demo/webkfp-zusb-inpa.webp"
-                  alt="Choose assembly identification number: ECU family, ZB number and integration position lists."
+                  src="img/demo/scanner-dark.webp"
+                  alt="BMWeb Scanner 1.4.0.9: the module list from DME to BMBT, the toolbar with Car ident, Pages 1 to 4, Scan, Clear DTC and Settings, and the Car identification prompt."
                   width="1440"
-                  height="749"
+                  height="900"
                   loading="lazy"
                   decoding="async"
                 />
                 <figcaption>
-                  <b>Choose ZUSB.</b> ECU family, assembly number and
-                  integration position, from the data.<span class="tag"
-                    >classic</span
+                  <b>BMWeb Scanner.</b> The module list and its toolbar, asking
+                  for the ignition before it identifies the car.<span
+                    class="tag"
+                    >dark</span
                   >
                 </figcaption>
               </figure>
@@ -1649,17 +1677,30 @@
             <div class="shots">
               <figure class="wide">
                 <img
-                  src="img/demo/tool32.webp"
-                  alt="Tool32: a filterable list of definition files, the jobs of the selected one with write jobs marked, and the result of STATUS_MOTORDREHZAHL: 752 rpm, setpoint 720."
+                  src="img/demo/web32-classic.webp"
+                  alt="Web32, BMWeb ToolSet 32 version 4.0.3: the File, Job, Test, Configuration, Trace and Windows menus, the toolbar and the start screen."
                   width="1440"
                   height="900"
                   loading="lazy"
                   decoding="async"
                 />
                 <figcaption>
-                  <b>Tool32.</b> The engine speed job run against the engine
-                  module: three result values, a repeat timer, and a wire trace
-                  underneath.
+                  <b>Web32.</b> The original ToolSet 32, running in the
+                  browser.<span class="tag">classic</span>
+                </figcaption>
+              </figure>
+              <figure class="wide">
+                <img
+                  src="img/demo/web32-dark.webp"
+                  alt="Web32, BMWeb ToolSet 32 version 4.0.3: the File, Job, Test, Configuration, Trace and Windows menus, the toolbar and the start screen."
+                  width="1440"
+                  height="900"
+                  loading="lazy"
+                  decoding="async"
+                />
+                <figcaption>
+                  <b>Web32.</b> The original ToolSet 32, running in the
+                  browser.<span class="tag">dark</span>
                 </figcaption>
               </figure>
             </div>
