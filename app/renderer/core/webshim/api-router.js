@@ -12,12 +12,14 @@ const WEB_API_BASE = 'api';
 /**
  * WHERE THIS PAGE LIVES. A project site served from a subpath (/BMWeb/), not
  * the domain root, would resolve "/api/chassis" to the host's root -- off the
- * site entirely. Derive the base from the document's own URL and hang every
- * static path off it. Empty at a domain root.
+ * site entirely. Derive the base from the document's own URL (its <base>
+ * when it has one) and hang every static path off it. Empty at a domain root.
  */
 const WEB_BASE = (
   typeof location !== 'undefined'
-    ? location.pathname.replace(/\/[^/]*$/, '')
+    ? new URL(
+        typeof document !== 'undefined' ? document.baseURI : location.href
+      ).pathname.replace(/\/[^/]*$/, '')
     : ''
 ).replace(/\/$/, '');
 
