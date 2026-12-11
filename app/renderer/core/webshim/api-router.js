@@ -17,9 +17,10 @@ const WEB_API_BASE = 'api';
  */
 const WEB_BASE = (
   typeof location !== 'undefined'
-    ? new URL(
-        typeof document !== 'undefined' ? document.baseURI : location.href
-      ).pathname.replace(/\/[^/]*$/, '')
+    ? (typeof document !== 'undefined' && document.baseURI
+        ? new URL(document.baseURI).pathname
+        : location.pathname
+      ).replace(/\/[^/]*$/, '')
     : ''
 ).replace(/\/$/, '');
 
