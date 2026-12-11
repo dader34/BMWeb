@@ -22,8 +22,25 @@
 /** The Workshop program's page, and the mirror folder its databases and program pack are read from. */
 const WORKSHOP_PAGE = 'workshop/index.html';
 const WORKSHOP_DATA = 'ista/workshop/4.15.12/';
+/** Where the programs' dark look is kept (PROGRAM_DARK_STORE in program-look.js). */
+const WORKSHOP_DARK_KEY = 'bmweb.program.dark';
 /** The storage key the Workshop page reads its database addresses from. */
 const WORKSHOP_DATA_KEY = 'bmweb-workshop-data';
+
+/**
+ * The look the programs are shown in, read without loading their code.
+ * @returns {string} 'dark', 'classic' or 'modern'
+ */
+function workshopLook() {
+  try {
+    if (localStorage.getItem(WORKSHOP_DARK_KEY) === '1') return 'dark';
+  } catch {
+    // storage blocked
+  }
+  return typeof inpaScreensNow === 'function' && inpaScreensNow() === 'on'
+    ? 'classic'
+    : 'modern';
+}
 
 /**
  * Opens the Workshop program in this tab. A page opened from a file cannot
@@ -37,7 +54,7 @@ async function workshopOpen() {
     return;
   }
   // its loading note follows the look the other programs are shown in
-  const look = typeof programLook === 'function' ? programLook() : 'modern';
+  const look = workshopLook();
   // where its databases and program are: every mirror, read from the first that answers;
   // handed over in the site's storage, not the address
   localStorage.setItem(
