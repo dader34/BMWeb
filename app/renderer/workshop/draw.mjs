@@ -925,7 +925,9 @@ function dock(el, kids, fill) {
 
 /** Draws every window ISTA shows, replacing what was drawn. */
 // ISTA runs in a worker; what the user does goes to it through shared memory
-const queue = new SharedArrayBuffer(1 << 20);
+// before the page is under the service worker there is no shared memory;
+// it then loads once more (sharedMemory) and this buffer is never used
+const queue = new (globalThis.SharedArrayBuffer || ArrayBuffer)(1 << 20);
 const q32 = new Int32Array(queue),
   q8 = new Uint8Array(queue);
 const pending = [];
