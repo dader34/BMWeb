@@ -213,11 +213,17 @@ const ok = async (name, fn) => {
       assert.deepStrictEqual(s.sent, [
         'ds2 66 05 00',
         'ds2 66 05 01',
+        'ds2 66 05 89',
         'ds2 66 05 8a',
       ]);
+      const h = scripted({});
+      const u = await p.scannerClearProc(h.link, mod('SHD'), {
+        kwp: false,
+        alg: 3,
+      });
       assert.deepStrictEqual(
-        r.sent.filter((t) => /no K\+DCAN telegram, skipped/.test(t)),
-        ['word a351: no K+DCAN telegram, skipped']
+        u.sent.filter((t) => /no K\+DCAN telegram, skipped/.test(t)),
+        ['word 2494: no K+DCAN telegram, skipped']
       );
       const g = scripted({
         'ds2 80 05': '80 04 b0 00',
