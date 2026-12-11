@@ -16,11 +16,13 @@ vm.runInContext(
   exports.isBusyRepeat = isBusyRepeat;
   exports.assertReachable = assertReachable;
   exports.ifhError = ifhError;
-  exports.runExchange = runExchange;`,
+  exports.runExchange = runExchange;
+  exports.setQuickProbe = setQuickProbe;`,
   ctx
 );
 const {
   runExchange,
+  setQuickProbe,
   ifhError,
   withChecksum,
   frameTotal,
@@ -469,6 +471,26 @@ console.log('\nDS2 answer length without xawlen');
       'xreps 2: silence is sent three times, then IFH-0009',
       r === 'IFH-0009' && bus.sent === 3
     );
+    setQuickProbe(true);
+    bus = fakeBus(99, silence);
+    r = await run(bus, { concept: 6, timeout: 10, repeats: 2 });
+    check(
+      'quick probe: a module never heard from is asked once',
+      r === 'IFH-0009' && bus.sent === 1
+    );
+    bus = fakeBus(1, silence);
+    await run(bus, { concept: 6, timeout: 10, repeats: 2 });
+    let later = 0;
+    bus.exchangeRaw = async () => {
+      if (++later >= 2) return [0x44, 0x04, 0xa0, 0xe0];
+      throw silence();
+    };
+    r = await run(bus, { concept: 6, timeout: 10, repeats: 2 });
+    check(
+      'quick probe: a module that has answered keeps its retransmits',
+      r === 'ok' && later === 2
+    );
+    setQuickProbe(false);
     bus = fakeBus(2, silence);
     r = await run(bus, { concept: 6, timeout: 10, repeats: 0 });
     check(

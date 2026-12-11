@@ -44,6 +44,20 @@ const SCANNER_PROGRAM_MAP = {
     page2Item: 0x514,
     checked: 0x38,
   },
+  /**
+   * pauses that only the PA Soft cable needs, each with where the program
+   * carries on after it: before scanning a unit; closing the cable;
+   * opening it; waiting for its greeting; after telling it which unit
+   * comes next. The program stops if its second wait for the greeting,
+   * at 0x6c9f2e, is skipped as well.
+   */
+  cablePauses: [
+    { at: 0x6be5a3, after: 0x6be5ad },
+    { at: 0x6c5488, after: 0x6c548f },
+    { at: 0x6c5285, after: 0x6c528f },
+    { at: 0x6c9740, after: 0x6c9747 },
+    { at: 0x6ca0e8, after: 0x6ca0f2 },
+  ],
   /** in a control object: its Enabled flag */
   controlEnabled: 0x58,
   /** the Page 3 menu command, used until the program has built its menu */
@@ -644,7 +658,23 @@ function scannerProgramLookItem(kit) {
   });
 }
 
+/**
+ * On a K+DCAN cable the program goes without the pauses it makes for the
+ * PA Soft cable; the cable link paces the bus itself. The PA Soft cable
+ * keeps them.
+ * @param {ScannerProgramKit} kit
+ */
+function scannerProgramQuickScan(kit) {
+  const kline = () => {
+    const cable = kit.host.ftdi;
+    return !!cable && typeof cable.kline === 'function' && cable.kline();
+  };
+  for (const pause of SCANNER_PROGRAM_MAP.cablePauses)
+    kit.before(pause.at, () => (kline() ? pause.after : undefined));
+}
+
 const SCANNER_PROGRAM_EXTENSIONS = [
+  scannerProgramQuickScan,
   scannerProgramPage4,
   scannerProgramHelp,
   scannerProgramLookItem,
