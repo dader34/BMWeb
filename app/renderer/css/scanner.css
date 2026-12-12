@@ -763,10 +763,11 @@ body.program-look-page
     Verdana,
     sans-serif;
 }
+/* the programs are drawn finer than the page shows them: scaled down smoothly */
 .scn-program-screen {
   display: block;
   outline: none;
-  image-rendering: pixelated;
+  image-rendering: auto;
 }
 /* drawn like the program's own dialogs */
 .scn-program-note {
@@ -843,9 +844,6 @@ body.program-look-page
 }
 .scn-program-full .scn-program-window {
   transform-origin: center;
-}
-.scn-program-full .scn-program-screen {
-  image-rendering: auto;
 }
 /* the modern look: a soft shadow under the main window's round corners */
 /* the dark look: the page's dialogs over the program follow it */
