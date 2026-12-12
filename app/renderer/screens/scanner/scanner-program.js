@@ -937,9 +937,10 @@ class ScannerProgram {
     );
     const image = pack.subarray(4 + headLen);
     this.set('starting');
+    // drawn at twice the size at least, so text stays smooth on a 1x screen
     RgbSurface.scale = Math.min(
       3,
-      Math.max(1, Math.round(window.devicePixelRatio || 1))
+      Math.max(2, Math.ceil(window.devicePixelRatio || 1))
     );
     const engine = new ScannerEngine(image, { wholeProgram: true });
     const host = new Win32Host(engine);

@@ -174,9 +174,10 @@ class NcsProgram extends WinkfpProgram {
     mem.w32(L.teb + 8, L.stackTop - L.stackSize);
     mem.w32(L.teb + 0x18, L.teb);
 
+    // drawn at twice the size at least, so text stays smooth on a 1x screen
     RgbSurface.scale = Math.min(
       3,
-      Math.max(1, Math.round(window.devicePixelRatio || 1))
+      Math.max(2, Math.ceil(window.devicePixelRatio || 1))
     );
     const host = new Win32Host({ mem, cpu, heap, image });
     win32Install(host, {
