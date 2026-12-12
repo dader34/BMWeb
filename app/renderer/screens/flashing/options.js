@@ -30,7 +30,7 @@ function fbOptionsHtml() {
       <div class="fb-code">REMOVE AUTO UPSHIFT</div>
       <div class="fb-dim">Raises every upshift point out of reach, so the gearbox holds whichever gear is selected and never changes up on its own. The engine runs to the limiter instead of shifting, and the car will not move off again until you shift by hand. Applied to the loaded calibration before it is written; the file on disk is not changed.</div>
       <label class="fb-check"><input type="checkbox" id="fb-opt-upshift" disabled> Remove auto upshift</label>
-      <div class="fb-faint" id="fb-opt-upshift-reason"></div>
+      <div class="fb-dim" id="fb-opt-upshift-reason"></div>
     </div>`;
 }
 
@@ -176,7 +176,10 @@ function fbOptionsRefreshUpshiftGate() {
   const blocked = fbTcuNoUpshiftBlockedReason();
   fbEls['opt-upshift'].disabled = !!blocked;
   if (blocked) fbState.tcu.noUpshift = false;
-  fbEls['opt-upshift'].checked = !!fbState.tcu.noUpshift;
+  // A calibration that already has the patch shows the box ticked but locked.
+  const t = fbState.tcu;
+  fbEls['opt-upshift'].checked =
+    !!t.noUpshift || (!!t.cal && gs20NoUpshift.isApplied(t.cal));
   fbEls['opt-upshift-reason'].textContent = blocked || '';
   fbOptionsRefreshSummary();
 }

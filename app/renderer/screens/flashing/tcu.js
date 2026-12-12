@@ -527,7 +527,7 @@ function fbTcuNoUpshiftBlockedReason() {
   if (!gs20NoUpshift.isApplicable(t.cal))
     return 'This calibration does not have the upshift tables the patch expects, so it cannot be applied to it safely.';
   if (gs20NoUpshift.isApplied(t.cal))
-    return 'This calibration already has its upshift points raised.';
+    return 'Already applied: auto upshift is removed in this calibration.';
   return null;
 }
 
