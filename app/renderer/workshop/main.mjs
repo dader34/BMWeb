@@ -22,10 +22,24 @@ const started = new Promise((go) => {
       j32 = new Int32Array(e.data.answer);
       j8 = new Uint8Array(e.data.answer);
       stored = e.data.stored || [];
+      if (e.data.warm) warmShared = e.data.warm;
       go();
     }
     // which database pieces were read so far, for making the start-up bundle
-    if (e.data.pieces) postMessage({ pieces: pieceLog });
+    if (e.data.pieces) postMessage({ pieces: pieceLog, stats: { ...dbStats } });
+    // a file ISTA wrote (a PDF it shows), for the page
+    if (e.data.readFile) {
+      let bytes;
+      try {
+        bytes = fs && fs.readFile(e.data.readFile);
+      } catch {
+        bytes = null;
+      }
+      postMessage(
+        { file: { path: e.data.readFile, bytes } },
+        bytes ? [bytes.buffer] : []
+      );
+    }
   };
 });
 
@@ -230,6 +244,7 @@ async function keepPieces(folder, name) {
       slots.set(view.getUint32(s * 4, true), s);
     return {
       size: slots.size,
+      has: (i) => slots.has(i),
       get(i, whole) {
         const s = slots.get(i);
         if (s === undefined) return null;
@@ -297,9 +312,170 @@ async function seedPieces(folders) {
   }
 }
 
+/** The inner-pages file's name in a data folder: the pages above the leaves of every table and index. */
+const INNER_BUNDLE = 'inner-1.bin';
+/** Those pages by database file name, then by offset in the file. */
+const innerPages = new Map();
+
+/**
+ * Reads the inner-pages file from the first data folder that has one. Its
+ * header lists, per file, the page size, each page's offset and its
+ * deflated size; the deflated pages follow in that order.
+ */
+async function innerLoad(folders) {
+  for (const base of folders) {
+    try {
+      const r = await fetch(base + INNER_BUNDLE);
+      if (!r.ok) continue;
+      const all = new Uint8Array(await r.arrayBuffer());
+      const headLength = new DataView(all.buffer).getUint32(0, true);
+      const head = JSON.parse(
+        new TextDecoder().decode(all.subarray(4, 4 + headLength))
+      );
+      let at = 4 + headLength;
+      for (const file of head.files) {
+        const pages = new Map();
+        file.at.forEach((offset, k) => {
+          pages.set(
+            offset,
+            inflate(all.subarray(at, at + file.sizes[k]), file.page)
+          );
+          at += file.sizes[k];
+        });
+        innerPages.set(file.name, pages);
+      }
+      return;
+    } catch {
+      /* the next folder */
+    }
+  }
+}
+
+/** The warm file's name in a data folder: the pieces the common screens read, in the order they read them. */
+const WARM_BUNDLE = 'warm-1.bin';
+/** The most bytes of the warm file fetched in one request. */
+const WARM_SPAN = 2 << 20;
+/** The warm file's address and where each of its pieces is, or null without one. */
+let warm = null;
+/**
+ * The whole warm file as the page brings it in: bytes so far (Int32) at 0,
+ * the file from WARM_AT.
+ */
+let warmShared = null;
+const WARM_AT = 8;
+
+/**
+ * Reads the warm file's header from the first data folder that has one. Its
+ * layout is the start-up bundle's.
+ */
+async function warmIndex(folders) {
+  for (const base of folders) {
+    try {
+      const url = base + WARM_BUNDLE;
+      const r = await fetch(url, { headers: { Range: 'bytes=0-3' } });
+      if (r.status !== 206) continue;
+      const headLength = new DataView(await r.arrayBuffer()).getUint32(0, true);
+      const h = await fetch(r.url, {
+        headers: { Range: `bytes=4-${3 + headLength}` },
+      });
+      if (h.status !== 206) continue;
+      const head = JSON.parse(new TextDecoder().decode(await h.arrayBuffer()));
+      const entries = [],
+        at = new Map();
+      let offset = 4 + headLength;
+      for (const file of head.files)
+        file.pieces.forEach((piece, k) => {
+          at.set(`${file.name}:${piece}`, entries.length);
+          entries.push({
+            name: file.name,
+            piece,
+            from: offset,
+            size: file.sizes[k],
+          });
+          offset += file.sizes[k];
+        });
+      warm = { url, direct: r.url, entries, at };
+      return;
+    } catch {
+      /* the next folder */
+    }
+  }
+}
+
+/**
+ * Brings a piece in from the warm file, with the pieces read after it, in one
+ * request. False when the warm file does not have it.
+ */
+function warmFill(name, i) {
+  const k = warm && warm.at.get(`${name}:${i}`);
+  if (k === undefined || k === null) return false;
+  const { entries, at } = warm;
+  const keep = (e, bytes) => {
+    at.delete(`${e.name}:${e.piece}`);
+    if (!seeded.has(e.name)) seeded.set(e.name, new Map());
+    seeded.get(e.name).set(e.piece, bytes);
+  };
+  // the page has already brought it in
+  const e = entries[k];
+  if (
+    warmShared &&
+    e.from + e.size <= Atomics.load(new Int32Array(warmShared, 0, 1), 0)
+  ) {
+    keep(e, new Uint8Array(warmShared, WARM_AT + e.from, e.size).slice());
+    return true;
+  }
+  // else it and the pieces read after it that are still to come, in one request
+  let last = k;
+  while (
+    last + 1 < entries.length &&
+    at.has(`${entries[last + 1].name}:${entries[last + 1].piece}`) &&
+    entries[last + 1].from + entries[last + 1].size - e.from <= WARM_SPAN
+  )
+    last++;
+  const from = e.from,
+    to = entries[last].from + entries[last].size;
+  let bytes = rangeSync(warm.direct, from, to);
+  // the mirror's short-lived address ran out: ask the mirror again
+  if (!bytes) bytes = rangeSync(warm.url, from, to);
+  if (!bytes) return false;
+  if (bytes.url) warm.direct = bytes.url;
+  for (let j = k; j <= last; j++)
+    keep(
+      entries[j],
+      bytes.data.subarray(
+        entries[j].from - from,
+        entries[j].from - from + entries[j].size
+      )
+    );
+  return true;
+}
+
+/** Bytes [from, to) of an address, read synchronously; null when it answers with an error. */
+function rangeSync(url, from, to) {
+  const x = new XMLHttpRequest();
+  x.open('GET', url, false);
+  x.setRequestHeader('Range', `bytes=${from}-${to - 1}`);
+  // binary through a synchronous request: each character is one byte
+  x.overrideMimeType('text/plain; charset=x-user-defined');
+  try {
+    x.send();
+  } catch {
+    return null;
+  }
+  if (x.status !== 206) return null;
+  dbStats.requests = (dbStats.requests || 0) + 1;
+  postMessage({ fetched: WARM_BUNDLE });
+  const t = x.responseText,
+    data = new Uint8Array(t.length);
+  for (let k = 0; k < t.length; k++) data[k] = t.charCodeAt(k) & 0xff;
+  return { data, url: x.responseURL };
+}
+
 /** Bytes fetched per request, and how many pieces are kept. */
 const DB_PIECE = 1 << 18,
   DB_KEPT = 2048;
+/** The most pieces fetched in one request when a file is read straight through. */
+const DB_RUN = 64;
 
 /**
  * A file whose bytes stay on the server until read. Reads are synchronous,
@@ -333,6 +509,8 @@ function lazyFile(FS, path, url) {
     if (x.status >= 400 && direct !== url && find()) x = ask(from, to, direct);
     if (x.status >= 400)
       throw new Error(`${url}: ${x.status} for bytes ${from}-${to}`);
+    dbStats.requests = (dbStats.requests || 0) + 1;
+    postMessage({ fetched: name });
     const t = x.responseText,
       b = new Uint8Array(t.length);
     for (let k = 0; k < t.length; k++) b[k] = t.charCodeAt(k) & 0xff;
@@ -360,32 +538,89 @@ function lazyFile(FS, path, url) {
   FS.writeFile(path, new Uint8Array(0));
   const node = FS.lookupPath(path).node;
   const pieces = new Map();
+  const count = Math.ceil(size / DB_PIECE);
+  const wholeOf = (i) => Math.min(size, (i + 1) * DB_PIECE) - i * DB_PIECE;
+  const hold = (i, p) => {
+    if (pieces.size >= DB_KEPT) pieces.delete(pieces.keys().next().value);
+    pieces.set(i, p);
+  };
+  const here = (j, store) =>
+    pieces.has(j) ||
+    !!(store && store.has(j)) ||
+    !!(seeded.get(name) && seeded.get(name).has(j));
+  /** Pieces [from, from + n) in one request; all but the asked one are kept. */
+  const fetchPieces = (i, from, n, store) => {
+    const got = [];
+    if (packed) {
+      const all = range(packed.at[from], packed.at[from + n]);
+      for (let k = 0; k < n; k++)
+        got.push(
+          inflate(
+            all.subarray(
+              packed.at[from + k] - packed.at[from],
+              packed.at[from + k + 1] - packed.at[from]
+            ),
+            wholeOf(from + k)
+          )
+        );
+    } else {
+      const all = range(
+        from * DB_PIECE,
+        from * DB_PIECE + (n - 1) * DB_PIECE + wholeOf(from + n - 1)
+      );
+      for (let k = 0; k < n; k++)
+        got.push(all.slice(k * DB_PIECE, k * DB_PIECE + wholeOf(from + k)));
+    }
+    for (let k = 0; k < n; k++) {
+      if (from + k === i || here(from + k, store)) continue;
+      if (store) store.put(from + k, got[k]);
+      hold(from + k, got[k]);
+    }
+    return got[i - from];
+  };
+  // a file read straight through is fetched in growing runs of pieces, one request each
+  let runEnd = -1,
+    run = 1;
+  const fetchRun = (i, store) => {
+    run = i === runEnd ? Math.min(run * 2, DB_RUN) : 1;
+    if (run > 1) {
+      let n = 1;
+      while (n < run && i + n < count && !here(i + n, store)) n++;
+      runEnd = i + n;
+      return fetchPieces(i, i, n, store);
+    }
+    runEnd = i + 1;
+    return fetchPieces(i, i, 1, store);
+  };
   const piece = (i) => {
     let p = pieces.get(i);
     if (p) return p;
     const t0 = performance.now();
-    const whole = Math.min(size, (i + 1) * DB_PIECE) - i * DB_PIECE;
+    const whole = wholeOf(i);
     pieceLog.push([name, i]);
     // from this computer, from the start-up bundle, or from the server
-    const store = kept.get(name),
-      seed = seeded.get(name) && seeded.get(name).get(i);
+    const store = kept.get(name);
+    let seed = seeded.get(name) && seeded.get(name).get(i);
     p = store && store.get(i, whole);
     if (!p) {
-      p = seed
-        ? inflate(seed, whole)
-        : packed
-          ? inflate(range(packed.at[i], packed.at[i + 1]), whole)
-          : range(i * DB_PIECE, i * DB_PIECE + whole);
+      if (!seed && warmFill(name, i)) seed = seeded.get(name).get(i);
+      p = seed ? inflate(seed, whole) : fetchRun(i, store);
       if (store) store.put(i, p);
     }
-    if (pieces.size >= DB_KEPT) pieces.delete(pieces.keys().next().value);
-    pieces.set(i, p);
+    hold(i, p);
     dbStats.pieces++;
     dbStats.ms += performance.now() - t0;
     return p;
   };
+  const ownInner = innerPages.get(name);
   node.stream_ops = Object.assign({}, node.stream_ops, {
     read(stream, buffer, offset, length, position) {
+      // a page above the leaves of a table or index: always at hand
+      const page = ownInner && ownInner.get(position);
+      if (page && length <= page.length) {
+        buffer.set(page.subarray(0, length), offset);
+        return length;
+      }
       const end = Math.min(position + length, size);
       let done = 0;
       while (position + done < end) {
@@ -513,6 +748,8 @@ try {
       }
     if (![...kept.values()].some((store) => store.size > 0))
       await seedPieces(remote);
+    await warmIndex(remote);
+    await innerLoad(remote);
   }
   // the first address that is there, by folder then by name
   const there = (url) => {
@@ -535,6 +772,9 @@ try {
   );
   await api.runMain();
   put('[done]');
+  // ISTA's own progress window, for the page to show while ISTA is busy
+  const busyWindow = exports.Page.BusyWindow();
+  if (busyWindow) postMessage({ busyWindow });
   postMessage({ ready: true });
   // between waits: hand over what the user did, and now and then ask whether ISTA changed anything itself
   let tick = 0;
