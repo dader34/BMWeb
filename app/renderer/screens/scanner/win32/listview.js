@@ -39,6 +39,8 @@ function win32ListViewClasses(kit) {
       ext: 0,
       images: [0, 0, 0],
     });
+  // the colours the program gives the list follow the look, as its drawing does (host.lookColor)
+  const own = (c) => (host.lookColor ? host.lookColor(c, 'back') : c);
   const fontH = (w) =>
     host.fonts.metrics(host.obj(kit.font(w), 'font').lf).height;
   const rowH = (w) => Math.max(fontH(w) + 1, 17);
@@ -143,7 +145,7 @@ function win32ListViewClasses(kit) {
     const off = !!(w.style & WS.disabled);
     dc.font = kit.font(w);
     dc.bkMode = 1;
-    draw.fillColor(dc, 0, 0, cw, ch, off ? draw.sysColor(15) : s.bk);
+    draw.fillColor(dc, 0, 0, cw, ch, off ? draw.sysColor(15) : own(s.bk));
     const cols = s.cols.length ? s.cols : [{ text: '', width: cw, fmt: 0 }];
     const hh = headH(w);
     const pad = (rc, text, fmt, color) => {
@@ -184,7 +186,7 @@ function win32ListViewClasses(kit) {
             box.t,
             Math.min(box.r, cw),
             box.b,
-            s.textBk
+            own(s.textBk)
           );
         pad(
           box,
