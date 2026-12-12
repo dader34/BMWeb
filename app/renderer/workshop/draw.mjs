@@ -8,8 +8,10 @@ const num = (v) =>
 const SWEEP_MS = 1600;
 document.head.append(
   Object.assign(document.createElement('style'), {
+    // the bar sweep, and a document's scroll bar with nothing to scroll
     textContent:
-      '@keyframes ista-sweep { from { left: -35% } to { left: 100% } }',
+      '@keyframes ista-sweep { from { left: -35% } to { left: 100% } }' +
+      ' [data-unneeded] { display: none !important }',
   })
 );
 
@@ -61,9 +63,36 @@ function sides(v) {
 }
 
 /** A grid track: Auto, a star weight or pixels. */
+/**
+ * A grid's rows or columns as CSS tracks. A star size with a largest size
+ * grows up to it; star shares adding up to less than one still share all
+ * the room, as in WPF.
+ */
+function tracks(defs, size) {
+  const max = defs.map((d) => num(d.a[`Max${size}`]));
+  const stars = defs.map((d, i) => {
+    const v = d.a[size];
+    if (max[i] !== null) return 0;
+    return !v || v === '*' ? 1 : v.endsWith('*') ? parseFloat(v) : 0;
+  });
+  // the shares of the rows that stay star-sized
+  const total = stars.reduce((x, y) => x + y, 0);
+  return defs
+    .map((d, i) => {
+      const v = d.a[size];
+      const star = !v || v === '*' || v.endsWith('*');
+      if (star && max[i] !== null) return `minmax(0, ${max[i]}px)`;
+      if (stars[i])
+        return `minmax(0, ${total < 1 ? stars[i] / total : stars[i]}fr)`;
+      return track(v);
+    })
+    .join(' ');
+}
+
 function track(v) {
   if (!v || v === '*') return 'minmax(0, 1fr)';
-  if (v === 'Auto') return 'auto';
+  // markup writes it either way
+  if (/^auto$/i.test(v)) return 'auto';
   return v.endsWith('*')
     ? `minmax(0, ${parseFloat(v)}fr)`
     : `${parseFloat(v)}px`;
@@ -118,8 +147,12 @@ function node(n, parent) {
   }
   // shown only on hover or when opened, which is not drawn yet
   if (n.t === 'Popup' || n.t === 'ToolTip') return null;
-  // a page in a frame scrolls by itself
-  if (n.t === 'ScrollBar') return null;
+  // a scroll bar outside a document view: the area it scrolls has the page's own
+  if (
+    n.t === 'ScrollBar' &&
+    !/^ScrollBar(Vertical|Horizontal)$/.test(a.Name || '')
+  )
+    return null;
   if (n.t === 'LineBreak') return document.createElement('br');
   if (a.TreeItem && parent !== 'TreeRow') return treeItem(n, 0);
   const el = document.createElement(INLINE.has(n.t) ? 'span' : 'div');
@@ -127,6 +160,8 @@ function node(n, parent) {
   if (n.t === 'Bold') el.style.fontWeight = 'bold';
   if (n.t === 'Paragraph') el.style.margin = '0 0 6px';
   if (a.Name) el.dataset.name = a.Name;
+  // a document view's scroll bars show once the document has said it needs them
+  if (n.t === 'ScrollBar') el.dataset.unneeded = '1';
   if (n.t === 'ScrollViewer') el.style.overflow = 'auto';
   if (n.k) {
     el.dataset.id = n.i;
@@ -267,6 +302,20 @@ function node(n, parent) {
       }[v];
     return svg;
   }
+  if (n.pdf !== undefined) {
+    // one of ISTA's PDF documents: the file it wrote, in the browser's own PDF viewer
+    const page = document.createElement('iframe');
+    page.dataset.pdf = n.pdf;
+    page.style.cssText = 'width:100%;height:100%;border:0;background:#fff';
+    // as ISTA's own page shows it: no toolbar, no side panel; the page as wide as the frame
+    unzoomed(page);
+    pdfAddress(n.pdf).then((url) => {
+      if (url) page.src = `${url}#toolbar=0&navpanes=0&scrollbar=0&view=FitH`;
+    });
+    el.style.display = 'grid';
+    el.append(page);
+    return el;
+  }
   if (n.html !== undefined) {
     // a document ISTA wrote as a web page, shown apart from this page
     const page = document.createElement('iframe');
@@ -394,14 +443,20 @@ function node(n, parent) {
     const rows = n['Grid.RowDefinitions'] || [],
       cols = n['Grid.ColumnDefinitions'] || [];
     s.gridTemplateRows = rows.length
-      ? rows.map((r) => track(r.a.Height)).join(' ')
+      ? tracks(rows, 'Height')
       : 'minmax(0, 1fr)';
     s.gridTemplateColumns = cols.length
-      ? cols.map((c) => track(c.a.Width)).join(' ')
+      ? tracks(cols, 'Width')
       : 'minmax(0, 1fr)';
     for (const k of kids) {
       const c = node(k, 'Grid');
-      if (c) el.append(c);
+      if (!c) continue;
+      // a place past the last row or column is the last one, as in WPF
+      if (+c.style.gridRowStart > rows.length && rows.length)
+        c.style.gridRow = `${rows.length} / span 1`;
+      if (+c.style.gridColumnStart > cols.length && cols.length)
+        c.style.gridColumn = `${cols.length} / span 1`;
+      el.append(c);
     }
   } else if (/TabControl$/.test(n.t)) {
     tabs(el, n, kids);
@@ -550,6 +605,16 @@ const SCRIPT_AFTER =
     const args = m[2].split(',').map((x) => x.trim().replace(/^['"]|['"]$/g, ''));
     window[m[1]](...args);
   }, true);
+  // ISTA scrolls a document with its own scroll bars: this page's are hidden, and its size and place are told to them
+  const hide = document.createElement('style');
+  hide.textContent = 'html, body { scrollbar-width: none } ::-webkit-scrollbar { display: none }';
+  document.documentElement.append(hide);
+  const tell = () => parent.postMessage({ istaScroll: { top: scrollY, left: scrollX, height: document.documentElement.scrollHeight, width: document.documentElement.scrollWidth, viewH: innerHeight, viewW: innerWidth } }, '*');
+  addEventListener('scroll', tell);
+  addEventListener('resize', tell);
+  addEventListener('load', tell);
+  new ResizeObserver(tell).observe(document.documentElement);
+  addEventListener('message', (e) => { if (e.data && e.data.istaScrollTo) scrollTo(e.data.istaScrollTo.x, e.data.istaScrollTo.y); });
 </` + `script>`;
 
 // a document's script called ISTA's script object: ISTA gets the call
@@ -565,6 +630,99 @@ addEventListener('message', (e) => {
       text: JSON.stringify({ name: e.data.ista, args: e.data.args || [] }),
     });
 });
+
+// a document told its size and place: ISTA's scroll bars beside it follow
+addEventListener('message', (e) => {
+  const at = e.data && e.data.istaScroll;
+  if (!at) return;
+  const frame = [...document.querySelectorAll('iframe[data-browser]')].find(
+    (f) => f.contentWindow === e.source
+  );
+  if (frame) scrollBars(frame, at);
+});
+
+/** How far ISTA's arrow buttons and the bar beside the thumb move a document, as shares of what shows. */
+const SCROLL_LINE = 0.25,
+  SCROLL_PAGE = 0.5;
+
+/**
+ * ISTA's two scroll bars beside a document, as its document view keeps
+ * them: shown only when the document is larger than what shows, the thumb
+ * as long as the share that shows, and moving the document when used.
+ */
+function scrollBars(frame, at) {
+  const host = frame.closest('[data-t=WpfWebBrowser]');
+  if (!host) return;
+  frame.istaScroll = at;
+  const go = (x, y) =>
+    frame.contentWindow.postMessage({ istaScrollTo: { x, y } }, '*');
+  for (const [name, total, view, pos, vertical] of [
+    ['ScrollBarVertical', at.height, at.viewH, at.top, true],
+    ['ScrollBarHorizontal', at.width, at.viewW, at.left, false],
+  ]) {
+    const bar = host.querySelector(`[data-name=${name}]`);
+    if (!bar) continue;
+    const over = total > view + 1;
+    if (over) delete bar.dataset.unneeded;
+    else bar.dataset.unneeded = '1';
+    const track = bar.querySelector('[data-t=Track]');
+    if (!over || !track || track.children.length < 3) continue;
+    const [before, thumb, after] = track.children;
+    track.style.display = 'flex';
+    track.style.flexDirection = vertical ? 'column' : 'row';
+    track.style.height = track.style.width = '100%';
+    before.style.flex = `${pos} 1 0`;
+    thumb.style.flex = `0 0 ${(view / total) * 100}%`;
+    after.style.flex = `${Math.max(0, total - view - pos)} 1 0`;
+    if (bar.dataset.wired) continue;
+    bar.dataset.wired = '1';
+    // moves by a share of what shows, from where the document is now
+    const by = (share) => {
+      const now = frame.istaScroll;
+      const step = share * (vertical ? now.viewH : now.viewW);
+      if (vertical) go(now.left, now.top + step);
+      else go(now.left + step, now.top);
+    };
+    const buttons = [...bar.querySelectorAll('[data-t=RepeatButton]')].filter(
+      (b) => !track.contains(b)
+    );
+    const press = (el, fn) =>
+      el &&
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        fn();
+      });
+    press(buttons[0], () => by(-SCROLL_LINE));
+    press(buttons[buttons.length - 1], () => by(SCROLL_LINE));
+    press(before, () => by(-SCROLL_PAGE));
+    press(after, () => by(SCROLL_PAGE));
+    // the thumb dragged: the document follows in proportion
+    thumb.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const start = vertical ? e.clientY : e.clientX;
+      const from = frame.istaScroll;
+      const length = vertical ? track.clientHeight : track.clientWidth;
+      const move = (m) => {
+        const now = frame.istaScroll;
+        const whole = vertical ? now.height : now.width;
+        const delta =
+          (((vertical ? m.clientY : m.clientX) - start) /
+            (length * screenScale)) *
+          whole;
+        if (vertical) go(now.left, from.top + delta);
+        else go(from.left + delta, now.top);
+      };
+      const up = () => {
+        removeEventListener('pointermove', move);
+        removeEventListener('pointerup', up);
+      };
+      addEventListener('pointermove', move);
+      addEventListener('pointerup', up);
+    });
+    thumb.addEventListener('click', (e) => e.stopPropagation());
+  }
+}
 
 // for tests: sends ISTA an event as the page itself would
 document.addEventListener('ista-send', (e) => send(e.detail));
@@ -954,16 +1112,151 @@ function send(event) {
   working();
 }
 
+/** How long ISTA must be busy before the wait window shows, and how often it is brought up to date. */
+const BUSY_AFTER_MS = 250,
+  BUSY_EVERY_MS = 250;
+/** The loading bar's estimate: parts at which it is about two thirds full, and the most it shows before the screen is drawn. */
+const BUSY_PARTS = 25,
+  BUSY_FULL = 0.95;
+/** What ISTA is busy with: since when, the car job running, and the database parts fetched meanwhile. */
+const busy = {
+  since: 0,
+  job: '',
+  parts: 0,
+  box: null,
+  shown: 0,
+  ticker: 0,
+  // ISTA's own progress window, as the program drew it at start
+  tree: null,
+};
+
+/** Shows or hides the wait window as ISTA starts or stops working on what the user did. */
 function working() {
-  let note = document.querySelector('[data-busy]');
-  if (waitingFor.size && !note) {
-    note = document.createElement('div');
-    note.textContent = 'Working…';
-    note.dataset.busy = '1';
-    note.style.cssText =
-      'position:fixed;top:8px;right:8px;padding:6px 12px;background:#1c69d4;color:#fff;font:14px Arial,sans-serif;z-index:9';
-    document.body.append(note);
-  } else if (!waitingFor.size && note) note.remove();
+  // during start-up the loading screen says what is happening
+  if (waitingFor.size && !busy.since && started) {
+    busy.since = performance.now();
+    busy.parts = 0;
+    busy.shown = setTimeout(busyShow, BUSY_AFTER_MS);
+  } else if (!waitingFor.size && busy.since) busyHide();
+}
+
+/** A window drawn like ISTA's own: grey title bar, white body, the brand colour on the bar. */
+function busyShow() {
+  if (busy.box || !busy.since) return;
+  if (busy.tree) {
+    // ISTA's own window, over everything, not in the way of the mouse
+    busy.box = document.createElement('div');
+    busy.box.dataset.busy = '1';
+    busy.box.style.cssText =
+      'position:fixed;inset:0;z-index:60;pointer-events:none';
+    document.body.append(busy.box);
+    busyUpdate();
+    busy.ticker = setInterval(busyUpdate, BUSY_EVERY_MS);
+    return;
+  }
+  const box = document.createElement('div');
+  box.dataset.busy = '1';
+  box.style.cssText =
+    'position:fixed;left:50%;top:45%;transform:translate(-50%,-50%);width:380px;background:#fff;border:1px solid #999;box-shadow:0 6px 24px rgba(0,0,0,.35);font:14px Arial,sans-serif;color:#000;z-index:60;pointer-events:none';
+  box.innerHTML =
+    '<div style="padding:6px 12px;background:#d9d9d9;border-bottom:1px solid #bbb">Please wait</div>' +
+    '<div style="padding:16px 14px 18px"><div data-busy-what style="margin-bottom:4px"></div>' +
+    '<div data-busy-detail style="font-size:12px;color:#555;min-height:15px;margin-bottom:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div>' +
+    '<div data-busy-bar></div>' +
+    '<div data-busy-warm style="display:none;margin-top:12px;font-size:12px;color:#555"><div data-busy-warm-text style="margin-bottom:4px"></div><div data-busy-warm-bar></div></div></div>';
+  document.body.append(box);
+  busy.box = box;
+  busyUpdate();
+  busy.ticker = setInterval(busyUpdate, BUSY_EVERY_MS);
+}
+
+/** A bar in ISTA's colours: filled to a share, or moving when the end is not known. */
+function busyBar(host, share) {
+  const known = share !== null;
+  if (host.dataset.known === String(known)) {
+    if (known) host.firstChild.style.width = `${Math.round(share * 100)}%`;
+    return;
+  }
+  host.dataset.known = String(known);
+  host.replaceChildren();
+  host.style.cssText =
+    'position:relative;height:14px;border:1px solid #999;background:#e6e6e6;overflow:hidden';
+  const fill = document.createElement('div');
+  fill.style.cssText = known
+    ? `height:100%;width:${Math.round(share * 100)}%;background:#669999;transition:width .2s`
+    : `position:absolute;top:0;bottom:0;width:35%;background:linear-gradient(90deg,transparent,#669999 30%,#669999 70%,transparent);animation:ista-sweep ${SWEEP_MS}ms linear infinite`;
+  host.append(fill);
+}
+
+/** Says what ISTA is waiting for: the car, the server, or its own work. */
+function busyUpdate() {
+  const box = busy.box;
+  if (!box) return;
+  if (busy.tree) {
+    busyIsta(box);
+    return;
+  }
+  // how many parts a screen needs is known only once it is drawn: the bar fills fast, then slower, and stops short of the end
+  const share = busy.parts
+    ? BUSY_FULL * (1 - Math.exp(-busy.parts / BUSY_PARTS))
+    : null;
+  const [what, detail] = busy.job
+    ? ['Communicating with the vehicle', busy.job]
+    : share !== null
+      ? ['Loading data from the server', `${Math.floor(share * 100)}%`]
+      : ['Processing', ''];
+  box.querySelector('[data-busy-what]').textContent = what;
+  box.querySelector('[data-busy-detail]').textContent = detail;
+  busyBar(box.querySelector('[data-busy-bar]'), busy.job ? null : share);
+  // the data for the common screens, still coming in: its share is known
+  const warm = box.querySelector('[data-busy-warm]');
+  const coming =
+    warmProgress.total > 0 && warmProgress.loaded < warmProgress.total;
+  warm.style.display = coming ? '' : 'none';
+  if (coming) {
+    const share = warmProgress.loaded / warmProgress.total;
+    box.querySelector('[data-busy-warm-text]').textContent =
+      `Preparing data for faster screens: ${Math.floor(share * 100)}%`;
+    busyBar(box.querySelector('[data-busy-warm-bar]'), share);
+  }
+}
+
+/**
+ * Draws ISTA's progress window with what ISTA's own code would change in it:
+ * the task line, and the bar's value (0 to 100), or the bar moving when the
+ * end is not known.
+ */
+function busyIsta(box) {
+  const share =
+    busy.parts && !busy.job
+      ? BUSY_FULL * (1 - Math.exp(-busy.parts / BUSY_PARTS))
+      : null;
+  const tree = structuredClone(busy.tree);
+  const set = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (n.a && n.a.Name === 'tasksDescription' && (busy.job || share !== null))
+      n.a.Content = busy.job
+        ? `Communicating with the vehicle: ${busy.job}`
+        : `Loading data from the server: ${Math.floor(share * 100)}%`;
+    if (n.a && n.a.Name === 'progressBar') {
+      n.a.IsIndeterminate = share === null ? 'True' : 'False';
+      n.a.Minimum = '0';
+      n.a.Maximum = '100';
+      n.a.Value = share === null ? '0' : String(share * 100);
+    }
+    for (const v of Object.values(n)) if (Array.isArray(v)) v.forEach(set);
+  };
+  set(tree);
+  box.replaceChildren(windowFrame(tree, 50));
+}
+
+function busyHide() {
+  clearTimeout(busy.shown);
+  clearInterval(busy.ticker);
+  if (busy.box) busy.box.remove();
+  busy.box = null;
+  busy.since = 0;
+  busy.job = '';
 }
 
 /**
@@ -1058,6 +1351,8 @@ const loading = (() => {
   };
 })();
 
+/** The log box under the screen shows only under ?log. */
+const showLog = new URLSearchParams(location.search).has('log');
 globalThis.istaOut = [];
 /** Where BMWeb says the databases are: left in the site's storage, so the address bar stays short. */
 const DATA_KEY = 'bmweb-workshop-data';
@@ -1099,7 +1394,7 @@ async function sharedMemory() {
 }
 
 /** The program's pack in a data folder, the browser storage its files are kept in, and the entry naming the pack kept. */
-const PROGRAM_PACK = 'program-2.zip',
+const PROGRAM_PACK = 'program-4.zip',
   PROGRAM_STORE = 'bmweb-workshop-program-v1',
   PROGRAM_MARK = 'program-kept';
 const PROGRAM_TYPES = {
@@ -1192,12 +1487,19 @@ worker.onmessage = (e) => {
   if (m.progress) loading.arrived(m.progress.loaded, m.progress.total);
   if (m.seed) loading.data(m.seed.loaded, m.seed.total);
   if (m.pieces) globalThis.istaPieces = m.pieces;
+  if (m.stats) globalThis.istaStats = m.stats;
   if (m.job) carJob(m.job);
+  if (m.fetched) busy.parts++;
+  if (m.file && filesAsked.has(m.file.path)) {
+    filesAsked.get(m.file.path)(m.file.bytes);
+    filesAsked.delete(m.file.path);
+  }
   if (m.keep) keep(m.keep);
   if (m.log !== undefined) {
     loading.said(m.log);
     globalThis.istaOut.push(m.log);
-    document.getElementById('out').textContent += m.log + '\n';
+    // the page's own log box is filled only when it shows (?log)
+    if (showLog) document.getElementById('out').textContent += m.log + '\n';
     console.log(m.log);
   }
   if (m.show) globalThis.istaShow(m.show);
@@ -1205,7 +1507,11 @@ worker.onmessage = (e) => {
     waitingFor.delete(m.done);
     working();
   }
-  if (m.ready) globalThis.istaReady = true;
+  if (m.busyWindow) busy.tree = JSON.parse(m.busyWindow);
+  if (m.ready) {
+    globalThis.istaReady = true;
+    warmDownload();
+  }
   // ISTA is waiting for the user: nothing is "working"
   if (m.waiting) {
     waitingFor.clear();
@@ -1213,17 +1519,105 @@ worker.onmessage = (e) => {
   }
 };
 worker.onerror = (e) => console.log('[worker failed] ' + (e.message || e));
+/**
+ * The warm file: the database pieces the common screens read, in one file.
+ * It is brought in whole once ISTA runs, into memory the worker reads, and
+ * kept in the browser for the next visit. At most WARM_MAX bytes.
+ */
+const WARM_BUNDLE = 'warm-1.bin',
+  WARM_MAX = 96 << 20,
+  WARM_STORE = 'bmweb-program-packs-v1';
+const warmShared = globalThis.SharedArrayBuffer
+  ? new SharedArrayBuffer(8 + WARM_MAX)
+  : null;
+let warmStarted = false;
+/** How much of the warm file has arrived, for the wait window. */
+const warmProgress = { loaded: 0, total: 0 };
+
+/** Brings the warm file into shared memory: the browser's copy, else the first data folder that has it. */
+async function warmDownload() {
+  if (!warmShared || warmStarted) return;
+  warmStarted = true;
+  const progress = new Int32Array(warmShared, 0, 1),
+    bytes = new Uint8Array(warmShared, 8);
+  let store;
+  try {
+    store = await caches.open(WARM_STORE);
+  } catch {
+    store = null;
+  }
+  for (const folder of (options.get('data') || '').split(',').filter(Boolean)) {
+    const url = new URL(WARM_BUNDLE, new URL(folder, location.href)).href;
+    try {
+      const kept = store && (await store.match(url));
+      const r = kept || (await fetch(url));
+      if (!r.ok) continue;
+      if (Number(r.headers.get('Content-Length')) > WARM_MAX) return;
+      warmProgress.total = Number(r.headers.get('Content-Length')) || 0;
+      const parts = [];
+      let at = 0;
+      for (const reader = r.body.getReader(); ;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (at + value.length > WARM_MAX) return;
+        bytes.set(value, at);
+        at += value.length;
+        Atomics.store(progress, 0, at);
+        warmProgress.loaded = at;
+        if (!kept) parts.push(value);
+      }
+      if (store && !kept) {
+        // another version's file goes
+        for (const old of await store.keys())
+          if (/\/warm-\d+\.bin$/.test(old.url) && old.url !== url)
+            await store.delete(old);
+        await store.put(url, new Response(new Blob(parts)));
+      }
+      return;
+    } catch {
+      /* the next folder */
+    }
+  }
+}
+
 /** The answer to the car job ISTA waits for: a counter, a length, then the JSON text. */
 const answer = new SharedArrayBuffer(1 << 23);
 const a32 = new Int32Array(answer),
   a8 = new Uint8Array(answer);
 const answerJob = (json) => {
+  busy.job = '';
   const bytes = new TextEncoder().encode(json).subarray(0, a8.length - 8);
   a8.set(bytes, 8);
   Atomics.store(a32, 1, bytes.length);
   Atomics.add(a32, 0, 1);
   Atomics.notify(a32, 0);
 };
+
+/** PDF files ISTA wrote, as addresses this page can show, by their path in ISTA's file system. */
+const pdfs = new Map();
+/** Answers from the worker to a file asked for, by path. */
+const filesAsked = new Map();
+
+/** A PDF ISTA wrote, as an address for the browser's PDF viewer; null when it cannot be read. */
+function pdfAddress(path) {
+  if (!pdfs.has(path))
+    pdfs.set(
+      path,
+      new Promise((answer) => {
+        filesAsked.set(path, (bytes) =>
+          answer(
+            bytes
+              ? URL.createObjectURL(
+                  new Blob([bytes], { type: 'application/pdf' })
+                )
+              : null
+          )
+        );
+        worker.postMessage({ readFile: path });
+      })
+    );
+  return pdfs.get(path);
+}
 
 /** BMWeb's home screen, when this page is part of a BMWeb build: ISTA's close button goes there. */
 const BMWEB_HOME = /\/workshop\/[^/]*$/.test(location.pathname)
@@ -1280,6 +1674,8 @@ function cableRead() {
 
 /** Runs one of ISTA's car jobs on this page's cable. A write job is refused. */
 async function carJob(job) {
+  // a job from ISTA's own work counts as busy too, though nothing was clicked
+  busy.job = `${job.sgbd}: ${job.job}`;
   const bytes = (_, v) => (v instanceof Uint8Array ? Array.from(v) : v);
   let answer;
   try {
@@ -1342,6 +1738,7 @@ keptRead().then((stored) =>
   worker.postMessage({
     queue,
     answer,
+    warm: warmShared,
     stored: new URLSearchParams(location.search).has('fresh') ? [] : stored,
   })
 );
@@ -1354,7 +1751,15 @@ const MIN_W = 1024,
 function fit() {
   const host = document.getElementById('screen');
   const scale = Math.min(1, innerWidth / MIN_W, innerHeight / MIN_H);
+  screenScale = scale;
   host.style.cssText = `position:fixed;left:0;top:0;width:${innerWidth / scale}px;height:${innerHeight / scale}px;zoom:${scale};overflow:hidden;background:#fff`;
+  document.querySelectorAll('iframe[data-pdf]').forEach(unzoomed);
+}
+/** How far the screen is scaled down to fit the window. */
+let screenScale = 1;
+/** The browser's PDF viewer sizes itself without the screen's scaling: the frame cancels it. */
+function unzoomed(frame) {
+  frame.style.zoom = String(1 / screenScale);
 }
 addEventListener('resize', fit);
 fit();
@@ -1368,10 +1773,43 @@ addEventListener('beforeprint', () => {
 });
 addEventListener('afterprint', fit);
 // the log shows under ?log only
-if (!new URLSearchParams(location.search).has('log'))
-  document.getElementById('out').style.display = 'none';
+if (!showLog) document.getElementById('out').style.display = 'none';
 
 let shown = '';
+/**
+ * One of ISTA's windows, drawn: the main one fills the screen; one opened
+ * over it (at > 0) is centred at its own size, with the rest dimmed.
+ */
+function windowFrame(tree, at) {
+  const frame = document.createElement('div');
+  frame.dataset.window = tree.t;
+  frame.style.cssText =
+    'width:100%;height:100%;overflow:hidden;position:relative;background:#fff;font:14px Arial,sans-serif;display:grid';
+  const root = node(tree, null);
+  if (root) {
+    root.style.width = '100%';
+    root.style.height = '100%';
+    frame.append(root);
+  }
+  if (!at) return frame;
+  const a = tree.a || {};
+  const over = document.createElement('div');
+  over.style.cssText = `position:fixed;inset:0;z-index:${10 + at};background:rgba(0,0,0,.35);display:grid;place-items:center`;
+  // its own size when it names one, else as big as its content needs; never past the screen, scrolling instead
+  frame.style.width =
+    num(a.Width) !== null ? `${num(a.Width)}px` : 'max-content';
+  frame.style.minWidth = `${num(a.MinWidth) ?? 320}px`;
+  frame.style.height =
+    num(a.Height) !== null ? `${num(a.Height)}px` : 'max-content';
+  frame.style.minHeight = `${num(a.MinHeight) ?? 160}px`;
+  frame.style.maxWidth = 'calc(100% - 40px)';
+  frame.style.maxHeight = 'calc(100% - 40px)';
+  frame.style.overflow = 'auto';
+  frame.style.boxShadow = '0 6px 30px rgba(0,0,0,.5)';
+  over.append(frame);
+  return over;
+}
+
 globalThis.istaShow = (json) => {
   if (json === shown) return;
   shown = json;
@@ -1404,39 +1842,7 @@ globalThis.istaShow = (json) => {
   const host = document.getElementById('screen');
   host.replaceChildren();
   tipBox.style.display = 'none';
-  windows.forEach((tree, at) => {
-    const frame = document.createElement('div');
-    frame.dataset.window = tree.t;
-    frame.style.cssText =
-      'width:100%;height:100%;overflow:hidden;position:relative;background:#fff;font:14px Arial,sans-serif;display:grid';
-    const root = node(tree, null);
-    if (root) {
-      root.style.width = '100%';
-      root.style.height = '100%';
-      frame.append(root);
-    }
-    if (!at) {
-      host.append(frame);
-      return;
-    }
-    // a window opened over the main one: centred, at its own size, with the rest dimmed
-    const a = tree.a || {};
-    const over = document.createElement('div');
-    over.style.cssText = `position:fixed;inset:0;z-index:${10 + at};background:rgba(0,0,0,.35);display:grid;place-items:center`;
-    // its own size when it names one, else as big as its content needs; never past the screen, scrolling instead
-    frame.style.width =
-      num(a.Width) !== null ? `${num(a.Width)}px` : 'max-content';
-    frame.style.minWidth = `${num(a.MinWidth) ?? 320}px`;
-    frame.style.height =
-      num(a.Height) !== null ? `${num(a.Height)}px` : 'max-content';
-    frame.style.minHeight = `${num(a.MinHeight) ?? 160}px`;
-    frame.style.maxWidth = 'calc(100% - 40px)';
-    frame.style.maxHeight = 'calc(100% - 40px)';
-    frame.style.overflow = 'auto';
-    frame.style.boxShadow = '0 6px 30px rgba(0,0,0,.5)';
-    over.append(frame);
-    host.append(over);
-  });
+  windows.forEach((tree, at) => host.append(windowFrame(tree, at)));
   // start on the page a vehicle is entered on: the loading screen stays until that page shows
   if (!started) {
     const tab = host.querySelector('[data-tab=Operations]');
@@ -1469,6 +1875,70 @@ document.getElementById('screen').addEventListener('keydown', (e) => {
   if (!box || e.key !== 'Enter') return;
   e.preventDefault();
   send({ k: 'enter', id: Number(box.dataset.id) });
+});
+
+// a picture larger than its scroll area is moved by dragging it
+const PAN_FROM = 4,
+  PAN_CLICK_MS = 300;
+let pan = null,
+  panClickUntil = 0;
+addEventListener(
+  'click',
+  (e) => {
+    if (performance.now() < panClickUntil) e.stopPropagation();
+  },
+  { capture: true }
+);
+document.getElementById('screen').addEventListener('pointerdown', (e) => {
+  const area = e.button === 0 && e.target.closest('[data-t=ScrollViewer]');
+  if (!area || !area.querySelector('img')) return;
+  if (
+    area.scrollWidth <= area.clientWidth &&
+    area.scrollHeight <= area.clientHeight
+  )
+    return;
+  pan = {
+    area,
+    x: e.clientX,
+    y: e.clientY,
+    left: area.scrollLeft,
+    top: area.scrollTop,
+    moved: false,
+  };
+  try {
+    area.setPointerCapture(e.pointerId);
+  } catch {
+    /* the pointer is already gone */
+  }
+  e.preventDefault();
+});
+document.getElementById('screen').addEventListener('pointermove', (e) => {
+  if (!pan) return;
+  const dx = e.clientX - pan.x,
+    dy = e.clientY - pan.y;
+  if (!pan.moved && Math.abs(dx) + Math.abs(dy) < PAN_FROM) return;
+  pan.moved = true;
+  pan.area.style.cursor = 'grabbing';
+  pan.area.scrollLeft = pan.left - dx;
+  pan.area.scrollTop = pan.top - dy;
+});
+const panEnd = () => {
+  if (!pan) return;
+  pan.area.style.cursor = '';
+  // a drag is not a click
+  if (pan.moved) panClickUntil = performance.now() + PAN_CLICK_MS;
+  pan = null;
+};
+document.getElementById('screen').addEventListener('pointerup', panEnd);
+document.getElementById('screen').addEventListener('pointercancel', panEnd);
+// a picture that can be dragged shows the hand
+document.getElementById('screen').addEventListener('pointerover', (e) => {
+  const area = e.target.closest('[data-t=ScrollViewer]');
+  if (!area || pan || !area.querySelector('img')) return;
+  area.style.cursor =
+    area.scrollWidth > area.clientWidth || area.scrollHeight > area.clientHeight
+      ? 'grab'
+      : '';
 });
 
 // a click goes to ISTA, which answers with the new drawing
