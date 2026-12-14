@@ -373,6 +373,12 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
 
+      # BIS from its one documents archive; its loose files on the dataset would be rate-limited
+      - name: BIS program, database and documents
+        run: scripts/build/ci-fetch-hf-data.sh tis
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+
       - name: Wiring diagrams
         if: steps.hf.outputs.ok == 'true'
         run: |
