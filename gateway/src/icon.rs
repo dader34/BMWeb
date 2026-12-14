@@ -51,9 +51,9 @@ pub fn cable() -> Vec<u8> {
     c.framed([40, 62, 88, 92], 7, 5, CABLE);
     c.rect([45, 67, 54, 87], 2, CABLE_DARK);
     // the white plug head, its lower half shaded, with the latch on its face
-    c.framed([32, 12, 96, 68], 8, 5, BODY);
-    c.rect([37, 44, 91, 63], 3, SHADE);
-    c.framed([52, 42, 76, 68], 3, 4, SHADE);
+    c.framed([40, 14, 88, 68], 7, 5, BODY);
+    c.rect([45, 44, 83, 63], 3, SHADE);
+    c.framed([54, 42, 74, 68], 3, 4, SHADE);
     c.0
 }
 
