@@ -146,6 +146,8 @@ const badBoot = new Uint8Array(sec);
 badBoot[4] = 0xff;
 assert.ok(ms43Fast.isnSectorBlocked(badBoot, badBoot));
 assert.ok(ms43Fast.isnSectorBlocked(sec.subarray(0, 0x2000), isnNext));
-ok('an ISN sector rewrite refuses changes outside the immobilizer data and a bad read');
+ok(
+  'an ISN sector rewrite refuses changes outside the immobilizer data and a bad read'
+);
 
 console.log(`\ntest_ms43_fast: ${n} checks passed`);
