@@ -7,6 +7,8 @@
  *   the disc's files; the database is downloaded once and kept in the browser.
  * - A document's files are fetched when the program looks up its file name,
  *   before it opens them.
+ * - Opened from disk (an offline build's folder), the database and the
+ *   documents are read from that folder.
  */
 
 /* exported showTisProgram, tisProgram, tisUnpack */
@@ -20,6 +22,8 @@ const TIS_EDITION = {
   /** the database's name in the browser's storage; a new copy needs a new name */
   kept: 'en-1207-1',
 };
+/** The database worker's script. */
+const TIS_SQL_WORKER = 'screens/tis-program/sql-worker.js';
 /** Instructions between yields to the page. */
 const TIS_PROGRAM_SLICE = 3000000;
 /** Where its bookmarks are kept in the browser, and how often they are checked (ms). */
@@ -49,7 +53,7 @@ async function tisPrint(doc) {
   frame.style.cssText = 'position:fixed;width:0;height:0;border:0';
   document.body.append(frame);
   const d = frame.contentDocument;
-  d.title = doc.title.trim() || 'TIS';
+  d.title = doc.title.trim() || 'BIS';
   const style = d.createElement('style');
   style.textContent =
     '@page{size:A4;margin:0}body{margin:0}' +
@@ -116,10 +120,44 @@ function tisUnpack(gz) {
 /** TIS's database, answered by the worker. */
 class TisSql {
   constructor() {
-    this.worker = new Worker('screens/tis-program/sql-worker.js');
+    this.worker = null;
+    /** what the worker needs when the page was opened from disk */
+    this.local = null;
     this.next = 0;
     /** id -> {resolve} */
     this.waiting = new Map();
+  }
+
+  /**
+   * @private Start the worker. A page opened from disk may not load a worker
+   * or fetch from it: the worker is made from the files' text and reads the
+   * database from the picked folder.
+   */
+  async start() {
+    const fromDisk =
+      typeof offlineFsActive === 'function' &&
+      offlineFsActive() &&
+      typeof offlineDirectory === 'function';
+    if (!fromDisk) this.worker = new Worker(TIS_SQL_WORKER);
+    else {
+      const read = async (rel, as) => {
+        const r = await offlineReadFile(rel);
+        if (!r.ok) throw new Error(`${rel} is not in the folder`);
+        return r[as]();
+      };
+      const [zstd, worker, sqlite, wasm, folder] = await Promise.all([
+        read('vendor/fzstd.js', 'text'),
+        read(TIS_SQL_WORKER, 'text'),
+        read('vendor/sqlite/sqlite3.mjs', 'text'),
+        read('vendor/sqlite/sqlite3.wasm', 'arrayBuffer'),
+        offlineDirectory(`data/${TIS_EDITION.folder}${TIS_EDITION.database}`),
+      ]);
+      if (!folder) throw new Error('the database is not in the folder');
+      const url = (text) =>
+        URL.createObjectURL(new Blob([text], { type: 'text/javascript' }));
+      this.local = { folder, sqlite: url(sqlite), wasm };
+      this.worker = new Worker(url(`${zstd}\n${worker}`));
+    }
     this.worker.onmessage = (e) => {
       const d = e.data;
       const w = this.waiting.get(d.id);
@@ -149,9 +187,11 @@ class TisSql {
    * @throws {Error} It could not be had.
    */
   async open() {
+    await this.start();
     const r = await this.ask({
       op: 'open',
       name: TIS_EDITION.kept,
+      local: this.local,
       // the worker reads addresses from its own folder: whole ones
       urls: hfUrls(TIS_EDITION.folder + TIS_EDITION.database).map(
         (u) => new URL(u, location.href).href
@@ -208,7 +248,20 @@ class TisDisc {
         dirs.add(win.slice(0, i));
       const disc = this;
       let bytes = null;
-      const node = { name: win, dir: false, attrs: 0x20, time: 0, size };
+      const node = {
+        name: win,
+        dir: false,
+        attrs: 0x20,
+        time: 0,
+        size,
+        // an open waits for the bytes
+        fetch: () =>
+          bytes
+            ? null
+            : disc.fetch(rel).then((b) => {
+                bytes = b;
+              }),
+      };
       Object.defineProperty(node, 'data', {
         get: () => bytes || (bytes = disc.read(rel)),
         set: (v) => {
@@ -220,6 +273,20 @@ class TisDisc {
     }
     for (const d of [...dirs].sort())
       if (!files.nodes.has(d.toUpperCase())) files.mkdir(d);
+  }
+
+  /**
+   * A file's bytes without blocking the page: fetched ahead, else fetched now.
+   * @private
+   * @param {string} rel
+   * @returns {Promise<Uint8Array>} empty when no source has it
+   */
+  async fetch(rel) {
+    return (
+      this.got.get(rel) ||
+      (await hfFetchFirst(TIS_EDITION.folder + rel, { as: 'bytes' })) ||
+      new Uint8Array(0)
+    );
   }
 
   /**
@@ -687,7 +754,7 @@ function showTisProgram() {
   setCrumbs([
     { label: 'Vehicles', fn: showChassis },
     { label: 'Apps', fn: showApps },
-    { label: 'TIS' },
+    { label: 'BIS' },
   ]);
   tisProgram.setLook(programLook());
   document.body.classList.add('apps-section', 't32p-page');
@@ -715,9 +782,9 @@ function showTisProgram() {
     box.style.height = '';
     box.innerHTML = `
       <div class="scn-program-note${programLookClass(programLook())}" role="status">
-        <div class="scn-program-note-title">TIS</div>
+        <div class="scn-program-note-title">BIS</div>
         <div class="scn-program-note-body${loading ? ' scn-program-note-load' : ''}">${esc(text)}${loading}</div>
-        ${again ? '<button type="button" class="t32p-again">Start TIS again</button>' : ''}
+        ${again ? '<button type="button" class="t32p-again">Start BIS again</button>' : ''}
       </div>`;
     const b = box.querySelector('.t32p-again');
     if (b) b.addEventListener('click', () => tisProgram.restart());
@@ -737,8 +804,8 @@ function showTisProgram() {
     if (p.state === 'running') {
       box.innerHTML = '';
       p.attach(box);
-    } else if (p.state === 'failed') note(`TIS stopped: ${p.error}.`, true);
-    else if (p.state === 'off' && p.started) note('TIS has closed.', true);
+    } else if (p.state === 'failed') note(`BIS stopped: ${p.error}.`, true);
+    else if (p.state === 'off' && p.started) note('BIS has closed.', true);
     else if (!box.querySelector('.scn-program-bar'))
       note('', false, SCANNER_PROGRAM_BAR);
     if (p.state === 'starting') setBar(TIS_PROGRAM_BAR.starting);

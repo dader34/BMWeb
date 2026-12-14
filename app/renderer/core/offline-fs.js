@@ -187,6 +187,23 @@
     }
   }
 
+  /**
+   * A folder under the picked folder, for code that reads many of its files.
+   * @param {string} path - App-relative.
+   * @returns {Promise<FileSystemDirectoryHandle|null>} null when there is none.
+   */
+  async function offlineDirectory(path) {
+    if (!dirHandle) return null;
+    let dir = dirHandle;
+    try {
+      for (const seg of String(path).split('/').filter(Boolean))
+        dir = await dir.getDirectoryHandle(seg);
+      return dir;
+    } catch {
+      return null;
+    }
+  }
+
   // ---- pick overlay ----
 
   /** Inline styles: may run before the app CSS loads. */
@@ -340,5 +357,6 @@
   window.offlineFsActive = offlineFsActive;
   window.offlineFsReady = offlineFsReady;
   window.offlineReadFile = offlineReadFile;
+  window.offlineDirectory = offlineDirectory;
   window.initOfflineFs = initOfflineFs;
 })();
