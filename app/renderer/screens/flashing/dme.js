@@ -267,6 +267,7 @@ async function fbDmeIdentifyRun(afterFlash) {
   let inFlasher = false;
   // A flasher left live by a cut-short flash answers no KWP; ask it first.
   if (fbDmeFastLive() && (await fbDmeIdentifyThroughFlasher())) return;
+  if (!afterFlash && (await fbMs43Sweep())) return;
   const ident = await ms45Identify({
     raise: true,
     // A silent DME may be in a flasher, unless it is just rebooting after a flash.
@@ -399,7 +400,7 @@ async function fbDmeIdentifyThroughFlasher() {
   } catch (e) {
     // Error detail on localhost only.
     fbLog(
-      typeof fbRelayAllowed === 'function' && fbRelayAllowed()
+      typeof fbLocalhost === 'function' && fbLocalhost()
         ? `No fast flasher answered either (${e.message})`
         : 'No fast flasher answered either'
     );

@@ -1359,6 +1359,14 @@ const DATA_KEY = 'bmweb-workshop-data';
 const options = new URLSearchParams(location.search);
 if (!options.has('data') && localStorage.getItem(DATA_KEY))
   options.set('data', localStorage.getItem(DATA_KEY));
+// opened inside BMWeb's site without the data folders (a new browser, a bookmark): BMWeb's own opener sets them and comes back
+if (!options.has('data') && /\/workshop\/[^/]*$/.test(location.pathname)) {
+  const app = await fetch('../app.html', { method: 'HEAD' })
+    .then((r) => r.ok)
+    .catch(() => false);
+  location.replace(`../${app ? 'app' : 'index'}.html#apps/workshop`);
+  await new Promise(() => {});
+}
 
 /** Marks one reload made to get the page under BMWeb's service worker. */
 const RELOADED = 'bmweb-workshop-reloaded';

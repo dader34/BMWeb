@@ -738,7 +738,7 @@ body.program-look-page
   display: flex;
   justify-content: center;
   align-items: center;
-  min-height: calc(100vh - 180px);
+  min-height: max(calc(100vh - 180px), var(--scn-program-reach, 0px));
   /* the canvas reaches past the window to the program's screen edge */
   overflow: hidden;
 }
@@ -762,6 +762,48 @@ body.program-look-page
     'Segoe UI',
     Verdana,
     sans-serif;
+}
+/* the fast flasher's step, over WebKFP's status bar */
+.wkfp-fast-status {
+  position: absolute;
+  left: 8px;
+  right: 190px;
+  bottom: 4px;
+  padding: 2px 4px;
+  background: var(--wk-face);
+  color: var(--wk-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* the fast flasher's progress, over the frame WinKFP draws its bar in */
+.wkfp-fast-progress {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 6px;
+  background: var(--wk-face);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.wkfp-fast-progress > div {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  bottom: 6px;
+  max-width: calc(100% - 12px);
+  background: #0000ff;
+}
+.wkfp-fast-progress > span {
+  position: relative;
+  color: #fff;
+  font:
+    bold 14px Tahoma,
+    Verdana,
+    sans-serif;
+  text-shadow:
+    0 0 2px #000,
+    0 0 2px #000;
 }
 /* the programs are drawn finer than the page shows them: scaled down smoothly */
 .scn-program-screen {
@@ -886,4 +928,15 @@ body.program-look-page
 }
 .scn-program-dark .scn-program-note-title {
   color: #f0f0f0;
+}
+
+/* TIS: text marked for copying, over the program's screen */
+.tis-copy-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.tis-copy-mark {
+  position: absolute;
+  background: rgba(0, 103, 192, 0.3);
 }

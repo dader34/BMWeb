@@ -48,13 +48,15 @@ function fbOptionsWire() {
  */
 function fbOptionsShowFor(module) {
   const tcu = module === 'tcu';
+  const ms45 = module === 'dme';
   fbEls['opt-ews-section'].hidden = tcu;
-  fbEls['opt-revcut-section'].hidden = tcu || !fbProtectTesting();
-  fbEls['opt-protect-section'].hidden = tcu || !fbProtectTesting();
-  fbEls['opt-ms-section'].hidden = tcu;
+  fbEls['opt-revcut-section'].hidden = !ms45 || !fbProtectTesting();
+  fbEls['opt-protect-section'].hidden = !ms45 || !fbProtectTesting();
+  fbEls['opt-ms-section'].hidden = !ms45;
   fbEls['opt-upshift-section'].hidden = !tcu;
-  fbEls['opt-livetune-section'].hidden = tcu;
+  fbEls['opt-livetune-section'].hidden = !ms45;
   if (tcu) fbOptionsRefreshUpshiftGate();
+  else if (!ms45) fbOptionsRefreshEwsGate();
   else {
     fbOptionsRefreshEwsGate();
     fbLtInstallRefresh();
@@ -69,6 +71,11 @@ function fbOptionsRefreshSummary() {
     fbEls['custom-summary'].textContent = fbState.tcu.noUpshift
       ? 'On: no auto upshift'
       : '';
+    return;
+  }
+  if (fbState.module === 'ms43') {
+    fbEls['custom-summary'].textContent =
+      fbState.ms43 && fbState.ms43.ews ? 'On: EWS delete' : '';
     return;
   }
   const active = [];
@@ -91,8 +98,14 @@ function fbOptionsRefreshSummary() {
 }
 
 // ---- EWS delete ----
+/** @returns {Object} The state the EWS delete option belongs to: the MS43's or the MS45's. */
+function fbOptionsEwsOwner() {
+  return fbState.module === 'ms43' ? fbState.ms43 : fbState.dme;
+}
+
 /** Why EWS delete is unavailable, or null. */
 function fbOptionsEwsBlockedReason() {
+  if (fbState.module === 'ms43') return fbMs43EwsBlocked();
   const d = fbState.dme;
   if (!d) return 'Identify the DME first.';
   const id = d.ident;
@@ -126,12 +139,13 @@ function fbOptionsEwsBlockedReason() {
 function fbOptionsRefreshEwsGate() {
   if (!fbEls['opt-ews']) return;
   const blocked = fbOptionsEwsBlockedReason();
+  const d = fbOptionsEwsOwner();
   fbEls['opt-ews'].disabled = !!blocked;
   if (blocked) {
-    fbState.dme.ews = false;
+    if (d) d.ews = false;
     fbEls['opt-ews'].checked = false;
   } else {
-    fbEls['opt-ews'].checked = !!fbState.dme.ews;
+    fbEls['opt-ews'].checked = !!(d && d.ews);
   }
   fbEls['opt-ews-reason'].textContent = blocked || '';
   fbOptionsRefreshProtectGate();
@@ -140,7 +154,7 @@ function fbOptionsRefreshEwsGate() {
 }
 
 async function fbOptionsEwsChanged() {
-  const d = fbState.dme;
+  const d = fbOptionsEwsOwner();
   if (!fbEls['opt-ews'].checked) {
     d.ews = false;
     fbOptionsRefreshSummary();

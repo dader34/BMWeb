@@ -391,7 +391,13 @@ function win32Threads(host) {
       1,
       function* (ms) {
         const alone = th.list.filter((t) => !t.done).length === 1;
-        if (host.onSleep && host.onSleep(ms)) {
+        const early = host.onSleep && host.onSleep(ms);
+        if (early && early.then) {
+          // the wait ends sooner, when what it waits for is done
+          yield early;
+          return;
+        }
+        if (early) {
           // the time has passed; the other threads still get a turn
           if (!alone) yield Promise.resolve();
           return;

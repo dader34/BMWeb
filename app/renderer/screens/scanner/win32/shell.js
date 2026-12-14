@@ -1,7 +1,10 @@
 /**
- * @file Small libraries: shell32 (ShellExecute), winmm timers, winspool
- * (no printers) and comdlg32 open/save dialogs, which the page answers
- * through `host.onFileDialog`.
+ * @file Small libraries: shell32 (ShellExecute), winmm timers, winspool,
+ * and comdlg32 open/save dialogs, which the page answers through
+ * `host.onFileDialog`.
+ *
+ * - The print dialogs pick the one A4 printer without asking (the browser
+ *   asks when the pages arrive); with no `host.onPrint` there is no printer.
  */
 
 /**
@@ -67,6 +70,40 @@ function win32Shell(host) {
 
   host.commDlgError = host.dataAlloc(4);
 
+  const DEVMODE_SIZE = 156;
+  /** A DEVMODEA for the A4 printer, in new memory. */
+  const devMode = () => {
+    const d = host.heap.alloc(DEVMODE_SIZE);
+    m.fill(d, DEVMODE_SIZE, 0);
+    host.putStr(d, GDI_PRINTER.name, 32);
+    m.w16(d + 32, 0x400);
+    m.w16(d + 36, DEVMODE_SIZE);
+    m.w32(d + 40, 0x1 | 0x2 | 0x100 | 0x400); // orientation, paper, copies, quality
+    m.w16(d + 44, 1); // portrait
+    m.w16(d + 46, 9); // A4
+    m.w16(d + 54, 1);
+    m.w16(d + 58, GDI_PRINTER.dpi);
+    return d;
+  };
+  /** A DEVNAMES naming the printer, in new memory. */
+  const devNames = () => {
+    const parts = ['winspool', GDI_PRINTER.name, 'BROWSER:'];
+    const d = host.heap.alloc(8 + parts.join('\0').length + 1);
+    let at = 8;
+    parts.forEach((t, i) => {
+      m.w16(d + 2 * i, at);
+      host.putStr(d + at, t, t.length + 1);
+      at += t.length + 1;
+    });
+    m.w16(d + 6, 1);
+    return d;
+  };
+  /** Fill a dialog's printer settings where the program left them empty. */
+  const pickPrinter = (p) => {
+    if (!m.r32(p + 8)) m.w32(p + 8, devMode());
+    if (!m.r32(p + 12)) m.w32(p + 12, devNames());
+  };
+
   host.define('shell32.dll', {
     ShellExecuteA: [
       6,
@@ -115,9 +152,51 @@ function win32Shell(host) {
       },
     ],
     ClosePrinter: [1, () => 1],
-    DocumentPropertiesA: [6, () => -1],
+    DocumentPropertiesA: [
+      6,
+      function (hwnd, printer, name, out, inMode, mode) {
+        if (!this.onPrint) return -1;
+        if (!mode) return DEVMODE_SIZE;
+        if (mode & 2 && out) {
+          const d = devMode();
+          m.write(out, m.read(d, DEVMODE_SIZE));
+          this.heap.free(d);
+        }
+        return 1;
+      },
+    ],
   });
   host.define('comdlg32.dll', {
+    PrintDlgA: [
+      1,
+      function (p) {
+        if (!this.onPrint) {
+          m.w32(this.commDlgError, 0x1008); // no default printer
+          return 0;
+        }
+        pickPrinter(p);
+        const flags = m.r32(p + 20);
+        if (flags & 0x300) m.w32(p + 16, this.gdi.newPrinterDC());
+        m.w16(p + 32, 1);
+        return 1;
+      },
+    ],
+    PageSetupDlgA: [
+      1,
+      function (p) {
+        if (!this.onPrint) {
+          m.w32(this.commDlgError, 0x1008);
+          return 0;
+        }
+        pickPrinter(p);
+        // hundredths of a millimetre, or thousandths of an inch
+        const mm = m.r32(p + 16) & 8;
+        const k = mm ? 100 : 1000 / 25.4;
+        m.w32(p + 20, Math.round(GDI_PRINTER.mmW * k));
+        m.w32(p + 24, Math.round(GDI_PRINTER.mmH * k));
+        return 1;
+      },
+    ],
     GetOpenFileNameA: [
       1,
       function* (p) {

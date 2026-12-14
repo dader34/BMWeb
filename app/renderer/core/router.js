@@ -17,7 +17,14 @@ const APPS_ROUTES = {
   'apps/parts': () => etk.showEtk(),
   'apps/parts/vin': () =>
     typeof showVinDecoder === 'function' ? showVinDecoder() : null,
+  // the Workshop page sends here when it was opened without its data folders; Back then skips it
+  'apps/workshop': () => {
+    history.replaceState(null, '', '#apps');
+    return typeof workshopOpen === 'function' ? workshopOpen() : null;
+  },
   'apps/tool32': () => (typeof showTool32 === 'function' ? showTool32() : null),
+  'apps/tis': () =>
+    typeof showTisProgram === 'function' ? showTisProgram() : null,
   'apps/webkfp': () => (typeof showWinKfp === 'function' ? showWinKfp() : null),
   'apps/webkfp/bmweb': () =>
     typeof showWebKfp === 'function' ? showWebKfp() : null,
@@ -78,6 +85,7 @@ const ROUTE_FOR_SCREEN = {
   showWinKfp: 'apps/webkfp',
   showWebKfp: 'apps/webkfp/bmweb',
   showTool32Program: 'apps/tool32',
+  showTisProgram: 'apps/tis',
   showScanner: 'scanner',
   showScannerProgram: 'apps/scanner',
   showNcsProgram: 'apps/coding/program',

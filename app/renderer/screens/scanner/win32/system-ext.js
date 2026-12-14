@@ -244,9 +244,21 @@ function win32SystemExt(host) {
     LresultFromObject: [3, () => 0],
   });
   host.define('winmm.dll', { PlaySoundA: [3, () => 1] });
+  // msimg32 hands its drawing to gdi32
+  const gdiApi = (name) => host.apis.get(`gdi32.dll!${name}`).fn;
   host.define('msimg32.dll', {
-    TransparentBlt: [11, () => 1],
-    AlphaBlend: [11, () => 1],
+    TransparentBlt: [
+      11,
+      function (...a) {
+        return gdiApi('GdiTransparentBlt').call(this, ...a);
+      },
+    ],
+    AlphaBlend: [
+      11,
+      function (...a) {
+        return gdiApi('GdiAlphaBlend').call(this, ...a);
+      },
+    ],
   });
   host.define('comdlg32.dll', {
     GetFileTitleA: [

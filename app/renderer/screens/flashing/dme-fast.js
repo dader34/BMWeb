@@ -331,21 +331,25 @@ function fbDmeFastUi(title) {
   const phaseOf = (s) =>
     /^Checking the flasher/.test(s)
       ? 'checking the flasher'
-      : /^(Trying a faster line|Line at)/.test(s)
-        ? 'setting the line speed'
-        : /^Read/.test(s)
-          ? 'reading'
-          : /^Compar/.test(s)
-            ? 'comparing'
-            : /^Test/.test(s)
-              ? 'testing the line'
-              : /^(Eras|Writ)/.test(s)
-                ? 'writing'
-                : /^Verif/.test(s)
-                  ? 'verifying'
-                  : /^(Mark|Restart)/.test(s)
-                    ? 'finishing'
-                    : null;
+      : /^(Waiting|The DME is not ready)/.test(s)
+        ? 'waiting for the DME to restart'
+        : /^(Reading the DME token|Uploading the|Fast flasher running)/.test(s)
+          ? 'entering the fast flasher'
+          : /^(Trying a faster line|Line at)/.test(s)
+            ? 'setting the line speed'
+            : /^Read/.test(s)
+              ? 'reading'
+              : /^Compar/.test(s)
+                ? 'comparing'
+                : /^Test/.test(s)
+                  ? 'testing the line'
+                  : /^(Eras|Writ)/.test(s)
+                    ? 'writing'
+                    : /^Verif/.test(s)
+                      ? 'verifying'
+                      : /^(Mark|Restart)/.test(s)
+                        ? 'finishing'
+                        : null;
   const timer = setInterval(paint, 1000);
   return {
     stage(s) {

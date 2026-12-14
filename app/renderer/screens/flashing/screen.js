@@ -84,7 +84,7 @@ const FB_AIF_SLOTS = 14;
 
 /** The screen's state, kept across visits. */
 const fbState = {
-  /** 'dme' | 'tcu' | null. */
+  /** 'dme' | 'tcu' | 'ms43' | null. */
   module: null,
   /** True while anything talks to the car. */
   running: false,
@@ -101,6 +101,7 @@ const fbState = {
   barFlashing: false,
   dme: null,
   tcu: null,
+  ms43: null,
 };
 
 /** The screen's elements, by id without the fb- prefix. @type {Object<string, HTMLElement>} */
@@ -175,6 +176,7 @@ function fbStateBegin() {
     fbState.status = null;
     fbState.dme = fbDmeFreshState();
     fbState.tcu = fbTcuFreshState();
+    fbState.ms43 = fbMs43FreshState();
   }
   return returning;
 }
@@ -218,6 +220,7 @@ function fbMount(host, returning) {
             <div class="fb-actions" id="fb-actions">
               ${fbDmePanelHtml()}
               ${fbTcuPanelHtml()}
+              ${fbMs43PanelHtml()}
             </div>
             <div class="fb-custom" id="fb-custom" hidden>
               <button class="btn fb-wide" id="fb-custom-open">&#x2699;&#xFE0E; Custom Options</button>
@@ -380,6 +383,7 @@ function fbMount(host, returning) {
 
   fbDmeWire();
   fbTcuWire();
+  fbMs43Wire();
   fbOptionsWire();
   fbFastWire();
   fbFaultsWire();
@@ -442,14 +446,17 @@ function fbRestoreView() {
     fbState.ecuBox ||
       (m === 'tcu'
         ? 'TCU not identified'
-        : m === 'dme'
+        : m === 'dme' || m === 'ms43'
           ? 'DME not identified'
           : 'Select a control unit')
   );
   if (fbEls['dme-fullbin'])
     fbEls['dme-fullbin'].checked = !!(fbState.dme && fbState.dme.fullBin);
   fbPaintLog();
-  if (m === 'dme' && typeof fbOptionsRefreshEwsGate === 'function') {
+  if (
+    (m === 'dme' || m === 'ms43') &&
+    typeof fbOptionsRefreshEwsGate === 'function'
+  ) {
     fbOptionsRefreshEwsGate();
   }
   if (fbState.optionsOpen && m) {
@@ -1102,6 +1109,7 @@ function fbModuleChanged() {
   fbShowOptions(false);
   fbDmeReset();
   fbTcuReset();
+  fbState.ms43 = fbMs43FreshState();
   fbFaultsReset();
   fbEls.identify.disabled = !m;
   fbEls.identify.textContent = 'Identify';
@@ -1132,6 +1140,11 @@ async function fbIdentify() {
       : 'Identifying the DME...'
   );
   try {
+    // An MS43 found earlier is looked for again from the start.
+    if (fbState.module === 'ms43') {
+      fbState.module = 'dme';
+      fbState.ms43 = fbMs43FreshState();
+    }
     if (fbState.module === 'tcu') await fbTcuIdentify();
     else await fbDmeIdentify();
   } catch (e) {
@@ -1151,8 +1164,10 @@ function fbRefreshAll() {
   if (!fbEls.actions) return;
   fbEls['dme-panel'].hidden = fbState.module !== 'dme';
   fbEls['tcu-panel'].hidden = fbState.module !== 'tcu';
+  fbEls['ms43-panel'].hidden = fbState.module !== 'ms43';
   fbDmeRefresh();
   fbTcuRefresh();
+  fbMs43Refresh();
   fbFaultsPaint();
   fbRefreshCustomOptionsGate();
   fbEls['verify-program'].disabled = !(fbState.dme && fbState.dme.identified);
@@ -1181,6 +1196,8 @@ function fbCustomOptionsAllowed() {
   if (fbDevUi())
     return fbState.module === 'dme' ? fbState.dme.fullBin : !!fbState.module;
   if (fbState.module === 'tcu') return fbState.tcu.sgbd === 'gs20';
+  if (fbState.module === 'ms43')
+    return !!(fbState.ms43.identified && fbState.ms43.fullBin);
   if (fbState.module === 'dme') {
     const d = fbState.dme;
     return (
@@ -1200,7 +1217,9 @@ function fbRefreshCustomOptionsGate() {
   fbEls['custom-open'].title =
     fbState.module === 'tcu'
       ? 'Remove auto upshift.'
-      : 'EWS delete, spark cut rev limiter, engine protection and map switch.';
+      : fbState.module === 'ms43'
+        ? 'EWS delete.'
+        : 'EWS delete, spark cut rev limiter, engine protection and map switch.';
   if (!allowed) fbShowOptions(false);
   fbOptionsRefreshSummary();
 }

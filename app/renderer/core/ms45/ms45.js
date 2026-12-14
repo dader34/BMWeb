@@ -1115,6 +1115,17 @@ async function ms45ReadCarBytes(start, end, segment, diagProtocol) {
  */
 async function ms45SecurityAccess(diagProtocol, onStage) {
   const stage = onStage || (() => {});
+  if (!(await ms45Login(stage))) return false;
+  return _ms45ProgrammingMode(diagProtocol, stage);
+}
+
+/**
+ * Logs in to the DME (serial number, seed, key); the mode does not change.
+ * @param {(text: string) => void} [onStage]
+ * @returns {Promise<boolean>}
+ */
+async function ms45Login(onStage) {
+  const stage = onStage || (() => {});
   stage('Requesting Security Access');
   const serialRes = await ms45Job('seriennummer_lesen', '');
   if (!serialRes.ok) {
@@ -1155,6 +1166,11 @@ async function ms45SecurityAccess(diagProtocol, onStage) {
     stage('The DME refused the key');
     return false;
   }
+  return true;
+}
+
+/** @private Programming mode after the login. */
+async function _ms45ProgrammingMode(diagProtocol, stage) {
   if (diagProtocol !== 'BMW-FAST') {
     const fast = ms45FastLineBaud();
     _ms45LineBaud = fast || flasherProgrammingBaud();
@@ -1519,6 +1535,7 @@ if (typeof window !== 'undefined') {
     ms45ReadMemory,
     ms45ReadCarBytes,
     ms45SecurityAccess,
+    ms45Login,
     ms45LeaveProgrammingMode,
     ms45FinishFlash,
     ms45Erase,
@@ -1616,6 +1633,7 @@ if (typeof module !== 'undefined' && module.exports) {
     ms45ReadMemory,
     ms45ReadCarBytes,
     ms45SecurityAccess,
+    ms45Login,
     ms45LeaveProgrammingMode,
     ms45FinishFlash,
     ms45Erase,

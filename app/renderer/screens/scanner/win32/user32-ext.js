@@ -475,18 +475,19 @@ function win32User32Ext(host) {
     ],
     LoadImageA: [
       6,
-      (inst, n, type) =>
+      // LR_CREATEDIBSECTION asks for the bitmap's own format
+      (inst, n, type, cx, cy, flags) =>
         type === 0
-          ? sync('user32.dll', 'LoadBitmapA', inst, n)
+          ? sync('user32.dll', 'LoadBitmapA', inst, n, !!(flags & 0x2000))
           : type === 1
             ? sync('user32.dll', 'LoadIconA', inst, n)
             : sync('user32.dll', 'LoadCursorA', inst, n),
     ],
     LoadImageW: [
       6,
-      (inst, n, type) =>
+      (inst, n, type, cx, cy, flags) =>
         type === 0
-          ? sync('user32.dll', 'LoadBitmapA', inst, wa(n))
+          ? sync('user32.dll', 'LoadBitmapA', inst, wa(n), !!(flags & 0x2000))
           : type === 1
             ? sync('user32.dll', 'LoadIconA', inst, wa(n))
             : sync('user32.dll', 'LoadCursorA', inst, wa(n)),
@@ -687,7 +688,18 @@ function win32User32Ext(host) {
     ],
     NotifyWinEvent: [4, () => 0],
     CopyIcon: [1, (h) => h],
-    CopyImage: [5, (h) => h],
+    CopyImage: [
+      5,
+      function (h, type, cx, cy, flags) {
+        // icons and cursors are shared; a bitmap gets its own pixels
+        if (type !== 0) return h;
+        const copy = this.gdi.copyBitmap(h, cx | 0, cy | 0, !!(flags & 0x2000));
+        // LR_COPYDELETEORG
+        if (copy && flags & 8)
+          this.apis.get('gdi32.dll!DeleteObject').fn.call(this, h);
+        return copy;
+      },
+    ],
     MapVirtualKeyExA: [3, (k, t) => sync('user32.dll', 'MapVirtualKeyA', k, t)],
     ToAsciiEx: [6, () => 0],
     InvertRect: [2, () => 1],

@@ -1,8 +1,8 @@
 /**
  * @file The Fast flasher rail page: the "Use the fast flasher" setting,
- * full backup, Restore stock bootloader and, on localhost, the GS20 relay test.
+ * full backup and Restore stock bootloader.
  */
-/* exported fbFastPageHtml, fbFastWire, fbFastAvailable, fbFastShow, fbFastPaint */
+/* exported fbFastPageHtml, fbFastWire, fbFastAvailable, fbFastShow, fbFastPaint, fbLocalhost */
 
 function fbFastPageHtml() {
   return `
@@ -10,19 +10,17 @@ function fbFastPageHtml() {
         <div class="fb-section">
           <div class="fb-code">FAST FLASHER</div>
           <label class="fb-check"><input type="checkbox" id="fb-set-fast"> Use the fast flasher</label>
-          <div class="fb-faint" id="fb-fast-route"></div>
         </div>
         ${fbBackupHtml()}
         ${fbOneClickToolsHtml()}
-        ${fbRelayAllowed() ? `${fbRelayHtml()}` : ''}
       </div>`;
 }
 
 /**
- * Whether to show the GS20 relay test (localhost only).
+ * Whether the page is served from this machine.
  * @returns {boolean}
  */
-function fbRelayAllowed() {
+function fbLocalhost() {
   if (typeof location === 'undefined') return false;
   return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(location.hostname);
 }
@@ -35,9 +33,11 @@ function fbFastWire() {
   };
 }
 
-/** Whether the rail offers the page: an identified MS45, or the dev UI. */
+/** Whether the rail offers the page: an identified MS45 or MS43, or the dev UI. */
 function fbFastAvailable() {
   if (fbDevUi()) return true;
+  if (fbState.module === 'ms43')
+    return !!(fbState.ms43 && fbState.ms43.identified);
   const d = fbState.dme;
   if (!(d && d.identified && fbDmeIsMs45())) return false;
   if (d.ident.inFlasher) return true;
@@ -52,12 +52,7 @@ function fbFastShow() {
 function fbFastPaint() {
   if (!fbEls['set-fast']) return;
   fbEls['set-fast'].checked = fbFastFlasherWanted();
-  const d = fbState.dme;
-  fbEls['fast-route'].textContent =
-    d && d.identified && fbDmeUseFastFlasher()
-      ? 'Now: Read DME, Flash Tune and Flash Program use the fast flasher.'
-      : '';
+  fbEls['backup-section'].hidden = fbState.module === 'ms43';
   fbBackupRefresh();
   fbOneClickToolsRefresh();
-  if (fbRelayAllowed()) fbRelayRefresh();
 }

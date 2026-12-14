@@ -1,11 +1,13 @@
 // Flashing/Tuning: the ISN / EWS rail page, for pairing a used DME.
 // Write the car's ISN into the DME's flash, then Sync EWS. The EWS's ISN
-// cannot be read over the wire, so the user supplies it.
+// cannot be read over the wire, so the user supplies it. An MS43 gets
+// Read, Write and Virginize (ms43.js).
 /* exported fbIsnPageHtml, fbIsnShow, fbIsnAvailable */
 
 /** Whether the rail offers the page: an identified MS45, or the dev UI. */
 function fbIsnAvailable() {
   if (fbDevUi()) return true;
+  if (fbState.module === 'ms43') return !!fbState.ms43.identified;
   const d = fbState.dme;
   return !!(fbState.module === 'dme' && d && d.identified && fbDmeIsMs45());
 }
@@ -119,20 +121,25 @@ function fbIsnFromDump(bytes) {
 
 /**
  * Asks for an ISN, typed or from a dump; resolves null if cancelled.
- * @param {{title: string, body: string, action: string}} o
+ * @param {{title: string, body: string, action: string, digits?: number, fromDump?: (bytes: Uint8Array) => *, text?: (v: *) => string, dumpWhere?: string}} o
  */
 function fbIsnPrompt(o) {
+  const digits = o.digits || 4;
+  const digitsText = digits === 4 ? 'four hex digits' : `${digits} hex digits`;
+  const fromDump = o.fromDump || fbIsnFromDump;
+  const text = o.text || ((v) => isnFlash.text(v));
+  const toValue = o.digits ? (s) => s : (s) => parseInt(s, 16);
   return new Promise((resolve) => {
     const { overlay, close } = openModal(
       `<div class="modal danger" role="dialog" aria-modal="true">
         <div class="modal-title">${o.title}</div>
         <div class="modal-body">
           ${o.body}
-          <div class="fb-row" style="align-items:stretch;margin-bottom:12px">
-            <input class="modal-input fb-mono" id="fb-isn-value" type="text" maxlength="4" placeholder="A356" style="width:6em;margin-bottom:0">
+          <div class="fb-row" style="align-items:stretch;margin:12px 0">
+            <input class="modal-input fb-mono" id="fb-isn-value" type="text" maxlength="${digits}" placeholder="${'A356F9D306D3'.slice(0, digits)}" style="width:${digits + 2}em;margin-bottom:0">
             <button class="btn" id="fb-isn-from-dump" title="Reads the ISN out of a flash dump of the original DME (a full read, or its boot sector).">From a dump file…</button>
           </div>
-          <div class="fb-dim fb-isn-hint">four hex digits</div>
+          <div class="fb-dim fb-isn-hint">${digitsText}</div>
         </div>
         <div class="modal-actions">
           <button class="btn modal-cancel">Cancel<span class="modal-key">Esc</span></button>
@@ -140,7 +147,8 @@ function fbIsnPrompt(o) {
         </div>
       </div>`,
       {
-        onClose: (v) => resolve(typeof v === 'number' ? v : null),
+        onClose: (v) =>
+          resolve(typeof v === 'number' || typeof v === 'string' ? v : null),
         backdropValue: null,
       }
     );
@@ -148,12 +156,13 @@ function fbIsnPrompt(o) {
     const hint = overlay.querySelector('.fb-isn-hint');
     const confirm = overlay.querySelector('.modal-confirm');
     const parse = () =>
-      /^[0-9A-F]{4}$/.test(input.value) ? parseInt(input.value, 16) : null;
+      new RegExp(`^[0-9A-F]{${digits}}$`).test(input.value)
+        ? toValue(input.value)
+        : null;
     const paint = (note) => {
       const v = parse();
       confirm.disabled = v === null;
-      hint.textContent =
-        note || (v === null ? 'four hex digits' : `ISN ${isnFlash.text(v)}`);
+      hint.textContent = note || (v === null ? digitsText : `ISN ${text(v)}`);
     };
     input.oninput = () => {
       input.value = input.value.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
@@ -166,15 +175,15 @@ function fbIsnPrompt(o) {
       const file = await fbPickFile('.bin,application/octet-stream');
       if (!file) return;
       const bytes = await fbReadBytes(file);
-      const isn = fbIsnFromDump(bytes);
+      const isn = fromDump(bytes);
       if (isn === null) {
         paint(
-          `${file.name}: no ISN triple at 0x1FB00 (not a full flash read or a boot sector?)`
+          `${file.name}: ${o.dumpWhere || 'no ISN triple at 0x1FB00'} (not a full flash read or a boot sector?)`
         );
         return;
       }
-      input.value = isnFlash.text(isn);
-      paint(`ISN ${isnFlash.text(isn)} from ${file.name}`);
+      input.value = o.digits ? isn : isnFlash.text(isn);
+      paint(`ISN ${text(isn)} from ${file.name}`);
       input.focus();
     };
     overlay.querySelector('.modal-cancel').onclick = () => close(null);
@@ -398,10 +407,14 @@ function fbIsnShow() {
   }
   if (!page.dataset.wired) {
     page.dataset.wired = '1';
+    const ms43 = () => fbState.module === 'ms43';
     fbEls['isnp-read'].onclick = () =>
-      fbDmeGuard('Read ISN', fbIsnFlashRead, { autoEnter: true });
+      ms43()
+        ? fbMs43Guard('Read ISN', fbMs43ReadIsn)
+        : fbDmeGuard('Read ISN', fbIsnFlashRead, { autoEnter: true });
     // Ask before the flasher starts.
     fbEls['isnp-write'].onclick = async () => {
+      if (ms43()) return fbMs43WriteIsn();
       const isn = await fbIsnPromptWrite();
       if (isn === null || isn === undefined) {
         flashLog.note('Write ISN not confirmed: nothing was sent to the car');
@@ -412,13 +425,17 @@ function fbIsnShow() {
       });
     };
     fbEls['isnp-virgin'].onclick = async () => {
+      if (ms43()) return fbMs43Virginize();
       if (fbState.running || !(await fbIsnConfirmVirginize())) return;
       await fbDmeGuard('Virginize', () => fbIsnFlashVirginize(true), {
         autoEnter: true,
       });
     };
     // A stock job; no fast flasher.
-    fbEls['isnp-sync'].onclick = () => fbDmeGuard('Sync EWS', fbIsnSyncEws);
+    fbEls['isnp-sync'].onclick = () =>
+      ms43()
+        ? fbMs43Guard('Sync EWS', fbMs43SyncEws)
+        : fbDmeGuard('Sync EWS', fbIsnSyncEws);
     fbEls['isnp-dump'].onclick = () =>
       fbDmeGuard('Read EEPROM', fbIsnDump, { autoEnter: true });
   }
@@ -427,6 +444,14 @@ function fbIsnShow() {
 
 function fbIsnPaint() {
   if (!fbEls['isnp-read']) return;
+  if (fbState.module === 'ms43') {
+    const off = !fbState.ms43.identified || fbState.running;
+    for (const id of ['isnp-read', 'isnp-write', 'isnp-virgin', 'isnp-sync'])
+      fbEls[id].disabled = off;
+    fbEls['isnp-dump'].disabled = true;
+    fbEls['isnp-reason'].textContent = 'Read, write, virginize, or sync.';
+    return;
+  }
   const why = fbIsnWhyNot(false);
   const busy = why || fbState.running;
   for (const id of ['isnp-read', 'isnp-write', 'isnp-virgin', 'isnp-sync'])

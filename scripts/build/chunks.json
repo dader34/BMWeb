@@ -25,12 +25,14 @@
     }
   },
   "scanner": {
-    "about": "BMWeb Scanner, the original Tool32, WinKFP and NCS Expert, the programs run on the x86 engine: loaded the first time one is opened (their packs are fetched from the data mirrors, not bundled).",
+    "about": "BMWeb Scanner, the original Tool32, WinKFP, NCS Expert and TIS, the programs run on the x86 engine: loaded the first time one is opened (their packs are fetched from the data mirrors, not bundled).",
     "include": [
       "screens/scanner/",
       "screens/tool32-program/",
+      "screens/tis-program/",
       "core/x86/",
       "screens/webkfp/winkfp-program.js",
+      "screens/webkfp/winkfp-ms45.js",
       "screens/ncs-program/"
     ],
     "entries": {
@@ -39,6 +41,7 @@
       "showWinKfp": "load",
       "showNcsProgram": "load",
       "showTool32Program": "load",
+      "showTisProgram": "load",
       "scannerScansChassis": "load"
     }
   }

@@ -10,7 +10,7 @@
  *   on the interpreter.
  */
 
-/* exported winkfpProgram, showWinKfp */
+/* exported winkfpProgram, showWinKfp, winkfpProgressBar */
 
 /** The program pack's path under the data root. */
 const WINKFP_PROGRAM_REL = 'winkfp/program-5.3.1.bin.gz';
@@ -210,6 +210,8 @@ const WINKFP_CLAIM_IDLE_MS = 30000;
 /** Jobs of a programming session; the cable is held through them. */
 const WINKFP_PROGRAMMING_JOB =
   /^(FLASH_|AIF_SCHREIBEN|AUTHENTISIERUNG_|STEUERGERAETE_RESET|SET_PARAMETER|ACCESS_TIMING_PARAMETER)/i;
+/** Jobs that change the ECU; a flash counts as running from the first of them. */
+const WINKFP_WRITE_JOB = /^(FLASH_LOESCHEN|FLASH_SCHREIBEN|AIF_SCHREIBEN)/i;
 /**
  * File menu item, added here, that opens Winkfpt.ini for editing. It takes
  * the About command's number: the menu only enables commands the program
@@ -226,6 +228,42 @@ const WINKFP_INI = 'C:\\EC-APPS\\NFS\\BIN\\Winkfpt.ini';
 const WINKFP_EXIT = 57665;
 /** Menu command that deletes the assembly line data; not offered. */
 const WINKFP_DELETE_DATA = 32808;
+/**
+ * Developer menu: "Use fast flasher where applicable". It takes the delete
+ * command's number, which the program enables and this page catches first.
+ */
+const WINKFP_DEV_FAST = WINKFP_DELETE_DATA;
+/** Sent to the program as a menu opens. */
+const WINKFP_INIT_MENU_POPUP = 0x117;
+/** The setting the Developer menu's fast flasher item keeps. */
+const WINKFP_FAST_SETTING = 'webkfpFastFlasher';
+/** Whether writes go through a fast flasher where one applies. */
+const winkfpFastWanted = () =>
+  typeof Settings !== 'undefined' &&
+  Settings.get(WINKFP_FAST_SETTING, false) === true;
+/** MS43 data writes the fast flasher takes over: its programming SGBD and the calibration. */
+const WINKFP_FAST_MS43 = { sgbd: '11mds43' };
+/**
+ * Flash areas the fast flasher writes, by chip address, with the end mark the
+ * DME itself writes after a stock write. Program files address the chip 0x80000 up.
+ */
+const WINKFP_FAST_AREAS = [
+  { name: 'program', start: 0x10000, len: 0x60000, mark: 0x6fff0 },
+  { name: 'calibration', start: 0x70000, len: 0x10000, mark: 0x7fff0 },
+];
+const WINKFP_FAST_PROGRAM_OFFSET = 0x80000;
+/** The flash's sectors above the boot block. */
+const WINKFP_FAST_SECTOR = 0x10000;
+/** Flash block buffer: byte count (16-bit LE), address (32-bit LE), then the data. */
+const WINKFP_BLOCK_COUNT = 13;
+const WINKFP_BLOCK_ADDR = 17;
+const WINKFP_BLOCK_DATA = 21;
+/** Line-rate jobs the MS43 script sends around its blocks. */
+const WINKFP_FAST_BAUD_JOBS = /^(BAUDRATEN_UMSTELLUNG|SET_EDIC_BAUDRATE)$/;
+/** Tries at opening the MS43's service mode before the stock write takes over. */
+const WINKFP_MS43_ENTER_TRIES = 2;
+/** The MS43 opens its unlock this long after a restart. */
+const WINKFP_MS43_RESTART_MS = 10000;
 /** Translated code is on unless ?aot=0 is in the address. */
 const winkfpAotWanted = () =>
   typeof X86Aot === 'function' &&
@@ -294,6 +332,12 @@ class WinkfpProgram {
     this.onEscape = null;
     /** a programming session is on: its jobs hold the cable */
     this.programming = false;
+    /** an MS43 calibration write collected for the fast flasher */
+    this.fastWrite = null;
+    /** an MS45 write the fast flasher takes over (WinkfpMs45Fast) */
+    this.ms45 = null;
+    /** flash files the program opened */
+    this.flashFiles = [];
   }
 
   /** @private */
@@ -464,6 +508,7 @@ class WinkfpProgram {
           });
       };
       prune(host.menus.menu(h));
+      this.developerMenu(host, h);
     };
     this.fastPaths(host, aot);
     if (!/[?&]nokfrows=1\b/.test(location.search)) this.familyTableRows(host);
@@ -472,6 +517,7 @@ class WinkfpProgram {
     this.saveOnIdle(host);
     this.batchControlFile(host);
     this.noCableWaits(host);
+    this.watchFlashFiles(host);
     host.ediabas = { run: (ecu, job, arg) => this.job(ecu, job, arg) };
     win32Boot(host);
     this.host = host;
@@ -500,6 +546,20 @@ class WinkfpProgram {
     if (this.state === 'starting') this.set('running');
   }
 
+  /** @private Remembers the flash files the program opens, oldest first. */
+  watchFlashFiles(host) {
+    this.flashFiles = [];
+    const next = host.openDevice;
+    host.openDevice = (path, access) => {
+      if (/\.0(PA|DA)$/i.test(path)) {
+        const full = host.files.full(path);
+        this.flashFiles = this.flashFiles.filter((f) => f !== full);
+        this.flashFiles.push(full);
+      }
+      return next ? next.call(host, path, access) : null;
+    };
+  }
+
   /**
    * @private With no cable the main thread's waits pass at once, since
    * nothing can answer; with a cable every wait is real. Other threads keep
@@ -513,6 +573,10 @@ class WinkfpProgram {
     host.onSleep = (ms) => {
       const cable = typeof webBus !== 'undefined' && webBus.connected;
       const th = host.threads;
+      // polling a running job: wake when it ends, not after the whole wait
+      const job = host.ediabasJob;
+      if (cable && job && ms && ms < 0xffffffff)
+        return Promise.race([job, new Promise((r) => setTimeout(r, ms))]);
       if (cable || (th && th.current !== th.main)) return false;
       // INFINITE (0xFFFFFFFF) waits for something else to happen
       if (ms >= 0xffffffff) return false;
@@ -691,8 +755,25 @@ class WinkfpProgram {
     let editWanted = false;
     const isEdit = (msg, wp) =>
       msg === 0x111 && (wp & 0xffff) === WINKFP_EDIT_INI;
+    // the Developer menu's switch never reaches the program
+    const isDevFast = (msg, wp) =>
+      msg === 0x111 && (wp & 0xffff) === WINKFP_DEV_FAST;
+    const toggleFast = () =>
+      Settings.set(WINKFP_FAST_SETTING, !winkfpFastWanted());
+    // the program shows copies of its menus and clears their ticks as they open
+    const tickFast = (hmenu) => {
+      const mn = host.menus.menu(hmenu);
+      if (!mn) return;
+      for (const it of mn.items)
+        if (it.id === WINKFP_DEV_FAST)
+          it.state = (it.state & ~3 & ~8) | (winkfpFastWanted() ? 8 : 0);
+    };
     const post = wm.post.bind(wm);
     wm.post = (hwnd, msg, wp, lp, thread) => {
+      if (isDevFast(msg, wp)) {
+        toggleFast();
+        return wm.wake();
+      }
       if (isEdit(msg, wp)) {
         editWanted = true;
         return wm.wake();
@@ -701,11 +782,17 @@ class WinkfpProgram {
     };
     const send = wm.send.bind(wm);
     wm.send = function* (w, msg, wp, lp) {
+      if (isDevFast(msg, wp)) {
+        toggleFast();
+        return 0;
+      }
       if (isEdit(msg, wp)) {
         editWanted = true;
         return 0;
       }
-      return yield* send(w, msg, wp, lp);
+      const out = yield* send(w, msg, wp, lp);
+      if (msg === WINKFP_INIT_MENU_POPUP) tickFast(wp);
+      return out;
     };
     const editIni = function* () {
       editWanted = false;
@@ -740,6 +827,51 @@ class WinkfpProgram {
         saving = false;
       }
     };
+  }
+
+  /**
+   * @private Adds the Developer menu to a menu bar that has File > Exit. Its
+   * item keeps its own state: the program's menu updates cannot grey it.
+   * @param {object} host
+   * @param {number} h - the menu just loaded
+   */
+  developerMenu(host, h) {
+    const bar = host.menus.menu(h);
+    if (!bar || bar.popup) return;
+    const hasExit = bar.items.some((it) => {
+      const sub = it.sub && host.menus.menu(it.sub);
+      return sub && sub.items.some((x) => x.id === WINKFP_EXIT);
+    });
+    if (!hasExit || bar.items.some((it) => it.developer)) return;
+    const pinned = (it, text, state) => {
+      Object.defineProperty(it, 'text', {
+        get: () => text,
+        set: () => {},
+        enumerable: true,
+      });
+      Object.defineProperty(it, 'state', {
+        get: state,
+        set: () => {},
+        enumerable: true,
+      });
+      return it;
+    };
+    const subH = host.menus.newMenu(true);
+    host.menus
+      .menu(subH)
+      .items.push(
+        pinned(
+          { type: 0, id: WINKFP_DEV_FAST, sub: 0, data: 0 },
+          'Use &fast flasher where applicable',
+          () => (winkfpFastWanted() ? 8 : 0)
+        )
+      );
+    bar.items.push(
+      Object.assign(
+        pinned({ type: 0, id: 0, sub: subH, data: 0 }, '&Developer', () => 0),
+        { developer: true }
+      )
+    );
   }
 
   /**
@@ -1267,6 +1399,17 @@ class WinkfpProgram {
    * @returns {Promise<{sets: object[]}>}
    */
   async job(ecu, job, arg) {
+    try {
+      return await this.runJob(ecu, job, arg);
+    } catch (e) {
+      // the program shows only an error code; the console keeps the reason
+      console.warn(`WebKFP: ${ecu} ${job} failed: ${e && e.message}`);
+      throw e;
+    }
+  }
+
+  /** @private The job itself, for job(). */
+  async runJob(ecu, job, arg) {
     const text =
       arg instanceof Uint8Array
         ? String.fromCharCode(...arg)
@@ -1275,10 +1418,11 @@ class WinkfpProgram {
     if (typeof webBus === 'undefined' || !webBus.connected)
       throw new Error('IFH-0002: No response from interface');
     await this.provide(ecu);
-    const programming =
-      WINKFP_PROGRAMMING_JOB.test(job) ||
-      (/^DIAGNOSE_MODE$/i.test(job) && /ECUPM/i.test(text));
-    if (programming) await this.hold();
+    const fast = await this.fastJob(ecu, job, arg);
+    if (fast) return fast;
+    const ecupm = /^DIAGNOSE_MODE$/i.test(job) && /ECUPM/i.test(text);
+    if (ecupm || WINKFP_PROGRAMMING_JOB.test(job))
+      await this.hold(ecupm || WINKFP_WRITE_JOB.test(job));
     try {
       // an EDIC interface: the flash SGBDs then move the line to the fast rate
       // themselves, on any K-line cable
@@ -1291,12 +1435,188 @@ class WinkfpProgram {
       // back to the normal session: the programming is over
       if (/^DIAGNOSE_MODE$/i.test(job) && /DEFAULT/i.test(text)) this.release();
       else if (this.claim) this.releaseLater();
+      // the session is closed: the flash is over, whatever is read after it
+      if (/^DIAGNOSE_ENDE$/i.test(job)) this.programming = false;
     }
   }
 
-  /** @private Hold the cable so nothing else sends between flash telegrams. */
-  async hold() {
-    this.programming = true;
+  /**
+   * @private One job sent to the car as the program's jobs are.
+   * @returns {Promise<{sets: object[]}>}
+   */
+  sendJob(ecu, job, text) {
+    return webRunJob(ecu, job, text, {
+      interfaceType: 'EDIC',
+      maxPasses: WINKFP_JOB_PASSES,
+      exchange: this.claim ? this.claim.exchange : undefined,
+    });
+  }
+
+  /**
+   * @private With the Developer switch on, an MS43 or MS45 program or calibration write goes
+   * through the fast flasher: the erase opens it, each block is written as it
+   * comes, and the end job checks the sector and restarts the DME.
+   * @returns {Promise<?{sets: object[]}>} The answer, or null to send the job.
+   */
+  async fastJob(ecu, job, arg) {
+    const name = String(ecu).toLowerCase();
+    const J = String(job).toUpperCase();
+    const bytes = arg instanceof Uint8Array ? arg : null;
+    const text = bytes ? String.fromCharCode(...bytes) : String(arg || '');
+    if (!this.ms45 && WinkfpMs45Fast.starts(ecu, job, text)) {
+      this.ms45 = new WinkfpMs45Fast(this);
+      this.programming = true;
+    }
+    if (this.ms45) return this.ms45.job(ecu, job, arg, text);
+    const ok = (status) => ({ sets: [{ JOB_STATUS: 'OKAY', ...status }] });
+    const f = this.fastWrite;
+    if (!f) {
+      if (J !== 'FLASH_LOESCHEN' || name !== WINKFP_FAST_MS43.sgbd) return null;
+      const why = winkfpFastWhyNot(bytes);
+      if (why) {
+        if (winkfpFastWanted()) winkfpFastNote(`stock write: ${why}`);
+        return null;
+      }
+      const area = winkfpFastArea(winkfpLe32(bytes, WINKFP_BLOCK_ADDR));
+      return (await this.fastOpen(ecu, area))
+        ? ok({ FLASH_LOESCHEN_STATUS: 1 })
+        : null;
+    }
+    // the line's rate is the fast flasher's own business
+    if (WINKFP_FAST_BAUD_JOBS.test(J)) return ok();
+    try {
+      if (J === 'FLASH_SCHREIBEN' && bytes) {
+        await this.fastBlock(f, bytes);
+        return ok({ FLASH_SCHREIBEN_STATUS: 1 });
+      }
+      if (J !== 'FLASH_SCHREIBEN_ENDE')
+        throw new Error(`${J} came in the middle of the ${f.area.name} write`);
+      const { start, name } = f.area;
+      // the DME's end mark goes where the data left the flash erased
+      const mark = ms43Fast.MARKS[f.area.mark];
+      const markAt = f.area.mark - start;
+      if (mark.every((_, i) => f.image[markAt + i] === 0xff)) {
+        await f.link.write(f.area.mark, Uint8Array.from(mark));
+        f.image.set(mark, markAt);
+      }
+      winkfpFastNote(`verifying the ${name}`);
+      await f.link.verify(start, f.image);
+      winkfpFastNote(`${name} written and verified (${f.blocks} blocks)`);
+      await this.fastClose(f);
+      await this.sendJob(f.ecu, 'SEED_KEY', '');
+      return ok({ FLASH_SCHREIBEN_ENDE_STATUS: 1 });
+    } catch (e) {
+      winkfpFastNote(`the write failed: ${e.message}`);
+      await this.fastClose(f).catch(() => {});
+      throw new Error(`IFH-0018: fast flasher: ${e.message}`, { cause: e });
+    }
+  }
+
+  /**
+   * @private Starts the fast flasher and erases the area.
+   * @param {string} ecu
+   * @param {{name: string, start: number, len: number, mark: number}} area
+   * @returns {Promise<boolean>} False when it would not start: nothing was erased.
+   */
+  async fastOpen(ecu, area) {
+    winkfpFastNote(`entering the fast flasher for the ${area.name}…`);
+    await this.hold();
+    clearTimeout(this.idle);
+    const link = ms43Fast.link(webBus, { onStep: winkfpFastNote });
+    try {
+      // right after the program's unlock the DME can be slow to open its service mode
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await link.enter(ms43FastBlob);
+          break;
+        } catch (e) {
+          if (
+            attempt >= WINKFP_MS43_ENTER_TRIES ||
+            !/service mode/.test(e.message)
+          )
+            throw e;
+          winkfpFastNote('trying the service mode again');
+        }
+      }
+    } catch (e) {
+      winkfpFastNote(
+        `writing the stock way: the fast flasher did not start: ${e.message}`
+      );
+      await link.leave().catch(() => {});
+      winkfpFastNote(
+        `waiting ${WINKFP_MS43_RESTART_MS / 1000} s for the DME to restart`
+      );
+      await new Promise((r) => setTimeout(r, WINKFP_MS43_RESTART_MS));
+      // the program's unlock again, then its erase goes to the DME
+      await this.sendJob(ecu, 'SEED_KEY', '');
+      winkfpStatusText(null);
+      this.releaseLater();
+      return false;
+    }
+    this.fastWrite = {
+      ecu,
+      link,
+      area,
+      blocks: 0,
+      image: new Uint8Array(area.len).fill(0xff),
+    };
+    try {
+      winkfpFastNote(`erasing the ${area.name}`);
+      for (let at = 0; at < area.len; at += WINKFP_FAST_SECTOR)
+        await link.erase(area.start + at);
+    } catch (e) {
+      await this.fastClose(this.fastWrite).catch(() => {});
+      throw new Error(`IFH-0018: fast flasher: ${e.message}`, { cause: e });
+    }
+    return true;
+  }
+
+  /** @private Writes one of the program's flash blocks through the fast flasher. */
+  async fastBlock(f, bytes) {
+    const n = bytes[WINKFP_BLOCK_COUNT] | (bytes[WINKFP_BLOCK_COUNT + 1] << 8);
+    if (WINKFP_BLOCK_DATA + n > bytes.length)
+      throw new Error(`a block says ${n} bytes but carries fewer`);
+    const addr = winkfpLe32(bytes, WINKFP_BLOCK_ADDR);
+    const at = winkfpFastChip(addr) - f.area.start;
+    if (at < 0 || at + n > f.image.length)
+      throw new Error(
+        `a block at 0x${addr.toString(16)}, 0x${n.toString(16)} bytes long, is outside the ${f.area.name}`
+      );
+    f.image.set(bytes.subarray(WINKFP_BLOCK_DATA, WINKFP_BLOCK_DATA + n), at);
+    // whole words: the erased flash keeps FF where a block has no byte
+    const lo = at & ~1;
+    const hi = (at + n + 1) & ~1;
+    await f.link.write(f.area.start + lo, f.image.slice(lo, hi));
+    f.blocks++;
+    // the program's own figure, from its title, so both agree
+    const main = this.main();
+    const pct = main && /\((\d+)%\)/.exec(main.text || '');
+    winkfpStatusText(
+      `Fast flasher: writing the ${f.area.name}${pct ? ` ${pct[1]}%` : ''}`
+    );
+  }
+
+  /** @private Leaves the fast flasher and waits for the DME's restart. */
+  async fastClose(f) {
+    this.fastWrite = null;
+    try {
+      await f.link.leave();
+      winkfpFastNote(
+        `waiting ${WINKFP_MS43_RESTART_MS / 1000} s for the DME to restart`
+      );
+      await new Promise((r) => setTimeout(r, WINKFP_MS43_RESTART_MS));
+    } finally {
+      winkfpStatusText(null);
+      this.releaseLater();
+    }
+  }
+
+  /**
+   * @private Hold the cable so nothing else sends between flash telegrams.
+   * @param {boolean} [flashing] - false for a job that only reads
+   */
+  async hold(flashing = true) {
+    if (flashing) this.programming = true;
     if (!this.claim)
       try {
         this.claim = await webClaimBus('WebKFP');
@@ -1501,6 +1821,140 @@ class WinkfpProgram {
       this.display.schedule();
     }
   }
+}
+
+/** @returns {number} A 32-bit little-endian value. */
+function winkfpLe32(b, at) {
+  return (
+    (b[at] | (b[at + 1] << 8) | (b[at + 2] << 16) | (b[at + 3] << 24)) >>> 0
+  );
+}
+
+/** @returns {number} The chip address a flash job means. */
+function winkfpFastChip(addr) {
+  return addr >= WINKFP_FAST_PROGRAM_OFFSET + WINKFP_FAST_AREAS[0].start &&
+    addr <
+      WINKFP_FAST_PROGRAM_OFFSET +
+        WINKFP_FAST_AREAS[0].start +
+        WINKFP_FAST_AREAS[0].len
+    ? addr - WINKFP_FAST_PROGRAM_OFFSET
+    : addr;
+}
+
+/** @returns {?object} The area a flash job's erase opens, if it starts one. */
+function winkfpFastArea(addr) {
+  const chip = winkfpFastChip(addr);
+  return WINKFP_FAST_AREAS.find((a) => a.start === chip) || null;
+}
+
+/** A line about the fast flasher in the console and in WebKFP's status bar. */
+function winkfpFastNote(text) {
+  console.info(`WebKFP fast flasher: ${text}`);
+  clearInterval(winkfpCountdown);
+  winkfpStatusText(`Fast flasher: ${text}`);
+  // a wait counts down on the status line
+  const wait = /waiting (\d+) s/.exec(text);
+  if (!wait) return;
+  const end = Date.now() + Number(wait[1]) * 1000;
+  winkfpCountdown = setInterval(() => {
+    const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+    winkfpStatusText(
+      `Fast flasher: ${text.replace(wait[0], `waiting ${left} s`)}`
+    );
+    if (!left) clearInterval(winkfpCountdown);
+  }, 250);
+}
+
+/** The status line's running countdown. */
+let winkfpCountdown = 0;
+
+/** Control ID of the frame WinKFP paints its progress bar in. */
+const WINKFP_PROGRESS_FRAME = 1033;
+
+/**
+ * Shows a progress bar over WinKFP's own, or removes it with null.
+ * @param {?number} pct - 0 to 100
+ */
+function winkfpProgressBar(pct) {
+  const d = winkfpProgram.display;
+  const box = winkfpProgram.canvas && winkfpProgram.canvas.parentElement;
+  let bar = box && box.querySelector('.wkfp-fast-progress');
+  if (pct === null) {
+    if (bar) bar.remove();
+    return;
+  }
+  if (!box || !d) return;
+  const find = (w) =>
+    w.id === WINKFP_PROGRESS_FRAME && d.wm.visible(w)
+      ? w
+      : (w.children || []).reduce((f, c) => f || find(c), null);
+  const frame = find(d.wm.desktop);
+  if (!frame) return;
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.className = 'wkfp-fast-progress';
+    bar.setAttribute('role', 'progressbar');
+    bar.innerHTML = '<div></div><span></span>';
+    box.appendChild(bar);
+  }
+  // the frame's place on screen, in page pixels
+  const r = d.wm.windowRect(frame);
+  const c = d.canvas.getBoundingClientRect();
+  const b = box.getBoundingClientRect();
+  const sx = c.width / d.vw;
+  const sy = c.height / d.vh;
+  Object.assign(bar.style, {
+    left: `${c.left - b.left + (r.l - d.ox) * sx}px`,
+    top: `${c.top - b.top + (r.t - d.oy) * sy}px`,
+    width: `${(r.r - r.l) * sx}px`,
+    height: `${(r.b - r.t) * sy}px`,
+  });
+  const n = Math.max(0, Math.min(100, Math.floor(pct)));
+  bar.firstChild.style.width = `${n}%`;
+  bar.lastChild.textContent = `${n}%`;
+  bar.setAttribute('aria-valuenow', String(n));
+}
+
+/**
+ * Shows text over WebKFP's status bar, or removes it with null. The page draws
+ * it, since the program does not repaint while it waits for a job.
+ * @param {?string} text
+ */
+function winkfpStatusText(text) {
+  const box = winkfpProgram.canvas && winkfpProgram.canvas.parentElement;
+  let line = box && box.querySelector('.wkfp-fast-status');
+  if (text === null) {
+    clearInterval(winkfpCountdown);
+    if (line) line.remove();
+    return;
+  }
+  if (!box) return;
+  if (!line) {
+    line = document.createElement('div');
+    line.className = 'wkfp-fast-status';
+    line.setAttribute('role', 'status');
+    box.appendChild(line);
+  }
+  line.textContent = text;
+}
+
+/**
+ * Why an MS43 erase stays on the stock route, or null.
+ * @param {?Uint8Array} erase - the erase job's block buffer
+ */
+function winkfpFastWhyNot(erase) {
+  if (!winkfpFastWanted()) return 'the Developer switch is off';
+  if (typeof ms43Fast === 'undefined' || typeof ms43FastBlob === 'undefined')
+    return 'the MS43 fast flasher is not in this build';
+  if (!erase || erase.length < WINKFP_BLOCK_DATA)
+    return 'the erase carried no address';
+  const addr = winkfpLe32(erase, WINKFP_BLOCK_ADDR);
+  if (!winkfpFastArea(addr))
+    return `0x${addr.toString(16)} is not the program or the calibration`;
+  const device = webBus && webBus.port && webBus.port.device;
+  if (device !== 'ms43-emu')
+    return 'fast writes run on the MS43 emulator only, until proven on a car';
+  return null;
 }
 
 const winkfpProgram = new WinkfpProgram();

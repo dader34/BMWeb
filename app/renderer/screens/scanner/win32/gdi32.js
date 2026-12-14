@@ -4,7 +4,9 @@
  *
  * - Window DCs draw on the screen surface through the window's visible
  *   region (host.wm supplies it); memory DCs draw on their bitmap.
- * - Printing and metafile playback do nothing yet.
+ * - A printer DC draws on an A4 page; finished pages go to host.onPrint,
+ *   and without that hook there is no printer.
+ * - Metafile playback does nothing yet.
  */
 
 const GDI_STOCK = {
@@ -57,6 +59,9 @@ const GDI_DC_STATE = [
   'brushOrg',
   'appClip',
 ];
+
+/** The one printer: an A4 page (millimetres) at this many dots per inch. */
+const GDI_PRINTER = { name: 'BMWeb printer', mmW: 210, mmH: 297, dpi: 150 };
 
 /** Pen dash patterns, in pixels on, off, on, off... */
 const GDI_DASHES = {
@@ -318,14 +323,14 @@ class Win32Gdi {
   }
 
   /** Colour value of a COLORREF (palette-relative forms reduced to RGB). */
-  rgb(c, use) {
+  rgb(c, use, dc = null) {
     c >>>= 0;
     c = c >>> 24 === 1 ? (GDI_SYSTEM_PALETTE[c & 0xffff] ?? 0) : c & 0xffffff;
     // the colour a program gives its own windows follows the look (host.ownFace)
     if (c === this.host.ownFace && this.host.modern) return WIN_SYSCOLORS[15];
     // the page may show a program's own colours differently in a look
-    // (host.lookColor; `use` is 'text' for the colour of text)
-    return this.host.lookColor ? this.host.lookColor(c, use) : c;
+    // (host.lookColor; `use` is 'text' for the colour of text, `dc` where it goes)
+    return this.host.lookColor ? this.host.lookColor(c, use, dc) : c;
   }
 
   /**
@@ -335,7 +340,7 @@ class Win32Gdi {
   brushFn(dc, hb) {
     const b = this.host.obj(hb, 'brush');
     if (!b || b.style === 1) return null;
-    if (b.style === 0) return solidColor(this.rgb(b.color));
+    if (b.style === 0) return solidColor(this.rgb(b.color, 'back', dc));
     const ox = dc.org.x + dc.brushOrg.x;
     const oy = dc.org.y + dc.brushOrg.y;
     if (b.style === 2) {
@@ -360,6 +365,7 @@ class Win32Gdi {
 
   /** Fill a logical rectangle with a brush (r and b exclusive). */
   fill(dc, l, t, r, b, hb, rop2 = 13) {
+    if (dc.skin) return;
     const s = this.surface(dc);
     const f = this.brushFn(dc, hb);
     if (!s || !f) return;
@@ -379,6 +385,7 @@ class Win32Gdi {
 
   /** Draw with the DC's pen from one logical point to another, last point excluded. */
   line(dc, x0, y0, x1, y1, clip = this.clip(dc)) {
+    if (dc.skin) return;
     const pen = this.host.obj(dc.pen, 'pen');
     const s = this.surface(dc);
     if (!pen || pen.style === 5 || !s) return;
@@ -448,12 +455,12 @@ class Win32Gdi {
     const p = this.toDev(dc, x, y);
     let px = p.x + dc.org.x;
     const py = p.y + dc.org.y;
-    const fg = this.rgb(dc.textColor, 'text');
+    const fg = dc.skin ? dc.skin.ink : this.rgb(dc.textColor, 'text', dc);
     const widths = [];
     for (let i = 0; i < str.length; i++)
       widths.push(opts.dx ? opts.dx[i] : fonts.width(lf, str[i]));
     const total = widths.reduce((a, b) => a + b, 0);
-    if (dc.bkMode === 2 && !opts.noBack)
+    if (dc.bkMode === 2 && !opts.noBack && !dc.skin)
       rasterFill(
         s,
         clip,
@@ -504,6 +511,12 @@ class Win32Gdi {
       const sy = py + tm.ascent - Math.round(tm.ascent / 3);
       rasterFill(s, clip, { l: x0, t: sy, r: px, b: sy + 1 }, solidColor(fg));
     }
+    // kept for copying, where the page asks for it
+    if (host.keepText && str.length) {
+      const xs = [x0];
+      for (const w of widths) xs.push(xs[xs.length - 1] + w);
+      rasterTextAdd(s, clip, { t: py, b: py + tm.height, str, xs });
+    }
     return total;
   }
 
@@ -517,6 +530,38 @@ class Win32Gdi {
       ),
       cy: this.host.fonts.metrics(f.lf).height,
     };
+  }
+
+  /** A printer DC: a memory DC drawing on a blank page. */
+  newPrinterDC() {
+    const P = GDI_PRINTER;
+    const w = Math.round((P.mmW * P.dpi) / 25.4);
+    const h = Math.round((P.mmH * P.dpi) / 25.4);
+    const h0 = this.newDC({ type: 'memory', printer: { w, h, doc: null } });
+    this.blankPage(this.dc(h0));
+    return h0;
+  }
+
+  /** Give a printer DC a new white page. */
+  blankPage(dc) {
+    const page = this.newBitmap(dc.printer.w, dc.printer.h, false);
+    this.host.obj(page).surface.px.fill(0xffffff);
+    if (dc.bitmap !== this.stockBitmap) this.host.closeHandle(dc.bitmap);
+    dc.bitmap = page;
+  }
+
+  /** The finished page of a printer DC as {w, h, px} (px 0x00BBGGRR). */
+  takePage(dc) {
+    const s = this.surface(dc);
+    const k = s.hi ? RgbSurface.scale : 1;
+    const W = s.w * k;
+    const px = new Uint32Array(W * s.h * k);
+    for (let y = 0; y < s.h * k; y++)
+      for (let x = 0; x < W; x++) {
+        const at = ((y / k) | 0) * s.w + ((x / k) | 0);
+        px[y * W + x] = s.fine && s.fine[at] ? s.hi[y * W + x] : s.px[at];
+      }
+    return { w: W, h: s.h * k, px };
   }
 
   /** Bitmap selected into a memory DC, as an object. */
@@ -555,6 +600,7 @@ class Win32Gdi {
         ss = swap || ss;
       }
       s0 = this.toSurf(src, sx, sy, sx + sw, sy + sh);
+      if (dst.skin) return this.skinBlit(dst, x, y, w, h, src, sx, sy, sw, sh);
     }
     const pat = uses.pat ? this.brushFn(dst, dst.brush) || solidColor(0) : null;
     const patFn = pat ? (px, py) => Math.max(0, pat(px, py)) : null;
@@ -597,6 +643,90 @@ class Win32Gdi {
         patFn,
         conv
       );
+    return 1;
+  }
+
+  /**
+   * Put a button picture on a look's button face, keeping only its marks:
+   * its 3D edge, its face colour and white are left out, black takes the
+   * button's ink.
+   */
+  skinBlit(dst, x, y, w, h, src, sx, sy, sw, sh) {
+    const ss = this.surface(src);
+    const s0 = this.toSurf(src, sx, sy, sx + sw, sy + sh);
+    const counts = new Map();
+    for (let py = Math.max(s0.t, 0); py < Math.min(s0.b, ss.h); py++)
+      for (let px = Math.max(s0.l, 0); px < Math.min(s0.r, ss.w); px++) {
+        const c = ss.get(px, py);
+        counts.set(c, (counts.get(c) || 0) + 1);
+      }
+    let face = -1;
+    let most = 0;
+    for (const [c, n] of counts) if (n > most) [face, most] = [c, n];
+    const ink = dst.skin.ink;
+    const edge = 2;
+    return this.mixBlit(
+      dst,
+      x,
+      y,
+      w,
+      h,
+      src,
+      sx,
+      sy,
+      sw,
+      sh,
+      (c, d, a, qx, qy) => {
+        if (
+          qx < s0.l + edge ||
+          qy < s0.t + edge ||
+          qx >= s0.r - edge ||
+          qy >= s0.b - edge
+        )
+          return null;
+        if (c === face || c === 0xffffff) return null;
+        return c === 0 ? ink : c;
+      }
+    );
+  }
+
+  /**
+   * Stretch a source rectangle onto the destination one pixel at a time.
+   * @param {(s: number, d: number, a: number, qx: number, qy: number) => ?number} mix -
+   *   source, destination, source alpha and source pixel to the new pixel;
+   *   null keeps the destination
+   */
+  mixBlit(dst, x, y, w, h, src, sx, sy, sw, sh, mix) {
+    const ds = this.surface(dst);
+    const ss = src && this.surface(src);
+    if (!ds || !ss) return 0;
+    const d0 = this.toSurf(dst, x, y, x + w, y + h);
+    const s0 = this.toSurf(src, sx, sy, sx + sw, sy + sh);
+    const dw = d0.r - d0.l;
+    const dh = d0.b - d0.t;
+    const ow = s0.r - s0.l;
+    const oh = s0.b - s0.t;
+    if (dw <= 0 || dh <= 0 || ow <= 0 || oh <= 0) return 1;
+    const alpha = ss.alpha ? (px, py) => ss.alpha(px, py) : () => 255;
+    for (const c of this.clip(dst)) {
+      const a = rcAnd(c, d0);
+      if (!a) continue;
+      const l = Math.max(a.l, 0);
+      const t = Math.max(a.t, 0);
+      const r = Math.min(a.r, ds.w);
+      const b = Math.min(a.b, ds.h);
+      for (let py = t; py < b; py++) {
+        const qy = s0.t + Math.floor(((py - d0.t + 0.5) * oh) / dh);
+        if (qy < 0 || qy >= ss.h) continue;
+        for (let px = l; px < r; px++) {
+          const qx = s0.l + Math.floor(((px - d0.l + 0.5) * ow) / dw);
+          if (qx < 0 || qx >= ss.w) continue;
+          const v = mix(ss.get(qx, qy), ds.get(px, py), alpha(qx, qy), qx, qy);
+          if (v !== null) ds.put(px, py, v);
+        }
+      }
+      if (l < r && t < b) ds.touch(l, t, r, b);
+    }
     return 1;
   }
 
@@ -670,6 +800,88 @@ class Win32Gdi {
     });
   }
 
+  /**
+   * A DIB section made from a packed DIB (header, colours, pixels) in memory.
+   * @param {object} info - the header, from readBmi
+   * @param {number} at - where the header starts
+   * @returns {number} the bitmap's handle, or 0
+   */
+  dibFromPacked(info, at) {
+    const host = this.host;
+    if (info.comp !== 0 && info.comp !== 3) return 0;
+    const rows = Math.abs(info.h);
+    const stride = ((info.w * info.bpp + 31) >> 5) << 2;
+    const bits = host.heap.alloc(stride * rows);
+    if (!bits) return 0;
+    const from = info.colorsAt + (info.bpp <= 8 ? 4 * info.palette.length : 0);
+    this.mem.u8.copyWithin(bits, from, from + stride * rows);
+    const s = new DibSurface(
+      this.mem,
+      bits,
+      info.w,
+      info.h,
+      info.bpp,
+      info.palette,
+      info.masks
+    );
+    return host.newHandle({ kind: 'bitmap', surface: s, dibBits: bits });
+  }
+
+  /**
+   * A new bitmap holding a copy of another's pixels (CopyImage).
+   * @param {number} h - the bitmap to copy
+   * @param {number} cx - new width, 0 for the same
+   * @param {number} cy - new height, 0 for the same
+   * @param {boolean} dib - make a DIB section even from a device bitmap
+   * @returns {number} the copy's handle, or 0
+   */
+  copyBitmap(h, cx, cy, dib) {
+    const host = this.host;
+    const o = host.obj(h, 'bitmap');
+    if (!o || !o.surface) return 0;
+    const from = o.surface;
+    const w = cx > 0 ? cx : from.w;
+    const hh = cy > 0 ? cy : from.h;
+    let to;
+    let handle;
+    if (from instanceof DibSurface || dib) {
+      const bpp = from instanceof DibSurface ? from.bpp : from.mono ? 1 : 32;
+      const stride = ((w * bpp + 31) >> 5) << 2;
+      const bits = host.heap.alloc(stride * hh);
+      if (!bits) return 0;
+      const palette =
+        from instanceof DibSurface
+          ? from.palette.slice()
+          : bpp === 1
+            ? [0, 0xffffff]
+            : [];
+      to = new DibSurface(
+        this.mem,
+        bits,
+        w,
+        from instanceof DibSurface && from.topDown ? -hh : hh,
+        bpp,
+        palette,
+        from instanceof DibSurface ? from.masks : null
+      );
+      handle = host.newHandle({ kind: 'bitmap', surface: to, dibBits: bits });
+    } else {
+      handle = this.newBitmap(w, hh, from.mono);
+      to = host.obj(handle).surface;
+    }
+    const alpha = to.bpp === 32 && to instanceof DibSurface && from.alpha;
+    for (let y = 0; y < hh; y++) {
+      const sy = Math.floor((y * from.h) / hh);
+      for (let x = 0; x < w; x++) {
+        const sx = Math.floor((x * from.w) / w);
+        to.put(x, y, from.get(sx, sy));
+        if (alpha) this.mem.u8[to.row(y) + 4 * x + 3] = from.alpha(sx, sy);
+      }
+    }
+    to.touch(0, 0, w, hh);
+    return handle;
+  }
+
   /** Copy DIB pixels (from program memory) onto a surface, rows from `start`. */
   dibToSurface(info, bits, surface, start = 0, lines = Math.abs(info.h)) {
     const src = new DibSurface(
@@ -696,6 +908,31 @@ class Win32Gdi {
  * Install gdi32 stand-ins.
  * @param {Win32Host} host
  */
+/**
+ * GetDeviceCaps for the printer.
+ * @param {{w: number, h: number}} p - the page in dots
+ * @param {number} i - the cap's index
+ */
+function printerCaps(p, i) {
+  const P = GDI_PRINTER;
+  const caps = {
+    2: 2, // a raster printer
+    4: P.mmW,
+    6: P.mmH,
+    8: p.w,
+    10: p.h,
+    12: 24,
+    14: 1,
+    24: -1,
+    38: 0x7e99,
+    88: P.dpi,
+    90: P.dpi,
+    110: p.w,
+    111: p.h,
+  };
+  return caps[i] || 0;
+}
+
 function win32Gdi32(host) {
   const gdi = (host.gdi = new Win32Gdi(host));
   const m = host.mem;
@@ -726,21 +963,22 @@ function win32Gdi32(host) {
         const d = (this.str(driver) || '').toUpperCase();
         if (d === 'DISPLAY' || (!driver && !device))
           return gdi.newDC({ type: 'screen' });
-        return this.onPrinterDC
-          ? this.onPrinterDC(this.str(driver), this.str(device))
-          : 0;
+        return this.onPrint ? gdi.newPrinterDC() : 0;
       },
     ],
     CreateICA: [
       4,
       function (driver) {
         const d = (this.str(driver) || '').toUpperCase();
-        return d === 'DISPLAY' ? gdi.newDC({ type: 'info' }) : 0;
+        if (d === 'DISPLAY') return gdi.newDC({ type: 'info' });
+        return this.onPrint ? gdi.newPrinterDC() : 0;
       },
     ],
     DeleteDC: [
       1,
       function (h) {
+        const dc = D(h);
+        if (dc && dc.printer) this.closeHandle(dc.bitmap);
         return this.closeHandle(h) ? 1 : 0;
       },
     ],
@@ -785,6 +1023,7 @@ function win32Gdi32(host) {
       2,
       function (h, i) {
         const dc = D(h);
+        if (dc && dc.printer) return printerCaps(dc.printer, i);
         const scr = this.screen;
         switch (i) {
           case 2:
@@ -1708,6 +1947,61 @@ function win32Gdi32(host) {
         return r;
       },
     ],
+    GdiTransparentBlt: [
+      11,
+      function (h, x, y, w, hh, hs, sx, sy, sw, sh, key) {
+        const dc = D(h);
+        if (!dc) return 0;
+        const k = gdi.rgb(key >>> 0);
+        return gdi.mixBlit(
+          dc,
+          x | 0,
+          y | 0,
+          w | 0,
+          hh | 0,
+          D(hs),
+          sx | 0,
+          sy | 0,
+          sw | 0,
+          sh | 0,
+          (s) => ((s & 0xffffff) === (k & 0xffffff) ? null : s)
+        );
+      },
+    ],
+    GdiAlphaBlend: [
+      11,
+      function (h, x, y, w, hh, hs, sx, sy, sw, sh, blend) {
+        const dc = D(h);
+        if (!dc) return 0;
+        // BLENDFUNCTION: constant alpha in byte 2; byte 3 bit 0 = premultiplied source alpha
+        const k = (blend >>> 16) & 0xff;
+        const perPixel = ((blend >>> 24) & 1) === 1;
+        const ch = (v, i) => (v >>> (8 * i)) & 0xff;
+        return gdi.mixBlit(
+          dc,
+          x | 0,
+          y | 0,
+          w | 0,
+          hh | 0,
+          D(hs),
+          sx | 0,
+          sy | 0,
+          sw | 0,
+          sh | 0,
+          (s, d, a) => {
+            const keep = perPixel ? 255 - Math.round((a * k) / 255) : 255 - k;
+            let out = 0;
+            for (let i = 0; i < 3; i++) {
+              const v = Math.round(
+                (ch(s, i) * k) / 255 + (ch(d, i) * keep) / 255
+              );
+              out |= Math.min(255, v) << (8 * i);
+            }
+            return out;
+          }
+        );
+      },
+    ],
     MaskBlt: [
       12,
       function (h, x, y, w, hh, hs, sx, sy, hmask, mx, my, rop) {
@@ -1842,12 +2136,55 @@ function win32Gdi32(host) {
       },
     ],
 
-    // ---- printing and metafiles (not supported yet)
-    StartDocA: [2, () => -1],
-    EndDoc: [1, () => -1],
-    StartPage: [1, () => -1],
-    EndPage: [1, () => -1],
-    SetAbortProc: [2, () => -1],
+    // ---- printing
+    StartDocA: [
+      2,
+      function (h, info) {
+        const dc = D(h);
+        if (!dc || !dc.printer) return -1;
+        const name = info && m.r32(info + 4) ? this.str(m.r32(info + 4)) : '';
+        dc.printer.doc = { title: name, pages: [] };
+        return 1;
+      },
+    ],
+    StartPage: [
+      1,
+      function (h) {
+        const dc = D(h);
+        if (!dc || !dc.printer || !dc.printer.doc) return -1;
+        gdi.blankPage(dc);
+        return 1;
+      },
+    ],
+    EndPage: [
+      1,
+      function (h) {
+        const dc = D(h);
+        if (!dc || !dc.printer || !dc.printer.doc) return -1;
+        dc.printer.doc.pages.push(gdi.takePage(dc));
+        return 1;
+      },
+    ],
+    EndDoc: [
+      1,
+      function (h) {
+        const dc = D(h);
+        if (!dc || !dc.printer || !dc.printer.doc) return -1;
+        const doc = dc.printer.doc;
+        dc.printer.doc = null;
+        if (doc.pages.length && this.onPrint) this.onPrint(doc);
+        return 1;
+      },
+    ],
+    AbortDoc: [
+      1,
+      function (h) {
+        const dc = D(h);
+        if (dc && dc.printer) dc.printer.doc = null;
+        return 1;
+      },
+    ],
+    SetAbortProc: [2, () => 1],
     SetEnhMetaFileBits: [
       2,
       function (n, p) {

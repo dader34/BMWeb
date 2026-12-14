@@ -56,6 +56,53 @@ const WIN_VK_BY_CODE = {
 
 /** Wheel or trackpad travel, in pixels, that makes one scroll step. */
 const WIN_WHEEL_STEP = 24;
+/** How long Cmd+V waits for the browser's paste event before pasting what the program already holds. */
+const WIN_PASTE_WAIT_MS = 150;
+
+/**
+ * Puts text on the program's clipboard as Windows text (CF_TEXT, CF_UNICODETEXT).
+ * @param {{data: Map<number, Uint8Array>, seq: number}} clip
+ * @param {string} text
+ */
+function winClipboardSetText(clip, text) {
+  const t = text.replace(/\r?\n/g, '\r\n');
+  const ansi = Uint8Array.from(
+    [...t].map((ch) => charToCp1252(ch.charCodeAt(0)) & 0xff).concat(0)
+  );
+  const wide = new Uint8Array((t.length + 1) * 2);
+  for (let i = 0; i < t.length; i++) {
+    wide[i * 2] = t.charCodeAt(i) & 0xff;
+    wide[i * 2 + 1] = t.charCodeAt(i) >> 8;
+  }
+  clip.data.clear();
+  clip.data.set(1, ansi);
+  clip.data.set(13, wide);
+  clip.seq++;
+}
+
+/**
+ * The text on the program's clipboard, with Mac line ends, or ''.
+ * @param {{data: Map<number, Uint8Array>}} clip
+ */
+function winClipboardText(clip) {
+  const wide = clip.data.get(13);
+  let s = '';
+  if (wide) {
+    for (let i = 0; i + 1 < wide.length; i += 2) {
+      const c = wide[i] | (wide[i + 1] << 8);
+      if (!c) break;
+      s += String.fromCharCode(c);
+    }
+  } else {
+    const ansi = clip.data.get(1);
+    if (!ansi) return '';
+    for (const b of ansi) {
+      if (!b) break;
+      s += String.fromCharCode(cp1252ToChar(b));
+    }
+  }
+  return s.replace(/\r\n/g, '\n');
+}
 /** Scroll steps that may wait for the program at once. */
 const WIN_WHEEL_QUEUE = 3;
 
@@ -395,9 +442,42 @@ class Win32Display {
       arrowup: [[0x11], [0x24]],
       arrowdown: [[0x11], [0x23]],
     };
+    // paste: the browser's paste event brings the Mac clipboard, then the program gets Ctrl+V
+    let pasting = null;
+    const pasteKeys = () => {
+      clearTimeout(pasting);
+      pasting = null;
+      chord(macKeys.v);
+    };
+    c.addEventListener('paste', (e) => {
+      const text = e.clipboardData && e.clipboardData.getData('text/plain');
+      if (text && this.host.clipboard)
+        winClipboardSetText(this.host.clipboard, text);
+      e.preventDefault();
+      pasteKeys();
+    });
+    // copy: what the program puts on its clipboard goes on the Mac's too
+    const copied = this.host.onClipboard;
+    this.host.onClipboard = (clip) => {
+      if (copied) copied(clip);
+      const text = winClipboardText(clip);
+      if (text && navigator.clipboard)
+        navigator.clipboard.writeText(text).catch(() => {});
+    };
     const key = (type) => (e) => {
       // the page may keep a key for itself (this.onKey returns true)
       if (this.onKey && this.onKey(e)) return;
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'v'
+      ) {
+        // leave the key to the browser so its paste event comes; without one, paste what the program holds
+        if (type === 'keydown' && !pasting)
+          pasting = setTimeout(pasteKeys, WIN_PASTE_WAIT_MS);
+        return;
+      }
       if (e.metaKey && !e.ctrlKey && !e.altKey) {
         const k = e.key.toLowerCase();
         if (k === 'backspace') {
