@@ -1077,6 +1077,7 @@ async function ffPushCal(client, signedCal, cb = {}, opts = {}) {
     ffWireBytes.crc32Mpeg2(signedCal)
   );
   track.add(U.VERIFY, 'Verified');
+  if (cb.beforeMarks) await cb.beforeMarks();
   stage('Marking the calibration valid');
   await client.marks(0);
   track.add(U.MARKS, 'Marked valid');
@@ -1821,6 +1822,7 @@ async function ffPushProgram(client, signedFull, cb = {}, opts = {}) {
     track.add(U.ERASE, `Erased ${which} (in the background)`);
     await writeUnit(u, which);
   }
+  if (cb.beforeMarks) await cb.beforeMarks();
   if (marksUnit)
     await writeUnit(
       marksUnit,

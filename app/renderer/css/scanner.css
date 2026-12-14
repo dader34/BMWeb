@@ -776,6 +776,35 @@ body.program-look-page
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* the fast flasher's progress, over the frame WinKFP draws its bar in */
+.wkfp-fast-progress {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 6px;
+  background: var(--wk-face);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.wkfp-fast-progress > div {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  bottom: 6px;
+  max-width: calc(100% - 12px);
+  background: #0000ff;
+}
+.wkfp-fast-progress > span {
+  position: relative;
+  color: #fff;
+  font:
+    bold 14px Tahoma,
+    Verdana,
+    sans-serif;
+  text-shadow:
+    0 0 2px #000,
+    0 0 2px #000;
+}
 /* the programs are drawn finer than the page shows them: scaled down smoothly */
 .scn-program-screen {
   display: block;

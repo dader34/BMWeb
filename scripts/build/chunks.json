@@ -32,6 +32,7 @@
       "screens/tis-program/",
       "core/x86/",
       "screens/webkfp/winkfp-program.js",
+      "screens/webkfp/winkfp-ms45.js",
       "screens/ncs-program/"
     ],
     "entries": {

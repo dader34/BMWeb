@@ -836,7 +836,12 @@ function win32Kernel32(host) {
     Sleep: [
       1,
       function* (ms) {
-        if (this.onSleep && this.onSleep(ms)) return;
+        const early = this.onSleep && this.onSleep(ms);
+        if (early && early.then) {
+          yield early;
+          return;
+        }
+        if (early) return;
         if (ms) yield new Promise((r) => setTimeout(r, ms));
       },
     ],

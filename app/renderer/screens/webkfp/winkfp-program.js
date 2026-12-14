@@ -10,7 +10,7 @@
  *   on the interpreter.
  */
 
-/* exported winkfpProgram, showWinKfp */
+/* exported winkfpProgram, showWinKfp, winkfpProgressBar */
 
 /** The program pack's path under the data root. */
 const WINKFP_PROGRAM_REL = 'winkfp/program-5.3.1.bin.gz';
@@ -210,6 +210,8 @@ const WINKFP_CLAIM_IDLE_MS = 30000;
 /** Jobs of a programming session; the cable is held through them. */
 const WINKFP_PROGRAMMING_JOB =
   /^(FLASH_|AIF_SCHREIBEN|AUTHENTISIERUNG_|STEUERGERAETE_RESET|SET_PARAMETER|ACCESS_TIMING_PARAMETER)/i;
+/** Jobs that change the ECU; a flash counts as running from the first of them. */
+const WINKFP_WRITE_JOB = /^(FLASH_LOESCHEN|FLASH_SCHREIBEN|AIF_SCHREIBEN)/i;
 /**
  * File menu item, added here, that opens Winkfpt.ini for editing. It takes
  * the About command's number: the menu only enables commands the program
@@ -332,6 +334,10 @@ class WinkfpProgram {
     this.programming = false;
     /** an MS43 calibration write collected for the fast flasher */
     this.fastWrite = null;
+    /** an MS45 write the fast flasher takes over (WinkfpMs45Fast) */
+    this.ms45 = null;
+    /** flash files the program opened */
+    this.flashFiles = [];
   }
 
   /** @private */
@@ -511,6 +517,7 @@ class WinkfpProgram {
     this.saveOnIdle(host);
     this.batchControlFile(host);
     this.noCableWaits(host);
+    this.watchFlashFiles(host);
     host.ediabas = { run: (ecu, job, arg) => this.job(ecu, job, arg) };
     win32Boot(host);
     this.host = host;
@@ -539,6 +546,20 @@ class WinkfpProgram {
     if (this.state === 'starting') this.set('running');
   }
 
+  /** @private Remembers the flash files the program opens, oldest first. */
+  watchFlashFiles(host) {
+    this.flashFiles = [];
+    const next = host.openDevice;
+    host.openDevice = (path, access) => {
+      if (/\.0(PA|DA)$/i.test(path)) {
+        const full = host.files.full(path);
+        this.flashFiles = this.flashFiles.filter((f) => f !== full);
+        this.flashFiles.push(full);
+      }
+      return next ? next.call(host, path, access) : null;
+    };
+  }
+
   /**
    * @private With no cable the main thread's waits pass at once, since
    * nothing can answer; with a cable every wait is real. Other threads keep
@@ -552,6 +573,10 @@ class WinkfpProgram {
     host.onSleep = (ms) => {
       const cable = typeof webBus !== 'undefined' && webBus.connected;
       const th = host.threads;
+      // polling a running job: wake when it ends, not after the whole wait
+      const job = host.ediabasJob;
+      if (cable && job && ms && ms < 0xffffffff)
+        return Promise.race([job, new Promise((r) => setTimeout(r, ms))]);
       if (cable || (th && th.current !== th.main)) return false;
       // INFINITE (0xFFFFFFFF) waits for something else to happen
       if (ms >= 0xffffffff) return false;
@@ -1395,10 +1420,9 @@ class WinkfpProgram {
     await this.provide(ecu);
     const fast = await this.fastJob(ecu, job, arg);
     if (fast) return fast;
-    const programming =
-      WINKFP_PROGRAMMING_JOB.test(job) ||
-      (/^DIAGNOSE_MODE$/i.test(job) && /ECUPM/i.test(text));
-    if (programming) await this.hold();
+    const ecupm = /^DIAGNOSE_MODE$/i.test(job) && /ECUPM/i.test(text);
+    if (ecupm || WINKFP_PROGRAMMING_JOB.test(job))
+      await this.hold(ecupm || WINKFP_WRITE_JOB.test(job));
     try {
       // an EDIC interface: the flash SGBDs then move the line to the fast rate
       // themselves, on any K-line cable
@@ -1411,6 +1435,8 @@ class WinkfpProgram {
       // back to the normal session: the programming is over
       if (/^DIAGNOSE_MODE$/i.test(job) && /DEFAULT/i.test(text)) this.release();
       else if (this.claim) this.releaseLater();
+      // the session is closed: the flash is over, whatever is read after it
+      if (/^DIAGNOSE_ENDE$/i.test(job)) this.programming = false;
     }
   }
 
@@ -1427,7 +1453,7 @@ class WinkfpProgram {
   }
 
   /**
-   * @private With the Developer switch on, an MS43 program or calibration write goes
+   * @private With the Developer switch on, an MS43 or MS45 program or calibration write goes
    * through the fast flasher: the erase opens it, each block is written as it
    * comes, and the end job checks the sector and restarts the DME.
    * @returns {Promise<?{sets: object[]}>} The answer, or null to send the job.
@@ -1436,6 +1462,12 @@ class WinkfpProgram {
     const name = String(ecu).toLowerCase();
     const J = String(job).toUpperCase();
     const bytes = arg instanceof Uint8Array ? arg : null;
+    const text = bytes ? String.fromCharCode(...bytes) : String(arg || '');
+    if (!this.ms45 && WinkfpMs45Fast.starts(ecu, job, text)) {
+      this.ms45 = new WinkfpMs45Fast(this);
+      this.programming = true;
+    }
+    if (this.ms45) return this.ms45.job(ecu, job, arg, text);
     const ok = (status) => ({ sets: [{ JOB_STATUS: 'OKAY', ...status }] });
     const f = this.fastWrite;
     if (!f) {
@@ -1579,9 +1611,12 @@ class WinkfpProgram {
     }
   }
 
-  /** @private Hold the cable so nothing else sends between flash telegrams. */
-  async hold() {
-    this.programming = true;
+  /**
+   * @private Hold the cable so nothing else sends between flash telegrams.
+   * @param {boolean} [flashing] - false for a job that only reads
+   */
+  async hold(flashing = true) {
+    if (flashing) this.programming = true;
     if (!this.claim)
       try {
         this.claim = await webClaimBus('WebKFP');
@@ -1832,6 +1867,53 @@ function winkfpFastNote(text) {
 
 /** The status line's running countdown. */
 let winkfpCountdown = 0;
+
+/** Control ID of the frame WinKFP paints its progress bar in. */
+const WINKFP_PROGRESS_FRAME = 1033;
+
+/**
+ * Shows a progress bar over WinKFP's own, or removes it with null.
+ * @param {?number} pct - 0 to 100
+ */
+function winkfpProgressBar(pct) {
+  const d = winkfpProgram.display;
+  const box = winkfpProgram.canvas && winkfpProgram.canvas.parentElement;
+  let bar = box && box.querySelector('.wkfp-fast-progress');
+  if (pct === null) {
+    if (bar) bar.remove();
+    return;
+  }
+  if (!box || !d) return;
+  const find = (w) =>
+    w.id === WINKFP_PROGRESS_FRAME && d.wm.visible(w)
+      ? w
+      : (w.children || []).reduce((f, c) => f || find(c), null);
+  const frame = find(d.wm.desktop);
+  if (!frame) return;
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.className = 'wkfp-fast-progress';
+    bar.setAttribute('role', 'progressbar');
+    bar.innerHTML = '<div></div><span></span>';
+    box.appendChild(bar);
+  }
+  // the frame's place on screen, in page pixels
+  const r = d.wm.windowRect(frame);
+  const c = d.canvas.getBoundingClientRect();
+  const b = box.getBoundingClientRect();
+  const sx = c.width / d.vw;
+  const sy = c.height / d.vh;
+  Object.assign(bar.style, {
+    left: `${c.left - b.left + (r.l - d.ox) * sx}px`,
+    top: `${c.top - b.top + (r.t - d.oy) * sy}px`,
+    width: `${(r.r - r.l) * sx}px`,
+    height: `${(r.b - r.t) * sy}px`,
+  });
+  const n = Math.max(0, Math.min(100, Math.floor(pct)));
+  bar.firstChild.style.width = `${n}%`;
+  bar.lastChild.textContent = `${n}%`;
+  bar.setAttribute('aria-valuenow', String(n));
+}
 
 /**
  * Shows text over WebKFP's status bar, or removes it with null. The page draws

@@ -104,6 +104,12 @@ function win32Ediabas(host) {
         s.state = EDIABAS_STATE.error;
       }
     );
+    // the running job, for a poll's sleep to end when it does
+    const done = s.done;
+    host.ediabasJob = done;
+    done.then(() => {
+      if (host.ediabasJob === done) host.ediabasJob = null;
+    });
   };
   /** Wait for a running job, as EDIABAS's result and error calls do. */
   const settled = (fn) =>
