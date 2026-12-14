@@ -76,7 +76,9 @@ function fbFaultsSgbd() {
   if (fbState.module === 'dme') return FB_FAULTS_DME_SGBD;
   if (fbState.module === 'tcu') return (fbState.tcu && fbState.tcu.sgbd) || '';
   if (fbState.module === 'ms43')
-    return fbState.ms43 && fbState.ms43.identified ? FB_MS43_SGBD : '';
+    return fbState.ms43 && fbState.ms43.identified && !fbMs43Held()
+      ? FB_MS43_SGBD
+      : '';
   return '';
 }
 

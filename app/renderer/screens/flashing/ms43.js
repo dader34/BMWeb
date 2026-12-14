@@ -2,7 +2,7 @@
 // and written the stock way (as WinKFP does) or through the fast flasher
 // started in RAM, as the "Use the fast flasher" setting says. Localhost only.
 // - Writes run on the MS43 emulator only until they have been proven on a car.
-/* exported fbMs43Available, fbMs43FreshState, fbMs43PanelHtml, fbMs43Wire, fbMs43Refresh, fbMs43Sweep, fbMs43EwsBlocked, fbMs43Guard, fbMs43ReadIsn, fbMs43WriteIsn, fbMs43Virginize, fbMs43SyncEws */
+/* exported fbMs43Held, fbMs43FreshState, fbMs43PanelHtml, fbMs43Wire, fbMs43Refresh, fbMs43Sweep, fbMs43EwsBlocked, fbMs43Guard, fbMs43ReadIsn, fbMs43WriteIsn, fbMs43Virginize, fbMs43SyncEws */
 
 /** SGBD the MS43 identifies through. */
 const FB_MS43_SGBD = 'ms430ds0';
@@ -13,11 +13,11 @@ const FB_MS43_CAL = 0x70000;
 const FB_MS43_CAL_LEN = 0x10000;
 
 /**
- * Whether the MS43 is offered (localhost only).
+ * Whether the MS43's tools are held back: anywhere but localhost it is only identified.
  * @returns {boolean}
  */
-function fbMs43Available() {
-  return typeof fbLocalhost === 'function' && fbLocalhost();
+function fbMs43Held() {
+  return !(typeof fbLocalhost === 'function' && fbLocalhost());
 }
 
 /** @returns {Object} A fresh MS43 state. */
@@ -83,16 +83,17 @@ function fbMs43Refresh() {
   const m = fbState.ms43;
   if (!m || !fbEls['ms43-panel']) return;
   const full = m.fullBin;
-  fbEls['ms43-read'].disabled = !m.identified;
-  fbEls['ms43-fullbin'].disabled = !m.identified;
+  const off = !m.identified || fbMs43Held();
+  fbEls['ms43-read'].disabled = off;
+  fbEls['ms43-fullbin'].disabled = off;
   fbEls['ms43-fullbin'].checked = full;
-  fbEls['ms43-load'].disabled = !m.identified;
+  fbEls['ms43-load'].disabled = off;
   fbEls['ms43-load'].textContent = full ? 'Load Program' : 'Load Tune';
   fbEls['ms43-read'].textContent = fbMs43ReadTitle();
   fbEls['ms43-flash-program'].hidden = !full;
   fbEls['ms43-flash-tune'].hidden = full;
-  fbEls['ms43-flash-tune'].disabled = !(m.identified && m.file && !full);
-  fbEls['ms43-flash-program'].disabled = !(m.identified && m.file && full);
+  fbEls['ms43-flash-tune'].disabled = off || !m.file || full;
+  fbEls['ms43-flash-program'].disabled = off || !m.file || !full;
   fbEls['ms43-name'].hidden = !(m.file && m.fileName);
   fbEls['ms43-name'].textContent = m.fileName;
   if (fbState.module === 'ms43') fbOptionsRefreshEwsGate();
@@ -129,7 +130,7 @@ async function fbMs43ReadIsn() {
  * @param {() => Promise<void>} fn
  */
 async function fbMs43Guard(title, fn) {
-  if (fbState.running) return;
+  if (fbState.running || fbMs43Held()) return;
   if (!(await fbEnsureCable())) return;
   fbBusy(true);
   try {
@@ -149,8 +150,7 @@ async function fbMs43Guard(title, fn) {
  * @returns {Promise<boolean>} Whether an MS43 answered.
  */
 async function fbMs43Sweep() {
-  if (!fbMs43Available() || typeof webResolveVariant !== 'function')
-    return false;
+  if (typeof webResolveVariant !== 'function') return false;
   const sgbd = await webResolveVariant(FB_MS43_GROUP).catch(() => null);
   if (!sgbd || !sgbd.startsWith('ms43')) return false;
   const keep = fbState.ms43 || fbMs43FreshState();
