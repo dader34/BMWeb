@@ -457,12 +457,14 @@ function win32IconApis(host) {
     ],
     LoadBitmapA: [
       2,
-      function (inst, name) {
+      function (inst, name, dib = false) {
         if (!inst) return this.gdi.newBitmap(13, 13, false);
         const e = this.res.find(2, key(name));
         if (!e) return 0;
         const { at } = this.res.data(e);
         const info = this.gdi.readBmi(at, 0);
+        // a DIB section keeps the resource's own format and pixels
+        if (dib) return this.gdi.dibFromPacked(info, at);
         const handle = this.gdi.newBitmap(info.w, Math.abs(info.h), false);
         this.gdi.dibToSurface(
           info,

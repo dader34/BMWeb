@@ -497,6 +497,9 @@ class Win32Windows {
   corners(w) {
     if (!this.host.modern || w.parent !== this.desktop || w.style & WS.maximize)
       return [];
+    // a program's own popups (menus with drop shadows, tips) keep square corners
+    const titled = (w.style & WS.caption) === WS.caption;
+    if (!titled && !(w.cls && w.cls.name === '#32768')) return [];
     const R = WIN_MODERN.windowRadius;
     const rc = this.windowRect(w);
     if (rc.r - rc.l < 2 * R || rc.b - rc.t < 2 * R) return [];

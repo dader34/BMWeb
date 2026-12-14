@@ -250,7 +250,40 @@ function win32ButtonClass(kit) {
         (s.state & BST.pushed ? 1 : 0) |
         (disabled ? 4 : 0) |
         (focused ? 0x10 : 0);
-      yield* kit.drawItem(w, 4, 0, 1, ods, hdc, rc, 0);
+      // like Windows, a change of pressed or focus state is drawn as that
+      // change (ODA_SELECT, ODA_FOCUS): some programs act on it
+      const was = s.drawn;
+      const action = !was
+        ? 1
+        : was.ods !== (ods & 1)
+          ? 2
+          : was.focus !== (ods & 0x10)
+            ? 4
+            : 1;
+      s.drawn = { ods: ods & 1, focus: ods & 0x10 };
+      // a page may put the program's own buttons on the look's button face
+      // (host.skinOwnerButtons: {radius}): its fills and lines are then left
+      // out, and the whole button is drawn again after a change
+      const skin = kit.host.modern && kit.host.skinOwnerButtons;
+      const face = () => {
+        dc.skin = {
+          ink: kit.host.modern.button(dc, rc, {
+            pushed: !!(s.state & BST.pushed),
+            disabled,
+            radius: skin.radius,
+          }),
+        };
+      };
+      try {
+        if (skin) face();
+        yield* kit.drawItem(w, 4, 0, action, ods, hdc, rc, 0);
+        if (skin && action !== 1) {
+          face();
+          yield* kit.drawItem(w, 4, 0, 1, ods, hdc, rc, 0);
+        }
+      } finally {
+        dc.skin = null;
+      }
       return;
     }
     const pushLike = t === BS.push || t === BS.defPush || w.style & BS.pushLike;

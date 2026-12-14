@@ -102,7 +102,7 @@ run node tools/verify/test_oneclick.js
 run node tools/verify/test_push_resume.js
 run node tools/verify/test_fast_line_errors.js
 run node tools/verify/test_fast_read_resume.js
-run node tools/verify/test_relay.js
+run node tools/verify/test_ms43_fast.js
 
 section "== GS20 calibration engine: checksum pinned, write sequence, rails, baud change =="
 run node tools/verify/test_gs20.js

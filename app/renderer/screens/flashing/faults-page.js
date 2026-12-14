@@ -75,6 +75,8 @@ function fbFaultsDetailWanted() {
 function fbFaultsSgbd() {
   if (fbState.module === 'dme') return FB_FAULTS_DME_SGBD;
   if (fbState.module === 'tcu') return (fbState.tcu && fbState.tcu.sgbd) || '';
+  if (fbState.module === 'ms43')
+    return fbState.ms43 && fbState.ms43.identified ? FB_MS43_SGBD : '';
   return '';
 }
 
@@ -513,7 +515,7 @@ function fbFaultsPaint() {
         : !fbState.module
           ? 'Choose a control unit above.'
           : !sgbd
-            ? 'Identify the TCU first.'
+            ? `Identify the ${fbFaultsModuleName()} first.`
             : '';
   const list = e['dtc-list'];
   if (!fbFaults.readAt) {

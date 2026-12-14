@@ -330,10 +330,10 @@ class Win32Modern {
 
   /**
    * A push button. Returns the colour its text takes.
-   * @param {{pushed?: boolean, def?: boolean, disabled?: boolean}} st
+   * @param {{pushed?: boolean, def?: boolean, disabled?: boolean, radius?: number}} st
    */
   button(dc, rc, st = {}) {
-    const R = WIN_MODERN.radius;
+    const R = st.radius || WIN_MODERN.radius;
     const face = WIN_SYSCOLORS[15];
     this.host.user.draw.fillColor(dc, rc.l, rc.t, rc.r, rc.b, face);
     if (st.def && !st.disabled) {

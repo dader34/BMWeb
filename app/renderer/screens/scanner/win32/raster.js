@@ -191,6 +191,8 @@ class RgbSurface {
     this.fine = null;
     /** while set, `touch` leaves the sharper copy alone */
     this.keepFine = false;
+    /** text drawn here, kept for copying (rasterTextAdd); null until some is */
+    this.texts = null;
   }
 
   /** Make the sharper copy. */
@@ -218,6 +220,7 @@ class RgbSurface {
 
   /** Mark a rectangle as changed. */
   touch(l, t, r, b) {
+    if (this.texts) rasterTextCut(this, l, t, r, b);
     if (!this.dirty) this.dirty = { l, t, r, b };
     else {
       const d = this.dirty;
@@ -241,6 +244,7 @@ class RgbSurface {
   resize(w, h) {
     this.hi = null;
     this.fine = null;
+    this.texts = null;
     const old = this.px;
     const ow = this.w;
     const oh = this.h;
@@ -254,6 +258,86 @@ class RgbSurface {
 
 /** Sharper-copy pixels per pixel, each way; 1 turns the sharper copy off. Set before anything draws. */
 RgbSurface.scale = 1;
+
+// ---- text kept for copying -------------------------------------------------
+// A run is {t, b, str, xs}: one line of drawn text, its top and bottom, and
+// the left edge of each character with the right edge of the last.
+
+/**
+ * The pieces of a run left when some characters go.
+ * @param {{t: number, b: number, str: string, xs: number[]}} run
+ * @param {(c: number) => boolean} drop - by a character's middle, x
+ * @returns {Array<object>}
+ */
+function rasterTextSplit(run, drop) {
+  const out = [];
+  let seg = null;
+  for (let i = 0; i < run.str.length; i++) {
+    if (drop((run.xs[i] + run.xs[i + 1]) / 2)) {
+      seg = null;
+      continue;
+    }
+    if (!seg) {
+      seg = { t: run.t, b: run.b, str: '', xs: [run.xs[i]] };
+      out.push(seg);
+    }
+    seg.str += run.str[i];
+    seg.xs.push(run.xs[i + 1]);
+  }
+  return out;
+}
+
+/**
+ * Forget the text under a rectangle that was drawn over.
+ * @param {{texts: Array<object>}} s
+ */
+function rasterTextCut(s, l, t, r, b) {
+  const keep = [];
+  for (const run of s.texts) {
+    const cy = (run.t + run.b) / 2;
+    if (cy < t || cy >= b || run.xs[run.xs.length - 1] <= l || run.xs[0] >= r)
+      keep.push(run);
+    else keep.push(...rasterTextSplit(run, (c) => c >= l && c < r));
+  }
+  s.texts = keep;
+}
+
+/**
+ * Keep a run of drawn text, the part inside the clip.
+ * @param {object} s - the surface
+ * @param {Array<{l, t, r, b}>} clip
+ * @param {{t: number, b: number, str: string, xs: number[]}} run
+ */
+function rasterTextAdd(s, clip, run) {
+  const cy = (run.t + run.b) / 2;
+  const rows = clip.filter((c) => cy >= c.t && cy < c.b);
+  const kept = rasterTextSplit(
+    run,
+    (c) => !rows.some((q) => c >= q.l && c < q.r)
+  );
+  if (kept.length) (s.texts || (s.texts = [])).push(...kept);
+}
+
+/** Carry the text of a copied rectangle along, as the pixels went. */
+function rasterTextCarry(dst, l, t, r, b, src, sx, sy) {
+  const dx = l - sx;
+  const dy = t - sy;
+  const sr = sx + (r - l);
+  const sb = sy + (b - t);
+  const moved = [];
+  for (const run of src.texts) {
+    const cy = (run.t + run.b) / 2;
+    if (cy < sy || cy >= sb) continue;
+    for (const seg of rasterTextSplit(run, (c) => c < sx || c >= sr))
+      moved.push({
+        t: seg.t + dy,
+        b: seg.b + dy,
+        str: seg.str,
+        xs: seg.xs.map((x) => x + dx),
+      });
+  }
+  if (moved.length) (dst.texts || (dst.texts = [])).push(...moved);
+}
 
 /**
  * Blend a glyph into a surface's sharper copy.
@@ -428,6 +512,11 @@ class DibSurface {
     return this.bitsAt + (this.topDown ? y : this.h - 1 - y) * this.stride;
   }
 
+  /** A pixel's alpha byte; 255 unless the bitmap has 32 bits a pixel. */
+  alpha(x, y) {
+    return this.bpp === 32 ? this.mem.u8[this.row(y) + 4 * x + 3] : 255;
+  }
+
   get(x, y) {
     const u8 = this.mem.u8;
     const r = this.row(y);
@@ -537,6 +626,7 @@ class DibSurface {
 
   /** Drawing here through GDI drops the sharper copy carried in. */
   touch(l, t, r, b) {
+    if (this.texts) rasterTextCut(this, l, t, r, b);
     if (!this.fineMark) return;
     const x0 = Math.max(l, 0);
     const x1 = Math.min(r, this.w);
@@ -842,6 +932,8 @@ function rasterBlit(
       dst.touch(l, t, r, b);
       if (src.fine !== null)
         rasterFineCopy(dst, l, t, r, b, src, l - dx + sx, t - dy + sy);
+      if (src.texts)
+        rasterTextCarry(dst, l, t, r, b, src, l - dx + sx, t - dy + sy);
       continue;
     }
     const ys = [];
@@ -872,8 +964,11 @@ function rasterBlit(
       src !== dst &&
       !conv.fromMono &&
       conv.toMono === undefined
-    )
+    ) {
       rasterFineCarry(dst, l, t, r, b, src, l - dx + sx, t - dy + sy);
+      if (src.texts)
+        rasterTextCarry(dst, l, t, r, b, src, l - dx + sx, t - dy + sy);
+    }
   }
 }
 
@@ -970,5 +1065,6 @@ if (typeof module !== 'undefined' && module.exports)
     rasterGlyph,
     rasterFineGlyph,
     rasterFineCopy,
+    rasterTextAdd,
     HATCH_ROWS,
   };

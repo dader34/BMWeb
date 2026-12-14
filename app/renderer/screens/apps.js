@@ -131,6 +131,18 @@ const APP_REGISTRY = [
       (await searchIndexPresent()),
   },
   {
+    id: 'tis',
+    icon: '▤',
+    title: 'TIS',
+    short: 'Workshop manuals',
+    desc: 'Repair manuals, technical data and service information',
+    tag: 'TIS',
+    // the original TIS program; its data comes from the mirrors
+    open: () =>
+      typeof showTisProgram === 'function' ? showTisProgram() : null,
+    hasData: async () => typeof showTisProgram === 'function',
+  },
+  {
     id: 'wiring',
     icon: '⌁',
     title: 'Wiring & Documents',
@@ -287,6 +299,8 @@ const APP_ICONS = {
   lookup:
     '<path d="M12 4l9 15.5H3z"/><path d="M12 10v4.5"/><circle cx="12" cy="17" r=".6"/>',
   'job-search': '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
+  // an open book
+  tis: '<path d="M12 6.5C10 5 7 4.5 3.5 5v13c3.5-.5 6.5 0 8.5 1.5 2-1.5 5-2 8.5-1.5V5C17 4.5 14 5 12 6.5z"/><path d="M12 6.5v13"/>',
   // a page with a wire run drawn on it: two terminals and the lead between
   wiring:
     '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><circle cx="9.5" cy="12" r="1.3"/><circle cx="14.5" cy="17" r="1.3"/><path d="M10.8 12h3.7v3.7"/>',
@@ -312,6 +326,7 @@ const APP_ICONS_RETRO = {
     '<path d="M15 15l6 6" stroke="#000" stroke-width="5"/><path d="M16 16l5 5" stroke="#c08040" stroke-width="3"/><circle cx="10" cy="10" r="7" fill="#80e0ff" stroke="#000" stroke-width="2"/><rect x="6" y="6" width="4" height="1" fill="#fff"/><rect x="6" y="7" width="1" height="3" fill="#fff"/>',
   lookup:
     '<polygon points="12,2.5 22.5,20.5 1.5,20.5" fill="#ffcc00" stroke="#000"/><rect x="11" y="8" width="2" height="7"/><rect x="11" y="17" width="2" height="2"/>',
+  tis: '<polygon points="12,5 21.5,3.5 21.5,18.5 12,20" fill="#fff" stroke="#000"/><polygon points="12,5 2.5,3.5 2.5,18.5 12,20" fill="#fff" stroke="#000"/><rect x="4.5" y="7" width="5" height="1" fill="#0000e0"/><rect x="4.5" y="10" width="5" height="1"/><rect x="4.5" y="13" width="4" height="1"/><rect x="14.5" y="7" width="5" height="1"/><rect x="14.5" y="10" width="5" height="1"/><rect x="14.5" y="13" width="3" height="1"/><rect x="11.5" y="5" width="1" height="15" fill="#808080"/>',
   wiring:
     '<polygon points="5.5,2.5 14.5,2.5 18.5,6.5 18.5,21.5 5.5,21.5" fill="#fff" stroke="#000"/><polygon points="14.5,2.5 14.5,6.5 18.5,6.5" fill="#c0c0c0" stroke="#000"/><path d="M8 10h7v4" fill="none" stroke="#e00000" stroke-width="2"/><path d="M8 14h3v5h5" fill="none" stroke="#0000e0" stroke-width="2"/><rect x="7" y="9" width="2" height="2"/><rect x="7" y="13" width="2" height="2"/>',
   etk: '<polygon points="12,2.5 21.5,7 12,11.5 2.5,7" fill="#e8b878" stroke="#000"/><polygon points="2.5,7 12,11.5 12,21.5 2.5,17" fill="#c08040" stroke="#000"/><polygon points="12,11.5 21.5,7 21.5,17 12,21.5" fill="#a06020" stroke="#000"/><path d="M7.5 4.5l9.5 4.5v4" fill="none" stroke="#fff0c0" stroke-width="2"/>',
@@ -354,7 +369,7 @@ const appIconSvg = (app) =>
 /** Modern home sections; unlisted apps go in the last. */
 const APPS_HOME_GROUPS = [
   { title: 'Diagnose', ids: ['inpa', 'ista', 'scanner', 'lookup'] },
-  { title: 'Reference', ids: ['wiring', 'etk', 'job-search'] },
+  { title: 'Reference', ids: ['tis', 'wiring', 'etk', 'job-search'] },
   { title: 'Program', ids: ['backup', 'webkfp', 'coding'] },
   { title: 'Expert', ids: ['tool32', 'workspace', 'script'] },
 ];
@@ -492,7 +507,7 @@ function appsHome(list, states) {
 const APPS_CLASSIC_GROUPS = [
   {
     title: 'Diagnose',
-    ids: ['inpa', 'ista', 'scanner', 'lookup', 'wiring', 'etk'],
+    ids: ['inpa', 'ista', 'scanner', 'lookup', 'tis', 'wiring', 'etk'],
   },
   { title: 'Program', ids: ['backup', 'webkfp', 'coding'] },
   { title: 'Expert', ids: ['tool32', 'script', 'job-search'] },

@@ -6117,7 +6117,7 @@ body.remote-helper::after {
 }
 /* Fault codes page */
 #fb-page-faults .fb-table-wrap {
-  margin-top: 0;
+  margin-top: 12px;
 }
 /* read result after the buttons */
 .fb-faults-status {
@@ -6364,6 +6364,9 @@ body.remote-helper::after {
   overflow-y: auto;
   flex: 1;
   min-height: 0;
+  /* room for a hovered button's lift inside the scroll box */
+  margin-top: -2px;
+  padding-top: 2px;
 }
 .fb-row {
   display: flex;

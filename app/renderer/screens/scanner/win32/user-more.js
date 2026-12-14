@@ -114,8 +114,8 @@ function win32UserMore(host) {
     ],
     LoadBitmapA: [
       2,
-      function (inst, name) {
-        return withRes(inst, () => base.bitmap.call(this, inst, name));
+      function (inst, name, dib = false) {
+        return withRes(inst, () => base.bitmap.call(this, inst, name, dib));
       },
     ],
     LoadImageA: [
@@ -124,7 +124,9 @@ function win32UserMore(host) {
         // from a file: not offered
         if (flags & 0x10) return 0;
         if (type === 0)
-          return withRes(inst, () => base.bitmap.call(this, inst, name));
+          return withRes(inst, () =>
+            base.bitmap.call(this, inst, name, !!(flags & 0x2000))
+          );
         const cursor = type === 2;
         if (!inst)
           return cursor ? this.cursors.system(name) : this.icons.stock(name);
@@ -135,7 +137,18 @@ function win32UserMore(host) {
         );
       },
     ],
-    CopyImage: [5, (h) => h],
+    CopyImage: [
+      5,
+      function (h, type, cx, cy, flags) {
+        // icons and cursors are shared; a bitmap gets its own pixels
+        if (type !== 0) return h;
+        const copy = this.gdi.copyBitmap(h, cx | 0, cy | 0, !!(flags & 0x2000));
+        // LR_COPYDELETEORG
+        if (copy && flags & 8)
+          this.apis.get('gdi32.dll!DeleteObject').fn.call(this, h);
+        return copy;
+      },
+    ],
     CopyIcon: [1, (h) => h],
   });
 
@@ -1054,7 +1067,14 @@ function win32UserMore(host) {
     DragFinish: [1, () => 0],
     DragQueryFileA: [4, () => 0],
   });
-  host.define('comdlg32.dll', { CommDlgExtendedError: [0, () => 0] });
+  host.define('comdlg32.dll', {
+    CommDlgExtendedError: [
+      0,
+      function () {
+        return this.commDlgError ? this.mem.r32(this.commDlgError) : 0;
+      },
+    ],
+  });
   host.define('gdi32.dll', {
     GetTextMetricsW: [
       2,

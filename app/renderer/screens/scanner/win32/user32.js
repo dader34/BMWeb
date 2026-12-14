@@ -854,7 +854,15 @@ function win32User32(host, opts = {}) {
         return user.windowDC(w, { client: false });
       },
     ],
-    ReleaseDC: [2, (h, dc) => user.releaseDC(dc)],
+    ReleaseDC: [
+      2,
+      (h, dc) => {
+        const r = user.releaseDC(dc);
+        // what was drawn through the window's DC shows now, not at the next paint
+        wm.present();
+        return r;
+      },
+    ],
     InvalidateRect: [
       3,
       (h, p, erase) => {

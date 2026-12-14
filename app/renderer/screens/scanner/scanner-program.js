@@ -1265,6 +1265,26 @@ class ScannerProgram {
   }
 
   /**
+   * Make the page tall enough to show program windows that reach below the
+   * main window, such as a unit's window.
+   * @private
+   */
+  reach() {
+    const box = this.canvas.parentElement;
+    const wrap = box && box.closest('.scn-program');
+    if (!wrap) return;
+    const wm = this.host.wm;
+    let bottom = 0;
+    for (const w of wm.desktop.children)
+      if (wm.visible(w)) bottom = Math.max(bottom, wm.windowRect(w).b);
+    const below = Math.max(0, bottom - this.display.oy - box.offsetHeight);
+    // room on both sides keeps the main window centred
+    const h = below ? `${box.offsetHeight + 2 * below}px` : '';
+    if (wrap.style.getPropertyValue('--scn-program-reach') !== h)
+      wrap.style.setProperty('--scn-program-reach', h);
+  }
+
+  /**
    * Redraw the running program in another look.
    * @param {string} look - 'modern', 'dark' or 'classic'
    */
@@ -1320,7 +1340,10 @@ class ScannerProgram {
         clearDesktop: true,
       });
       // the button panel's pictures, tidied for the dark look before they show
-      this.display.beforeDraw = (dirty) => this.darkPictures(dirty);
+      this.display.beforeDraw = (dirty) => {
+        this.darkPictures(dirty);
+        this.reach();
+      };
       // Esc leaves full screen, else the screen; no key typed into the program is one of the app's shortcuts
       this.display.onKey = (e) => {
         // F1 opens About, which is taken out of the Help menu
