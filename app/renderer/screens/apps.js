@@ -133,10 +133,10 @@ const APP_REGISTRY = [
   {
     id: 'tis',
     icon: '▤',
-    title: 'TIS',
+    title: 'BIS',
     short: 'Workshop manuals',
-    desc: 'Repair manuals, technical data and service information',
-    tag: 'TIS',
+    desc: 'BMWeb Information System: repair manuals, technical data and service information',
+    tag: 'BIS',
     // the original TIS program; its data comes from the mirrors
     open: () =>
       typeof showTisProgram === 'function' ? showTisProgram() : null,

@@ -6,6 +6,7 @@
 #   scripts/build/ci-fetch-hf-data.sh ista     the ISTA app's own data, ~360 MB
 #   scripts/build/ci-fetch-hf-data.sh ista-all adds the repair manual, ~1.0 GB
 #   scripts/build/ci-fetch-hf-data.sh programs the Scanner, WebKFP and Tool32 program packs, ~20 MB
+#   scripts/build/ci-fetch-hf-data.sh tis      TIS: program, database, documents and pictures, ~0.75 GB
 #   scripts/build/ci-fetch-hf-data.sh spdaten  WebKFP's SP-Daten, packed, ~0.8 GB
 #   scripts/build/ci-fetch-hf-data.sh etk      the ETK parts tree, ~5.8 GB
 #   scripts/build/ci-fetch-hf-data.sh wiring   the WDS wiring archives, ~150 MB
@@ -69,6 +70,37 @@ case "${1:-}" in
         | sed "s/.*'\(.*\)'/\1/"); do
       get "$rel" "$DIST/data/$rel" 100000
     done
+    ;;
+  tis)
+    # the documents come as one archive: 107,000 loose files are rate-limited
+    echo "==> TIS -> $DIST/data/tis"
+    pip install -q 'huggingface_hub>=0.30'
+    python3 - "$DATASET" "$DIST/data" <<'PY'
+import glob, os, sys
+from huggingface_hub import snapshot_download
+repo, out = sys.argv[1:3]
+snapshot_download(repo_id=repo, repo_type="dataset", local_dir=out,
+                  allow_patterns=["tis/*/program-*.bin.gz", "tis/*/db-*/*",
+                                  "tis/*/documents-*.tar"],
+                  token=os.environ.get("HF_TOKEN") or None, max_workers=8)
+programs = glob.glob(os.path.join(out, "tis", "*", "program-*.bin.gz"))
+pieces = glob.glob(os.path.join(out, "tis", "*", "db-*", "p*.zst"))
+indexes = glob.glob(os.path.join(out, "tis", "*", "db-*", "index.json"))
+if not programs or not indexes or len(pieces) < 1000:
+    raise SystemExit(f"error: TIS came short: {len(programs)} programs, "
+                     f"{len(indexes)} indexes, {len(pieces)} database pieces")
+print(f"  {len(programs)} program, {len(pieces)} database pieces")
+PY
+    for tar in "$DIST"/data/tis/*/documents-*.tar; do
+      test -f "$tar" || { echo "error: no TIS documents archive" >&2; exit 1; }
+      tar -xf "$tar" -C "$(dirname "$tar")"
+      rm -f "$tar"
+      n=$(find "$(dirname "$tar")/DOCS" "$(dirname "$tar")/GRAFIK" -type f | wc -l)
+      echo "  documents and pictures: $n"
+      test "$n" -ge 100000 || { echo "error: the TIS documents came short" >&2; exit 1; }
+    done
+    rm -rf "$DIST/data/.cache"
+    du -sh "$DIST/data/tis"
     ;;
   spdaten)
     # SPDATEN_MAX_MODULE_MB caps the size of a module family taken

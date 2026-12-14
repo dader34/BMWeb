@@ -46,13 +46,21 @@ const KINDS = [
   [
     '-offline-spdaten.zip',
     "Add-on, not an app: BMW's flash files (SP-Daten) that WebKFP programs " +
-      `modules from. Unzip it into the folder of ${ADD_ON_HOME}, or into the ` +
-      '`files` folder of the WebKFP build. Without it WebKFP downloads each ' +
-      'file when a flash needs it.',
+      `modules from. Unzip it into the folder of ${ADD_ON_HOME}. Without it ` +
+      'WebKFP downloads each file when a flash needs it.',
   ],
   ['-scanner.zip', 'BMWeb Scanner on its own, offline.'],
   ['-tool32.zip', 'Web32 (Tool32) on its own, offline.'],
-  ['-webkfp.zip', 'WebKFP on its own, offline.'],
+  [
+    '-webkfp.zip',
+    'WebKFP on its own, offline' +
+      (INSIDE ? ", with BMW's flash files (SP-Daten) inside." : '.'),
+  ],
+  [
+    '-bis.zip',
+    'BIS (BMWeb Information System: the workshop manuals of 12/2007) on its ' +
+      'own, offline, with every document and picture.',
+  ],
 ];
 
 /**

@@ -2,12 +2,15 @@
  * @file TIS's database in a worker: SQLite reading the database in zstd
  * pieces fetched as it needs them, kept in the browser's private storage.
  *
- * Messages in: {id, op: 'open', name, urls} and {id, op: 'query', sql, params}.
+ * Messages in: {id, op: 'open', name, urls, local} and {id, op: 'query', sql, params}.
+ * `local`, for a page opened from disk: {folder, sqlite, wasm}, the pieces'
+ * folder as a handle, SQLite's module as a URL and its wasm as bytes.
  * Out: {id, ok} / {id, rows} / {id, changes} / {id, error}.
  * `urls` are the folders holding the pieces (index.json, startup.bin,
  * pNNNNN.zst), tried in order; `name` names the kept copy.
  */
-importScripts('../../vendor/fzstd.js');
+// a page opened from disk puts the decoder's text before this script
+if (typeof fzstd === 'undefined') importScripts('../../vendor/fzstd.js');
 
 /** Folder of the browser's private storage the pieces are kept in. */
 const TIS_SQL_STORE = 'bmweb-tis';
@@ -46,6 +49,8 @@ class TisPieces {
     this.data = null;
     this.have = null;
     this.haveBytes = null;
+    /** file name -> File, when the pieces are read from a folder on disk */
+    this.files = null;
   }
 
   /**
@@ -158,6 +163,11 @@ class TisPieces {
    * @returns {Uint8Array}
    */
   fetch(name) {
+    if (this.files) {
+      const file = this.files.get(name);
+      if (!file) throw new Error(`${name} is not in the folder`);
+      return new Uint8Array(new FileReaderSync().readAsArrayBuffer(file));
+    }
     for (const base of this.urls) {
       try {
         const x = new XMLHttpRequest();
@@ -297,13 +307,12 @@ async function tisSqlFirst(urls, name) {
 }
 
 /**
- * Open the database: its index, then the pieces every start reads, in one file.
- * @param {string} name - names the kept copy, e.g. 'en-1207-1'
- * @param {string[]} urls - folders holding the pieces
+ * The pieces as fetched: kept in the browser, the start's pieces in one file.
+ * @param {string} name
+ * @param {string[]} urls
+ * @returns {Promise<TisPieces>}
  */
-async function tisSqlOpen(name, urls) {
-  const { default: init } = await import('../../vendor/sqlite/sqlite3.mjs');
-  const sqlite3 = await init();
+async function tisSqlFetched(name, urls) {
   const first = await tisSqlFirst(urls, 'index.json');
   const index = await first.r.json();
   const pieces = new TisPieces(
@@ -315,6 +324,50 @@ async function tisSqlOpen(name, urls) {
     const bundle = await tisSqlFirst(pieces.urls, 'startup.bin');
     pieces.takeBundle(new Uint8Array(await bundle.r.arrayBuffer()));
   }
+  return pieces;
+}
+
+/**
+ * The pieces in a folder on disk, read as they are needed; nothing is kept.
+ * @param {FileSystemDirectoryHandle} folder
+ * @returns {Promise<TisPieces>}
+ */
+async function tisSqlFolder(folder) {
+  const files = new Map();
+  for await (const [name, handle] of folder.entries())
+    if (handle.kind === 'file') files.set(name, await handle.getFile());
+  const index = files.get('index.json');
+  if (!index) throw new Error('the TIS database is not in the folder');
+  const pieces = new TisPieces([], JSON.parse(await index.text()));
+  pieces.files = files;
+  return pieces;
+}
+
+/**
+ * Open the database: its index, then the pieces every start reads, in one file.
+ * @param {string} name - names the kept copy, e.g. 'en-1207-1'
+ * @param {string[]} urls - folders holding the pieces
+ * @param {?{folder: FileSystemDirectoryHandle, sqlite: string, wasm: ArrayBuffer}} [local]
+ */
+async function tisSqlOpen(name, urls, local) {
+  const pieces = local
+    ? await tisSqlFolder(local.folder)
+    : await tisSqlFetched(name, urls);
+  const { default: init } = await import(
+    local ? local.sqlite : '../../vendor/sqlite/sqlite3.mjs'
+  );
+  const sqlite3 = await init(
+    local
+      ? {
+          instantiateWasm: (imports, done) => {
+            WebAssembly.instantiate(local.wasm, imports).then((r) =>
+              done(r.instance)
+            );
+            return {};
+          },
+        }
+      : undefined
+  );
   db = new sqlite3.oo1.DB({
     filename: TIS_SQL_FILE,
     flags: 'r',
@@ -350,7 +403,7 @@ onmessage = async (e) => {
   const { id, op } = e.data;
   try {
     if (op === 'open') {
-      await tisSqlOpen(e.data.name, e.data.urls);
+      await tisSqlOpen(e.data.name, e.data.urls, e.data.local);
       postMessage({ id, ok: true });
     } else if (op === 'query') {
       if (!db) throw new Error('the database is not open');
