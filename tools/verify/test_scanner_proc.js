@@ -362,6 +362,11 @@ const ok = async (name, fn) => {
         [9, 1, 2, 3]
       );
       assert.strictEqual(p.scannerWordTelegram(0x26e3, []), null);
+      // the EWS data block write too: the block number, then its 16 bytes
+      assert.deepStrictEqual(
+        p.scannerWordTelegram(0xefba, [1, ...Array(16).fill(0x55)]).pl,
+        [0x6a, 1, ...Array(16).fill(0x55)]
+      );
       // the EEPROM write goes out as the program composed it
       assert.deepStrictEqual(
         p.scannerWordTelegram(0xd350, [3, 0, 0, 0, 4, 0x8f, 0x38]).pl,
