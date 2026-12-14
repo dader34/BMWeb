@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
- * @file Package one x86 app (BMWeb Scanner, Tool32, WebKFP, TIS) from a built
+ * @file Package one x86 app (BMWeb Scanner, Tool32, WebKFP, BIS) from a built
  * dist-web into its own offline zip: an index.html that opens the app, and
  * a files folder with the app code and only the data that app reads.
  *
- * - Refuses when the app's program packs or data are missing.
+ * - Refuses when the app's program packs or data are missing; WebKFP's
+ *   flash files (data/sp-daten) go in when the site holds them.
  * - Never writes into dist-web: the stage is hard links, replaced, not edited.
  *
- *   node scripts/build/offline-app-build.mjs --dist dist-web --out release-builds [--app scanner,tool32,webkfp,tis]
+ *   node scripts/build/offline-app-build.mjs --dist dist-web --out release-builds [--app scanner,tool32,webkfp,bis]
  */
 
 import { execFileSync } from 'node:child_process';
@@ -48,8 +49,7 @@ const OUT = arg('out', 'release-builds');
  *   patterns a kept file's site path matches
  * @property {string} pack - what of its data to pack as the full offline
  *   build does (pack_offline.py --only), or '' for nothing
- * @property {boolean} [served] - runs only from a web server, not from a
- *   double-clicked index.html
+ * @property {string[]} [optional] - data kept when the site holds it
  * @property {string} about - the readme's lines on what it does offline
  */
 
@@ -92,29 +92,27 @@ const APPS = {
       'data/groups',
       'data/job-code',
     ],
+    optional: ['data/sp-daten'],
     pack: 'files',
-    about:
-      `  Flashes modules over a K+DCAN cable. The flash files are BMW's\n` +
-      `  SP-Daten: with the separate bmweb-<version>-offline-spdaten.zip\n` +
-      `  unzipped INTO the files folder (it gains data/sp-daten) they need no\n` +
-      `  internet; without it each file is fetched when a flash needs it.\n`,
+    about: `  Flashes modules over a K+DCAN cable.\n`,
   },
-  tis: {
-    title: 'TIS',
+  // the TIS program, shown as BIS (BMWeb Information System)
+  bis: {
+    title: 'BIS',
     route: 'apps/tis',
     screen: 'tis-program/tis-program.js',
-    // the program and its database; documents and pictures are not inside
+    // the program, its database, and every document and picture
     data: [
       /^data\/tis\/[^/]+\/program-[^/]+\.bin\.gz$/,
       /^data\/tis\/[^/]+\/db-\d+\//,
+      /^data\/tis\/[^/]+\/DOCS\//,
+      /^data\/tis\/[^/]+\/GRAFIK\//,
     ],
     pack: '',
-    served: true,
     about:
-      `  BMW's workshop manuals (TIS 12/2007): repair instructions, technical\n` +
-      `  data and service information. The program and its database are\n` +
-      `  inside; each document and picture is fetched from the internet when\n` +
-      `  it is opened.\n`,
+      `  The BMWeb Information System: the workshop manuals of 12/2007, with\n` +
+      `  repair instructions, technical data and service information, and\n` +
+      `  every document and picture.\n`,
   },
 };
 
@@ -282,7 +280,7 @@ for (const id of WANT) {
   console.log(`\n==> building ${stageName} (${app.title})`);
 
   const packs = packsOf(app);
-  const keep = [...COMMON_DATA, ...packs, ...app.data];
+  const keep = [...COMMON_DATA, ...packs, ...app.data, ...(app.optional || [])];
   const files = ALL.filter(
     (rel) =>
       !kept(rel, SITE_ONLY) && (!/^(data|api)\//.test(rel) || kept(rel, keep))
@@ -344,20 +342,21 @@ for (const id of WANT) {
     join(stage, 'OFFLINE-README.txt'),
     `BMWeb ${VER} -- ${app.title}, offline\n` +
       `${'='.repeat(48)}\n\n` +
-      `${app.title} on its own${app.served ? '' : ', with no internet'}:\n` +
+      `${app.title} on its own, with no internet:\n` +
       app.about +
+      (id === 'webkfp'
+        ? files.some((rel) => rel.startsWith('data/sp-daten/'))
+          ? `  BMW's flash files (SP-Daten) are inside.\n`
+          : `  BMW's flash files (SP-Daten) are not inside: each is fetched\n` +
+            `  from the internet when a flash needs it.\n`
+        : '') +
       `\nHOW TO RUN\n` +
-      (app.served
-        ? `  Unzip, then serve the unzipped folder over any static HTTP server\n` +
-          `  (e.g. "python3 -m http.server" in it) and open the shown URL in\n` +
-          `  Chrome or Edge. It does not run from a double-clicked index.html:\n` +
-          `  the browser gives such a page no database.\n`
-        : `  Unzip, then open the index.html beside the ${APP_FOLDER} folder in\n` +
-          `  Chrome or Edge. The first time, click "Select folder" and choose the\n` +
-          `  unzipped folder. It remembers the folder for next time.\n\n` +
-          `  Or serve the unzipped folder over any static HTTP server (e.g.\n` +
-          `  "python3 -m http.server" in it) and open the shown URL.\n\n` +
-          `  The cable needs Chrome or Edge (Web Serial).\n`) +
+      `  Unzip, then open the index.html beside the ${APP_FOLDER} folder in\n` +
+      `  Chrome or Edge. The first time, click "Select folder" and choose the\n` +
+      `  unzipped folder. It remembers the folder for next time.\n\n` +
+      `  Or serve the unzipped folder over any static HTTP server (e.g.\n` +
+      `  "python3 -m http.server" in it) and open the shown URL.\n\n` +
+      `  The cable needs Chrome or Edge (Web Serial).\n` +
       `\nVersion ${VER}.\n`
   );
 

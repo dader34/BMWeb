@@ -194,12 +194,12 @@ jobs:
           cat release-builds/manifest.json
 
       # After the offline builds are packed: only the TIS build carries these.
-      - name: TIS program and database
+      - name: TIS program, database and documents
         run: scripts/build/ci-fetch-hf-data.sh tis
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
 
-      # BMWeb Scanner, Tool32, WebKFP and TIS, each with only its own data
+      # BMWeb Scanner, Tool32, WebKFP and BIS, each with only its own data
       - name: Package the one-app builds
         run: node scripts/build/offline-app-build.mjs --dist dist-web --out release-builds
 
