@@ -483,6 +483,8 @@ const SCANNER_PROGRAM_DARK = new Map([
   [0x000000, 0x4a4a4a],
 ]);
 
+/** Dumps the program saves in its session folder without asking where. */
+const SCANNER_PROGRAM_OWN_SAVE = /^C:\\BMWSCAN140\\[^\\]+\\[^\\]+\.BIN$/i;
 /** Quiet time after the program's last write to a file it is saving, before the download. */
 const SCANNER_PROGRAM_SAVE_SETTLE_MS = 400;
 
@@ -712,7 +714,12 @@ class ScannerProgramKline {
     if (SCANNER_PROGRAM_CABLE_WORDS.includes(word))
       return this.push([0x77, 0x07, 0x77, 0x07, 0x77, 0x07, 0x70]);
     const t = scannerWordTelegram(word, payload);
-    if (!t) return;
+    if (!t) {
+      // this cable cannot send it: the program need not wait out its own timeout
+      this.silent = true;
+      if (this.waiter) this.waiter();
+      return;
+    }
     const kwp = t.kind === 'kwp';
     const echo = ScannerProgramKline.summed(
       kwp
@@ -1072,7 +1079,7 @@ class ScannerProgram {
   /** @private A file the program wrote; a file it is saving goes to the browser once it settles. */
   written(full) {
     const s = this.saving;
-    if (!s || full.toUpperCase() !== s.full) return;
+    if (!s || full.toUpperCase() !== s.full) return this.ownSave(full);
     clearTimeout(s.timer);
     s.timer = setTimeout(() => {
       if (this.saving !== s) return;
@@ -1080,6 +1087,23 @@ class ScannerProgram {
       const data = this.host.files.readFile(full);
       if (data) scannerProgramDownload(s.name, data);
     }, SCANNER_PROGRAM_SAVE_SETTLE_MS);
+  }
+
+  /** @private A dump the program saved in its session folder goes to the browser too, once it settles. */
+  ownSave(full) {
+    if (!SCANNER_PROGRAM_OWN_SAVE.test(full)) return;
+    const key = full.toUpperCase();
+    this.ownSaves ||= new Map();
+    clearTimeout(this.ownSaves.get(key));
+    this.ownSaves.set(
+      key,
+      setTimeout(() => {
+        this.ownSaves.delete(key);
+        const data = this.host.files.readFile(full);
+        if (data && data.length)
+          scannerProgramDownload(full.slice(full.lastIndexOf('\\') + 1), data);
+      }, SCANNER_PROGRAM_SAVE_SETTLE_MS)
+    );
   }
 
   /** @private The program's Open dialog: the browser's file picker. */

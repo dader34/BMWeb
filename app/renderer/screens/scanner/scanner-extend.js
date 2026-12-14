@@ -13,6 +13,8 @@
 
 /** Where things are in the 1.4.0.9 program. */
 const SCANNER_PROGRAM_MAP = {
+  /** the program's folder on its disk */
+  folder: 'C:\\BMWScan140',
   /** pointer to the pointer to the main form */
   mainForm: 0x6da4a0,
   /** unit records: form + index * size, index from 1 */
@@ -119,6 +121,22 @@ class ScannerProgramKit {
       it.onClick();
       return true;
     };
+  }
+
+  /**
+   * Run a routine in the program once it has nothing to do: a window of ours.
+   * @param {() => Generator} routine
+   */
+  later(routine) {
+    const host = this.host;
+    if (!host.kitQueue) {
+      host.kitQueue = [];
+      host.onIdle = function* () {
+        while (host.kitQueue.length) yield* host.kitQueue.shift()();
+      };
+    }
+    host.kitQueue.push(routine);
+    host.wm.wake();
   }
 
   /** A menu text without its shortcut mark and padding. */
@@ -659,6 +677,34 @@ function scannerProgramLookItem(kit) {
 }
 
 /**
+ * Scanner: the program's folder in a window, to bring files in and save
+ * them out.
+ * @param {ScannerProgramKit} kit
+ */
+function scannerProgramWorkFiles(kit) {
+  const root = SCANNER_PROGRAM_MAP.folder;
+  kit.addMenuItem('Scanner', {
+    label: 'Work files...',
+    after: /^Settings/,
+    onClick: () =>
+      kit.later(() =>
+        programWorkFiles(kit.host, {
+          root,
+          main: kit.window,
+          later: (routine) => kit.later(routine),
+          pick: (folder) =>
+            scannerProgramPickFile(
+              kit.host,
+              { filters: [], dir: folder },
+              folder
+            ),
+          save: scannerProgramDownload,
+        })
+      ),
+  });
+}
+
+/**
  * On a K+DCAN cable the program goes without the pauses it makes for the
  * PA Soft cable; the cable link paces the bus itself. The PA Soft cable
  * keeps them.
@@ -678,6 +724,7 @@ const SCANNER_PROGRAM_EXTENSIONS = [
   scannerProgramPage4,
   scannerProgramHelp,
   scannerProgramLookItem,
+  scannerProgramWorkFiles,
 ];
 
 /**

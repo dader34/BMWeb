@@ -295,6 +295,7 @@ const SCANNER_WORD_TELEGRAM = {
   0xd128: 'ds2 06 01 00 80 00 10',
   0xd130: 'ds2 40 12',
   0xd148: 'ds2 06 04 00 p0 p1 p2',
+  0xd350: 'ds2 07 p*',
   0xd390: 'kwp 23 p0 p1 p2 p3 p4',
   0xe245: 'ds2 9e',
   0xe249: 'ds2 41 10',

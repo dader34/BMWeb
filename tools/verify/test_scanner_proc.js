@@ -362,6 +362,11 @@ const ok = async (name, fn) => {
         [9, 1, 2, 3]
       );
       assert.strictEqual(p.scannerWordTelegram(0x26e3, []), null);
+      // the EEPROM write goes out as the program composed it
+      assert.deepStrictEqual(
+        p.scannerWordTelegram(0xd350, [3, 0, 0, 0, 4, 0x8f, 0x38]).pl,
+        [7, 3, 0, 0, 0, 4, 0x8f, 0x38]
+      );
       assert.deepStrictEqual(p.scannerPasoftWord('ds2', [0x54, 7, 8]), {
         word: 0x9658,
         payload: [7, 8],
