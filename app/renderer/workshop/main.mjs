@@ -23,10 +23,20 @@ const started = new Promise((go) => {
       j8 = new Uint8Array(e.data.answer);
       stored = e.data.stored || [];
       if (e.data.warm) warmShared = e.data.warm;
+      if (e.data.prefetch) prefetchShared = e.data.prefetch;
       go();
     }
     // which database pieces were read so far, for making the start-up bundle
     if (e.data.pieces) postMessage({ pieces: pieceLog, stats: { ...dbStats } });
+    // the pieces each document read, to check the table of what to fetch ahead
+    if (e.data.traces)
+      postMessage({
+        traces: Object.fromEntries(
+          [...traces].map(([k, v]) => [k, [...v.values()]])
+        ),
+      });
+    // CPU samples for that many seconds, as a .nettrace file (a build with EnableDiagnostics)
+    if (e.data.profile) cpuSamples(e.data.profile);
     // a file ISTA wrote (a PDF it shows), for the page
     if (e.data.readFile) {
       let bytes;
@@ -42,6 +52,27 @@ const started = new Promise((go) => {
     }
   };
 });
+
+/** Idle turns of the event loop (40 ms each) before the one-time setup runs. */
+const WARM_AFTER = 25;
+
+/** The runtime, once it is up: its diagnostics take CPU samples. */
+let runtime = null;
+
+/** Takes CPU samples for the given seconds and hands the trace to the page; null where the build has no diagnostics. */
+async function cpuSamples(seconds) {
+  let trace = null;
+  try {
+    const parts = await runtime.collectCpuSamples({
+      durationSeconds: seconds,
+      skipDownload: true,
+    });
+    trace = new Uint8Array(await new Blob(parts).arrayBuffer());
+  } catch (e) {
+    put(`[profile] ${e && e.message}`);
+  }
+  postMessage({ profile: trace }, trace ? [trace.buffer] : []);
+}
 
 /** The waiting events, or null. */
 function take() {
@@ -471,6 +502,138 @@ function rangeSync(url, from, to) {
   return { data, url: x.responseURL };
 }
 
+/**
+ * Pieces fetched ahead by the page, all at once, when a document starts to
+ * open. Shared memory: PREFETCH_SLOTS slots of [state, generation, offset,
+ * length], then the bytes. The worker reserves a slot and asks; the page
+ * fetches, writes and wakes it; a read of that piece waits for the slot.
+ */
+const PREFETCH_SLOTS = 2048,
+  PREFETCH_DATA = PREFETCH_SLOTS * 16,
+  PREFETCH_WAIT_MS = 20000;
+const SLOT_ASKED = 1,
+  SLOT_READY = 2;
+let prefetchShared = null;
+/** Where each database's pieces come from, by file name: set up by lazyFile. */
+const sources = new Map();
+/** Reserved slots by "file:piece", and which piece each slot holds. */
+const slotOf = new Map();
+const slotKey = [];
+let nextSlot = 0;
+
+/** Asks the page for these pieces ([file, piece]) that are not already here. */
+function prefetch(list) {
+  if (!prefetchShared) return;
+  const slots = new Int32Array(prefetchShared, 0, PREFETCH_SLOTS * 4);
+  const asks = [];
+  for (const [name, i] of list) {
+    const key = `${name}:${i}`;
+    const src = sources.get(name);
+    if (!src || src.here(i) || slotOf.has(key)) continue;
+    const slot = nextSlot++ % PREFETCH_SLOTS;
+    if (slotKey[slot]) slotOf.delete(slotKey[slot]);
+    slotKey[slot] = key;
+    Atomics.store(slots, slot * 4, SLOT_ASKED);
+    const gen = Atomics.add(slots, slot * 4 + 1, 1) + 1;
+    slotOf.set(key, { slot, gen });
+    const { url, from, to } = src.range(i);
+    asks.push({ slot, gen, url, from, to });
+  }
+  if (asks.length) postMessage({ prefetch: asks });
+}
+
+/** A piece the page fetched ahead, as fetched (still packed); null when there is none. */
+function prefetched(name, i) {
+  const key = `${name}:${i}`;
+  const mine = slotOf.get(key);
+  if (!mine || !prefetchShared) return null;
+  slotOf.delete(key);
+  const slots = new Int32Array(prefetchShared, 0, PREFETCH_SLOTS * 4);
+  const at = mine.slot * 4;
+  if (Atomics.load(slots, at) === SLOT_ASKED)
+    Atomics.wait(slots, at, SLOT_ASKED, PREFETCH_WAIT_MS);
+  if (
+    Atomics.load(slots, at) !== SLOT_READY ||
+    Atomics.load(slots, at + 1) !== mine.gen
+  )
+    return null;
+  const bytes = new Uint8Array(
+    prefetchShared,
+    PREFETCH_DATA + Atomics.load(slots, at + 2),
+    Atomics.load(slots, at + 3)
+  ).slice();
+  // the page reused the space while it was copied
+  return Atomics.load(slots, at) === SLOT_READY &&
+    Atomics.load(slots, at + 1) === mine.gen
+    ? bytes
+    : null;
+}
+
+/** The pieces each document read: "doc:<id>" -> [file, piece] in the order first read. */
+const traces = new Map();
+let tracing = null;
+
+/**
+ * ISTA starts to open a document: its pieces are fetched ahead, from the
+ * table, and the pieces it reads are noted.
+ * @param {string} key "doc:<id>"
+ */
+globalThis.istaPrefetchFor = (key) => {
+  tracing = traces.get(key) || new Map();
+  traces.set(key, tracing);
+  const list = prefetchList(key);
+  if (list) prefetch(list);
+};
+
+/** The table of what each document reads, made by running ISTA's queries for each one: its index, and its shards as loaded. */
+let table = undefined;
+const shards = new Map();
+
+/** A JSON file, read now; null when it cannot be. */
+function jsonSync(url) {
+  try {
+    const x = new XMLHttpRequest();
+    x.open('GET', url, false);
+    x.send();
+    return x.status < 400 ? JSON.parse(x.responseText) : null;
+  } catch (e) {
+    put(`[prefetch] ${e && e.message}`);
+    return null;
+  }
+}
+
+/** The pieces ([file, piece]) a document reads, from the table; null when it has none. */
+function prefetchList(key) {
+  const id = /^doc:(\d+)$/.exec(key);
+  if (!id) return null;
+  if (table === undefined) {
+    // ?prefetch= names the table's folder; else it sits beside the databases on a mirror
+    const named = new URLSearchParams(self.location.search).get('prefetch');
+    const bases = named
+      ? [named]
+      : ISTA_DATA.filter((b) => /^https?:/.test(b)).map((b) => b + 'prefetch');
+    table = null;
+    for (const base of bases) {
+      const index = jsonSync(`${base}/index.json`);
+      if (index) {
+        table = { base, ...index };
+        break;
+      }
+    }
+  }
+  if (!table) return null;
+  const n = Number(id[1]) % table.shards;
+  if (!shards.has(n))
+    shards.set(
+      n,
+      jsonSync(
+        `${table.base}/${n.toString(16).padStart((table.shards - 1).toString(16).length, '0')}.json`
+      ) || {}
+    );
+  const list = shards.get(n)[id[1]];
+  return list ? list.map(([f, i]) => [table.files[f], i]) : null;
+}
+
 /** Bytes fetched per request, and how many pieces are kept. */
 const DB_PIECE = 1 << 18,
   DB_KEPT = 2048;
@@ -540,6 +703,13 @@ function lazyFile(FS, path, url) {
   const pieces = new Map();
   const count = Math.ceil(size / DB_PIECE);
   const wholeOf = (i) => Math.min(size, (i + 1) * DB_PIECE) - i * DB_PIECE;
+  sources.set(name, {
+    here: (i) => pieces.has(i) || here(i, kept.get(name)),
+    range: (i) =>
+      packed
+        ? { url: direct, from: packed.at[i], to: packed.at[i + 1] }
+        : { url: direct, from: i * DB_PIECE, to: i * DB_PIECE + wholeOf(i) },
+  });
   const hold = (i, p) => {
     if (pieces.size >= DB_KEPT) pieces.delete(pieces.keys().next().value);
     pieces.set(i, p);
@@ -593,6 +763,8 @@ function lazyFile(FS, path, url) {
     return fetchPieces(i, i, 1, store);
   };
   const piece = (i) => {
+    if (tracing && !tracing.has(`${name}:${i}`))
+      tracing.set(`${name}:${i}`, [name, i]);
     let p = pieces.get(i);
     if (p) return p;
     const t0 = performance.now();
@@ -604,7 +776,9 @@ function lazyFile(FS, path, url) {
     p = store && store.get(i, whole);
     if (!p) {
       if (!seed && warmFill(name, i)) seed = seeded.get(name).get(i);
-      p = seed ? inflate(seed, whole) : fetchRun(i, store);
+      const ahead = seed ? null : prefetched(name, i);
+      if (ahead) seed = packed ? ahead : null;
+      p = seed ? inflate(seed, whole) : ahead || fetchRun(i, store);
       if (store) store.put(i, p);
     }
     hold(i, p);
@@ -685,6 +859,7 @@ try {
         postMessage({ progress: { loaded, total } }),
     })
     .create();
+  runtime = api;
   const FS = api.Module.FS;
   fs = FS;
   // every file call takes Windows paths
@@ -778,10 +953,17 @@ try {
   postMessage({ ready: true });
   // between waits: hand over what the user did, and now and then ask whether ISTA changed anything itself
   let tick = 0;
+  let quiet = 0;
   setInterval(() => {
     const events = take();
-    if (events) exports.Page.Events(events);
-    else if (++tick % 20 === 0) {
+    if (events) {
+      exports.Page.Events(events);
+      if (quiet > 0) quiet = 0;
+    } else if (quiet >= 0 && ++quiet === WARM_AFTER) {
+      // once, after a moment with nothing to do
+      exports.Page.Warm?.();
+      quiet = -1;
+    } else if (++tick % 20 === 0) {
       const json = exports.Page.Poll();
       if (json) postMessage({ show: json });
     }

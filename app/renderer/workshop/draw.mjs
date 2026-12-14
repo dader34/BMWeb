@@ -1394,7 +1394,7 @@ async function sharedMemory() {
 }
 
 /** The program's pack in a data folder, the browser storage its files are kept in, and the entry naming the pack kept. */
-const PROGRAM_PACK = 'program-4.zip',
+const PROGRAM_PACK = 'program-5.zip',
   PROGRAM_STORE = 'bmweb-workshop-program-v1',
   PROGRAM_MARK = 'program-kept';
 const PROGRAM_TYPES = {
@@ -1487,9 +1487,12 @@ worker.onmessage = (e) => {
   if (m.progress) loading.arrived(m.progress.loaded, m.progress.total);
   if (m.seed) loading.data(m.seed.loaded, m.seed.total);
   if (m.pieces) globalThis.istaPieces = m.pieces;
+  if (m.profile) globalThis.istaProfile = m.profile;
   if (m.stats) globalThis.istaStats = m.stats;
   if (m.job) carJob(m.job);
   if (m.fetched) busy.parts++;
+  if (m.prefetch) fetchAhead(m.prefetch);
+  if (m.traces) globalThis.istaTraces = m.traces;
   if (m.file && filesAsked.has(m.file.path)) {
     filesAsked.get(m.file.path)(m.file.bytes);
     filesAsked.delete(m.file.path);
@@ -1582,6 +1585,87 @@ async function warmDownload() {
 
 /** The answer to the car job ISTA waits for: a counter, a length, then the JSON text. */
 const answer = new SharedArrayBuffer(1 << 23);
+
+/**
+ * Database pieces the worker asked for ahead of reading them (main.mjs,
+ * prefetch): fetched all at once and written into shared memory, which holds
+ * PREFETCH_SLOTS slots of [state, generation, offset, length], then the bytes
+ * in a ring of PREFETCH_BYTES.
+ */
+const PREFETCH_SLOTS = 2048,
+  PREFETCH_DATA = PREFETCH_SLOTS * 16,
+  PREFETCH_BYTES = 64 << 20,
+  PREFETCH_AT_ONCE = 48;
+const SLOT_EMPTY = 0,
+  SLOT_READY = 2,
+  SLOT_FAILED = 3;
+const prefetchShared = globalThis.SharedArrayBuffer
+  ? new SharedArrayBuffer(PREFETCH_DATA + PREFETCH_BYTES)
+  : null;
+const prefetchSlots =
+  prefetchShared && new Int32Array(prefetchShared, 0, PREFETCH_SLOTS * 4);
+let prefetchAt = 0;
+/** Slots whose bytes lie in the ring, oldest first: [slot, generation, offset, length]. */
+const prefetchLive = [];
+const prefetchWaiting = [];
+let prefetchRunning = 0;
+
+/** Fetches what the worker asked for, PREFETCH_AT_ONCE at a time. */
+function fetchAhead(asks) {
+  if (!prefetchShared) return;
+  prefetchWaiting.push(...asks);
+  while (prefetchRunning < PREFETCH_AT_ONCE && prefetchWaiting.length) {
+    prefetchRunning++;
+    fetchOne(prefetchWaiting.shift()).finally(() => {
+      prefetchRunning--;
+      fetchAhead([]);
+    });
+  }
+}
+
+/** One asked-for piece into its slot; a failure tells the worker to fetch it itself. */
+async function fetchOne({ slot, gen, url, from, to }) {
+  const at = slot * 4;
+  const mine = () => Atomics.load(prefetchSlots, at + 1) === gen;
+  let bytes = null;
+  try {
+    const r = await fetch(url, {
+      headers: { Range: `bytes=${from}-${to - 1}` },
+    });
+    if (r.status === 206 || r.status === 200)
+      bytes = new Uint8Array(await r.arrayBuffer());
+    if (bytes && bytes.length !== to - from) bytes = null;
+  } catch {
+    bytes = null;
+  }
+  if (!mine()) return;
+  if (!bytes || bytes.length > PREFETCH_BYTES) {
+    Atomics.store(prefetchSlots, at, SLOT_FAILED);
+    Atomics.notify(prefetchSlots, at);
+    return;
+  }
+  // the ring wraps: slots whose bytes are written over are emptied first
+  if (prefetchAt + bytes.length > PREFETCH_BYTES) prefetchAt = 0;
+  const end = prefetchAt + bytes.length;
+  for (let k = prefetchLive.length - 1; k >= 0; k--) {
+    const [s, g, off, len] = prefetchLive[k];
+    if (off < end && off + len > prefetchAt) {
+      if (Atomics.load(prefetchSlots, s * 4 + 1) === g)
+        Atomics.store(prefetchSlots, s * 4, SLOT_EMPTY);
+      prefetchLive.splice(k, 1);
+    }
+  }
+  new Uint8Array(prefetchShared, PREFETCH_DATA + prefetchAt, bytes.length).set(
+    bytes
+  );
+  Atomics.store(prefetchSlots, at + 2, prefetchAt);
+  Atomics.store(prefetchSlots, at + 3, bytes.length);
+  prefetchLive.push([slot, gen, prefetchAt, bytes.length]);
+  prefetchAt = end;
+  Atomics.store(prefetchSlots, at, SLOT_READY);
+  Atomics.notify(prefetchSlots, at);
+  busy.parts++;
+}
 const a32 = new Int32Array(answer),
   a8 = new Uint8Array(answer);
 const answerJob = (json) => {
@@ -1739,11 +1823,17 @@ keptRead().then((stored) =>
     queue,
     answer,
     warm: warmShared,
+    prefetch: prefetchShared,
     stored: new URLSearchParams(location.search).has('fresh') ? [] : stored,
   })
 );
+/** Asks the worker which pieces each document read; the answer lands in globalThis.istaTraces. */
+globalThis.istaAskTraces = () => worker.postMessage({ traces: true });
 /** Asks the worker which database pieces were read; the answer lands in globalThis.istaPieces. */
 globalThis.istaAskPieces = () => worker.postMessage({ pieces: true });
+/** Asks the worker for CPU samples over the given seconds; the .nettrace lands in globalThis.istaProfile. */
+globalThis.istaAskProfile = (seconds) =>
+  worker.postMessage({ profile: seconds });
 
 // the screen keeps ISTA's smallest size and is scaled down to a smaller window
 const MIN_W = 1024,
@@ -1840,9 +1930,11 @@ globalThis.istaShow = (json) => {
   const windows = JSON.parse(json);
   globalThis.istaDrawings = windows;
   const host = document.getElementById('screen');
+  const scrolled = scrollPlaces(host);
   host.replaceChildren();
   tipBox.style.display = 'none';
   windows.forEach((tree, at) => host.append(windowFrame(tree, at)));
+  scrollBack(host, scrolled);
   // start on the page a vehicle is entered on: the loading screen stays until that page shows
   if (!started) {
     const tab = host.querySelector('[data-tab=Operations]');
@@ -1857,6 +1949,44 @@ globalThis.istaShow = (json) => {
 let opening = false,
   started = false,
   waited = 0;
+
+/**
+ * Where each scrolled area of the screen is scrolled to, by its place in the
+ * screen (child positions from the top) and its kind.
+ * @param {Element} host
+ * @returns {Map<string, {top: number, left: number}>}
+ */
+function scrollPlaces(host) {
+  const places = new Map();
+  const walk = (el, path) => {
+    if (el.scrollTop || el.scrollLeft)
+      places.set(path + '|' + (el.dataset.t || el.tagName), {
+        top: el.scrollTop,
+        left: el.scrollLeft,
+      });
+    [...el.children].forEach((c, i) => walk(c, path + '/' + i));
+  };
+  walk(host, '');
+  return places;
+}
+
+/**
+ * Scrolls the redrawn screen's areas back to where they were, where the same
+ * kind of area is in the same place.
+ * @param {Element} host
+ * @param {Map<string, {top: number, left: number}>} places
+ */
+function scrollBack(host, places) {
+  for (const [key, at] of places) {
+    const [path, kind] = key.split('|');
+    let el = host;
+    for (const i of path.split('/').slice(1)) el = el && el.children[+i];
+    if (el && (el.dataset.t || el.tagName) === kind) {
+      el.scrollTop = at.top;
+      el.scrollLeft = at.left;
+    }
+  }
+}
 
 // typing goes to ISTA
 document.getElementById('screen').addEventListener('input', (e) => {
