@@ -199,13 +199,14 @@ const LINKS = [];
  * Every file under a folder, as paths relative to it; links are left out.
  * @param {string} root
  * @param {string} [rel]
+ * @param {string[]} [out] - the list it adds to
  * @returns {string[]}
  */
-function filesUnder(root, rel = '') {
-  const out = [];
+function filesUnder(root, rel = '', out = []) {
   for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
     const p = rel ? `${rel}/${e.name}` : e.name;
-    if (e.isDirectory()) out.push(...filesUnder(root, p));
+    // one list for the whole tree: a spread of a big folder overflows the stack
+    if (e.isDirectory()) filesUnder(root, p, out);
     else if (e.isSymbolicLink()) LINKS.push(p);
     else out.push(p);
   }
