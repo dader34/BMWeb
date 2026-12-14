@@ -58,7 +58,7 @@ fn main() {
             .with_inner_size([420.0, 260.0])
             .with_min_inner_size([320.0, 180.0])
             .with_icon(egui::IconData {
-                rgba: icon::plug(),
+                rgba: icon::cable(),
                 width: icon::SIZE as u32,
                 height: icon::SIZE as u32,
             }),

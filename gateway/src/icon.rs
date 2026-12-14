@@ -1,67 +1,58 @@
-//! The program's icon, an Ethernet plug on its cable, drawn in code.
+//! The program's icon, a yellow Ethernet cable, drawn in code.
 
 /// The icon's width and height in pixels.
 pub const SIZE: usize = 128;
 
 /// RGBA colours.
 const CLEAR: [u8; 4] = [0, 0, 0, 0];
-const OUTLINE: [u8; 4] = [40, 52, 64, 255];
-const BODY: [u8; 4] = [214, 226, 236, 255];
-const SHADE: [u8; 4] = [178, 194, 208, 255];
-const GOLD: [u8; 4] = [230, 176, 52, 255];
-const CABLE: [u8; 4] = [38, 120, 214, 255];
-const CABLE_DARK: [u8; 4] = [24, 84, 160, 255];
+const OUTLINE: [u8; 4] = [64, 48, 8, 255];
+const YELLOW: [u8; 4] = [246, 196, 28, 255];
+const HIGHLIGHT: [u8; 4] = [255, 232, 140, 255];
 
-struct Canvas(Vec<u8>);
+/// The cable's path: a cubic curve through four points.
+const PATH: [(f32, f32); 4] = [(18.0, 108.0), (6.0, 26.0), (122.0, 102.0), (110.0, 20.0)];
+/// Half the cable's width, its outline and its highlight, in pixels.
+const RADIUS: f32 = 9.0;
+const RIM: f32 = 3.5;
+const SHINE: f32 = 2.5;
 
-impl Canvas {
-    fn put(&mut self, x: i32, y: i32, c: [u8; 4]) {
-        if (0..SIZE as i32).contains(&x) && (0..SIZE as i32).contains(&y) {
-            let at = (y as usize * SIZE + x as usize) * 4;
-            self.0[at..at + 4].copy_from_slice(&c);
-        }
-    }
+/// A point on the path, t from 0 to 1.
+fn along(t: f32) -> (f32, f32) {
+    let u = 1.0 - t;
+    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+    PATH.iter()
+        .zip(w)
+        .fold((0.0, 0.0), |(x, y), (p, k)| (x + p.0 * k, y + p.1 * k))
+}
 
-    /// A filled box [x0, y0, x1, y1], with corners rounded by `r`.
-    fn rect(&mut self, [x0, y0, x1, y1]: [i32; 4], r: i32, c: [u8; 4]) {
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let dx = (x0 + r - x).max(x - (x1 - 1 - r)).max(0);
-                let dy = (y0 + r - y).max(y - (y1 - 1 - r)).max(0);
-                if dx * dx + dy * dy <= r * r {
-                    self.put(x, y, c);
+/// The icon as RGBA bytes, SIZE by SIZE.
+pub fn cable() -> Vec<u8> {
+    let mut px = CLEAR.repeat(SIZE * SIZE);
+    let steps = 400;
+    // the outline first, then the cable over it, then a highlight along its upper side
+    for (r, dx, dy, c) in [
+        (RADIUS + RIM, 0.0, 0.0, OUTLINE),
+        (RADIUS, 0.0, 0.0, YELLOW),
+        (SHINE, -3.5, -3.5, HIGHLIGHT),
+    ] {
+        for i in 0..=steps {
+            let (cx, cy) = along(i as f32 / steps as f32);
+            let (cx, cy) = (cx + dx, cy + dy);
+            for y in (cy - r).floor() as i32..=(cy + r).ceil() as i32 {
+                for x in (cx - r).floor() as i32..=(cx + r).ceil() as i32 {
+                    let (fx, fy) = (x as f32 - cx, y as f32 - cy);
+                    if fx * fx + fy * fy <= r * r
+                        && (0..SIZE as i32).contains(&x)
+                        && (0..SIZE as i32).contains(&y)
+                    {
+                        let at = (y as usize * SIZE + x as usize) * 4;
+                        px[at..at + 4].copy_from_slice(&c);
+                    }
                 }
             }
         }
     }
-
-    /// A box with an outline `w` pixels wide.
-    fn framed(&mut self, [x0, y0, x1, y1]: [i32; 4], r: i32, w: i32, fill: [u8; 4]) {
-        self.rect([x0, y0, x1, y1], r, OUTLINE);
-        self.rect([x0 + w, y0 + w, x1 - w, y1 - w], (r - w).max(0), fill);
-    }
-}
-
-/// The icon as RGBA bytes, SIZE by SIZE.
-pub fn plug() -> Vec<u8> {
-    let mut c = Canvas(CLEAR.repeat(SIZE * SIZE));
-    // the cable, from the bottom edge up into the boot
-    c.framed([52, 86, 76, 128], 0, 4, CABLE);
-    c.rect([56, 86, 62, 128], 0, CABLE_DARK);
-    // the boot that grips the cable
-    c.framed([44, 64, 84, 92], 6, 4, CABLE);
-    c.rect([48, 68, 56, 88], 0, CABLE_DARK);
-    // the clear plug body, with a shaded lower half
-    c.framed([26, 10, 102, 70], 8, 5, BODY);
-    c.rect([31, 46, 97, 65], 3, SHADE);
-    // the latch on its face
-    c.framed([50, 46, 78, 70], 3, 4, SHADE);
-    // eight gold contacts along the top
-    for i in 0..8 {
-        let x = 34 + i * 8;
-        c.rect([x, 15, x + 5, 38], 1, GOLD);
-    }
-    c.0
+    px
 }
 
 #[cfg(test)]
@@ -79,7 +70,7 @@ mod tests {
             enc.set_depth(png::BitDepth::Eight);
             enc.write_header()
                 .unwrap()
-                .write_image_data(&super::plug())
+                .write_image_data(&super::cable())
                 .unwrap();
         }
         std::fs::write(path, png).unwrap();
