@@ -1164,7 +1164,7 @@ function fbRefreshAll() {
   if (!fbEls.actions) return;
   fbEls['dme-panel'].hidden = fbState.module !== 'dme';
   fbEls['tcu-panel'].hidden = fbState.module !== 'tcu';
-  fbEls['ms43-panel'].hidden = fbState.module !== 'ms43';
+  fbEls['ms43-panel'].hidden = fbState.module !== 'ms43' || fbMs43Held();
   fbDmeRefresh();
   fbTcuRefresh();
   fbMs43Refresh();
@@ -1193,6 +1193,7 @@ function fbRefreshAll() {
  * @returns {boolean}
  */
 function fbCustomOptionsAllowed() {
+  if (fbState.module === 'ms43' && fbMs43Held()) return false;
   if (fbDevUi())
     return fbState.module === 'dme' ? fbState.dme.fullBin : !!fbState.module;
   if (fbState.module === 'tcu') return fbState.tcu.sgbd === 'gs20';
