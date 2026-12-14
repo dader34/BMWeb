@@ -1,0 +1,21 @@
+[package]
+name = "bmweb-gateway"
+version = "0.1.0"
+edition = "2021"
+description = "Serves a car's Ethernet diagnostic port (ENET cable) to BMWeb in the browser."
+license = "GPL-3.0-only"
+publish = false
+
+[[bin]]
+name = "bmweb-gateway"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+futures-util = "0.3.34"
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
+tokio-tungstenite = "0.30.0"
+
+[dev-dependencies]
+png = "0.18.1"
