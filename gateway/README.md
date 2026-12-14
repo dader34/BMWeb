@@ -8,6 +8,11 @@ that it is running; closing it stops the gateway.
     cargo run --release -- --headless        # no window, events in the terminal
     cargo run --release -- --listen 0.0.0.0:6802   # serve the LAN as well
 
+BMWeb uses it once opened with `?gateway=enet://127.0.0.1:6802` (kept for
+later visits; `enet://127.0.0.1:6802/169.254.x.x` names the car instead of
+taking the first one found). The Workshop then reaches the car through
+"Ediabas default settings".
+
 It gates nothing: anyone who can reach the port can talk to the car, so keep
 the default address unless a LAN is meant. It connects only to private,
 link-local and loopback addresses, and only to the car's ports (6801, 6811).

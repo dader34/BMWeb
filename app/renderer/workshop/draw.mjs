@@ -130,10 +130,28 @@ const INLINE = new Set([
   'LineBreak',
 ]);
 
+/**
+ * Vehicle interface settings BMWeb does not support, left out: every
+ * interface but EDIABAS (VCI_EDIABAS), which runs on BMWeb's own cable, a
+ * K+DCAN cable or the Ethernet cable through the gateway program, and the
+ * dealer network settings beside them.
+ */
+const LEFT_OUT_SETTINGS = new Set([
+  'VCI_DIRECTHOST',
+  'VCI_OMITEC',
+  'VCI_NVM',
+  'VCI_IVM',
+  'VCI_SIMULATION_MODE',
+  'VCI_PTT',
+  'VCI_RPLUS',
+  'ExtendedConfigStack',
+]);
+
 function node(n, parent) {
   if (typeof n === 'string') return document.createTextNode(n);
   let a = n.a || {};
   if (a.Visibility === 'Collapsed' || a.Visibility === 'Hidden') return null;
+  if (LEFT_OUT_SETTINGS.has(a.Name)) return null;
   // BMWeb leaves out ISTA's history and feedback buttons; the settings button takes the freed place next to close
   if (n.t === 'Button' && parent === 'Grid' && n.tpl) {
     const icon = (JSON.stringify(n.tpl).match(/img:[^"]*/) || [''])[0];

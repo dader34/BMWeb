@@ -28,6 +28,8 @@ function gatewayWsUrl(value) {
   if (/^wss?:\/\//i.test(text)) return text;
   // WiFi adapter address, kept as is
   if (/^adapter(\+ws)?:\/\//i.test(text)) return text;
+  // the car's Ethernet port through the gateway program, kept as is
+  if (/^enet:\/\//i.test(text)) return text;
   if (/^https?:\/\//i.test(text)) return text.replace(/^http/i, 'ws');
   return `ws://${text.includes(':') ? text : `${text}:${GATEWAY_DEFAULT_PORT}`}`;
 }
