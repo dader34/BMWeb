@@ -135,6 +135,7 @@ run node tools/verify/test_faults_page.js
 run node tools/verify/test_tcu_identify.js
 run node tools/verify/test_scanner.js
 run node tools/verify/test_scanner_proc.js
+run node tools/verify/test_scanner_files.js
 run node tools/verify/test_scanner_carinfo.js
 run node tools/verify/test_scanner_faults.js
 run node tools/verify/test_scanner_scan.js

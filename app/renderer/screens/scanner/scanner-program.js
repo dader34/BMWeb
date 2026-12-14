@@ -336,6 +336,51 @@ function scannerProgramKeep(store, value) {
   );
 }
 
+/**
+ * Put the kept session files back on the program's disk, and keep the ones
+ * it writes from now on. The oldest sessions go when the room runs out.
+ * @param {Win32Files} files
+ * @returns {(full: string) => void} called with each file the program wrote
+ */
+function scannerProgramKeepFiles(files) {
+  const K = SCANNER_PROGRAM_KEPT;
+  const folderOf = (path) => path.slice(0, path.lastIndexOf('\\'));
+  /** path -> the file's bytes as characters, oldest first */
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(K.store) || '{}') || {};
+  } catch {
+    saved = {};
+  }
+  for (const [path, text] of Object.entries(saved)) {
+    files.mkdir(folderOf(path));
+    files.writeFile(
+      path,
+      Uint8Array.from(String(text), (c) => c.charCodeAt(0) & 0xff)
+    );
+  }
+  return (full) => {
+    if (!SCANNER_PROGRAM_SESSION_FILE.test(full)) return;
+    const data = files.readFile(full);
+    delete saved[full];
+    if (data && data.length <= K.file) {
+      let text = '';
+      for (let i = 0; i < data.length; i += 8192)
+        text += String.fromCharCode(...data.subarray(i, i + 8192));
+      saved[full] = text;
+    }
+    const size = () =>
+      Object.values(saved).reduce((n, text) => n + text.length, 0);
+    while (size() > K.all) {
+      const oldest = folderOf(Object.keys(saved)[0]);
+      if (oldest === folderOf(full)) break;
+      for (const path of Object.keys(saved))
+        if (folderOf(path) === oldest) delete saved[path];
+    }
+    scannerProgramKeep(K.store, () => JSON.stringify(saved));
+  };
+}
+
 /** Keep the program's registry values once it changes them. */
 function scannerProgramSaveSettings(reg) {
   scannerProgramKeep(SCANNER_PROGRAM_SETTINGS, () =>
@@ -483,6 +528,17 @@ const SCANNER_PROGRAM_DARK = new Map([
   [0x000000, 0x4a4a4a],
 ]);
 
+/**
+ * Session files kept in the browser: the store, the largest file kept and
+ * the room for all of them, in bytes.
+ */
+const SCANNER_PROGRAM_KEPT = {
+  store: 'bmweb-scanner-program-files-v1',
+  file: 200000,
+  all: 1500000,
+};
+/** A file in one of the program's session folders. */
+const SCANNER_PROGRAM_SESSION_FILE = /^C:\\BMWSCAN140\\[^\\]+\\[^\\]+$/i;
 /** Dumps the program saves in its session folder without asking where. */
 const SCANNER_PROGRAM_OWN_SAVE = /^C:\\BMWSCAN140\\[^\\]+\\[^\\]+\.BIN$/i;
 /** Quiet time after the program's last write to a file it is saving, before the download. */
@@ -1001,8 +1057,10 @@ class ScannerProgram {
         SCANNER_PROGRAM_INI.path,
         new TextEncoder().encode(ini)
       );
+    const keep = scannerProgramKeepFiles(host.files);
     host.files.onChange = (full) => {
       this.written(full);
+      keep(full);
       if (full.toUpperCase() === SCANNER_PROGRAM_INI.path.toUpperCase())
         scannerProgramKeep(SCANNER_PROGRAM_INI.store, () =>
           new TextDecoder().decode(
@@ -1510,4 +1568,5 @@ if (typeof module !== 'undefined' && module.exports)
     SCANNER_PROGRAM_REL,
     ScannerProgramKline,
     ScannerProgramCable,
+    scannerProgramKeepFiles,
   };
