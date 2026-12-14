@@ -53,6 +53,12 @@ const KINDS = [
   ['-scanner.zip', 'BMWeb Scanner on its own, offline.'],
   ['-tool32.zip', 'Web32 (Tool32) on its own, offline.'],
   ['-webkfp.zip', 'WebKFP on its own, offline.'],
+  [
+    '-tis.zip',
+    "TIS (BMW's workshop manuals, 12/2007) on its own: the program and its " +
+      'database. Serve the unzipped folder over a local web server; each ' +
+      'document is fetched from the internet when it is opened.',
+  ],
 ];
 
 /**
