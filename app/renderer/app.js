@@ -128,6 +128,50 @@ function showSettings() {
   tourRow.appendChild(tourBtn);
   wrap.appendChild(tourRow);
 
+  const testerRow = document.createElement('div');
+  testerRow.className = 'setting-row';
+  const testerOn = typeof testerNcsOn === 'function' && testerNcsOn();
+  testerRow.innerHTML = testerOn
+    ? `
+    <div class="setting-text">
+      <div class="setting-title">Tester access</div>
+      <div class="setting-desc">The original NCS Expert opens from the Coding
+        tile in this browser.</div>
+    </div>
+    <button class="btn" id="set-tester-off">Turn off</button>`
+    : `
+    <div class="setting-text">
+      <div class="setting-title">Tester access</div>
+      <div class="setting-desc">Enter the code you were given to try the
+        original NCS Expert.</div>
+      <div class="setting-desc" id="set-tester-msg"></div>
+    </div>
+    <div class="setting-btns">
+      <input class="tester-code" id="set-tester-code" type="text"
+        spellcheck="false" autocomplete="off" placeholder="Code" />
+      <button class="btn" id="set-tester-go">Unlock</button>
+    </div>`;
+  if (testerOn)
+    testerRow.querySelector('#set-tester-off').onclick = () => {
+      Settings.set('testerNcs', false);
+      showSettings();
+    };
+  else {
+    const input = testerRow.querySelector('#set-tester-code');
+    const go = async () => {
+      if (!input.value.trim()) return;
+      if (await testerUnlock(input.value)) return showSettings();
+      testerRow.querySelector('#set-tester-msg').textContent =
+        'That code is not right.';
+    };
+    testerRow.querySelector('#set-tester-go').onclick = go;
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') go();
+    });
+  }
+  wrap.appendChild(testerRow);
+
   const betaRow = document.createElement('div');
   betaRow.className = 'setting-row';
   const betaOn = Settings.get('betaReports', true) !== false;

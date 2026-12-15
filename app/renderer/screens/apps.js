@@ -208,7 +208,15 @@ const APP_REGISTRY = [
     short: 'Change car configuration',
     desc: 'Change car configurations',
     tag: 'NCS',
-    open: () => (typeof showNcsExpert === 'function' ? showNcsExpert() : null),
+    // testers with the code get the original NCS Expert
+    open: () =>
+      typeof testerNcsOn === 'function' &&
+      testerNcsOn() &&
+      typeof showNcsProgram === 'function'
+        ? showNcsProgram()
+        : typeof showNcsExpert === 'function'
+          ? showNcsExpert()
+          : null,
     hasData: async () =>
       typeof showNcsExpert === 'function' &&
       (typeof codingReady !== 'function' || codingReady()),
