@@ -37,7 +37,8 @@
   // ---- IndexedDB handle store ----
   const DB = 'bmweb-offline';
   const STORE = 'fs';
-  const KEY = 'root';
+  // each copy on disk remembers its own folder: copies hold different data
+  const KEY = `root:${typeof location !== 'undefined' ? location.pathname.replace(/[^/]*$/, '') : ''}`;
   const DB_VERSION = 1;
 
   /**

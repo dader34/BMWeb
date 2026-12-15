@@ -155,7 +155,7 @@ class TisSql {
       if (!folder) throw new Error('the database is not in the folder');
       const url = (text) =>
         URL.createObjectURL(new Blob([text], { type: 'text/javascript' }));
-      this.local = { folder, sqlite: url(sqlite), wasm };
+      this.local = { folder, sqlite, wasm };
       this.worker = new Worker(url(`${zstd}\n${worker}`));
     }
     this.worker.onmessage = (e) => {
