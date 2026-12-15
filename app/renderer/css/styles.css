@@ -10666,3 +10666,22 @@ html .apps-list.home .home-search input[type]:focus-visible {
 .nav-lock-notice[hidden] {
   display: none;
 }
+
+/* Settings: the tester code box */
+.tester-code {
+  width: 140px;
+  height: 34px;
+  padding: 0 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.tester-code:focus {
+  outline: none;
+  border-color: var(--amber);
+}
