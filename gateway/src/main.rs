@@ -15,6 +15,7 @@ use bmweb_gateway::update::{Phase, Updater, VERSION};
 use bmweb_gateway::{run, Options, Shared, Status, DEFAULT_LISTEN};
 use eframe::egui;
 
+mod appicon;
 mod icon;
 
 /// How often the window redraws from the status, ms.
@@ -196,11 +197,7 @@ fn main() {
             .with_title("BMWeb gateway")
             .with_inner_size([400.0, 380.0])
             .with_min_inner_size([320.0, 300.0])
-            .with_icon(egui::IconData {
-                rgba: icon::cable(),
-                width: icon::SIZE as u32,
-                height: icon::SIZE as u32,
-            }),
+            .with_icon(icon_data(false)),
         ..Default::default()
     };
     let shown = eframe::run_native(
@@ -227,6 +224,7 @@ fn main() {
                     updater,
                     restart,
                     icon: None,
+                    dock: false,
                 }))
             }
         }),
@@ -277,38 +275,18 @@ fn light(ui: &mut egui::Ui, colour: egui::Color32, name: &str, state: &str) {
     });
 }
 
-/// The program's icon with a badge: a green tick when BMWeb is connected,
-/// else a grey circle with a dash.
-fn badge(ui: &mut egui::Ui, icon: &egui::TextureHandle, connected: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
-    let p = ui.painter();
-    p.image(
-        icon.id(),
-        rect,
-        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-        egui::Color32::WHITE,
-    );
-    let c = rect.right_bottom() - egui::vec2(7.0, 7.0);
-    p.circle(
-        c,
-        7.0,
-        if connected { GREEN } else { GREY },
-        egui::Stroke::new(1.5, ui.visuals().panel_fill),
-    );
-    let white = egui::Stroke::new(2.0, egui::Color32::WHITE);
-    if connected {
-        p.line_segment(
-            [c + egui::vec2(-3.5, 0.0), c + egui::vec2(-1.0, 2.5)],
-            white,
-        );
-        p.line_segment(
-            [c + egui::vec2(-1.0, 2.5), c + egui::vec2(3.5, -2.5)],
-            white,
-        );
-    } else {
-        p.line_segment([c + egui::vec2(-3.5, 0.0), c + egui::vec2(3.5, 0.0)], white);
+/// Whether BMWeb is connected: the gateway serves and a tab is open.
+fn connected(s: &Status) -> bool {
+    s.listening.is_some() && s.error.is_none() && s.clients > 0
+}
+
+/// The badged icon for a state, as the toolkit takes it.
+fn icon_data(connected: bool) -> egui::IconData {
+    egui::IconData {
+        rgba: icon::badged(connected),
+        width: icon::SIZE as u32,
+        height: icon::SIZE as u32,
     }
-    response
 }
 
 /// The window: whether it runs, who is connected, and what happened.
@@ -335,8 +313,10 @@ struct Window {
     updater: Arc<Updater>,
     /// set when the window closes to start the updated program
     restart: Arc<AtomicBool>,
-    /// the program's icon, made on the first frame
-    icon: Option<egui::TextureHandle>,
+    /// the badged icon in the header, and the state it shows
+    icon: Option<(bool, egui::TextureHandle)>,
+    /// the state the Dock or taskbar icon shows; it starts as not connected
+    dock: bool,
 }
 
 /// The window's pages.
@@ -365,7 +345,7 @@ impl Window {
 }
 
 impl eframe::App for Window {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(REDRAW_MS));
         if self.counted.elapsed() > Duration::from_millis(COUNT_MS) {
             self.counted = Instant::now();
@@ -380,16 +360,21 @@ impl eframe::App for Window {
         let update = self.updater.phase();
         // read before the status is locked below: it locks the status itself
         let busy = self.updater.busy();
-        let icon = self
-            .icon
-            .get_or_insert_with(|| {
-                let image = egui::ColorImage::from_rgba_unmultiplied(
-                    [icon::SIZE, icon::SIZE],
-                    &icon::cable(),
-                );
-                ctx.load_texture("icon", image, egui::TextureOptions::LINEAR)
-            })
-            .clone();
+        let now = self.status.lock().map(|s| connected(&s)).unwrap_or(false);
+        // the icons change only when the state does
+        if self.icon.as_ref().is_none_or(|(shown, _)| *shown != now) {
+            let data = icon_data(now);
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([icon::SIZE, icon::SIZE], &data.rgba);
+            let texture = ctx.load_texture("icon", image, egui::TextureOptions::LINEAR);
+            if self.dock != now {
+                appicon::show(frame, &data.rgba);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(data))));
+                self.dock = now;
+            }
+            self.icon = Some((now, texture));
+        }
+        let icon = self.icon.as_ref().map(|(_, t)| t.clone());
         egui::CentralPanel::default().show(ctx, |ui| {
             let Ok(s) = self.status.lock() else { return };
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -399,12 +384,14 @@ impl eframe::App for Window {
                 (None, Some(_)) => ("Running", String::new()),
                 _ => ("Starting", String::new()),
             };
-            let connected = s.listening.is_some() && s.error.is_none() && s.clients > 0;
             ui.horizontal(|ui| {
                 ui.heading("BMWeb gateway");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let state = if connected { "BMWeb connected" } else { "BMWeb not connected" };
-                    badge(ui, &icon, connected).on_hover_text(format!("{title}, {state}"));
+                    let state = if now { "BMWeb connected" } else { "BMWeb not connected" };
+                    if let Some(icon) = &icon {
+                        ui.add(egui::Image::new((icon.id(), egui::vec2(36.0, 36.0))))
+                            .on_hover_text(format!("{title}, {state}"));
+                    }
                 });
             });
             if !problem.is_empty() {

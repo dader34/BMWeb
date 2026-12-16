@@ -164,7 +164,11 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "futures-util",
+ "objc2 0.5.3",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
  "png",
+ "raw-window-handle",
  "reqwest",
  "ring",
  "rustls",
@@ -173,6 +177,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tokio-tungstenite",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
