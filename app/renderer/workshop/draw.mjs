@@ -335,6 +335,8 @@ function gatewayPortField() {
 /** A padding on the left side only, as ISTA writes a tab header's, and the room kept right of its label. */
 const LEFT_ONLY = /^\s*[1-9][\d.]*(?:[ ,]+0(?:\.0+)?){3}\s*$/;
 const TAB_LABEL_INSET = '6px';
+/** Black, as an element's style gives it back. */
+const BLACK = 'rgb(0, 0, 0)';
 
 /**
  * Whether a drawing node has any text in it, its own or its children's.
@@ -1267,7 +1269,7 @@ function tabs(el, n, kids) {
   el.style.display = 'flex';
   el.style.flexDirection = 'column';
   const row = document.createElement('div');
-  row.style.cssText = 'display:flex;flex:0 0 auto;gap:2px;background:#e6e6e6';
+  row.style.cssText = 'display:flex;flex:0 0 auto;gap:2px';
   for (const k of shown) {
     const a = k.a || {};
     const label = a.Header ?? a.HeaderPar;
@@ -1294,6 +1296,15 @@ function tabs(el, n, kids) {
     h.style.cssText = `padding:6px 14px;white-space:nowrap;${k === picked ? 'background:#fff;font-weight:bold' : 'background:#ccc'}${a.IsEnabled === 'False' ? ';color:#888' : ''}`;
     if (a.Width) h.style.minWidth = `${parseFloat(a.Width)}px`;
     row.append(h);
+  }
+  // the bar behind the headers: what their cut corners show, else light grey;
+  // black headers stand on a black bar, with the gaps between them left light
+  const corner = row.querySelector('svg :not([fill="none"])');
+  row.style.background = corner ? corner.getAttribute('fill') : '#e6e6e6';
+  if ([...row.children].some((h) => h.style.backgroundColor === BLACK)) {
+    const rest = document.createElement('div');
+    rest.style.cssText = `flex:1 1 auto;background:${BLACK}`;
+    row.append(rest);
   }
   if (row.children.length) el.append(row);
   if (!picked) return;
