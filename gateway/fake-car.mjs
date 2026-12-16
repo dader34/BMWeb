@@ -126,6 +126,30 @@ if (profileAt > 0) {
   }
 }
 
+/** The supply voltage the car reports. */
+const SUPPLY_VOLTS = 13.8;
+/** Supply voltage reads any module answers, by identifier: volts per count. */
+const SUPPLY_READS = {
+  // terminal 15
+  0xdad1: 0.1,
+  // terminal 30 and its switched feeds
+  0xdad8: 0.1,
+  0xdada: 0.1,
+  0xdadb: 0.1,
+  0xdadd: 0.1,
+  // battery voltage at the engine electronics
+  0x460a: 0.015,
+};
+
+/** The answer to a supply voltage read, or null for any other identifier. */
+function supply(did) {
+  const step = SUPPLY_READS[did];
+  if (!step) return null;
+  const counts = Buffer.alloc(2);
+  counts.writeUInt16BE(Math.round(SUPPLY_VOLTS / step));
+  return counts;
+}
+
 /** The address every UDS module answers. */
 const FUNCTIONAL = 0xdf;
 /** Bit in a sub-function asking for no positive answer. */
@@ -193,7 +217,7 @@ function answer(unit, req) {
                   : followed(module, did) ||
                     (module.written && module.written[did]) ||
                     (module.reads && module.reads[did]) ||
-                    null;
+                    supply(did);
     if (!data) return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
     return Buffer.concat([Buffer.from([0x62, rest[0], rest[1]]), data]);
   }
