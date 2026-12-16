@@ -91,6 +91,8 @@ const MODULES = {
       0x3f06: withLength(Buffer.from(FA, 'hex')),
       // the default diagnostic session
       0xf186: Buffer.from([0x01]),
+      // the version of the stored list of installed software
+      0x3f1a: Buffer.from([0x01]),
     },
   },
 };

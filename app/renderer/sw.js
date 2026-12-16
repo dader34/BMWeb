@@ -4,7 +4,7 @@
 // SHELL_CACHE is stamped with the commit at deploy.
 const SHELL_CACHE = 'bmweb-shell-dev';
 // Bump only to force every cached payload to be fetched again.
-const DATA_CACHE = 'bmweb-data-v1';
+const DATA_CACHE = 'bmweb-data-v2';
 
 // Program packs fetched from the mirrors, and the Workshop program's files; kept across releases.
 const PACK_CACHE = 'bmweb-program-packs-v1';
