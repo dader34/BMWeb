@@ -78,6 +78,7 @@ const THEMES = [
   { id: 'metal', name: 'Brushed Metal' },
   { id: 'brackets', name: 'Brackets' },
   { id: 'gt1', name: 'GT1' },
+  { id: 'christmas', name: 'Christmas' },
 ];
 
 /** Favicon edge, px. */

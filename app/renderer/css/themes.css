@@ -1514,3 +1514,97 @@ html[data-theme='brackets'] .splash-logo,
 html[data-theme='brackets'] .brand-logo {
   border-radius: 999px !important;
 }
+
+/* Christmas: pine green night, cranberry top bar, gold accent. Snow falls
+   behind the panels (core/snow.js), so the page itself stays readable. */
+html[data-theme='christmas'] {
+  --bg: #0a1712;
+  --panel: #10211a;
+  --panel-2: #142a21;
+  --raised: #1a3329;
+  --line: #234538;
+  --line-bright: #31604d;
+  --ink: #f5f3ec;
+  --ink-dim: #a9bdb2;
+  --ink-faint: #6f8a7d;
+  --amber: #f0c75e; /* gold */
+  --amber-soft: #c99f3a;
+  --amber-glow: rgba(240, 199, 94, 0.16);
+  --amber-ink: #10211a;
+  --red: #ff5c5c;
+  --green: #4fd68f;
+  --cyan: #8fd8ff;
+  --shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.85);
+  --sb-thumb: #234538;
+  --sb-thumb-hover: #f0c75e;
+  --gauge-track: #0a1712;
+  --gauge-fill: #f0c75e;
+  /* logo */
+  --logo-bg: #10211a;
+  --logo-border: #f0c75e;
+  --logo-quad-1: #f5f3ec;
+  --logo-quad-2: #d63a3a;
+  --logo-inner-border: #0a1712;
+}
+/* the sky sits on html so the snow layer can fall between it and the page */
+html[data-theme='christmas'] {
+  background:
+    radial-gradient(1200px 600px at 80% -10%, #1b3a5a 0%, transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, #173826 0%, transparent 55%),
+    #0a1712 !important;
+}
+html[data-theme='christmas'] body {
+  background: transparent !important;
+}
+html[data-theme='christmas'] .topbar {
+  position: relative;
+  background: linear-gradient(180deg, #8c1d27, #5e1119);
+  border-bottom: none;
+}
+/* candy-cane stripe under the top bar */
+html[data-theme='christmas'] .topbar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -3px;
+  height: 3px;
+  background: repeating-linear-gradient(
+    -45deg,
+    #f5f3ec 0 6px,
+    #d63a3a 6px 12px
+  );
+  pointer-events: none;
+}
+html[data-theme='christmas'] .topbar .crumb,
+html[data-theme='christmas'] .topbar .crumb-sep {
+  color: rgba(255, 240, 235, 0.78);
+}
+html[data-theme='christmas'] .fkeybar {
+  background: linear-gradient(180deg, #10211a, #0a1712);
+}
+html[data-theme='christmas'] .splash {
+  background: radial-gradient(120% 120% at 50% 35%, #173826 0%, #0a1712 70%);
+}
+html[data-theme='christmas'] .btn.primary {
+  background: #f0c75e;
+  border-color: #f0c75e;
+  color: #10211a;
+}
+.sw-christmas {
+  background:
+    radial-gradient(circle at 30% 30%, #fff 0 2px, transparent 2.5px),
+    radial-gradient(circle at 70% 20%, #fff 0 1.5px, transparent 2px),
+    radial-gradient(circle at 55% 60%, #fff 0 2px, transparent 2.5px),
+    radial-gradient(circle at 20% 75%, #fff 0 1.5px, transparent 2px),
+    linear-gradient(180deg, #8c1d27 0 30%, #10211a 30%);
+}
+/* the snow layer; core/snow.js only adds it under this skin */
+#snow {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -1;
+  pointer-events: none;
+}
