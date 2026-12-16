@@ -10,8 +10,9 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::process::{Child, Command};
@@ -27,6 +28,10 @@ const POLL_MS: u64 = 500;
 const CALL_MS: u64 = 900_000;
 /// How often a running engine is checked for having stopped, ms.
 const WATCH_MS: u64 = 2000;
+/// The most engine log lines put in the activity at once.
+const LOG_BURST: usize = 20;
+/// The longest line put in the activity, in characters.
+const LINE_CHARS: usize = 240;
 /// Answers 200 once the service is up.
 const READY_PATH: &str = "/v3/api-docs";
 /// Java heap for the engine.
@@ -382,6 +387,25 @@ pub fn connect_allowed(path: &str, body: Option<&Value>) -> Result<(), String> {
     }
 }
 
+/// A warning or error line of the service's log, shortened for the activity.
+pub fn engine_line(line: &str) -> Option<String> {
+    let (kind, rest) = [("WARN", "warning"), ("ERROR", "error"), ("FATAL", "error")]
+        .iter()
+        .find_map(|(level, kind)| {
+            let mark = format!("] [{level}] [");
+            line.find(&mark).map(|at| (*kind, &line[at + mark.len()..]))
+        })?;
+    let rest = rest.split_once("] ").map_or(rest, |(_, r)| r);
+    let (class, message) = rest.split_once(": ")?;
+    let class = class.rsplit('.').next().unwrap_or(class);
+    Some(
+        format!("engine {kind}: {class}: {message}")
+            .chars()
+            .take(LINE_CHARS)
+            .collect(),
+    )
+}
+
 /// What the engine needs to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Setup {
@@ -473,6 +497,8 @@ fn bundles() -> Vec<PathBuf> {
         dirs.push(exe_dir.join("psdz"));
         dirs.push(exe_dir.join("../Resources/psdz"));
     }
+    // where the first-time setup puts it
+    dirs.push(installed());
     dirs
 }
 
@@ -503,7 +529,6 @@ fn find_data(bundles: &[PathBuf]) -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("BMWEB_PSDZ_DATA") {
         return Some(PathBuf::from(d));
     }
-    // TODO: fetch the PSdZ data from the mirror when none is bundled or set.
     bundles
         .iter()
         .map(|b| b.join("data"))
@@ -540,6 +565,21 @@ pub fn locate() -> Result<Setup, String> {
         ediabas: home.join("ediabas"),
         logs: home.join("logs"),
     })
+}
+
+/// Where the first-time setup puts the engine: `runtime`, `webservice` and `data`.
+pub fn installed() -> PathBuf {
+    home().join("psdz")
+}
+
+/// The java program in a runtime folder, if it holds one.
+pub fn java_at(runtime: &Path) -> Option<PathBuf> {
+    java_in(runtime)
+}
+
+/// The service's jar in a folder, if it holds one.
+pub fn jar_at(webservice: &Path) -> Option<PathBuf> {
+    jar_in(webservice)
 }
 
 /// The engine's state, as the window and BMWeb see it.
@@ -581,6 +621,12 @@ impl State {
     }
 }
 
+/// The store that fetches data into a setup's data folder.
+fn store_for(setup: &Result<Setup, String>) -> Option<Arc<crate::psdzdata::Store>> {
+    let data = setup.as_ref().ok()?.data.clone();
+    Some(Arc::new(crate::psdzdata::Store::new(data)))
+}
+
 /// A running service.
 struct Running {
     child: Child,
@@ -590,16 +636,35 @@ struct Running {
 /// The programming engine: starts the service on demand, relays calls to it,
 /// and stops it with the gateway.
 pub struct Engine {
-    setup: Result<Setup, String>,
+    /// what the engine starts from; set again once a first-time setup ends
+    setup: std::sync::RwLock<Result<Setup, String>>,
     allow_writes: bool,
     status: Shared,
     state: watch::Sender<State>,
     run: tokio::sync::Mutex<Option<Running>>,
     http: reqwest::Client,
     /// data files fetched from the mirrors when a call needs them
-    store: Option<crate::psdzdata::Store>,
+    store: std::sync::RwLock<Option<Arc<crate::psdzdata::Store>>>,
     /// each open connection's car address, by connection id
     cars: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// calls being relayed now
+    calls: AtomicUsize,
+}
+
+/// Counts one call as running until it is dropped.
+struct InCall<'a>(&'a AtomicUsize);
+
+impl<'a> InCall<'a> {
+    fn new(calls: &'a AtomicUsize) -> InCall<'a> {
+        calls.fetch_add(1, Ordering::SeqCst);
+        InCall(calls)
+    }
+}
+
+impl Drop for InCall<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl fmt::Debug for Engine {
@@ -632,19 +697,17 @@ impl Engine {
                 s.note("programming engine: writes to the car are enabled");
             }
         }
-        let store = setup
-            .as_ref()
-            .ok()
-            .map(|s| crate::psdzdata::Store::new(s.data.clone()));
+        let store = store_for(&setup);
         Arc::new(Engine {
-            setup,
+            setup: std::sync::RwLock::new(setup),
             allow_writes,
             status,
             state: watch::channel(first).0,
             run: tokio::sync::Mutex::new(None),
             http: crate::psdzdata::web_client(),
-            store,
+            store: std::sync::RwLock::new(store),
             cars: std::sync::Mutex::new(std::collections::HashMap::new()),
+            calls: AtomicUsize::new(0),
         })
     }
 
@@ -655,9 +718,46 @@ impl Engine {
         Engine::new(locate(), writes, status)
     }
 
+    fn setup(&self) -> Result<Setup, String> {
+        match self.setup.read() {
+            Ok(s) => s.clone(),
+            Err(_) => Err("the engine's setup is unknown".into()),
+        }
+    }
+
+    fn store(&self) -> Option<Arc<crate::psdzdata::Store>> {
+        self.store.read().ok().and_then(|s| s.clone())
+    }
+
+    /// Looks for the engine again, after a first-time setup put it in place.
+    pub fn relocate(&self) {
+        if !matches!(self.state(), State::NotInstalled(_)) {
+            return;
+        }
+        let found = locate();
+        let state = match &found {
+            Ok(_) => State::Idle,
+            Err(why) => State::NotInstalled(why.clone()),
+        };
+        if let (Ok(mut store), Ok(mut setup)) = (self.store.write(), self.setup.write()) {
+            *store = store_for(&found);
+            *setup = found;
+        }
+        self.set(state);
+    }
+
     /// The folder programming data is kept in, when the engine is installed.
     pub fn data_dir(&self) -> Option<PathBuf> {
-        self.setup.as_ref().ok().map(|s| s.data.clone())
+        self.setup().ok().map(|s| s.data)
+    }
+
+    /// Whether the engine is starting, relaying a call or fetching data.
+    pub fn busy(&self) -> bool {
+        self.calls.load(Ordering::SeqCst) > 0
+            || self.state() == State::Starting
+            || self
+                .store()
+                .is_some_and(|s| s.subscribe().borrow().total > 0)
     }
 
     pub fn state(&self) -> State {
@@ -671,7 +771,7 @@ impl Engine {
 
     /// Follows the downloads of programming data, when the engine is installed.
     pub fn downloads(&self) -> Option<watch::Receiver<crate::psdzdata::Download>> {
-        self.store.as_ref().map(crate::psdzdata::Store::subscribe)
+        self.store().map(|s| s.subscribe())
     }
 
     fn set(&self, state: State) {
@@ -683,7 +783,7 @@ impl Engine {
 
     /// The service's port, starting it first if it is not running.
     pub async fn ready(self: &Arc<Self>) -> Result<u16, String> {
-        let setup = self.setup.as_ref().map_err(Clone::clone)?;
+        let setup = &self.setup()?;
         let mut run = self.run.lock().await;
         if let Some(r) = run.as_mut() {
             match r.child.try_wait() {
@@ -698,7 +798,7 @@ impl Engine {
             }
         }
         self.set(State::Starting);
-        if let Some(store) = &self.store {
+        if let Some(store) = self.store() {
             let say = |line: String| note(&self.status, line);
             if let Err(e) = store.ensure_startup(&say).await {
                 note(&self.status, format!("programming data: {e}"));
@@ -715,6 +815,7 @@ impl Engine {
                     format!("programming engine ready on port {port}"),
                 );
                 tokio::spawn(self.clone().watch_exit());
+                tokio::spawn(self.clone().follow_log(setup.logs.join("engine.log"), port));
                 Ok(port)
             }
             Err(e) => {
@@ -790,25 +891,96 @@ impl Engine {
         }
     }
 
+    /// Puts the service's warnings and errors in the activity while it runs.
+    async fn follow_log(self: Arc<Self>, log: PathBuf, port: u16) {
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        let Ok(mut file) = tokio::fs::File::open(&log).await else {
+            return;
+        };
+        // what it logged while starting is left in the file
+        if file.seek(std::io::SeekFrom::End(0)).await.is_err() {
+            return;
+        }
+        let mut unread = Vec::new();
+        loop {
+            tokio::time::sleep(Duration::from_millis(WATCH_MS)).await;
+            let running = self.run.lock().await.as_ref().map(|r| r.port);
+            if running != Some(port) || file.read_to_end(&mut unread).await.is_err() {
+                return;
+            }
+            let whole = unread
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |i| i + 1);
+            let text = String::from_utf8_lossy(&unread[..whole]).into_owned();
+            unread.drain(..whole);
+            let lines: Vec<String> = text.lines().filter_map(engine_line).collect();
+            for line in lines.iter().take(LOG_BURST) {
+                note(&self.status, line.as_str());
+            }
+            if lines.len() > LOG_BURST {
+                note(
+                    &self.status,
+                    format!(
+                        "engine: {} more warnings; see {}",
+                        lines.len() - LOG_BURST,
+                        log.display()
+                    ),
+                );
+            }
+        }
+    }
+
     /// Stops the service if it runs.
     pub async fn stop(&self) {
         if let Some(mut r) = self.run.lock().await.take() {
             let _ = r.child.kill().await;
             note(&self.status, "programming engine stopped");
         }
-        if self.setup.is_ok() {
+        if self.setup().is_ok() {
             self.set(State::Idle);
         }
     }
 
     /// Relays one call to the service, refusing what the allow-list does not
-    /// pass.
+    /// pass, and puts what came of it in the activity.
     pub async fn call(
         self: &Arc<Self>,
         method: &str,
         path: &str,
         body: Option<&Value>,
     ) -> Result<Reply, String> {
+        let started = Instant::now();
+        let reply = self.relay(method, path, body).await;
+        let method = method.to_ascii_uppercase();
+        let route = path.split('?').next().unwrap_or(path);
+        let line = match &reply {
+            // reads repeat: without a time, the same one counts up on its line
+            Ok(r) if (200..300).contains(&r.status) => match classify(&method, path) {
+                Access::Write => format!(
+                    "programming: {method} {route} done ({:.1} s)",
+                    started.elapsed().as_secs_f64()
+                ),
+                _ => format!("programming: {method} {route}"),
+            },
+            Ok(r) => format!("programming: {method} {route} answered {}", r.status),
+            Err(e) if e.starts_with("refused") => format!("programming: {e}"),
+            Err(e) => format!("programming: {method} {route} failed: {e}"),
+        };
+        note(
+            &self.status,
+            line.chars().take(LINE_CHARS).collect::<String>(),
+        );
+        reply
+    }
+
+    async fn relay(
+        self: &Arc<Self>,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Reply, String> {
+        let _running = InCall::new(&self.calls);
         let method = method.to_ascii_uppercase();
         match classify(&method, path) {
             Access::Read => {}
@@ -827,6 +999,11 @@ impl Engine {
             .and_then(Value::as_str)
             .map(str::to_string);
         let port = self.ready().await?;
+        // a series' planning data is fetched when a call first names it
+        if let Some(store) = self.store() {
+            let say = |line: String| note(&self.status, line);
+            store.ensure_series(path, body, &say).await?;
+        }
         // what an execution or a software check needs is fetched first
         if let Some(b) = body {
             if path.starts_with("/macros/checkswes") {
@@ -872,7 +1049,7 @@ impl Engine {
 
     /// Fetches the data files a request or reply names that are not here yet.
     async fn fetch_needed(&self, json: &Value) -> Result<(), String> {
-        let Some(store) = &self.store else {
+        let Some(store) = self.store() else {
             return Ok(());
         };
         let files = crate::psdzdata::needed_files(json);
@@ -882,7 +1059,7 @@ impl Engine {
 
     /// Fetches every file of the software a plan or a list of ids names.
     async fn fetch_software(&self, json: &Value) -> Result<(), String> {
-        let Some(store) = &self.store else {
+        let Some(store) = self.store() else {
             return Ok(());
         };
         let ids = crate::psdzdata::software_ids(json);
@@ -952,6 +1129,27 @@ fn free_port() -> std::io::Result<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the log's warnings and errors are kept, without date and package.
+    #[test]
+    fn engine_log_lines_are_shortened() {
+        let warn = "26-12-15 21:50:02,208 [http-nio-127.0.0.1-53792-exec-9] [WARN] [[]] com.bmw.psdz.vehicle.connection.wrapper.DServer: logical link HU_CIC_63_ETHERNET is still in use (state=772)";
+        assert_eq!(
+            engine_line(warn).as_deref(),
+            Some("engine warning: DServer: logical link HU_CIC_63_ETHERNET is still in use (state=772)")
+        );
+        let fatal = "26-12-15 16:05:53,010 [main] [FATAL] [[]] com.bmw.psdz.common.base.file.Files: resource x not found";
+        assert_eq!(
+            engine_line(fatal).as_deref(),
+            Some("engine error: Files: resource x not found")
+        );
+        let info = "26-12-15 16:05:53,676 [main] [INFO] [[]] com.bmw.psdz.api.impl.bf.ConfigurationBF: API: getPSdZProperties() started";
+        assert_eq!(engine_line(info), None);
+        assert_eq!(
+            engine_line("Parameters: pProperties=[{DealerID=1234}]"),
+            None
+        );
+    }
 
     #[test]
     fn reads_and_plans_pass() {

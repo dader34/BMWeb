@@ -12,6 +12,8 @@
 
 pub mod psdz;
 pub mod psdzdata;
+pub mod setup;
+pub mod update;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -46,7 +48,7 @@ const DISCOVER_MAX_MS: u64 = 10000;
 /// How long a connection to the car may take, ms.
 const CONNECT_MS: u64 = 5000;
 /// Log lines kept for the window.
-const LOG_LINES: usize = 200;
+const LOG_LINES: usize = 500;
 
 /// Where the gateway listens and where it finds the car.
 #[derive(Clone, Debug)]
@@ -86,6 +88,9 @@ pub struct Status {
     pub psdz: psdz::State,
     /// recent events, oldest first
     pub log: Vec<String>,
+    /// the newest event, and how often it came again in a row
+    pub newest: String,
+    pub repeats: usize,
     /// also print events to the terminal
     pub echo: bool,
 }
@@ -97,6 +102,16 @@ impl Status {
         if self.echo {
             println!("{line}");
         }
+        // an event that comes again counts up on its line
+        if line == self.newest {
+            self.repeats += 1;
+            if let Some(last) = self.log.last_mut() {
+                *last = format!("{line} ({} times)", self.repeats + 1);
+            }
+            return;
+        }
+        self.newest.clone_from(&line);
+        self.repeats = 0;
         self.log.push(line);
         if self.log.len() > LOG_LINES {
             self.log.remove(0);
@@ -481,6 +496,16 @@ fn psdz_state(opts: &Options) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An event that repeats takes one line with a count.
+    #[test]
+    fn a_repeated_event_counts_up_on_one_line() {
+        let mut s = Status::default();
+        for line in ["a", "b", "b", "b", "a"] {
+            s.note(line);
+        }
+        assert_eq!(s.log, ["a", "b (3 times)", "a"]);
+    }
 
     #[test]
     fn only_local_networks_are_allowed() {
