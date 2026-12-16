@@ -4,7 +4,8 @@
  *
  * - Only bytes and modem lines move; all gates stay in this page.
  * - The gateway has no gate of its own: anyone who reaches it can drive the car.
- * - An https page needs wss://; ws:// is blocked as mixed content.
+ * - An https page needs wss://; ws:// is blocked as mixed content, except to
+ *   this computer itself (localhost, 127.0.0.1, [::1]).
  * - Protocol: `bmweb gateway` JSON control frames plus binary wire frames.
  */
 /* exported GatewayPort, gatewayWsUrl, gatewaySetting */
@@ -32,6 +33,25 @@ function gatewayWsUrl(value) {
   if (/^enet:\/\//i.test(text)) return text;
   if (/^https?:\/\//i.test(text)) return text.replace(/^http/i, 'ws');
   return `ws://${text.includes(':') ? text : `${text}:${GATEWAY_DEFAULT_PORT}`}`;
+}
+
+/**
+ * Whether a socket URL points at this computer, which an https page may open over ws://.
+ * @param {string} url
+ * @returns {boolean}
+ */
+function gatewayOnThisComputer(url) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host === '[::1]' ||
+      /^127(\.\d{1,3}){3}$/.test(host)
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -101,7 +121,11 @@ class GatewayPort {
   async dial() {
     if (typeof WebSocket === 'undefined')
       throw new Error('this browser has no WebSocket');
-    if (/^ws:\/\//i.test(this.url) && location.protocol === 'https:')
+    if (
+      /^ws:\/\//i.test(this.url) &&
+      location.protocol === 'https:' &&
+      !gatewayOnThisComputer(this.url)
+    )
       throw new Error(
         `${this.url} cannot be opened from an https page (the browser blocks ` +
           'a plain ws:// socket as mixed content). Use a wss:// gateway, or ' +
