@@ -91,8 +91,8 @@ const MODULES = {
       0x3f06: withLength(Buffer.from(FA, 'hex')),
       // the default diagnostic session
       0xf186: Buffer.from([0x01]),
-      // the version of the stored list of installed software
-      0x3f1a: Buffer.from([0x01]),
+      // the layout version of the stored list of installed software; the engine writes 4, 5 or 6
+      0x3f1a: Buffer.from([0x05]),
     },
   },
 };
@@ -150,6 +150,35 @@ function supply(did) {
   const counts = Buffer.alloc(2);
   counts.writeUInt16BE(Math.round(SUPPLY_VOLTS / step));
   return counts;
+}
+
+/** The routine that asks where a stored list (installed software, vehicle order) may be written. */
+const LIST_ENTRY = 0x0200;
+/** The routine run before and after a stored list is transferred. */
+const LIST_PROCESSING = 0x7000;
+/** The most bytes of a stored list a module takes. */
+const LIST_BYTES = 0x8000;
+
+/**
+ * The answer to a list entry request: the entry is open, takes LIST_BYTES
+ * uncompressed, and is named by the request's last byte.
+ * @param {number[]} rest The request after its service byte.
+ */
+function listEntry(rest) {
+  const size = Buffer.alloc(4);
+  size.writeUInt32BE(LIST_BYTES);
+  return Buffer.concat([
+    Buffer.from([0x71, rest[0], rest[1], rest[2]]),
+    // read method as asked, entry valid and not final
+    Buffer.from([rest[3], 0x00]),
+    // four processing times, then no compression or encryption
+    Buffer.alloc(8),
+    Buffer.from([0x00]),
+    // lengths of the size and of the name that follow
+    Buffer.from([0x41, rest[rest.length - 1]]),
+    size,
+    Buffer.from([0x00]),
+  ]);
 }
 
 /** The address every UDS module answers. */
@@ -280,8 +309,10 @@ function answer(unit, req) {
       console.log(`${module.name}: flashed, ${module.received} bytes received`);
       module.received = 0;
     }
-    // that check answers 1 for a correct result; the others answer 0
-    const result = routine === 0xff01 ? 0x01 : 0x00;
+    if (routine === LIST_ENTRY) return listEntry(rest);
+    // the flash check and the list processing steps answer 1 for a correct result; the others answer 0
+    const result =
+      routine === 0xff01 || routine === LIST_PROCESSING ? 0x01 : 0x00;
     return Buffer.from([0x71, rest[0], rest[1], rest[2], result]);
   }
   // security access: a random seed, as a real unit gives; any key is taken

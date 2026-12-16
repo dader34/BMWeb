@@ -1685,7 +1685,7 @@ async function sharedMemory() {
 }
 
 /** The program's pack in a data folder, the browser storage its files are kept in, and the entry naming the pack kept. */
-const PROGRAM_PACK = 'program-6.zip',
+const PROGRAM_PACK = 'program-7.zip',
   PROGRAM_STORE = 'bmweb-workshop-program-v1',
   PROGRAM_MARK = 'program-kept';
 const PROGRAM_TYPES = {
