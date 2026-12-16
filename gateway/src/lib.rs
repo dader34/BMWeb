@@ -12,6 +12,7 @@
 
 pub mod psdz;
 pub mod psdzdata;
+pub mod update;
 
 use std::collections::BTreeMap;
 use std::io;

@@ -71,3 +71,39 @@ That folder is git-ignored: BMW's files never go into the repo.
 
 The integration test runs when `BMWEB_PSDZ_JAR` (and `BMWEB_PSDZ_DATA`, a
 Java) are set: `cargo test --test psdz`.
+
+## Updates
+
+The gateway reads a signed manifest at
+`https://bmweb.danner.ink/gateway/latest.json` (from `app/site/gateway/latest.json`)
+at start and then at most once a day (`"autoUpdate": false` in its
+`settings.json` turns that off; Settings > Updates checks by hand). It
+installs a release only if the manifest is signed with the owner's Ed25519
+key, names a newer version, and the file matches the manifest's size and
+SHA-256. It waits while a tab is connected or programming is busy.
+
+- Windows and Linux: the new program replaces the old one by rename beside
+  it; "Restart now" stops the engine and starts it.
+- macOS: the checked file goes to Downloads and "Show file" reveals it; the
+  user installs it.
+
+Until `PUBLIC_KEY_HEX` in `src/update.rs` is set, it says "No update key
+built in" and fetches nothing. The owner, once, keeping the key file out of
+the repo:
+
+    cargo run --example release -- keygen ~/keys/bmweb-gateway-release.key
+
+That prints the public key for `PUBLIC_KEY_HEX`. For each release, from the
+release's checkout (the version must match `Cargo.toml`), one
+`PLATFORM=FILE=URL` per build; PLATFORM is the OS and architecture, e.g.
+`macos-aarch64`, `macos-x86_64`, `windows-x86_64`, `linux-x86_64`:
+
+    cargo run --example release -- sign ~/keys/bmweb-gateway-release.key 0.1.1 \
+      ../app/site/gateway/latest.json \
+      windows-x86_64=dist/bmweb-gateway.exe=https://.../bmweb-gateway.exe \
+      linux-x86_64=dist/bmweb-gateway=https://.../bmweb-gateway \
+      macos-aarch64=dist/BMWeb-gateway.zip=https://.../BMWeb-gateway.zip
+
+The Windows and Linux files are the program itself; the macOS file is what
+the user installs (an app in a zip or disk image). Downloads must be HTTPS
+and at most 256 MB.

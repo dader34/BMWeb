@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -600,6 +601,24 @@ pub struct Engine {
     store: Option<crate::psdzdata::Store>,
     /// each open connection's car address, by connection id
     cars: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// calls being relayed now
+    calls: AtomicUsize,
+}
+
+/// Counts one call as running until it is dropped.
+struct InCall<'a>(&'a AtomicUsize);
+
+impl<'a> InCall<'a> {
+    fn new(calls: &'a AtomicUsize) -> InCall<'a> {
+        calls.fetch_add(1, Ordering::SeqCst);
+        InCall(calls)
+    }
+}
+
+impl Drop for InCall<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl fmt::Debug for Engine {
@@ -645,6 +664,7 @@ impl Engine {
             http: crate::psdzdata::web_client(),
             store,
             cars: std::sync::Mutex::new(std::collections::HashMap::new()),
+            calls: AtomicUsize::new(0),
         })
     }
 
@@ -658,6 +678,16 @@ impl Engine {
     /// The folder programming data is kept in, when the engine is installed.
     pub fn data_dir(&self) -> Option<PathBuf> {
         self.setup.as_ref().ok().map(|s| s.data.clone())
+    }
+
+    /// Whether the engine is starting, relaying a call or fetching data.
+    pub fn busy(&self) -> bool {
+        self.calls.load(Ordering::SeqCst) > 0
+            || self.state() == State::Starting
+            || self
+                .store
+                .as_ref()
+                .is_some_and(|s| s.subscribe().borrow().total > 0)
     }
 
     pub fn state(&self) -> State {
@@ -809,6 +839,7 @@ impl Engine {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Reply, String> {
+        let _running = InCall::new(&self.calls);
         let method = method.to_ascii_uppercase();
         match classify(&method, path) {
             Access::Read => {}

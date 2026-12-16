@@ -166,6 +166,7 @@ dependencies = [
  "futures-util",
  "png",
  "reqwest",
+ "ring",
  "rustls",
  "ruzstd",
  "serde_json",

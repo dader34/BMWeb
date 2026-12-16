@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use bmweb_gateway::psdz::{home, Engine, State};
 use bmweb_gateway::psdzdata::{downloaded_size, remove_downloaded};
+use bmweb_gateway::update::{Phase, Updater, VERSION};
 use bmweb_gateway::{run, Options, Shared, Status, DEFAULT_LISTEN};
 use eframe::egui;
 
@@ -21,7 +22,7 @@ const REDRAW_MS: u64 = 500;
 /// How often the window counts the downloaded files again, ms.
 const COUNT_MS: u64 = 3000;
 
-/// Where the window's one setting is kept.
+/// Where the window's settings are kept.
 fn settings_file() -> PathBuf {
     home().join("settings.json")
 }
@@ -33,6 +34,8 @@ struct Settings {
     keep: bool,
     /// the port BMWeb connects to, when not the default
     port: Option<u16>,
+    /// check for updates by itself
+    auto_update: bool,
 }
 
 fn load_settings() -> Settings {
@@ -49,6 +52,10 @@ fn load_settings() -> Settings {
             .get("port")
             .and_then(serde_json::Value::as_u64)
             .and_then(|p| u16::try_from(p).ok()),
+        auto_update: v
+            .get("autoUpdate")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
     }
 }
 
@@ -57,7 +64,8 @@ fn save_settings(settings: Settings) {
     if let Some(dir) = at.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let mut v = serde_json::json!({ "keepFiles": settings.keep });
+    let mut v =
+        serde_json::json!({ "keepFiles": settings.keep, "autoUpdate": settings.auto_update });
     if let Some(port) = settings.port {
         v["port"] = port.into();
     }
@@ -81,6 +89,18 @@ fn open_folder(dir: &Path) {
     let _ = std::process::Command::new(program).arg(dir).spawn();
 }
 
+/// Shows a file selected in the system's file manager.
+fn show_file(file: &Path) {
+    if cfg!(target_os = "macos") {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(file)
+            .spawn();
+    } else if let Some(dir) = file.parent() {
+        open_folder(dir);
+    }
+}
+
 /// Deletes the downloaded programming files unless they are to be kept.
 fn tidy(data: Option<&Path>, keep: bool) {
     if let (Some(dir), false) = (data, keep) {
@@ -92,6 +112,20 @@ fn tidy(data: Option<&Path>, keep: bool) {
             );
         }
     }
+}
+
+/// Starts the installed program with this run's arguments, then exits.
+fn start_again(program: Option<&Path>) -> ! {
+    if let Some(program) = program {
+        let started = std::process::Command::new(program)
+            .args(std::env::args_os().skip(1))
+            .spawn();
+        if let Err(e) = started {
+            eprintln!("the updated gateway did not start ({e}); start it again by hand");
+            std::process::exit(1);
+        }
+    }
+    std::process::exit(0)
 }
 
 fn usage() -> ! {
@@ -154,6 +188,9 @@ fn main() {
         std::process::exit(1);
     }
     let serving = runtime.spawn(run(opts.clone(), status.clone()));
+    let updater = Updater::new(status.clone(), Some(engine.clone()), settings.auto_update);
+    runtime.spawn(updater.clone().run());
+    let restart = Arc::new(AtomicBool::new(false));
     let window = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("BMWeb gateway")
@@ -171,6 +208,7 @@ fn main() {
         window,
         Box::new({
             let (data, keep) = (data.clone(), keep.clone());
+            let (updater, restart) = (updater.clone(), restart.clone());
             let tasks = runtime.handle().clone();
             move |_| {
                 Ok(Box::new(Window {
@@ -186,12 +224,19 @@ fn main() {
                     counted: Instant::now(),
                     data,
                     keep,
+                    updater,
+                    restart,
                 }))
             }
         }),
     );
     runtime.block_on(engine.stop());
     tidy(data.as_deref(), keep.load(Ordering::Relaxed));
+    if restart.load(Ordering::SeqCst) {
+        // the port must be free before the new program binds it
+        runtime.shutdown_timeout(Duration::from_secs(5));
+        start_again(updater.program());
+    }
     if let Err(e) = shown {
         eprintln!("the window could not open ({e}); run with --headless");
         std::process::exit(1);
@@ -267,6 +312,9 @@ struct Window {
     port_note: String,
     /// the page shown
     tab: Tab,
+    updater: Arc<Updater>,
+    /// set when the window closes to start the updated program
+    restart: Arc<AtomicBool>,
 }
 
 /// The window's pages.
@@ -307,6 +355,9 @@ impl eframe::App for Window {
         }
         // a port to move to, chosen in the settings
         let mut move_to = None;
+        let update = self.updater.phase();
+        // read before the status is locked below: it locks the status itself
+        let busy = self.updater.busy();
         egui::CentralPanel::default().show(ctx, |ui| {
             let Ok(s) = self.status.lock() else { return };
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -359,6 +410,45 @@ impl eframe::App for Window {
                     });
                     if !self.port_note.is_empty() {
                         ui.weak(&self.port_note);
+                    }
+                });
+                card(ui, |ui| {
+                    ui.strong("Updates");
+                    ui.weak(format!("Version {VERSION}"));
+                    ui.add(egui::Label::new(egui::RichText::new(update.line()).weak()).wrap());
+                    ui.horizontal(|ui| {
+                        let working = matches!(update, Phase::Checking | Phase::Downloading(_));
+                        if ui
+                            .add_enabled(!working, egui::Button::new("Check for updates"))
+                            .clicked()
+                        {
+                            self.updater.check_now();
+                        }
+                        if let Phase::Installed(_) = update {
+                            if ui
+                                .add_enabled(!busy, egui::Button::new("Restart now"))
+                                .on_disabled_hover_text(
+                                    "Waits until no tab is connected and programming is idle.",
+                                )
+                                .clicked()
+                            {
+                                self.restart.store(true, Ordering::SeqCst);
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        }
+                        if let Phase::Downloaded(_, at) = &update {
+                            if ui.button("Show file").clicked() {
+                                show_file(at);
+                            }
+                        }
+                    });
+                    if ui
+                        .checkbox(&mut self.settings.auto_update, "Check automatically")
+                        .on_hover_text("Checks at start and then once a day.")
+                        .changed()
+                    {
+                        self.updater.set_auto(self.settings.auto_update);
+                        save_settings(self.settings);
                     }
                 });
                 return;
@@ -419,6 +509,9 @@ impl eframe::App for Window {
                         save_settings(self.settings);
                     }
                 });
+            }
+            if update.announce() {
+                ui.colored_label(AMBER, update.line());
             }
             ui.weak("Keep this window open while BMWeb uses the cable.");
             egui::CollapsingHeader::new("Activity").show(ui, |ui| {
