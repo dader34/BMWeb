@@ -46,8 +46,9 @@ reaches it only through the `psdz` call, never directly.
 
 Only read and plan calls pass (`READS` in `src/psdz.rs`): reads of the car,
 connect/close, and the generate/filter/build calculations. Calls that
-execute, write, reset, unlock or handle tokens (`WRITES`) are refused unless
-`BMWEB_PSDZ_ALLOW_WRITES=1` is set; anything else is always refused. Connect
+execute, write, reset, unlock or handle tokens (`WRITES`) pass only on a
+connection to a car on this machine (the simulator), and not at all with
+`BMWEB_PSDZ_ALLOW_WRITES=0`; anything else is always refused. Connect
 calls may only name a car's private or link-local address.
 
 It looks for `psdz/` beside the program, in the macOS app's
