@@ -4,8 +4,8 @@
  */
 /* exported sessionFor, switchSession, forgetSessions, newTally, driveJobOverBus, webRunJob, webRunJobAnywhere, webSetRemoteAction, webDropSession, webProvideJobCode */
 
-/** Most telegram exchanges one job may take. */
-const MAX_JOB_PASSES = 64;
+/** Most telegram exchanges one job may take: a request to every unit of a car takes over a hundred. */
+const MAX_JOB_PASSES = 256;
 
 /**
  * The VM's synchronous send: returns a remembered answer or throws to unwind.

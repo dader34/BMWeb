@@ -147,11 +147,211 @@ const LEFT_OUT_SETTINGS = new Set([
   'ExtendedConfigStack',
 ]);
 
+/** The port the gateway program serves on unless set otherwise, and where another choice is kept. */
+const GATEWAY_PORT = 6802;
+const GATEWAY_PORT_KEY = 'bmweb-workshop-gateway-port';
+
+/** The gateway program's port: the one set in the interface settings, else its default. */
+function gatewayPort() {
+  const set = Number(localStorage.getItem(GATEWAY_PORT_KEY));
+  return validPort(set) ? set : GATEWAY_PORT;
+}
+
+/** Whether a number is a port the gateway program can serve on. */
+function validPort(n) {
+  return Number.isInteger(n) && n >= 1024 && n <= 65535;
+}
+
+/** The gateway program's address on this computer, as a BMWeb cable. */
+function gatewayCable() {
+  return `enet://127.0.0.1:${gatewayPort()}`;
+}
+/** Where the cable used before the gateway was chosen is kept. */
+const CABLE_BEFORE = 'bmweb-workshop-cable-before';
+
+/** Whether BMWeb's cable is the Ethernet cable through the gateway program. */
+function onGateway() {
+  const url = car && car.Settings ? car.Settings.get('gatewayUrl', '') : '';
+  return /^enet:\/\//i.test(url || '');
+}
+
+/**
+ * Switch BMWeb's cable to the gateway program, or back to the cable used before.
+ * @param {boolean} gateway
+ * @param {boolean} [again] - connect anew though the choice is the same (the port changed)
+ */
+async function chooseCable(gateway, again = false) {
+  if (!car || (onGateway() === gateway && !again)) return;
+  if (gateway) {
+    // the cable to go back to is the one used before the gateway, not the gateway itself
+    if (!onGateway())
+      localStorage.setItem(
+        CABLE_BEFORE,
+        car.Settings.get('gatewayUrl', '') || ''
+      );
+    car.Settings.set('gatewayUrl', gatewayCable());
+  } else {
+    car.Settings.set('gatewayUrl', localStorage.getItem(CABLE_BEFORE) || '');
+  }
+  try {
+    if (car.webBus.connected) await car.webBus.disconnect();
+    await car.webBus.reconnect();
+  } catch (e) {
+    cable.note = String((e && e.message) || e);
+  }
+  cableRead();
+}
+
+/** ISTA's sections that run in the gateway's programming engine, by tab name. */
+const NEEDS_GATEWAY =
+  /^(VehicleManagement_(SoftwareUpdate|EcuExchange|VehicleModification)|ServicePlan_ProgrammingPlan)/;
+
+/** Whether the programming engine can be reached: the cable is the gateway program's, and open. */
+function engineReachable() {
+  const bus = car && car.webBus;
+  return !!(
+    bus &&
+    bus.connected &&
+    bus.port &&
+    typeof bus.port.psdz === 'function'
+  );
+}
+
+/** Greys the sections that need the gateway while it is not connected. */
+function gatedRefresh() {
+  const open = engineReachable();
+  for (const tab of document.querySelectorAll('[data-tab]')) {
+    if (!NEEDS_GATEWAY.test(tab.dataset.tab)) continue;
+    tab.style.opacity = open ? '' : '0.45';
+    tab.title = open ? '' : 'Needs the BMWeb gateway program';
+  }
+}
+
+/** Says that a section needs the gateway program, and offers to connect to it. */
+function gatewayNotice() {
+  document.querySelector('[data-gateway-notice]')?.remove();
+  const box = document.createElement('div');
+  box.dataset.gatewayNotice = '1';
+  box.style.cssText =
+    'position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);width:460px;background:#fff;border:1px solid #999;box-shadow:0 6px 24px rgba(0,0,0,.35);font:14px Arial,sans-serif;color:#000;z-index:70';
+  box.innerHTML =
+    '<div style="padding:6px 12px;background:#d9d9d9;border-bottom:1px solid #bbb">BMWeb gateway needed</div>' +
+    '<div style="padding:16px 14px 6px;line-height:1.45">' +
+    '<p style="margin:0 0 10px">Programming and coding run in the <b>BMWeb gateway</b> program on this computer, over the car\u2019s Ethernet (ENET) cable.</p>' +
+    '<p style="margin:0 0 10px">Start the gateway program, keep its window open, then connect to it here.</p>' +
+    '<p data-gateway-said style="margin:0;min-height:18px;color:#a00"></p></div>' +
+    '<div style="display:flex;justify-content:flex-end;gap:1px;padding:8px">' +
+    '<button data-gateway-use style="min-width:141px;height:45px;border:0;background:#ccc;font:inherit;cursor:pointer">Connect to the gateway</button>' +
+    '<button data-gateway-close style="min-width:141px;height:45px;border:0;background:#ccc;font:inherit;cursor:pointer">Close</button></div>';
+  box.querySelector('[data-gateway-close]').onclick = () => box.remove();
+  box.querySelector('[data-gateway-use]').onclick = async () => {
+    const said = box.querySelector('[data-gateway-said]');
+    said.style.color = '#555';
+    said.textContent = 'Connecting\u2026';
+    await chooseCable(true);
+    if (engineReachable()) {
+      box.remove();
+      gatedRefresh();
+      return;
+    }
+    said.style.color = '#a00';
+    said.textContent = `No gateway answered on port ${gatewayPort()}. Is it running, and on that port?`;
+  };
+  document.body.append(box);
+}
+
+/**
+ * ISTA's EDIABAS choice with BMWeb's gateway beside it: both run on BMWeb's
+ * engine, so to ISTA both are EDIABAS; they differ in the cable BMWeb uses.
+ * @param {HTMLElement} ediabas - ISTA's radio button, drawn
+ * @returns {HTMLElement}
+ */
+function gatewayChoice(ediabas) {
+  const box = document.createElement('div');
+  box.style.cssText = 'display:grid';
+  const gateway = ediabas.cloneNode(true);
+  delete gateway.dataset.id;
+  gateway.dataset.name = 'BMWEB_GATEWAY';
+  const label = gateway.querySelector('[data-t="ContentPresenter"]');
+  if (label) label.textContent = 'BMWeb gateway (Ethernet cable)';
+  // each shows its dot when its cable is the one in use
+  const dot = (el) => {
+    let d = el.querySelector('[data-name="CheckMark"]');
+    const ring = el.querySelector('[data-name="Border"]');
+    if (!d && ring) {
+      d = ring.cloneNode(false);
+      d.dataset.name = 'CheckMark';
+      d.style.cssText +=
+        ';min-width:5px;min-height:5px;max-width:5px;max-height:5px;margin:4px;border:0;background:#000';
+      ring.after(d);
+    }
+    return d;
+  };
+  const show = () => {
+    const on = onGateway();
+    const a = dot(ediabas);
+    const b = dot(gateway);
+    if (a) a.style.visibility = on ? 'hidden' : '';
+    if (b) b.style.visibility = on ? '' : 'hidden';
+  };
+  ediabas.addEventListener('click', () => chooseCable(false).then(show));
+  gateway.addEventListener('click', () => chooseCable(true).then(show));
+  show();
+  box.append(ediabas, gateway, gatewayPortField());
+  return box;
+}
+
+/**
+ * The gateway program's port, for when it does not serve on its default:
+ * a new port is used at once when the gateway is the cable in use.
+ * @returns {HTMLElement}
+ */
+function gatewayPortField() {
+  const row = document.createElement('label');
+  row.style.cssText =
+    'display:flex;align-items:center;gap:8px;margin:2px 0 6px 24px;font:13px Arial,sans-serif;color:#000';
+  const input = document.createElement('input');
+  input.type = 'number';
+  input.min = '1024';
+  input.max = '65535';
+  input.value = String(gatewayPort());
+  input.style.cssText = 'width:80px;font:inherit;padding:2px 4px';
+  const said = document.createElement('span');
+  said.style.color = '#a00';
+  input.addEventListener('change', () => {
+    const port = Number(input.value);
+    if (!validPort(port)) {
+      said.textContent = 'A port from 1024 to 65535';
+      return;
+    }
+    said.textContent = '';
+    localStorage.setItem(GATEWAY_PORT_KEY, String(port));
+    if (onGateway()) chooseCable(true, true);
+  });
+  row.append('Gateway port', input, said);
+  return row;
+}
+
+/**
+ * Whether a drawing node has any text in it, its own or its children's.
+ * @param {object} n
+ * @returns {boolean}
+ */
+function hasText(n) {
+  return /"x":"[^"]*\S|"(Text|Content)":"[^"]*\S/.test(JSON.stringify(n));
+}
+
 function node(n, parent) {
   if (typeof n === 'string') return document.createTextNode(n);
   let a = n.a || {};
   if (a.Visibility === 'Collapsed' || a.Visibility === 'Hidden') return null;
   if (LEFT_OUT_SETTINGS.has(a.Name)) return null;
+  // ISTA's programming note with nothing to say (no programming session) is left out, not drawn as an empty box
+  if (n.t === 'ProgrammingNoteView' && !hasText(n)) return null;
+  if (a.Name === 'VCI_EDIABAS' && !n.drawn) {
+    const ediabas = node({ ...n, drawn: true }, parent);
+    return ediabas ? gatewayChoice(ediabas) : null;
+  }
   // BMWeb leaves out ISTA's history and feedback buttons; the settings button takes the freed place next to close
   if (n.t === 'Button' && parent === 'Grid' && n.tpl) {
     const icon = (JSON.stringify(n.tpl).match(/img:[^"]*/) || [''])[0];
@@ -178,6 +378,7 @@ function node(n, parent) {
   if (n.t === 'Bold') el.style.fontWeight = 'bold';
   if (n.t === 'Paragraph') el.style.margin = '0 0 6px';
   if (a.Name) el.dataset.name = a.Name;
+  if (a.TabName) el.dataset.tab = a.TabName;
   // a document view's scroll bars show once the document has said it needs them
   if (n.t === 'ScrollBar') el.dataset.unneeded = '1';
   if (n.t === 'ScrollViewer') el.style.overflow = 'auto';
@@ -418,6 +619,22 @@ function node(n, parent) {
     if (a.Fill) s.background = colour(a.Fill);
     if (a.Stroke)
       s.border = `${parseFloat(a.StrokeThickness) || 1}px solid ${colour(a.Stroke)}`;
+    return el;
+  }
+  // a wiring diagram: fitted to the width; a click shows it three times as large, scrolled
+  if (n.t === 'SvgViewer') {
+    if (!a.Source || !a.Source.startsWith('data:')) return el;
+    s.overflow = 'auto';
+    s.background = '#fff';
+    const img = document.createElement('img');
+    img.src = a.Source;
+    img.style.cssText = 'display:block;width:100%;cursor:zoom-in';
+    img.onclick = () => {
+      const fitted = img.style.width === '100%';
+      img.style.width = fitted ? `${el.clientWidth * DIAGRAM_ZOOM}px` : '100%';
+      img.style.cursor = fitted ? 'zoom-out' : 'zoom-in';
+    };
+    el.append(img);
     return el;
   }
   if (n.t === 'Image') {
@@ -773,11 +990,19 @@ function table(el, n) {
     const tr = t.insertRow();
     if (r.i !== undefined) tr.dataset.id = r.i;
     tr.style.cssText = `cursor:pointer;height:35px;border-top:1px solid #ccc;background:${r.s ? brand : at % 2 ? '#f4f4f4' : '#fff'};color:${r.s ? '#fff' : '#000'}`;
-    for (const text of r.c) {
+    r.c.forEach((text, col) => {
       const td = tr.insertCell();
-      td.textContent = text;
       td.style.padding = '0 10px';
-    }
+      // a checkbox column: ISTA's checkbox, clicked on its own
+      if ((n.grid.cols[col] || {}).k === 'check') {
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = text === 'True';
+        box.dataset.toggle = col;
+        box.style.cssText = 'width:18px;height:18px;cursor:pointer';
+        td.append(box);
+      } else td.textContent = text;
+    });
   });
   el.append(t);
   return el;
@@ -1206,6 +1431,39 @@ function busyBar(host, share) {
   host.append(fill);
 }
 
+/** How much larger a wiring diagram shows when clicked than when fitted to its pane. */
+const DIAGRAM_ZOOM = 3;
+
+/** How often the download window checks the gateway's progress. */
+const DOWNLOAD_EVERY_MS = 500;
+
+/** Shows how far the gateway is with downloading programming data, while it downloads. */
+function downloadShow() {
+  const bus = car && car.webBus;
+  const d = bus && bus.connected && bus.port && bus.port.download;
+  let box = document.querySelector('[data-download]');
+  if (!d || !d.total) {
+    box?.remove();
+    return;
+  }
+  if (!box) {
+    box = document.createElement('div');
+    box.dataset.download = '1';
+    box.style.cssText =
+      'position:fixed;left:50%;bottom:72px;transform:translateX(-50%);width:420px;background:#fff;border:1px solid #999;box-shadow:0 6px 24px rgba(0,0,0,.35);font:14px Arial,sans-serif;color:#000;z-index:65;pointer-events:none';
+    box.innerHTML =
+      '<div style="padding:6px 12px;background:#d9d9d9;border-bottom:1px solid #bbb">Downloading programming data</div>' +
+      '<div style="padding:14px 14px 16px"><div data-download-said style="margin-bottom:8px"></div><div data-download-bar></div></div>';
+    document.body.append(box);
+  }
+  const mb = (n) => Math.round(n / 1048576);
+  const share = Math.min(1, d.done / d.total);
+  box.querySelector('[data-download-said]').textContent =
+    `${mb(Math.min(d.done, d.total))} of ${mb(d.total)} MB (${Math.round(share * 100)}%)`;
+  busyBar(box.querySelector('[data-download-bar]'), share);
+}
+setInterval(downloadShow, DOWNLOAD_EVERY_MS);
+
 /** Says what ISTA is waiting for: the car, the server, or its own work. */
 function busyUpdate() {
   const box = busy.box;
@@ -1374,6 +1632,8 @@ const showLog = new URLSearchParams(location.search).has('log');
 globalThis.istaOut = [];
 /** Where BMWeb says the databases are: left in the site's storage, so the address bar stays short. */
 const DATA_KEY = 'bmweb-workshop-data';
+/** The console as the page had it: the threaded program takes console.log for its own log. */
+const pageLog = console.log.bind(console);
 const options = new URLSearchParams(location.search);
 if (!options.has('data') && localStorage.getItem(DATA_KEY))
   options.set('data', localStorage.getItem(DATA_KEY));
@@ -1507,7 +1767,28 @@ try {
   loading.fail(String((e && e.message) || e));
   await new Promise(() => {});
 }
-const worker = new Worker('main.mjs?' + options, { type: 'module' });
+/** Whether the program is the threaded one: its runtime brings a script for its threads. */
+async function threadedProgram() {
+  try {
+    return (
+      await fetch('_framework/dotnet.native.worker.mjs', { method: 'HEAD' })
+    ).ok;
+  } catch {
+    return false;
+  }
+}
+/** The threaded program runs on this page (on threads of its own), the one-thread program in a worker. */
+async function startProgram() {
+  if (!(await threadedProgram()))
+    return new Worker('main.mjs?' + options, { type: 'module' });
+  import('./main.mjs?' + options).catch((e) =>
+    loading.fail(String((e && e.message) || e))
+  );
+  while (!globalThis.istaPageWorker)
+    await new Promise((r) => setTimeout(r, 10));
+  return globalThis.istaPageWorker();
+}
+const worker = await startProgram();
 worker.onmessage = (e) => {
   const m = e.data;
   if (m.progress) loading.arrived(m.progress.loaded, m.progress.total);
@@ -1516,6 +1797,7 @@ worker.onmessage = (e) => {
   if (m.profile) globalThis.istaProfile = m.profile;
   if (m.stats) globalThis.istaStats = m.stats;
   if (m.job) carJob(m.job);
+  if (m.psdz) psdzCall(m.psdz);
   if (m.fetched) busy.parts++;
   if (m.prefetch) fetchAhead(m.prefetch);
   if (m.traces) globalThis.istaTraces = m.traces;
@@ -1529,7 +1811,7 @@ worker.onmessage = (e) => {
     globalThis.istaOut.push(m.log);
     // the page's own log box is filled only when it shows (?log)
     if (showLog) document.getElementById('out').textContent += m.log + '\n';
-    console.log(m.log);
+    pageLog(m.log);
   }
   if (m.show) globalThis.istaShow(m.show);
   if (m.done) {
@@ -1694,13 +1976,22 @@ async function fetchOne({ slot, gen, url, from, to }) {
 }
 const a32 = new Int32Array(answer),
   a8 = new Uint8Array(answer);
-const answerJob = (json) => {
+/**
+ * Writes the answer to a request: its length, the request's number (0 for
+ * one that waits on the counter) and the counter, last, so a reader sees it whole.
+ * @param {string} json
+ * @param {number} [id]
+ */
+const answerJob = (json, id) => {
   busy.job = '';
-  const bytes = new TextEncoder().encode(json).subarray(0, a8.length - 8);
-  a8.set(bytes, 8);
+  const bytes = new TextEncoder().encode(json).subarray(0, a8.length - 12);
+  a8.set(bytes, 12);
   Atomics.store(a32, 1, bytes.length);
+  Atomics.store(a32, 2, id || 0);
   Atomics.add(a32, 0, 1);
   Atomics.notify(a32, 0);
+  // the threaded program reads it from its own memory
+  if (id && globalThis.istaAnswered) globalThis.istaAnswered(bytes, id);
 };
 
 /** PDF files ISTA wrote, as addresses this page can show, by their path in ISTA's file system. */
@@ -1780,9 +2071,37 @@ function cableRead() {
   cable.connected = !!(bus && bus.connected);
   cable.label = cable.connected ? bus.portLabel() : '';
   cableRefresh();
+  gatedRefresh();
 }
 
-/** Runs one of ISTA's car jobs on this page's cable. A write job is refused. */
+/**
+ * Passes one of ISTA's requests to the programming engine and answers with its
+ * status and body.
+ * @param {{method: string, path: string, body?: string, id?: number}} req
+ */
+async function psdzCall(req) {
+  busy.job = `programming: ${req.path}`;
+  let answer;
+  try {
+    // through the gateway program when the cable is its Ethernet cable, else beside this page (development)
+    const port = car && car.webBus && car.webBus.port;
+    if (port && typeof port.psdz === 'function') {
+      answer = await port.psdz(req.method, req.path, req.body);
+    } else {
+      const r = await fetch(`${location.origin}/psdz${req.path}`, {
+        method: req.method,
+        body: req.body || undefined,
+        headers: { 'Content-Type': 'application/json' },
+      });
+      answer = { status: r.status, body: await r.text() };
+    }
+  } catch (e) {
+    answer = { status: 0, error: String((e && e.message) || e) };
+  }
+  answerJob(JSON.stringify(answer), req.id);
+}
+
+/** Runs one of ISTA's car jobs on this page's cable, write jobs included. */
 async function carJob(job) {
   // a job from ISTA's own work counts as busy too, though nothing was clicked
   busy.job = `${job.sgbd}: ${job.job}`;
@@ -1790,10 +2109,6 @@ async function carJob(job) {
   let answer;
   try {
     const w = await engine;
-    if (w.isWriteJob(job.job))
-      throw new Error(
-        `${job.job} writes to the car: not run from the Workshop`
-      );
     const arg = job.arg ? `?arg=${encodeURIComponent(job.arg)}` : '';
     // ISTA asks for every module the model can have: absent ones get one try
     w.setQuickProbe(true);
@@ -1807,7 +2122,7 @@ async function carJob(job) {
   } finally {
     if (car) car.setQuickProbe(false);
   }
-  answerJob(JSON.stringify(answer, bytes));
+  answerJob(JSON.stringify(answer, bytes), job.id);
 }
 
 /**
@@ -2117,6 +2432,22 @@ document.getElementById('screen').addEventListener('click', (e) => {
   }
   const hit = e.target.closest('[data-id]');
   if (!hit || hit.dataset.edit) return;
+  // a section that needs the gateway opens only while it is connected
+  if (NEEDS_GATEWAY.test(hit.dataset.tab || '') && !engineReachable()) {
+    gatewayNotice();
+    return;
+  }
+  // a table's checkbox: ISTA decides whether it changes, and redraws it
+  const toggle = e.target.closest('[data-toggle]');
+  if (toggle) {
+    e.preventDefault();
+    send({
+      k: 'toggle',
+      id: Number(hit.dataset.id),
+      text: toggle.dataset.toggle,
+    });
+    return;
+  }
   send({ k: 'click', id: Number(hit.dataset.id) });
 });
 

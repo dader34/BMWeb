@@ -1,10 +1,18 @@
 import { dotnet } from './_framework/dotnet.js';
 import { inflate } from './inflate.mjs';
 
-// ISTA runs here, in a worker: when its code waits for the user it really
-// blocks, and the page stays free to send it what the user does.
+// ISTA runs here. In a worker (the one-thread program) its waits block the
+// worker while the page stays free. On the page (the threaded program) its
+// code runs on threads of its own: nothing here blocks, and ISTA asks for
+// what it waits on and looks again.
 
-const put = (s) => postMessage({ log: String(s) });
+/** On the page with the threaded program, else in a worker. */
+const onPage = typeof window !== 'undefined';
+/** This script's options (the page's, passed on its address). */
+const params = new URL(import.meta.url).searchParams;
+/** Messages for the page: posted from a worker, handed over on the page. */
+let deliver = onPage ? () => {} : (m) => deliver(m);
+const put = (s) => deliver({ log: String(s) });
 console.log = (...a) => put(a.join(' '));
 console.error = (...a) => put('ERR ' + a.join(' '));
 console.warn = (...a) => put('[warning] ' + a.join(' '));
@@ -14,8 +22,10 @@ let q32 = null,
   q8 = null;
 /** The files ISTA wrote on earlier visits, as the page kept them. */
 let stored = [];
+/** What the page sends: on the page it is handed over (pageWorker), in a worker it is a message. */
+let incoming = () => {};
 const started = new Promise((go) => {
-  onmessage = (e) => {
+  incoming = (e) => {
     if (e.data.queue) {
       q32 = new Int32Array(e.data.queue);
       q8 = new Uint8Array(e.data.queue);
@@ -27,10 +37,10 @@ const started = new Promise((go) => {
       go();
     }
     // which database pieces were read so far, for making the start-up bundle
-    if (e.data.pieces) postMessage({ pieces: pieceLog, stats: { ...dbStats } });
+    if (e.data.pieces) deliver({ pieces: pieceLog, stats: { ...dbStats } });
     // the pieces each document read, to check the table of what to fetch ahead
     if (e.data.traces)
-      postMessage({
+      deliver({
         traces: Object.fromEntries(
           [...traces].map(([k, v]) => [k, [...v.values()]])
         ),
@@ -45,13 +55,31 @@ const started = new Promise((go) => {
       } catch {
         bytes = null;
       }
-      postMessage(
+      deliver(
         { file: { path: e.data.readFile, bytes } },
         bytes ? [bytes.buffer] : []
       );
     }
   };
 });
+if (!onPage) onmessage = (e) => incoming(e);
+
+/**
+ * The page's side of the threaded program: what a worker would be, posting
+ * and receiving messages. The page calls this once.
+ * @returns {{postMessage: function(Object): void, onmessage: ?function(Object): void}}
+ */
+export function pageWorker() {
+  const w = {
+    postMessage: (data) => incoming({ data }),
+    onmessage: null,
+  };
+  deliver = (m) => w.onmessage && w.onmessage({ data: m });
+  return w;
+}
+
+// the page takes this before the program has started (this script waits for the page at its top level)
+if (onPage) globalThis.istaPageWorker = pageWorker;
 
 /** Idle turns of the event loop (40 ms each) before the one-time setup runs. */
 const WARM_AFTER = 25;
@@ -71,7 +99,7 @@ async function cpuSamples(seconds) {
   } catch (e) {
     put(`[profile] ${e && e.message}`);
   }
-  postMessage({ profile: trace }, trace ? [trace.buffer] : []);
+  deliver({ profile: trace }, trace ? [trace.buffer] : []);
 }
 
 /** The waiting events, or null. */
@@ -89,11 +117,71 @@ globalThis.istaPump = (ms) => {
   // tell the page now and then that ISTA is waiting, not working
   if (Date.now() - told > 500) {
     told = Date.now();
-    postMessage({ waiting: true });
+    deliver({ waiting: true });
   }
   if (!Atomics.load(q32, 1)) Atomics.wait(q32, 0, Atomics.load(q32, 0), ms);
   return take() || '';
 };
+/**
+ * The threaded program's calls, which never block the page: the user's
+ * events so far, and a car job or engine request started here whose answer
+ * is collected with istaAnswer.
+ */
+globalThis.istaThreaded = () => onPage;
+globalThis.istaTake = (waiting) => {
+  if (waiting && Date.now() - told > 500) {
+    told = Date.now();
+    deliver({ waiting: true });
+  }
+  return take() || '';
+};
+/** The number of the last request; its answer carries the same number. */
+let asked = 0;
+globalThis.istaJobStart = (sgbd, job, argument) => {
+  asked++;
+  deliver({ job: { sgbd, job, arg: argument, id: asked } });
+  return asked;
+};
+globalThis.istaPsdzStart = (method, path, body) => {
+  asked++;
+  deliver({ psdz: { method, path, body, id: asked } });
+  return asked;
+};
+/**
+ * Where answers go in the program's own memory, so its threads wait without
+ * calling the page: length at +4, request number at +8 (written last), text from +12.
+ */
+let box = 0,
+  boxSize = 0;
+globalThis.istaAnswerBox = (at, size) => {
+  box = at;
+  boxSize = size;
+};
+/**
+ * Puts an answer into the program's answer box.
+ * @param {Uint8Array} bytes
+ * @param {number} id
+ */
+globalThis.istaAnswered = (bytes, id) => {
+  if (!box || !runtime) return;
+  const heap = runtime.Module.HEAPU8;
+  const n = Math.min(bytes.length, boxSize);
+  heap.set(bytes.subarray(0, n), box + 12);
+  const words = new Int32Array(heap.buffer);
+  Atomics.store(words, (box + 4) >> 2, n);
+  Atomics.store(words, (box + 8) >> 2, id);
+};
+globalThis.istaAnswer = () =>
+  Atomics.load(j32, 2) === asked
+    ? new TextDecoder().decode(j8.slice(12, 12 + Atomics.load(j32, 1)))
+    : null;
+/** The threaded program has started: its progress window, and ready. */
+globalThis.istaReady = (busyWindow) => {
+  put('[done]');
+  if (busyWindow) deliver({ busyWindow });
+  deliver({ ready: true });
+};
+
 /**
  * One EDIABAS job, run by BMWeb's own car connection: the page passes it to
  * the BMWeb tab and writes the answer into shared memory, which is waited
@@ -102,14 +190,81 @@ globalThis.istaPump = (ms) => {
 let j32, j8;
 globalThis.istaJob = (sgbd, job, argument) => {
   const before = Atomics.load(j32, 0);
-  postMessage({ job: { sgbd, job, arg: argument } });
+  deliver({ job: { sgbd, job, arg: argument } });
   // a job on the car is slow at worst; past this the link is taken as lost
   if (Atomics.wait(j32, 0, before, 120000) === 'timed-out')
     return JSON.stringify({ error: 'no answer from BMWeb' });
-  return new TextDecoder().decode(j8.slice(8, 8 + Atomics.load(j32, 1)));
+  return new TextDecoder().decode(j8.slice(12, 12 + Atomics.load(j32, 1)));
 };
-globalThis.istaShow = (json) => postMessage({ show: json });
-globalThis.istaDone = (seq, json) => postMessage({ show: json, done: seq });
+/**
+ * One request to the programming engine, passed on by the page; answers with
+ * {status, body} as JSON text.
+ */
+globalThis.istaPsdz = (method, path, body) => {
+  const before = Atomics.load(j32, 0);
+  deliver({ psdz: { method, path, body } });
+  // plan calculations take a while
+  if (Atomics.wait(j32, 0, before, 600000) === 'timed-out')
+    return JSON.stringify({
+      status: 0,
+      error: 'no answer from the programming engine',
+    });
+  return new TextDecoder().decode(j8.slice(12, 12 + Atomics.load(j32, 1)));
+};
+/**
+ * Brings one of ISTA's test modules into its folder the first time it is
+ * needed, from the data folders in order.
+ * @param {string} name - file name, such as ABL_AUS_EXECUTION_ORDER_PKW.dll
+ * @returns {boolean} whether the file is there now
+ */
+globalThis.istaTestModule = (name) =>
+  /^[A-Za-z0-9_.-]+\.dll$/.test(name) &&
+  fetchInto('/c/ISTA/Testmodule', name, 'testmodule/' + name);
+
+/** ISTA's install files besides its program: folder in the install -> file name in the data folders. */
+const INSTALL_FILES = { 'TesterGUI/bin/Release': 'config.xml' };
+
+/**
+ * Puts a file from the data folders into ISTA's file system unless it is
+ * there already, waiting for it.
+ * @param {string} folder
+ * @param {string} name
+ * @param {string} from - path under a data folder
+ * @returns {boolean} whether the file is there now
+ */
+function fetchInto(folder, name, from) {
+  const at = folder + '/' + name;
+  if (!fs) return false;
+  try {
+    fs.stat(at);
+    return true;
+  } catch {
+    // not fetched yet
+  }
+  for (const base of ISTA_DATA) {
+    // a worker may wait for a request: ISTA asks for the file and goes on at once
+    const x = new XMLHttpRequest();
+    x.open('GET', base + from, false);
+    // binary through a synchronous request: each character is one byte
+    x.overrideMimeType('text/plain; charset=x-user-defined');
+    try {
+      x.send();
+    } catch {
+      continue;
+    }
+    if (x.status !== 200) continue;
+    const t = x.responseText,
+      bytes = new Uint8Array(t.length);
+    for (let k = 0; k < t.length; k++) bytes[k] = t.charCodeAt(k) & 0xff;
+    fs.mkdirTree(folder);
+    fs.writeFile(at, bytes);
+    return true;
+  }
+  console.log(`FILE ${from}: in none of the data folders`);
+  return false;
+}
+globalThis.istaShow = (json) => deliver({ show: json });
+globalThis.istaDone = (seq, json) => deliver({ show: json, done: seq });
 
 let fs = null;
 /** Folders whose files are not kept between visits: the system's own, the databases, logs and scratch files. */
@@ -162,7 +317,7 @@ function keepChanged(FS, tell) {
       try {
         const bytes = FS.readFile(path);
         put('[kept] ' + path + ' ' + bytes.length);
-        postMessage({ keep: { path, bytes } }, [bytes.buffer]);
+        deliver({ keep: { path, bytes } }, [bytes.buffer]);
       } catch (e) {
         put('[kept] ' + path + ': ' + e);
       }
@@ -172,7 +327,7 @@ function keepChanged(FS, tell) {
   for (const path of [...lastSeen.keys()]) {
     if (now.has(path)) continue;
     lastSeen.delete(path);
-    if (tell) postMessage({ keep: { path, gone: true } });
+    if (tell) deliver({ keep: { path, gone: true } });
   }
 }
 
@@ -218,11 +373,7 @@ function winPath(p) {
  * order. "?data=" on the page's address names them (comma-separated, each
  * ending in "/"); a mirror's folder works as well as one on this server.
  */
-const ISTA_DATA = (
-  new URLSearchParams(self.location.search).get('data') || 'db/'
-)
-  .split(',')
-  .filter(Boolean);
+const ISTA_DATA = (params.get('data') || 'db/').split(',').filter(Boolean);
 
 /** Databases: path in the page -> file names tried in order, a packed copy before the plain one. */
 const ISTA_DATABASES = {
@@ -315,7 +466,7 @@ async function seedPieces(folders) {
         if (done) break;
         parts.push(value);
         loaded += value.length;
-        postMessage({ seed: { loaded, total } });
+        deliver({ seed: { loaded, total } });
       }
       const all = new Uint8Array(loaded);
       let at = 0;
@@ -495,7 +646,7 @@ function rangeSync(url, from, to) {
   }
   if (x.status !== 206) return null;
   dbStats.requests = (dbStats.requests || 0) + 1;
-  postMessage({ fetched: WARM_BUNDLE });
+  deliver({ fetched: WARM_BUNDLE });
   const t = x.responseText,
     data = new Uint8Array(t.length);
   for (let k = 0; k < t.length; k++) data[k] = t.charCodeAt(k) & 0xff;
@@ -539,7 +690,7 @@ function prefetch(list) {
     const { url, from, to } = src.range(i);
     asks.push({ slot, gen, url, from, to });
   }
-  if (asks.length) postMessage({ prefetch: asks });
+  if (asks.length) deliver({ prefetch: asks });
 }
 
 /** A piece the page fetched ahead, as fetched (still packed); null when there is none. */
@@ -550,7 +701,8 @@ function prefetched(name, i) {
   slotOf.delete(key);
   const slots = new Int32Array(prefetchShared, 0, PREFETCH_SLOTS * 4);
   const at = mine.slot * 4;
-  if (Atomics.load(slots, at) === SLOT_ASKED)
+  // the page cannot wait for itself: a piece not there yet is read directly
+  if (!onPage && Atomics.load(slots, at) === SLOT_ASKED)
     Atomics.wait(slots, at, SLOT_ASKED, PREFETCH_WAIT_MS);
   if (
     Atomics.load(slots, at) !== SLOT_READY ||
@@ -608,7 +760,7 @@ function prefetchList(key) {
   if (!id) return null;
   if (table === undefined) {
     // ?prefetch= names the table's folder; else it sits beside the databases on a mirror
-    const named = new URLSearchParams(self.location.search).get('prefetch');
+    const named = params.get('prefetch');
     const bases = named
       ? [named]
       : ISTA_DATA.filter((b) => /^https?:/.test(b)).map((b) => b + 'prefetch');
@@ -673,7 +825,7 @@ function lazyFile(FS, path, url) {
     if (x.status >= 400)
       throw new Error(`${url}: ${x.status} for bytes ${from}-${to}`);
     dbStats.requests = (dbStats.requests || 0) + 1;
-    postMessage({ fetched: name });
+    deliver({ fetched: name });
     const t = x.responseText,
       b = new Uint8Array(t.length);
     for (let k = 0; k < t.length; k++) b[k] = t.charCodeAt(k) & 0xff;
@@ -841,22 +993,23 @@ const ISTA_FOLDERS = [
 try {
   await started;
   // ?sql on the page's address prints each database statement
-  const sql = new URLSearchParams(self.location.search).has('sql');
+  const sql = params.has('sql');
   // on this computer a rebuilt assembly may replace the one the build recorded
-  const local = /^(127\.0\.0\.1|localhost)$/.test(self.location.hostname);
+  const local = /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
   const api = await dotnet
     .withDiagnosticTracing(false)
-    .withConfig({ disableIntegrityCheck: local })
+    // the threaded program's own threads may wait; the page itself never does
+    .withConfig({
+      disableIntegrityCheck: local,
+      jsThreadBlockingMode: 'DangerousAllowBlockingWait',
+    })
     .withEnvironmentVariable('ISTA_SQL', sql ? '1' : '0')
     // ?trace keeps the system's own lines in ISTA's error traces
-    .withEnvironmentVariable(
-      'ISTA_TRACE',
-      new URLSearchParams(self.location.search).has('trace') ? '1' : '0'
-    )
+    .withEnvironmentVariable('ISTA_TRACE', params.has('trace') ? '1' : '0')
     // how much of the program has arrived, for the page's loading bar
     .withModuleConfig({
       onDownloadResourceProgress: (loaded, total) =>
-        postMessage({ progress: { loaded, total } }),
+        deliver({ progress: { loaded, total } }),
     })
     .create();
   runtime = api;
@@ -895,6 +1048,8 @@ try {
       };
   }
   for (const f of ISTA_FOLDERS) FS.mkdirTree('/c/ISTA/' + f);
+  for (const [folder, name] of Object.entries(INSTALL_FILES))
+    fetchInto('/c/ISTA/' + folder, name, name);
   for (const f of stored) {
     try {
       FS.mkdirTree(f.path.slice(0, f.path.lastIndexOf('/')) || '/');
@@ -942,33 +1097,39 @@ try {
     const urls = ISTA_DATA.flatMap((base) => names.map((name) => base + name));
     lazyFile(FS, path, urls.find(there) || urls[0]);
   }
-  const exports = await api.getAssemblyExports(
-    api.getConfig().mainAssemblyName
-  );
-  await api.runMain();
-  put('[done]');
-  // ISTA's own progress window, for the page to show while ISTA is busy
-  const busyWindow = exports.Page.BusyWindow();
-  if (busyWindow) postMessage({ busyWindow });
-  postMessage({ ready: true });
-  // between waits: hand over what the user did, and now and then ask whether ISTA changed anything itself
-  let tick = 0;
-  let quiet = 0;
-  setInterval(() => {
-    const events = take();
-    if (events) {
-      exports.Page.Events(events);
-      if (quiet > 0) quiet = 0;
-    } else if (quiet >= 0 && ++quiet === WARM_AFTER) {
-      // once, after a moment with nothing to do
-      exports.Page.Warm?.();
-      quiet = -1;
-    } else if (++tick % 20 === 0) {
-      const json = exports.Page.Poll();
-      if (json) postMessage({ show: json });
-    }
-    if (tick % 75 === 0) keepChanged(FS, true);
-  }, 40);
+  if (onPage) {
+    // the threaded program runs its own loop and says when it is ready (istaReady)
+    api.runMain().catch((e) => put('[main failed] ' + ((e && e.stack) || e)));
+    setInterval(() => keepChanged(FS, true), 3000);
+  } else {
+    const exports = await api.getAssemblyExports(
+      api.getConfig().mainAssemblyName
+    );
+    await api.runMain();
+    put('[done]');
+    // ISTA's own progress window, for the page to show while ISTA is busy
+    const busyWindow = exports.Page.BusyWindow();
+    if (busyWindow) deliver({ busyWindow });
+    deliver({ ready: true });
+    // between waits: hand over what the user did, and now and then ask whether ISTA changed anything itself
+    let tick = 0;
+    let quiet = 0;
+    setInterval(() => {
+      const events = take();
+      if (events) {
+        exports.Page.Events(events);
+        if (quiet > 0) quiet = 0;
+      } else if (quiet >= 0 && ++quiet === WARM_AFTER) {
+        // once, after a moment with nothing to do
+        exports.Page.Warm?.();
+        quiet = -1;
+      } else if (++tick % 20 === 0) {
+        const json = exports.Page.Poll();
+        if (json) deliver({ show: json });
+      }
+      if (tick % 75 === 0) keepChanged(FS, true);
+    }, 40);
+  }
 } catch (e) {
   put('[main failed] ' + ((e && e.stack) || e));
 }

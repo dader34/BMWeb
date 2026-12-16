@@ -1,0 +1,375 @@
+#!/usr/bin/env node
+/**
+ * @file A stand-in car for trying the gateway without one: it answers the
+ * identification search on UDP 6811 and diagnostic requests on TCP 6801 of
+ * this machine. Only the modules in MODULES answer, each with its job-file
+ * index, the VIN and its own reads; other reads are refused as out of range.
+ * A profile (JSON: modules by address, each with a name and reads as hex) adds
+ * more modules; requests to the functional address get one answer per module.
+ * A module's "flashed" is a list of reads, one per flash it takes: each
+ * replaces its reads when that flash has been checked. Its "faults" are the
+ * fault codes it has stored (hex, 3 bytes each) until they are cleared.
+ * Its "follows" answer a read with part of the last write to another id, as
+ * a motor reports the position it was sent to:
+ * { "d941": { "from": "d86e", "bytes": [2, 4], "times": 2 } }.
+ * Made-up data.
+ *
+ *   node gateway/fake-car.mjs [--vin WBA...] [--profile car.json]
+ */
+import fs, { readFileSync } from 'node:fs';
+import { createSocket } from 'node:dgram';
+import { createServer } from 'node:net';
+import { randomBytes } from 'node:crypto';
+
+const vinAt = process.argv.indexOf('--vin');
+const VIN = vinAt > 0 ? process.argv[vinAt + 1] : 'WBAFR71C7BC263215';
+/** The car's ports, as a real one has them. */
+const DIAG_PORT = 6801;
+const CONTROL_PORT = 6811;
+/** HSFZ control words: diagnostic data, and the receipt for it. */
+const DATA = 0x0001;
+const ACK = 0x0002;
+
+/**
+ * One HSFZ frame.
+ * @param {number} control
+ * @param {Buffer} body
+ * @returns {Buffer}
+ */
+function frame(control, body) {
+  const head = Buffer.alloc(6);
+  head.writeUInt32BE(body.length, 0);
+  head.writeUInt16BE(control, 4);
+  return Buffer.concat([head, body]);
+}
+
+/** The I-level the car left the factory with and still has. */
+const ISTUFE = 'F010-10-12-503';
+/** The vehicle order: F10 535i, built 01/2011, as F010's profile table knows it (date code 0910, paint, upholstery, options). */
+const FA =
+  '034194509904509b25d1421613b23cf784638524d04946125554d04934925124d44985134144d15144545595195154125506154d45546164195914165555975966585a18d6ba65b68d75906154d8610000';
+
+/**
+ * An I-level as the gateway stores it: series, year, month, 2-byte count.
+ * @param {string} istufe - e.g. F010-10-12-503
+ * @returns {Buffer}
+ */
+function istufeBytes(istufe) {
+  const [series, year, month, count] = istufe.split('-');
+  const b = Buffer.alloc(8);
+  b.write(series, 0, 'ascii');
+  b[4] = Number(year);
+  b[5] = Number(month);
+  b.writeUInt16BE(Number(count), 6);
+  return b;
+}
+
+/**
+ * Vehicle data with its 2-byte length in front, unsigned.
+ * @param {Buffer} data
+ * @returns {Buffer}
+ */
+function withLength(data) {
+  const len = Buffer.alloc(2);
+  len.writeUInt16BE(data.length, 0);
+  return Buffer.concat([len, data]);
+}
+
+/**
+ * The modules fitted, by diagnostic address: their job-file index (read as
+ * 22 F150, looked up in the group files' variant table) as hex, and what
+ * else they answer to a read.
+ * @type {Record<number, {name: string, index: string, reads?: Record<number, Buffer>, flashed?: Record<number, Buffer>[], faults?: Buffer[]}>}
+ */
+const MODULES = {
+  0x10: {
+    name: 'gateway (ZGW_01)',
+    index: '0f1310',
+    reads: {
+      // current, last and factory I-level
+      0x100b: Buffer.concat([ISTUFE, ISTUFE, ISTUFE].map(istufeBytes)),
+      0x3f06: withLength(Buffer.from(FA, 'hex')),
+      // the default diagnostic session
+      0xf186: Buffer.from([0x01]),
+    },
+  },
+};
+
+const profileAt = process.argv.indexOf('--profile');
+if (profileAt > 0) {
+  const profile = JSON.parse(readFileSync(process.argv[profileAt + 1], 'utf8'));
+  const asReads = (given) =>
+    Object.fromEntries(
+      Object.entries(given || {}).map(([did, hex]) => [
+        parseInt(did, 16),
+        Buffer.from(hex, 'hex'),
+      ])
+    );
+  for (const [addr, m] of Object.entries(profile.modules)) {
+    const reads = asReads(m.reads);
+    const known = MODULES[parseInt(addr, 16)];
+    if (known) Object.assign(known.reads, reads);
+    else
+      MODULES[parseInt(addr, 16)] = {
+        name: m.name,
+        index: m.index || '',
+        reads,
+        flashed: (m.flashed || []).map(asReads),
+        faults: (m.faults || []).map((hex) => Buffer.from(hex, 'hex')),
+        follows: Object.fromEntries(
+          Object.entries(m.follows || {}).map(([did, f]) => [
+            parseInt(did, 16),
+            { ...f, from: parseInt(f.from, 16) },
+          ])
+        ),
+      };
+  }
+}
+
+/** The address every UDS module answers. */
+const FUNCTIONAL = 0xdf;
+/** Bit in a sub-function asking for no positive answer. */
+const SUPPRESS = 0x80;
+
+/** The longest block a module takes in one transfer, service and counter included. */
+const MAX_BLOCK = 0x0ffe;
+
+/** How long a module says its flash steps take, in seconds: erase, check, bootloader install, authentication, reset. */
+const FLASH_TIMES = Buffer.from([0, 5, 0, 5, 0, 5, 0, 5, 0, 3]);
+
+/** The status a stored fault reports: test failed, and confirmed. */
+const FAULT_STATUS = 0x09;
+
+/** Diagnostic sessions. */
+const DEFAULT = 0x01,
+  PROGRAMMING = 0x02,
+  EXTENDED = 0x03,
+  CODING = 0x41;
+
+/** UDS refusal codes. */
+const OUT_OF_RANGE = 0x31;
+const NOT_SUPPORTED = 0x11;
+
+/**
+ * A read answered from the last write it follows, when there has been one.
+ * @param {Object} module
+ * @param {number} did - id read
+ * @returns {Buffer|null}
+ */
+function followed(module, did) {
+  const rule = module.follows && module.follows[did];
+  const sent = rule && module.written && module.written[rule.from];
+  if (!sent) return null;
+  const part = sent.subarray(rule.bytes[0], rule.bytes[1]);
+  return Buffer.concat(Array(rule.times || 1).fill(part));
+}
+
+/**
+ * The fitted module's answer to a UDS request, or null for silence.
+ * @param {number} unit - diagnostic address asked
+ * @param {number[]} req - service and parameters
+ * @returns {Buffer|null}
+ */
+function answer(unit, req) {
+  const module = MODULES[unit];
+  if (!module) return null;
+  const [sid, ...rest] = req;
+  const now = (module.now ||= { session: DEFAULT, state: 0x81, energy: 0 });
+  if (sid === 0x22) {
+    const did = (rest[0] << 8) | rest[1];
+    const data =
+      did === 0xf190
+        ? Buffer.from(VIN, 'ascii')
+        : did === 0xf150
+          ? Buffer.from(module.index, 'hex')
+          : did === 0xf186
+            ? Buffer.from([now.session])
+            : did === 0xf100
+              ? Buffer.from([now.session, now.state, now.energy, 0])
+              : did === 0x2504
+                ? FLASH_TIMES
+                : did === 0x100a
+                  ? Buffer.from([now.energy])
+                  : followed(module, did) ||
+                    (module.written && module.written[did]) ||
+                    (module.reads && module.reads[did]) ||
+                    null;
+    if (!data) return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
+    return Buffer.concat([Buffer.from([0x62, rest[0], rest[1]]), data]);
+  }
+  if (sid === 0x19) {
+    const stored = module.faults || [];
+    // each stored fault: its 3-byte code and a status (test failed, confirmed)
+    const list = Buffer.concat(
+      stored.map((code) => Buffer.from([...code, FAULT_STATUS]))
+    );
+    if (rest[0] === 0x02 || rest[0] === 0x0a)
+      return Buffer.concat([Buffer.from([0x59, rest[0], 0xff]), list]);
+    if (rest[0] === 0x01)
+      return Buffer.from([0x59, 0x01, 0xff, 0x01, 0, stored.length]);
+    return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
+  }
+  // clearing the fault memory empties it
+  if (sid === 0x14) {
+    module.faults = [];
+    return Buffer.from([0x54]);
+  }
+  // coding data written is kept, and read back as written
+  if (sid === 0x2e && rest.length >= 2) {
+    const did = (rest[0] << 8) | rest[1];
+    if (did === 0xf15a && now.session === PROGRAMMING) now.state = 3;
+    (module.written ||= {})[did] = Buffer.from(rest.slice(2));
+    return Buffer.from([0x6e, rest[0], rest[1]]);
+  }
+  // flashing: any download is taken, in blocks of up to MAX_BLOCK bytes
+  if (sid === 0x34) {
+    now.state = 5;
+    return Buffer.from([0x74, 0x20, MAX_BLOCK >> 8, MAX_BLOCK & 0xff]);
+  }
+  if (sid === 0x36) {
+    now.state = 6;
+    module.received = (module.received || 0) + rest.length - 1;
+    return Buffer.from([0x76, rest[0]]);
+  }
+  if (sid === 0x37) {
+    now.state = 7;
+    return Buffer.from([0x77]);
+  }
+  // routines (checks, erase, signature checks) all succeed
+  if (sid === 0x31 && rest.length >= 3) {
+    const routine = (rest[1] << 8) | rest[2];
+    // the steps of a flash, each a state the tester reads back
+    if (now.session === PROGRAMMING) {
+      if (routine === 0xff00) now.state = 4;
+      if (routine === 0x0202) now.state = 8;
+      if (routine === 0xff01) now.state = 9;
+    } else if (routine === 0x0f0c) {
+      // energy mode: 3 is the flash mode
+      now.energy = rest[3] || 0;
+      if (now.session === EXTENDED && now.energy === 3) now.state = 0x81;
+    } else if (routine === 0x1003 && now.session === EXTENDED) now.state = 0x84;
+    // the closing check of a flash: the module now holds what that flash brought
+    if (routine === 0xff01 && module.received && module.flashed?.length) {
+      Object.assign(module.reads, module.flashed.shift());
+      console.log(`${module.name}: flashed, ${module.received} bytes received`);
+      module.received = 0;
+    }
+    // that check answers 1 for a correct result; the others answer 0
+    const result = routine === 0xff01 ? 0x01 : 0x00;
+    return Buffer.from([0x71, rest[0], rest[1], rest[2], result]);
+  }
+  // security access: a random seed, as a real unit gives; any key is taken
+  if (sid === 0x27) {
+    if (rest[0] % 2)
+      return Buffer.concat([Buffer.from([0x67, rest[0]]), randomBytes(8)]);
+    if (now.session === PROGRAMMING || now.session === CODING) now.state = 2;
+    return Buffer.from([0x67, rest[0]]);
+  }
+  // a session starts in its first state; a reset ends in the default session
+  if (sid === 0x10 || sid === 0x11) {
+    const session = sid === 0x10 ? rest[0] & ~SUPPRESS : DEFAULT;
+    if (session !== now.session || sid === 0x11) {
+      now.session = session;
+      now.state =
+        session === PROGRAMMING || session === CODING
+          ? 1
+          : session === EXTENDED
+            ? 0x86
+            : 0x81;
+    }
+  }
+  if (now.session === EXTENDED) {
+    if (sid === 0x85) now.state = 0x82;
+    if (sid === 0x28) now.state = 0x83;
+  }
+  if (rest[0] & SUPPRESS && [0x10, 0x11, 0x28, 0x3e, 0x85].includes(sid))
+    return null;
+  // sessions answer with their timing: 50 ms, 5 s while pending
+  if (sid === 0x10) return Buffer.from([0x50, rest[0], 0x00, 0x32, 0x01, 0xf4]);
+  // tester present, reset, communication control, fault-memory switch
+  if ([0x3e, 0x11, 0x28, 0x85].includes(sid))
+    return Buffer.from([sid + 0x40, ...rest.slice(0, 1)]);
+  return Buffer.from([0x7f, sid, NOT_SUPPORTED]);
+}
+
+// the identification search: answer with the diagnostic address, MAC and VIN
+const udp = createSocket({ type: 'udp4', reuseAddr: true });
+udp.on('message', (msg, from) => {
+  if (msg.length < 6 || msg.readUInt16BE(4) !== 0x11) return;
+  const body = Buffer.from(`DIAGADR10BMWMAC001A37B8A3FFBMWVIN${VIN}`);
+  udp.send(frame(0x11, body), from.port, from.address);
+  console.log(`search from ${from.address}: answered with ${VIN}`);
+});
+udp.bind(CONTROL_PORT, '0.0.0.0');
+
+/** --capture FILE: every telegram in full, with its time and connection. */
+const captureAt = process.argv.indexOf('--capture');
+const capture =
+  captureAt > 0 ? fs.openSync(process.argv[captureAt + 1], 'a') : null;
+let connections = 0;
+/**
+ * Writes one telegram to the capture file.
+ * @param {number} conn
+ * @param {string} way - '->' to the car, '<-' from it
+ * @param {number} from
+ * @param {number} to
+ * @param {Buffer|number[]} data
+ */
+function captured(conn, way, from, to, data) {
+  if (capture === null) return;
+  const hex = (n) => n.toString(16).padStart(2, '0');
+  const bytes = Buffer.from(data);
+  // a block of flash data: its start and its length
+  const text =
+    bytes[0] === 0x36 && bytes.length > 24
+      ? `${bytes.subarray(0, 10).toString('hex')}... (${bytes.length} bytes)`
+      : bytes.toString('hex');
+  fs.writeSync(
+    capture,
+    `${new Date().toISOString()} #${conn} ${way} ${hex(from)}>${hex(to)} ${text}\n`
+  );
+}
+
+// diagnostic requests: a receipt, then the answer from the unit asked
+createServer((s) => {
+  const conn = ++connections;
+  let buf = Buffer.alloc(0);
+  s.on('data', (d) => {
+    buf = Buffer.concat([buf, d]);
+    while (buf.length >= 6 && buf.length >= 6 + buf.readUInt32BE(0)) {
+      const len = buf.readUInt32BE(0);
+      const body = buf.subarray(6, 6 + len);
+      buf = buf.subarray(6 + len);
+      if (body.length < 3) continue;
+      const [tester, unit, ...req] = body;
+      captured(conn, '->', tester, unit, req);
+      // a functional request: every module answers for itself, refusals left out
+      const from =
+        unit === FUNCTIONAL ? Object.keys(MODULES).map(Number) : [unit];
+      const replies = from
+        .map((u) => [u, answer(u, req)])
+        .filter(([, r]) => r && (unit !== FUNCTIONAL || r[0] !== 0x7f));
+      console.log(
+        `unit ${unit.toString(16).padStart(2, '0')} <- ${Buffer.from(req.slice(0, 40)).toString('hex')}` +
+          (replies.length
+            ? replies
+                .map(
+                  ([u, r]) =>
+                    ` ${u.toString(16)}-> ${r.toString('hex').slice(0, 40)}`
+                )
+                .join('')
+            : ' (no answer)')
+      );
+      s.write(frame(ACK, body.subarray(0, 7)));
+      for (const [u, r] of replies) {
+        captured(conn, '<-', u, tester, r);
+        s.write(frame(DATA, Buffer.concat([Buffer.from([u, tester]), r])));
+      }
+    }
+  });
+  s.on('error', () => {});
+}).listen(DIAG_PORT, '0.0.0.0', () =>
+  console.log(
+    `fake car ${VIN}: search on UDP ${CONTROL_PORT}, diagnostics on TCP ${DIAG_PORT}`
+  )
+);

@@ -7,6 +7,11 @@
 //!   reaches the port can talk to the car.
 //! - It connects only to private, link-local and loopback addresses, and
 //!   only to the car's diagnostic ports.
+//! - It also hosts the programming engine ([`psdz`]); see that module for
+//!   what it refuses.
+
+pub mod psdz;
+pub mod psdzdata;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -31,8 +36,9 @@ pub const DIAG_PORT: u16 = 6801;
 pub const CONTROL_PORT: u16 = 6811;
 /// The identification request: a frame with no data and control word 0x11.
 pub const IDENT: [u8; 6] = [0, 0, 0, 0, 0, 0x11];
-/// Where the identification request is broadcast to.
-pub const BROADCASTS: [&str; 2] = ["255.255.255.255", "169.254.255.255"];
+/// Where the identification request goes: the broadcasts, and this machine,
+/// for a stand-in car (fake-car.mjs).
+pub const BROADCASTS: [&str; 3] = ["255.255.255.255", "169.254.255.255", "127.0.0.1"];
 /// How long answers to the identification request are collected, ms.
 const DISCOVER_MS: u64 = 2000;
 /// The longest a caller may ask the search to run, ms.
@@ -49,6 +55,8 @@ pub struct Options {
     pub diag_port: u16,
     pub control_port: u16,
     pub broadcasts: Vec<String>,
+    /// the programming engine, if this gateway hosts one
+    pub psdz: Option<Arc<psdz::Engine>>,
 }
 
 impl Default for Options {
@@ -58,6 +66,7 @@ impl Default for Options {
             diag_port: DIAG_PORT,
             control_port: CONTROL_PORT,
             broadcasts: BROADCASTS.iter().map(|s| s.to_string()).collect(),
+            psdz: None,
         }
     }
 }
@@ -73,6 +82,8 @@ pub struct Status {
     pub clients: usize,
     /// open connections to the car, by client
     pub connections: BTreeMap<u64, String>,
+    /// the programming engine's state
+    pub psdz: psdz::State,
     /// recent events, oldest first
     pub log: Vec<String>,
     /// also print events to the terminal
@@ -96,7 +107,7 @@ impl Status {
 /// The status, shared between the gateway and the window.
 pub type Shared = Arc<Mutex<Status>>;
 
-fn note(status: &Shared, line: impl Into<String>) {
+pub(crate) fn note(status: &Shared, line: impl Into<String>) {
     if let Ok(mut s) = status.lock() {
         s.note(line);
     }
@@ -226,6 +237,35 @@ async fn client(
     let _ = out.send(text(
         json!({ "event": "hello", "port": "enet", "gateway": "bmweb" }),
     ));
+    let engine_events = opts.psdz.as_ref().map(|engine| {
+        let (mut states, to_tab) = (engine.subscribe(), out.clone());
+        tokio::spawn(async move {
+            loop {
+                let event = states.borrow_and_update().event();
+                if to_tab.send(text(event)).is_err() || states.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+    });
+    // what is being downloaded for the engine, so BMWeb can show it while it waits
+    let download_events = opts
+        .psdz
+        .as_ref()
+        .and_then(|engine| engine.downloads())
+        .map(|mut progress| {
+            let to_tab = out.clone();
+            tokio::spawn(async move {
+                while progress.changed().await.is_ok() {
+                    let now = *progress.borrow_and_update();
+                    let event =
+                        json!({ "event": "download", "done": now.done, "total": now.total });
+                    if to_tab.send(text(event)).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
     let mut car: Option<Car> = None;
     while let Some(Ok(m)) = incoming.next().await {
         match m {
@@ -237,6 +277,11 @@ async fn client(
                         continue;
                     }
                 };
+                if req.get("op").and_then(Value::as_str) == Some("psdz") {
+                    // engine calls can take minutes: answer them on the side
+                    tokio::spawn(psdz_call(req, opts.psdz.clone(), out.clone()));
+                    continue;
+                }
                 let answer = handle(&req, id, &mut car, &out, &opts, &status).await;
                 if let Some(rid) = req.get("id") {
                     let mut body = match answer {
@@ -266,6 +311,12 @@ async fn client(
         }
     }
     drop(car);
+    if let Some(events) = engine_events {
+        events.abort();
+    }
+    if let Some(events) = download_events {
+        events.abort();
+    }
     writer.abort();
     if let Ok(mut s) = status.lock() {
         s.clients -= 1;
@@ -273,6 +324,31 @@ async fn client(
         s.note(format!("tab {from} disconnected"));
     }
     Ok(())
+}
+
+/// Relay one `psdz` call to the programming engine and answer it.
+async fn psdz_call(
+    req: Value,
+    engine: Option<Arc<psdz::Engine>>,
+    out: mpsc::UnboundedSender<Message>,
+) {
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("GET");
+    let path = req.get("path").and_then(Value::as_str).unwrap_or("");
+    let mut answer = match engine {
+        None => json!({ "ok": false, "error": "this gateway has no programming engine" }),
+        Some(e) => match e.call(method, path, req.get("body")).await {
+            Ok(r) => json!({
+                "ok": (200..300).contains(&r.status),
+                "status": r.status,
+                "body": r.body,
+            }),
+            Err(error) => json!({ "ok": false, "error": error }),
+        },
+    };
+    if let Some(rid) = req.get("id") {
+        answer["id"] = rid.clone();
+    }
+    let _ = out.send(Message::Text(answer.to_string().into()));
 }
 
 /// Answer one control call.
@@ -382,8 +458,24 @@ async fn handle(
             }
             Ok(json!({ "ok": true }))
         }
+        "psdzStatus" => Ok(psdz_state(opts)),
+        "psdzStart" => {
+            if let Some(engine) = opts.psdz.clone() {
+                tokio::spawn(async move { engine.ready().await });
+            }
+            Ok(psdz_state(opts))
+        }
         other => Err(format!("unknown op {other}")),
     }
+}
+
+/// The engine's state as a call answer.
+fn psdz_state(opts: &Options) -> Value {
+    let state = opts.psdz.as_ref().map(|e| e.state()).unwrap_or_default();
+    let mut v = state.event();
+    v.as_object_mut().map(|o| o.remove("event"));
+    v["ok"] = json!(true);
+    v
 }
 
 #[cfg(test)]

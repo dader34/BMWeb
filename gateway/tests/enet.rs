@@ -72,6 +72,7 @@ async fn finds_the_car_and_relays_its_stream() {
         diag_port: diag,
         control_port: control,
         broadcasts: vec!["127.0.0.1".into()],
+        ..Options::default()
     };
     let listener = bind(&opts, &status).await.unwrap();
     let at = listener.local_addr().unwrap();

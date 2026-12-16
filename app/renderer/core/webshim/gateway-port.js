@@ -178,7 +178,8 @@ class GatewayPort {
     const p = this.pendingCalls.get(msg.id);
     if (!p) return;
     this.pendingCalls.delete(msg.id);
-    if (msg.ok === false)
+    // an engine's error status is still an answer: its caller reads the status
+    if (msg.ok === false && typeof msg.status !== 'number')
       p.reject(new Error(String(msg.error || 'the gateway refused the call')));
     else p.resolve(msg);
   }
@@ -187,9 +188,10 @@ class GatewayPort {
    * Send a control message and wait for its reply.
    * @param {string} op
    * @param {Object} [extra]
+   * @param {number} [waitMs] - how long the reply may take
    * @returns {Promise<Object>}
    */
-  _call(op, extra) {
+  _call(op, extra, waitMs = GATEWAY_REPLY_MS) {
     if (!this.ws || this.gone)
       return Promise.reject(
         new Error(
@@ -200,12 +202,8 @@ class GatewayPort {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingCalls.delete(id);
-        reject(
-          new Error(
-            `the gateway did not answer ${op} in ${GATEWAY_REPLY_MS} ms`
-          )
-        );
-      }, GATEWAY_REPLY_MS);
+        reject(new Error(`the gateway did not answer ${op} in ${waitMs} ms`));
+      }, waitMs);
       this.pendingCalls.set(id, {
         resolve: (v) => {
           clearTimeout(timer);

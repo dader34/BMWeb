@@ -39,7 +39,8 @@ function enetUrl(url) {
  * @throws {Error} IFH-0018 when it is not a BMW-FAST telegram
  */
 function enetToHsfz(t) {
-  if (!t || t.length < 4 || (t[0] & 0xc0) !== 0x80)
+  // 0x80: one unit; 0xC0: a functional address every unit answers
+  if (!t || t.length < 4 || (t[0] & 0x80) !== 0x80)
     throw ifhError('IFH-0018', 'only BMW-FAST telegrams go over ENET');
   let at = 3;
   let n = t[0] & 0x3f;
@@ -87,8 +88,30 @@ function enetFromHsfz(source, data) {
   return out;
 }
 
+/** How long one programming-engine request may take: starting the engine and a plan take minutes. */
+const PSDZ_REPLY_MS = 600000;
+
 /** The car's Ethernet port through the gateway program. */
 class EnetPort extends GatewayPort {
+  /**
+   * One request to the programming engine the gateway hosts.
+   * @param {string} method
+   * @param {string} path
+   * @param {string} [body] - JSON text
+   * @returns {Promise<{status: number, body: string}>}
+   */
+  async psdz(method, path, body) {
+    const r = await this._call(
+      'psdz',
+      { method, path, body: body ? JSON.parse(body) : undefined },
+      PSDZ_REPLY_MS
+    );
+    return {
+      status: r.status,
+      body: r.body === undefined ? '' : JSON.stringify(r.body),
+    };
+  }
+
   /** @param {string} url - `enet://host:port[/car-address]` */
   constructor(url) {
     const at = enetUrl(url);
@@ -97,6 +120,8 @@ class EnetPort extends GatewayPort {
     this.device = 'enet';
     /** received bytes not yet a whole HSFZ frame */
     this.rx = [];
+    /** programming data the gateway is downloading, in bytes; nothing when total is 0 */
+    this.download = { done: 0, total: 0 };
   }
 
   /**
@@ -186,6 +211,13 @@ class EnetPort extends GatewayPort {
       msg = JSON.parse(text);
     } catch {
       /* passed on as it is */
+    }
+    if (msg && msg.event === 'download') {
+      this.download = {
+        done: Number(msg.done) || 0,
+        total: Number(msg.total) || 0,
+      };
+      return;
     }
     if (msg && msg.event === 'closed') {
       this.gone = 'the car closed the connection';

@@ -28,6 +28,46 @@ it is.
 | `{"op":"discover","ms":2000}` | Broadcasts the identification request on UDP 6811; answers `cars: [{address, data, vin, mac, diagAddress}]`. |
 | `{"op":"connect","host":"169.254.x.x","port":6801}` | Opens the TCP connection to the car; the port defaults to 6801. |
 | `{"op":"disconnect"}` | Closes it. |
+| `{"op":"psdz","method":"GET","path":"/vcm/requestfa/ID","body":{...}}` | Calls the programming engine; answers `{ok, status, body}`. |
+| `{"op":"psdzStatus"}` | The engine's state. |
+| `{"op":"psdzStart"}` | Starts the engine ahead of the first call. |
 
 Events: `hello` on connect, `closed` when the car ends the connection,
-`writeFailed` when a binary frame cannot be sent.
+`writeFailed` when a binary frame cannot be sent, `psdz` with the engine's
+`state` (`notInstalled`, `idle`, `starting`, `ready`, `failed`, with an
+`error`) on connect and whenever it changes.
+
+## Programming engine
+
+The gateway also hosts BMW's PSdZ web service (Java). It starts it on a
+free loopback port on the first `psdz` call (about 40 s), stops it when the
+gateway quits, and starts it again on the next call if it stopped. BMWeb
+reaches it only through the `psdz` call, never directly.
+
+Only read and plan calls pass (`READS` in `src/psdz.rs`): reads of the car,
+connect/close, and the generate/filter/build calculations. Calls that
+execute, write, reset, unlock or handle tokens (`WRITES`) are refused unless
+`BMWEB_PSDZ_ALLOW_WRITES=1` is set; anything else is always refused. Connect
+calls may only name a car's private or link-local address.
+
+It looks for `psdz/` beside the program (or in the macOS app's
+`Contents/Resources/psdz`): `runtime/` (Java), `webservice/` (the jar and
+`prodias/`) and `data/` (the folder holding `psdzdata/`). For development:
+
+| Variable | Is |
+|---|---|
+| `BMWEB_PSDZ_JAR` | the `Psdz-Webservice-*.jar`, or its folder |
+| `BMWEB_PSDZ_JAVA` | `java`, or a JDK/runtime folder (17 or newer); else the bundle's, else `JAVA_HOME` |
+| `BMWEB_PSDZ_DATA` | the folder holding `psdzdata/` |
+| `BMWEB_PSDZ_BUNDLE` | a `psdz/` folder laid out as above |
+| `BMWEB_GATEWAY_HOME` | where logs (`logs/`) and the engine's work folders go |
+
+    BMWEB_PSDZ_JAR=.../WebService BMWEB_PSDZ_JAVA=/path/to/jdk \
+    BMWEB_PSDZ_DATA=/path/to/psdz cargo run -- --headless
+
+`scripts/bundle-psdz.sh WEBSERVICE_DIR JDK_HOME [OUT] [--data DATA_ROOT]`
+lays out `psdz/` with a jlink-trimmed runtime, in `build/psdz` by default.
+That folder is git-ignored: BMW's files never go into the repo.
+
+The integration test runs when `BMWEB_PSDZ_JAR` (and `BMWEB_PSDZ_DATA`, a
+Java) are set: `cargo test --test psdz`.
