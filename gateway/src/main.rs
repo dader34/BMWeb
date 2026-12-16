@@ -226,6 +226,7 @@ fn main() {
                     keep,
                     updater,
                     restart,
+                    icon: None,
                 }))
             }
         }),
@@ -276,19 +277,38 @@ fn light(ui: &mut egui::Ui, colour: egui::Color32, name: &str, state: &str) {
     });
 }
 
-/// A small coloured tag with a light, for the gateway's own state.
-fn pill(ui: &mut egui::Ui, colour: egui::Color32, text: &str) {
-    egui::Frame::new()
-        .fill(colour.gamma_multiply(0.18))
-        .corner_radius(10.0)
-        .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                // laid out right to left: the text first, the light before it
-                ui.colored_label(colour, text);
-                dot(ui, colour);
-            });
-        });
+/// The program's icon with a badge: a green tick when BMWeb is connected,
+/// else a grey circle with a dash.
+fn badge(ui: &mut egui::Ui, icon: &egui::TextureHandle, connected: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
+    let p = ui.painter();
+    p.image(
+        icon.id(),
+        rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
+    let c = rect.right_bottom() - egui::vec2(7.0, 7.0);
+    p.circle(
+        c,
+        7.0,
+        if connected { GREEN } else { GREY },
+        egui::Stroke::new(1.5, ui.visuals().panel_fill),
+    );
+    let white = egui::Stroke::new(2.0, egui::Color32::WHITE);
+    if connected {
+        p.line_segment(
+            [c + egui::vec2(-3.5, 0.0), c + egui::vec2(-1.0, 2.5)],
+            white,
+        );
+        p.line_segment(
+            [c + egui::vec2(-1.0, 2.5), c + egui::vec2(3.5, -2.5)],
+            white,
+        );
+    } else {
+        p.line_segment([c + egui::vec2(-3.5, 0.0), c + egui::vec2(3.5, 0.0)], white);
+    }
+    response
 }
 
 /// The window: whether it runs, who is connected, and what happened.
@@ -315,6 +335,8 @@ struct Window {
     updater: Arc<Updater>,
     /// set when the window closes to start the updated program
     restart: Arc<AtomicBool>,
+    /// the program's icon, made on the first frame
+    icon: Option<egui::TextureHandle>,
 }
 
 /// The window's pages.
@@ -358,19 +380,31 @@ impl eframe::App for Window {
         let update = self.updater.phase();
         // read before the status is locked below: it locks the status itself
         let busy = self.updater.busy();
+        let icon = self
+            .icon
+            .get_or_insert_with(|| {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [icon::SIZE, icon::SIZE],
+                    &icon::cable(),
+                );
+                ctx.load_texture("icon", image, egui::TextureOptions::LINEAR)
+            })
+            .clone();
         egui::CentralPanel::default().show(ctx, |ui| {
             let Ok(s) = self.status.lock() else { return };
             ui.spacing_mut().item_spacing.y = 8.0;
             // the three things the gateway links: BMWeb, the car, the programming engine
-            let (colour, title, problem) = match (&s.error, s.listening) {
-                (Some(e), _) => (RED, "Stopped", e.clone()),
-                (None, Some(_)) => (GREEN, "Running", String::new()),
-                _ => (AMBER, "Starting", String::new()),
+            let (title, problem) = match (&s.error, s.listening) {
+                (Some(e), _) => ("Stopped", e.clone()),
+                (None, Some(_)) => ("Running", String::new()),
+                _ => ("Starting", String::new()),
             };
+            let connected = s.listening.is_some() && s.error.is_none() && s.clients > 0;
             ui.horizontal(|ui| {
                 ui.heading("BMWeb gateway");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    pill(ui, colour, title);
+                    let state = if connected { "BMWeb connected" } else { "BMWeb not connected" };
+                    badge(ui, &icon, connected).on_hover_text(format!("{title}, {state}"));
                 });
             });
             if !problem.is_empty() {
