@@ -1462,7 +1462,6 @@ function downloadShow() {
     `${mb(Math.min(d.done, d.total))} of ${mb(d.total)} MB (${Math.round(share * 100)}%)`;
   busyBar(box.querySelector('[data-download-bar]'), share);
 }
-setInterval(downloadShow, DOWNLOAD_EVERY_MS);
 
 /** Says what ISTA is waiting for: the car, the server, or its own work. */
 function busyUpdate() {
@@ -1680,11 +1679,12 @@ async function sharedMemory() {
 }
 
 /** The program's pack in a data folder, the browser storage its files are kept in, and the entry naming the pack kept. */
-const PROGRAM_PACK = 'program-5.zip',
+const PROGRAM_PACK = 'program-6.zip',
   PROGRAM_STORE = 'bmweb-workshop-program-v1',
   PROGRAM_MARK = 'program-kept';
 const PROGRAM_TYPES = {
   js: 'text/javascript',
+  mjs: 'text/javascript',
   json: 'application/json',
   wasm: 'application/wasm',
   png: 'image/png',
@@ -2046,6 +2046,8 @@ const engine = new Promise((loaded, failed) => {
   document.body.append(frame);
 });
 let car = null;
+// the download window checks once the car is known
+setInterval(downloadShow, DOWNLOAD_EVERY_MS);
 // a cable used before (or the gateway set in BMWeb) is opened again without asking
 engine
   .then((w) => {

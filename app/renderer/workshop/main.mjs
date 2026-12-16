@@ -219,7 +219,27 @@ globalThis.istaPsdz = (method, path, body) => {
  */
 globalThis.istaTestModule = (name) =>
   /^[A-Za-z0-9_.-]+\.dll$/.test(name) &&
-  fetchInto('/c/ISTA/Testmodule', name, 'testmodule/' + name);
+  fetchInto(
+    '/c/ISTA/Testmodule',
+    name,
+    `testmodule/${testModuleGroup(name)}/${name}`
+  );
+
+/** How many folders the test modules are spread over: a mirror folder holds at most 10,000 files. */
+const TEST_MODULE_GROUPS = 8;
+
+/**
+ * The folder of a test module in the data folders: FNV-1a of its upper-case
+ * name, modulo TEST_MODULE_GROUPS (tools/export/workshop_test_modules.py makes the same split).
+ * @param {string} name
+ * @returns {number}
+ */
+function testModuleGroup(name) {
+  let h = 0x811c9dc5;
+  for (const c of name.toUpperCase())
+    h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
+  return h % TEST_MODULE_GROUPS;
+}
 
 /** ISTA's install files besides its program: folder in the install -> file name in the data folders. */
 const INSTALL_FILES = { 'TesterGUI/bin/Release': 'config.xml' };
