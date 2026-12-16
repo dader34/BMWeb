@@ -17,6 +17,7 @@
  * @property {string} tag - source BMW tool; not drawn
  * @property {() => void} open
  * @property {() => Promise<boolean>} [hasData] - data shipped? Absent = always
+ * @property {boolean} [testers] - shown only once the tester code was entered
  */
 
 /** The Workshop program's page, and the mirror folder its databases and program pack are read from. */
@@ -90,6 +91,7 @@ const APP_REGISTRY = [
     short: 'Dealership diagnostics',
     desc: "Every read on one vehicle behind one set of tabs, ISTA's way",
     tag: 'ISTA',
+    testers: true,
     open: () => workshopOpen(),
     // tab availability is decided per car inside the app
     hasData: async () => typeof showIsta === 'function',
@@ -210,8 +212,8 @@ const APP_REGISTRY = [
     tag: 'NCS',
     // testers with the code get the original NCS Expert
     open: () =>
-      typeof testerNcsOn === 'function' &&
-      testerNcsOn() &&
+      typeof testerOn === 'function' &&
+      testerOn() &&
       typeof showNcsProgram === 'function'
         ? showNcsProgram()
         : typeof showNcsExpert === 'function'
@@ -270,6 +272,15 @@ const APP_REGISTRY = [
 
 /** Time (ms) a data probe may take before its card is drawn absent. */
 const APP_PROBE_MS = 2500;
+
+/**
+ * Whether an app is listed: a testers' app only once the tester code was entered.
+ * @param {AppEntry} app
+ * @returns {boolean}
+ */
+function appShown(app) {
+  return !app.testers || (typeof testerOn === 'function' && testerOn());
+}
 
 /**
  * Whether an app's data is there, within APP_PROBE_MS.
@@ -677,7 +688,7 @@ async function showApps() {
     entry.ready = true;
     paint();
   };
-  const probes = APP_REGISTRY.map((app) => {
+  const probes = APP_REGISTRY.filter(appShown).map((app) => {
     const entry = { app, ready: false };
     states.push(entry);
     return appIsReady(app, () => {
