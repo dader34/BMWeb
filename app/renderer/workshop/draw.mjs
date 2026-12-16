@@ -335,6 +335,8 @@ function gatewayPortField() {
 /** A padding on the left side only, as ISTA writes a tab header's, and the room kept right of its label. */
 const LEFT_ONLY = /^\s*[1-9][\d.]*(?:[ ,]+0(?:\.0+)?){3}\s*$/;
 const TAB_LABEL_INSET = '6px';
+/** The space between tab headers that bring none of their own. */
+const TAB_GAP = '2px';
 /** Black, as an element's style gives it back. */
 const BLACK = 'rgb(0, 0, 0)';
 
@@ -1269,7 +1271,8 @@ function tabs(el, n, kids) {
   el.style.display = 'flex';
   el.style.flexDirection = 'column';
   const row = document.createElement('div');
-  row.style.cssText = 'display:flex;flex:0 0 auto;gap:2px';
+  row.style.cssText = 'display:flex;flex:0 0 auto';
+  row.dataset.tabRow = '1';
   for (const k of shown) {
     const a = k.a || {};
     const label = a.Header ?? a.HeaderPar;
@@ -1301,7 +1304,22 @@ function tabs(el, n, kids) {
   // black headers stand on a black bar, with the gaps between them left light
   const corner = row.querySelector('svg :not([fill="none"])');
   row.style.background = corner ? corner.getAttribute('fill') : '#e6e6e6';
-  if ([...row.children].some((h) => h.style.backgroundColor === BLACK)) {
+  const headers = [...row.children];
+  const black = headers.some((h) => h.style.backgroundColor === BLACK);
+  // headers stand on one grid: those with their own spacing get none added,
+  // and one that ISTA draws wider (the picked one) is drawn as the others are
+  const px = (v) => parseFloat(v) || 0;
+  if (!headers.some((h) => px(h.style.marginRight) > 0)) {
+    row.style.gap = TAB_GAP;
+    const usual = headers.reduce((a, b) =>
+      px(b.style.width) < px(a.style.width) ? b : a
+    );
+    for (const h of headers)
+      if (px(h.style.width) > px(usual.style.width))
+        for (const side of ['marginLeft', 'paddingLeft', 'width'])
+          h.style[side] = usual.style[side];
+  }
+  if (black) {
     const rest = document.createElement('div');
     rest.style.cssText = `flex:1 1 auto;background:${BLACK}`;
     row.append(rest);
@@ -1315,6 +1333,10 @@ function tabs(el, n, kids) {
     if (c) body.append(c);
   }
   el.append(body);
+  // the top bar starts where the row of tabs under it does
+  const under = body.querySelector('[data-tab-row]');
+  if (black && under)
+    row.style.paddingLeft = under.parentElement.style.marginLeft;
 }
 
 /** A dock panel: each child takes a side of what is left, the last one the rest. */
