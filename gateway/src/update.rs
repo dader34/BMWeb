@@ -6,7 +6,8 @@
 //!   and versions not newer than this one.
 //! - Waits while a tab is connected or the programming engine is busy.
 //! - Windows and Linux: the program file is swapped by rename. macOS: the
-//!   checked file is put in Downloads for the user to install.
+//!   app is swapped the same way where it can be written (the Applications
+//!   folder); elsewhere the checked file is put in Downloads to install by hand.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -305,6 +306,72 @@ pub fn swap(new: &Path, program: &Path) -> Result<(), String> {
 pub fn tidy(program: &Path) {
     let _ = std::fs::remove_file(old_copy(program));
     let _ = std::fs::remove_file(temp_beside(program));
+    if let Some(app) = app_bundle(program) {
+        let _ = std::fs::remove_dir_all(old_copy(&app));
+        let _ = std::fs::remove_dir_all(unpacked_beside(&app));
+        let _ = std::fs::remove_file(temp_beside(&app));
+    }
+}
+
+/// The macOS app a program file is in (`X.app/Contents/MacOS/program`), if any.
+pub fn app_bundle(program: &Path) -> Option<PathBuf> {
+    let app = program.parent()?.parent()?.parent()?;
+    (app.extension()? == "app").then(|| app.to_path_buf())
+}
+
+/// The folder an app's update is unpacked in, beside the app.
+fn unpacked_beside(app: &Path) -> PathBuf {
+    let name = app.file_name().unwrap_or_default().to_string_lossy();
+    app.with_file_name(format!(".{name}.update"))
+}
+
+/// Whether files can be put beside a path. An app macOS runs from a download
+/// folder sits in a read-only copy, where they cannot.
+fn writable_beside(path: &Path) -> bool {
+    let probe = path.with_file_name(format!(".bmweb-gateway-{}", std::process::id()));
+    let made = std::fs::create_dir(&probe).is_ok();
+    let _ = std::fs::remove_dir(&probe);
+    made
+}
+
+/// Puts the app in a checked zip in an app's place (macOS). The app that is
+/// running keeps running from the copy set aside.
+///
+/// - `zip`: the checked download, holding one app
+/// - `app`: the app to replace
+pub fn swap_app(zip: &Path, app: &Path) -> Result<(), String> {
+    let work = unpacked_beside(app);
+    let _ = std::fs::remove_dir_all(&work);
+    // ditto keeps what an app's signature covers: permissions and attributes
+    let unpacked = std::process::Command::new("/usr/bin/ditto")
+        .args(["-x", "-k"])
+        .arg(zip)
+        .arg(&work)
+        .status()
+        .map_err(|e| format!("unpacking: {e}"))?;
+    let new = std::fs::read_dir(&work)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.extension().is_some_and(|x| x == "app") && p.is_dir());
+    let placed = match new {
+        Some(new) if unpacked.success() => {
+            let old = old_copy(app);
+            let _ = std::fs::remove_dir_all(&old);
+            std::fs::rename(app, &old)
+                .and_then(|()| {
+                    std::fs::rename(&new, app).inspect_err(|_| {
+                        let _ = std::fs::rename(&old, app);
+                    })
+                })
+                .map_err(|e| format!("{}: {e}", app.display()))
+        }
+        _ => Err("the download holds no app".to_string()),
+    };
+    let _ = std::fs::remove_dir_all(&work);
+    let _ = std::fs::remove_file(zip);
+    placed
 }
 
 /// The temporary download beside a file.
@@ -416,7 +483,7 @@ pub enum Phase {
     NoKey,
     Checking,
     UpToDate,
-    /// a newer version waits for the gateway to be idle
+    /// a newer version waits until BMWeb is not using the gateway
     Available(String),
     Downloading(String),
     /// the program file is replaced; a restart uses it
@@ -434,13 +501,14 @@ impl Phase {
             Phase::NoKey => "No update key built in: updates are off".into(),
             Phase::Checking => "Checking for updates...".into(),
             Phase::UpToDate => "Up to date".into(),
-            Phase::Available(v) => format!(
-                "Version {v} is available. It installs once no tab is connected and programming is idle."
-            ),
+            Phase::Available(v) => {
+                format!("Version {v} is available. It installs when BMWeb is not connected.")
+            }
             Phase::Downloading(v) => format!("Downloading version {v}..."),
             Phase::Installed(v) => format!("Version {v} is installed. Restart to use it."),
             Phase::Downloaded(v, at) => format!(
-                "Version {v} is downloaded and checked. Quit the gateway and install it from {}.",
+                "Version {v} is downloaded and checked. Quit the gateway and install it from {}. \
+                 Kept in the Applications folder, the gateway updates itself.",
                 at.display()
             ),
             Phase::Failed(e) => e.clone(),
@@ -631,8 +699,17 @@ impl Updater {
             *p = None;
         }
         let v = release.version.clone();
-        let reveal = cfg!(target_os = "macos");
-        let target = if reveal {
+        // macOS: the app is replaced where it can be; else the user installs the file
+        let app = self
+            .program
+            .as_deref()
+            .filter(|_| cfg!(target_os = "macos"))
+            .and_then(app_bundle)
+            .filter(|app| writable_beside(app));
+        let reveal = cfg!(target_os = "macos") && app.is_none();
+        let target = if let Some(app) = &app {
+            app.clone()
+        } else if reveal {
             let downloads = std::env::var_os("HOME")
                 .map(|h| PathBuf::from(h).join("Downloads"))
                 .filter(|d| d.is_dir())
@@ -655,7 +732,9 @@ impl Updater {
                 return self.set(Phase::Failed(format!("Update failed: {e}")));
             }
         };
-        let placed = if reveal {
+        let placed = if app.is_some() {
+            swap_app(&checked, &target)
+        } else if reveal {
             std::fs::rename(&checked, &target).map_err(|e| e.to_string())
         } else {
             swap(&checked, &target)
@@ -679,6 +758,47 @@ mod tests {
     use ring::signature::KeyPair;
 
     const HERE: &str = "macos-aarch64";
+
+    /// A folder `NAME.app` holding one file with the given text.
+    #[cfg(target_os = "macos")]
+    fn app_with(dir: &Path, text: &str) -> PathBuf {
+        let app = dir.join("Test.app");
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::write(app.join("Contents/MacOS/program"), text).unwrap();
+        app
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_is_replaced_from_its_zip() {
+        let dir = std::env::temp_dir().join(format!("bmweb-swap-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let made = app_with(&dir.join("made"), "new");
+        let zip = dir.join("new.zip");
+        let zipped = std::process::Command::new("/usr/bin/ditto")
+            .args(["-c", "-k", "--keepParent"])
+            .arg(&made)
+            .arg(&zip)
+            .status()
+            .unwrap();
+        assert!(zipped.success());
+        let app = app_with(&dir.join("installed"), "old");
+        let program = app.join("Contents/MacOS/program");
+        assert_eq!(app_bundle(&program).as_deref(), Some(app.as_path()));
+        assert!(writable_beside(&app));
+
+        swap_app(&zip, &app).unwrap();
+        assert_eq!(std::fs::read_to_string(&program).unwrap(), "new");
+        assert!(old_copy(&app).is_dir(), "the running copy is set aside");
+        tidy(&program);
+        assert!(!old_copy(&app).exists());
+        assert!(!unpacked_beside(&app).exists());
+
+        std::fs::write(&zip, b"not a zip").unwrap();
+        assert!(swap_app(&zip, &app).is_err());
+        assert_eq!(std::fs::read_to_string(&program).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A throwaway key pair and its public key.
     fn pair() -> (Ed25519KeyPair, [u8; 32]) {
