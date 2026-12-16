@@ -50,9 +50,33 @@ execute, write, reset, unlock or handle tokens (`WRITES`) are refused unless
 `BMWEB_PSDZ_ALLOW_WRITES=1` is set; anything else is always refused. Connect
 calls may only name a car's private or link-local address.
 
-It looks for `psdz/` beside the program (or in the macOS app's
-`Contents/Resources/psdz`): `runtime/` (Java), `webservice/` (the jar and
-`prodias/`) and `data/` (the folder holding `psdzdata/`). For development:
+It looks for `psdz/` beside the program, in the macOS app's
+`Contents/Resources/psdz`, then in the gateway's own folder
+(`BMWEB_GATEWAY_HOME`): `runtime/` (Java), `webservice/` (the jar and
+`prodias/`) and `data/` (the folder holding `psdzdata/`).
+
+### First-time setup
+
+When none is found (and no `BMWEB_PSDZ_*` variable names one), the window
+shows only the first-time setup until it has run; `--headless` runs it
+before serving and stops if it fails. In the window nothing is fetched
+before the user presses Download. It downloads about 160 MB into the gateway's own
+folder and unpacks it in the program itself, with no shell or system tools:
+
+- a Java runtime: Eclipse Temurin 21 for the platform, from Adoptium's
+  release files, checked against the SHA-256 in `src/setup.rs`;
+- the web service: `psdz/engine/VERSION.json` and `.pack` on the mirrors,
+  the manifest checked against `ENGINE_MANIFEST_SHA256`, each file against
+  the manifest;
+- the data the engine starts from (`mainseries`, `mapping`, `security`,
+  `extLibs`), by the data manifest. A series' planning data (`kiswb`) is
+  fetched when a call first names the series.
+
+`scripts/pack-engine.py WEBSERVICE_DIR OUT_DIR` makes the web service's pack
+and manifest for the mirrors and prints the version and checksum to set in
+`src/setup.rs`.
+
+For development:
 
 | Variable | Is |
 |---|---|
@@ -60,7 +84,8 @@ It looks for `psdz/` beside the program (or in the macOS app's
 | `BMWEB_PSDZ_JAVA` | `java`, or a JDK/runtime folder (17 or newer); else the bundle's, else `JAVA_HOME` |
 | `BMWEB_PSDZ_DATA` | the folder holding `psdzdata/` |
 | `BMWEB_PSDZ_BUNDLE` | a `psdz/` folder laid out as above |
-| `BMWEB_GATEWAY_HOME` | where logs (`logs/`) and the engine's work folders go |
+| `BMWEB_GATEWAY_HOME` | where logs (`logs/`), the engine's work folders and a first-time setup go |
+| `BMWEB_PSDZ_MIRROR` | a mirror to try before the built-in ones, e.g. `http://127.0.0.1:8000/` |
 
     BMWEB_PSDZ_JAR=.../WebService BMWEB_PSDZ_JAVA=/path/to/jdk \
     BMWEB_PSDZ_DATA=/path/to/psdz cargo run -- --headless
@@ -87,9 +112,9 @@ SHA-256. It waits while a tab is connected or programming is busy.
 - macOS: the checked file goes to Downloads and "Show file" reveals it; the
   user installs it.
 
-Until `PUBLIC_KEY_HEX` in `src/update.rs` is set, it says "No update key
-built in" and fetches nothing. The owner, once, keeping the key file out of
-the repo:
+The owner's public key is `PUBLIC_KEY_HEX` in `src/update.rs`; with it
+empty the gateway says "No update key built in" and fetches nothing. The
+key file stays out of the repo. A new pair is made with:
 
     cargo run --example release -- keygen ~/keys/bmweb-gateway-release.key
 
@@ -105,5 +130,7 @@ release's checkout (the version must match `Cargo.toml`), one
       macos-aarch64=dist/BMWeb-gateway.zip=https://.../BMWeb-gateway.zip
 
 The Windows and Linux files are the program itself; the macOS file is what
-the user installs (an app in a zip or disk image). Downloads must be HTTPS
+the user installs: `scripts/bundle-macos.sh` makes the app for Apple silicon
+and Intel in one and zips it into `dist/`, so both macOS platforms name the
+same file. Downloads must be HTTPS
 and at most 256 MB.

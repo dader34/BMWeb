@@ -11,12 +11,16 @@ use std::time::{Duration, Instant};
 
 use bmweb_gateway::psdz::{home, Engine, State};
 use bmweb_gateway::psdzdata::{downloaded_size, remove_downloaded};
+use bmweb_gateway::setup::{Installer, Step, DOWNLOAD_MB};
 use bmweb_gateway::update::{Phase, Updater, VERSION};
 use bmweb_gateway::{run, Options, Shared, Status, DEFAULT_LISTEN};
 use eframe::egui;
 
 mod appicon;
 mod icon;
+mod theme;
+
+use theme::{card, AMBER, GREEN, OFF, RED};
 
 /// How often the window redraws from the status, ms.
 const REDRAW_MS: u64 = 500;
@@ -135,7 +139,8 @@ fn usage() -> ! {
          \n\
          Serves the car's Ethernet port (ENET cable) to BMWeb in the browser.\n\
          --listen    where BMWeb connects (default {DEFAULT_LISTEN}; 0.0.0.0:PORT serves the LAN)\n\
-         --headless  no window: events go to the terminal"
+         --headless  no window: events go to the terminal; the first run downloads\n\
+                     what the gateway needs (about {DOWNLOAD_MB} MB)"
     );
     std::process::exit(2)
 }
@@ -166,7 +171,7 @@ fn main() {
     }));
     let engine = Engine::from_env(status.clone());
     opts.psdz = Some(engine.clone());
-    let data = engine.data_dir();
+    let installer = Installer::new(status.clone(), engine.clone());
     // the port set in the window is used unless the command line names an address
     if let (false, Some(port)) = (listen_given, settings.port) {
         opts.listen.set_port(port);
@@ -175,17 +180,25 @@ fn main() {
     }
     let keep = Arc::new(AtomicBool::new(settings.keep));
     // files left by a run that could not tidy up
-    tidy(data.as_deref(), keep.load(Ordering::Relaxed));
+    tidy(engine.data_dir().as_deref(), keep.load(Ordering::Relaxed));
     let runtime = tokio::runtime::Runtime::new().expect("the async runtime starts");
     if headless {
         runtime.block_on(async {
+            // the first-time setup comes before serving
+            if installer.needed() {
+                installer.run().await;
+                if let Step::Failed(why) = installer.step() {
+                    eprintln!("the first-time setup failed ({why}); start again to retry");
+                    std::process::exit(1);
+                }
+            }
             tokio::select! {
                 _ = run(opts, status.clone()) => {}
                 _ = tokio::signal::ctrl_c() => {}
             }
             engine.stop().await;
         });
-        tidy(data.as_deref(), keep.load(Ordering::Relaxed));
+        tidy(engine.data_dir().as_deref(), keep.load(Ordering::Relaxed));
         std::process::exit(1);
     }
     let serving = runtime.spawn(run(opts.clone(), status.clone()));
@@ -195,19 +208,24 @@ fn main() {
     let window = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("BMWeb gateway")
-            .with_inner_size([400.0, 380.0])
+            .with_inner_size([400.0, 420.0])
             .with_min_inner_size([320.0, 300.0])
-            .with_icon(icon_data(false)),
+            .with_icon(icon_data(false))
+            // the window is one surface; on macOS its buttons sit over it
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false),
         ..Default::default()
     };
     let shown = eframe::run_native(
         "BMWeb gateway",
         window,
         Box::new({
-            let (data, keep) = (data.clone(), keep.clone());
+            let (engine, keep) = (engine.clone(), keep.clone());
             let (updater, restart) = (updater.clone(), restart.clone());
             let tasks = runtime.handle().clone();
-            move |_| {
+            move |made| {
+                theme::apply(&made.egui_ctx);
                 Ok(Box::new(Window {
                     port_text: opts.listen.port().to_string(),
                     port_note: String::new(),
@@ -217,9 +235,11 @@ fn main() {
                     tasks,
                     serving,
                     status,
-                    stored: data.as_deref().map(downloaded_size).unwrap_or_default(),
-                    counted: Instant::now(),
-                    data,
+                    stored: (0, 0),
+                    counted: Instant::now() - Duration::from_millis(COUNT_MS + 1),
+                    data: None,
+                    engine,
+                    installer,
                     keep,
                     updater,
                     restart,
@@ -230,7 +250,7 @@ fn main() {
         }),
     );
     runtime.block_on(engine.stop());
-    tidy(data.as_deref(), keep.load(Ordering::Relaxed));
+    tidy(engine.data_dir().as_deref(), keep.load(Ordering::Relaxed));
     if restart.load(Ordering::SeqCst) {
         // the port must be free before the new program binds it
         runtime.shutdown_timeout(Duration::from_secs(5));
@@ -242,35 +262,16 @@ fn main() {
     }
 }
 
-const GREEN: egui::Color32 = egui::Color32::from_rgb(60, 180, 90);
-const AMBER: egui::Color32 = egui::Color32::from_rgb(230, 165, 40);
-const RED: egui::Color32 = egui::Color32::from_rgb(220, 60, 60);
-const GREY: egui::Color32 = egui::Color32::from_rgb(130, 130, 130);
-
-/// A rounded box that groups related lines.
-fn card(ui: &mut egui::Ui, inside: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::group(ui.style())
-        .corner_radius(8.0)
-        .inner_margin(10.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            inside(ui);
-        });
-}
-
-/// A coloured dot: the state of what the text beside it names.
-fn dot(ui: &mut egui::Ui, colour: egui::Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-    ui.painter().circle_filled(rect.center(), 5.0, colour);
-}
-
-/// One status line: a light, what it is for, and its state in words.
+/// One status line: what it is for and a mark for its state; a caution or
+/// failure is also put in words.
 fn light(ui: &mut egui::Ui, colour: egui::Color32, name: &str, state: &str) {
     ui.horizontal(|ui| {
-        dot(ui, colour);
-        ui.strong(name);
+        ui.label(theme::name(name));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(egui::RichText::new(state).weak()).truncate());
+            theme::mark(ui, colour).on_hover_text(state);
+            if colour == AMBER || colour == RED {
+                ui.add(egui::Label::new(egui::RichText::new(state).weak()).truncate());
+            }
         });
     });
 }
@@ -292,8 +293,11 @@ fn icon_data(connected: bool) -> egui::IconData {
 /// The window: whether it runs, who is connected, and what happened.
 struct Window {
     status: Shared,
-    /// the folder programming data is kept in
+    /// the folder programming data is kept in, once the engine is installed
     data: Option<PathBuf>,
+    engine: Arc<Engine>,
+    /// the first-time setup of the programming engine
+    installer: Arc<Installer>,
     /// keep downloaded files after closing
     keep: Arc<AtomicBool>,
     /// downloaded files there now, and their bytes
@@ -349,6 +353,7 @@ impl eframe::App for Window {
         ctx.request_repaint_after(Duration::from_millis(REDRAW_MS));
         if self.counted.elapsed() > Duration::from_millis(COUNT_MS) {
             self.counted = Instant::now();
+            self.data = self.engine.data_dir();
             self.stored = self
                 .data
                 .as_deref()
@@ -360,6 +365,11 @@ impl eframe::App for Window {
         let update = self.updater.phase();
         // read before the status is locked below: it locks the status itself
         let busy = self.updater.busy();
+        let setup = self.installer.step();
+        if matches!(setup, Step::Working { .. }) {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        let offer = self.installer.needed();
         let now = self.status.lock().map(|s| connected(&s)).unwrap_or(false);
         // the icons change only when the state does
         if self.icon.as_ref().is_none_or(|(shown, _)| *shown != now) {
@@ -375,9 +385,14 @@ impl eframe::App for Window {
             self.icon = Some((now, texture));
         }
         let icon = self.icon.as_ref().map(|(_, t)| t.clone());
-        egui::CentralPanel::default().show(ctx, |ui| {
+        let page = egui::Frame::new()
+            .fill(theme::BG)
+            .inner_margin(egui::Margin {
+                top: theme::TITLE_BAR,
+                ..egui::Margin::same(theme::MARGIN)
+            });
+        egui::CentralPanel::default().frame(page).show(ctx, |ui| {
             let Ok(s) = self.status.lock() else { return };
-            ui.spacing_mut().item_spacing.y = 8.0;
             // the three things the gateway links: BMWeb, the car, the programming engine
             let (title, problem) = match (&s.error, s.listening) {
                 (Some(e), _) => ("Stopped", e.clone()),
@@ -397,13 +412,53 @@ impl eframe::App for Window {
             if !problem.is_empty() {
                 ui.colored_label(RED, problem);
             }
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Status, "Status");
-                ui.selectable_value(&mut self.tab, Tab::Settings, "Settings");
-            });
+            // the first-time setup comes before everything else
+            if offer || matches!(setup, Step::Working { .. }) {
+                theme::rule(ui);
+                ui.label(theme::name("First-time setup"));
+                match &setup {
+                    Step::Working { what, done, total } => {
+                        let part = if *total > 0 {
+                            *done as f32 / *total as f32
+                        } else {
+                            0.0
+                        };
+                        ui.weak(format!(
+                            "{what}: {} of {} MB",
+                            done >> 20,
+                            (total >> 20).max(1)
+                        ));
+                        theme::progress(ui, part);
+                        ui.weak("Keep this window open until it finishes.");
+                    }
+                    _ => {
+                        let about = format!(
+                            "The gateway needs a one-time download of about {DOWNLOAD_MB} MB \
+                             before it can be used: a Java runtime, the programming engine \
+                             and its base data."
+                        );
+                        ui.add(egui::Label::new(egui::RichText::new(about).weak()).wrap());
+                        if let Step::Failed(why) = &setup {
+                            ui.add(egui::Label::new(egui::RichText::new(why).color(RED)).wrap());
+                        }
+                        let again = matches!(setup, Step::Failed(_));
+                        let label = if again { "Try again" } else { "Download" };
+                        if ui.button(label).clicked() {
+                            let installer = self.installer.clone();
+                            self.tasks.spawn(async move { installer.run().await });
+                        }
+                    }
+                }
+                return;
+            }
+            theme::tabs(
+                ui,
+                &mut self.tab,
+                &[(Tab::Status, "Status"), (Tab::Settings, "Settings")],
+            );
             if self.tab == Tab::Settings {
                 card(ui, |ui| {
-                    ui.strong("Connection");
+                    ui.label(theme::name("Connection"));
                     ui.weak(match s.listening {
                         Some(at) => format!("BMWeb connects at {at}"),
                         None => "Not serving".to_string(),
@@ -411,7 +466,9 @@ impl eframe::App for Window {
                     ui.horizontal(|ui| {
                         ui.label("Port");
                         ui.add(
-                            egui::TextEdit::singleline(&mut self.port_text).desired_width(64.0),
+                            egui::TextEdit::singleline(&mut self.port_text)
+.desired_width(64.0)
+.margin(egui::Margin::symmetric(6, 6)),
                         );
                         if ui.button("Apply").clicked() {
                             match port_from(&self.port_text) {
@@ -433,8 +490,9 @@ impl eframe::App for Window {
                         ui.weak(&self.port_note);
                     }
                 });
+                theme::rule(ui);
                 card(ui, |ui| {
-                    ui.strong("Updates");
+                    ui.label(theme::name("Updates"));
                     ui.weak(format!("Version {VERSION}"));
                     ui.add(egui::Label::new(egui::RichText::new(update.line()).weak()).wrap());
                     ui.horizontal(|ui| {
@@ -463,8 +521,7 @@ impl eframe::App for Window {
                             }
                         }
                     });
-                    if ui
-                        .checkbox(&mut self.settings.auto_update, "Check automatically")
+                    if theme::check(ui, &mut self.settings.auto_update, "Check automatically")
                         .on_hover_text("Checks at start and then once a day.")
                         .changed()
                     {
@@ -477,7 +534,7 @@ impl eframe::App for Window {
             card(ui, |ui| {
                 light(
                     ui,
-                    if s.clients > 0 { GREEN } else { GREY },
+                    if s.clients > 0 { GREEN } else { OFF },
                     "BMWeb",
                     &match s.clients {
                         0 => "Not connected".to_string(),
@@ -485,15 +542,17 @@ impl eframe::App for Window {
                         n => format!("Connected ({n} tabs)"),
                     },
                 );
+                theme::rule(ui);
                 let car = !s.connections.is_empty();
                 light(
                     ui,
-                    if car { GREEN } else { GREY },
+                    if car { GREEN } else { OFF },
                     "Car",
                     if car { "Connected" } else { "Not connected" },
                 );
+                theme::rule(ui);
                 let (colour, text) = match &s.psdz {
-                    State::NotInstalled(why) => (GREY, format!("Not installed ({why})")),
+                    State::NotInstalled(why) => (OFF, format!("Not installed ({why})")),
                     // installed and waiting: the engine starts when BMWeb first needs it
                     State::Idle => (GREEN, "Ready".to_string()),
                     State::Starting => (AMBER, "Starting...".to_string()),
@@ -502,12 +561,13 @@ impl eframe::App for Window {
                 };
                 light(ui, colour, "Programming", &text);
             });
+            theme::rule(ui);
             if let Some(dir) = &self.data {
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
                         let (files, bytes) = self.stored;
                         ui.vertical(|ui| {
-                            ui.strong("Downloaded files");
+                            ui.label(theme::name("Downloaded files"));
                             ui.weak(format!(
                                 "{files} files, {:.1} MB",
                                 bytes as f64 / (1 << 20) as f64
@@ -520,8 +580,7 @@ impl eframe::App for Window {
                         });
                     });
                     let mut keep = self.keep.load(Ordering::Relaxed);
-                    if ui
-                        .checkbox(&mut keep, "Keep them after closing")
+                    if theme::check(ui, &mut keep, "Keep them after closing")
                         .on_hover_text("Off: files downloaded for programming are deleted when the gateway closes.")
                         .changed()
                     {
@@ -530,6 +589,9 @@ impl eframe::App for Window {
                         save_settings(self.settings);
                     }
                 });
+            }
+            if self.data.is_some() {
+                theme::rule(ui);
             }
             if update.announce() {
                 ui.colored_label(AMBER, update.line());

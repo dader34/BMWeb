@@ -25,6 +25,28 @@ pub const MIRRORS: [&str; 3] = [
     "https://huggingface.co/datasets/VerilP0/istr/resolve/main/",
 ];
 
+/// The mirrors to try, in order; `BMWEB_PSDZ_MIRROR` names one to try first.
+pub fn mirrors() -> Vec<String> {
+    std::env::var("BMWEB_PSDZ_MIRROR")
+        .ok()
+        .into_iter()
+        .chain(MIRRORS.iter().map(|m| m.to_string()))
+        .collect()
+}
+
+/// The data the engine needs before any car is known, as manifest path starts.
+const BASE: [&str; 6] = [
+    "psdzdata/mainseries/",
+    "psdzdata/mapping/",
+    "psdzdata/security/",
+    "psdzdata/extLibs/",
+    "psdzdata/temp/",
+    "psdzdata/SDP ",
+];
+
+/// Files this close together in a pack are fetched with one request, bytes.
+const JOIN_GAP: u64 = 64 << 10;
+
 /// How long one download may take.
 const FETCH_MS: u64 = 300_000;
 
@@ -279,6 +301,8 @@ pub struct Store {
     data: PathBuf,
     http: reqwest::Client,
     manifest: Mutex<Option<Arc<HashMap<String, Entry>>>>,
+    /// the series the data has planning data for
+    series: tokio::sync::OnceCell<HashSet<String>>,
     progress: watch::Sender<Download>,
 }
 
@@ -337,6 +361,108 @@ impl Drop for Batch<'_> {
     }
 }
 
+/// Bytes of a mirror path, a range of them (start, length) when given, from
+/// the first mirror that answers; `count` hears of the bytes as they arrive.
+pub async fn mirror_get(
+    http: &reqwest::Client,
+    path: &str,
+    range: Option<(u64, u64)>,
+    count: &(dyn Fn(u64) + Sync),
+) -> Result<Vec<u8>, String> {
+    let mut last = String::new();
+    for base in mirrors() {
+        let mut req = http
+            .get(format!("{base}{path}"))
+            .timeout(Duration::from_millis(FETCH_MS));
+        if let Some((from, len)) = range {
+            req = req.header("Range", format!("bytes={from}-{}", from + len - 1));
+        }
+        match req.send().await {
+            Ok(mut r) if r.status().is_success() => {
+                let mut got = Vec::with_capacity(range.map_or(0, |(_, len)| len as usize));
+                loop {
+                    match r.chunk().await {
+                        Ok(Some(c)) => {
+                            got.extend_from_slice(&c);
+                            count(c.len() as u64);
+                        }
+                        Ok(None) => return Ok(got),
+                        Err(e) => {
+                            last = e.to_string();
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(r) => last = format!("{} from {base}", r.status()),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(format!("{path}: {last}"))
+}
+
+/// Files of one pack that sit close together: where the run starts, its
+/// length, and each file's manifest path.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Run {
+    pub pack: String,
+    pub start: u64,
+    pub length: u64,
+    pub files: Vec<String>,
+}
+
+/// Groups files into runs, each one request: neighbours in a pack no more
+/// than `gap` bytes apart go together. Empty files are left out.
+pub fn runs(files: &[String], known: &HashMap<String, Entry>, gap: u64) -> Vec<Run> {
+    let mut placed: Vec<(&Entry, &String)> = files
+        .iter()
+        .filter_map(|f| known.get(f).map(|e| (e, f)))
+        .filter(|(e, _)| e.length > 0 && !e.pack.is_empty())
+        .collect();
+    placed.sort_by(|a, b| (&a.0.pack, a.0.offset).cmp(&(&b.0.pack, b.0.offset)));
+    let mut out: Vec<Run> = Vec::new();
+    for (e, f) in placed {
+        match out.last_mut() {
+            Some(r) if r.pack == e.pack && e.offset <= r.start + r.length + gap => {
+                r.length = r.length.max(e.offset + e.length - r.start);
+                r.files.push(f.clone());
+            }
+            _ => out.push(Run {
+                pack: e.pack.clone(),
+                start: e.offset,
+                length: e.length,
+                files: vec![f.clone()],
+            }),
+        }
+    }
+    out
+}
+
+/// The series whose planning data (`psdzdata/kiswb/SERIES/`) a call names,
+/// in its path or anywhere in its body.
+pub fn series_named(path: &str, body: Option<&Value>, series: &HashSet<String>) -> Vec<String> {
+    fn words<'a>(v: &'a Value, into: &mut Vec<&'a str>) {
+        match v {
+            Value::String(s) => into.push(s),
+            Value::Array(a) => a.iter().for_each(|x| words(x, into)),
+            Value::Object(o) => o.values().for_each(|x| words(x, into)),
+            _ => {}
+        }
+    }
+    let mut seen: Vec<&str> = path.split(['/', '?', '&', '=']).collect();
+    if let Some(b) = body {
+        words(b, &mut seen);
+    }
+    let mut named: Vec<String> = seen
+        .into_iter()
+        .filter(|w| series.contains(*w))
+        .map(str::to_string)
+        .collect();
+    named.sort();
+    named.dedup();
+    named
+}
+
 /// A web client. Sets up TLS first: every client needs it, also one that only talks to this machine.
 pub fn web_client() -> reqwest::Client {
     // ring builds on every platform without extra tools (no post-quantum key exchange, not needed for public data)
@@ -351,6 +477,7 @@ impl Store {
             data,
             http: web_client(),
             manifest: Mutex::new(None),
+            series: tokio::sync::OnceCell::new(),
             progress: watch::channel(Download::default()).0,
         }
     }
@@ -392,47 +519,113 @@ impl Store {
         Ok(m)
     }
 
-    /// Bytes of a mirror path, a range of them when given, from the first
-    /// mirror that answers; counted into `batch` as they arrive.
+    /// Bytes of a mirror path, counted into `batch` as they arrive.
     async fn get(
         &self,
         path: &str,
         range: Option<(u64, u64)>,
         batch: Option<&Batch<'_>>,
     ) -> Result<Vec<u8>, String> {
-        let mut last = String::new();
-        for base in MIRRORS {
-            let mut req = self
-                .http
-                .get(format!("{base}{path}"))
-                .timeout(Duration::from_millis(FETCH_MS));
-            if let Some((from, len)) = range {
-                req = req.header("Range", format!("bytes={from}-{}", from + len - 1));
+        let count = |n: u64| {
+            if let Some(b) = batch {
+                b.add(n);
             }
-            match req.send().await {
-                Ok(mut r) if r.status().is_success() => {
-                    let mut got = Vec::with_capacity(range.map_or(0, |(_, len)| len as usize));
-                    loop {
-                        match r.chunk().await {
-                            Ok(Some(c)) => {
-                                got.extend_from_slice(&c);
-                                if let Some(b) = batch {
-                                    b.add(c.len() as u64);
-                                }
-                            }
-                            Ok(None) => return Ok(got),
-                            Err(e) => {
-                                last = e.to_string();
-                                break;
-                            }
-                        }
-                    }
-                }
-                Ok(r) => last = format!("{} from {base}", r.status()),
-                Err(e) => last = e.to_string(),
+        };
+        mirror_get(&self.http, path, range, &count).await
+    }
+
+    /// Makes sure the data the engine needs before any car is known is in
+    /// the data folder; `progress` hears the bytes fetched and to fetch.
+    /// These files are not listed as downloads: they stay when the gateway closes.
+    pub async fn ensure_base(
+        &self,
+        say: &(dyn Fn(String) + Sync),
+        progress: &(dyn Fn(u64, u64) + Sync),
+    ) -> Result<(), String> {
+        let manifest = self.manifest(say).await?;
+        let mut missing = Vec::new();
+        for (rel, entry) in manifest.iter() {
+            if !BASE.iter().any(|b| rel.starts_with(b)) {
+                continue;
+            }
+            let dest =
+                local_path(&self.data, rel).ok_or_else(|| format!("{rel}: not a data path"))?;
+            if tokio::fs::metadata(&dest)
+                .await
+                .is_ok_and(|m| m.len() == entry.size)
+            {
+                continue;
+            }
+            if entry.length == 0 || entry.pack.is_empty() {
+                write_whole(&dest, &[]).await?;
+            } else {
+                missing.push(rel.clone());
             }
         }
-        Err(format!("{path}: {last}"))
+        let runs = runs(&missing, &manifest, JOIN_GAP);
+        let total: u64 = runs.iter().map(|r| r.length).sum();
+        let done = AtomicU64::new(0);
+        let count = |n: u64| progress(done.fetch_add(n, Ordering::Relaxed) + n, total);
+        for run in &runs {
+            let bytes =
+                mirror_get(&self.http, &run.pack, Some((run.start, run.length)), &count).await?;
+            for rel in &run.files {
+                let entry = &manifest[rel];
+                let from = (entry.offset - run.start) as usize;
+                let packed = bytes
+                    .get(from..from + entry.length as usize)
+                    .ok_or_else(|| format!("{rel}: the mirror sent too little"))?;
+                let file = unpack(packed)?;
+                if sha256_hex(&file) != entry.sha256 {
+                    return Err(format!(
+                        "{rel}: the fetched file does not match its checksum"
+                    ));
+                }
+                let dest =
+                    local_path(&self.data, rel).ok_or_else(|| format!("{rel}: not a data path"))?;
+                write_whole(&dest, &file).await?;
+            }
+        }
+        if !missing.is_empty() {
+            say(format!(
+                "programming data: base data fetched ({} files, {} MB)",
+                missing.len(),
+                total >> 20
+            ));
+        }
+        Ok(())
+    }
+
+    /// Makes sure the planning data of each series a call names is in the
+    /// data folder.
+    pub async fn ensure_series(
+        &self,
+        path: &str,
+        body: Option<&Value>,
+        say: &(dyn Fn(String) + Sync),
+    ) -> Result<(), String> {
+        let manifest = self.manifest(say).await?;
+        let series = self
+            .series
+            .get_or_init(|| async {
+                manifest
+                    .keys()
+                    .filter_map(|k| k.strip_prefix("psdzdata/kiswb/"))
+                    .filter_map(|rest| rest.split_once('/'))
+                    .map(|(name, _)| name.to_string())
+                    .collect()
+            })
+            .await;
+        for name in series_named(path, body, series) {
+            let start = format!("psdzdata/kiswb/{name}/");
+            let files: Vec<String> = manifest
+                .keys()
+                .filter(|k| k.starts_with(&start))
+                .cloned()
+                .collect();
+            self.ensure(&files, say).await?;
+        }
+        Ok(())
     }
 
     /// Makes sure the files are in the data folder, fetching the missing
@@ -633,6 +826,51 @@ async fn write_whole(dest: &Path, bytes: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Neighbours in a pack share a request; a far file or another pack starts a new one.
+    #[test]
+    fn close_files_are_fetched_together() {
+        let at = |pack: &str, offset, length| Entry {
+            sha256: String::new(),
+            size: length,
+            pack: pack.into(),
+            offset,
+            length,
+        };
+        let known: HashMap<String, Entry> = [
+            ("a", at("p", 0, 10)),
+            ("b", at("p", 15, 10)),
+            ("far", at("p", 1000, 10)),
+            ("other", at("q", 5, 10)),
+            ("empty", at("", 0, 0)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let files: Vec<String> = known.keys().cloned().collect();
+        let got = runs(&files, &known, 8);
+        let shape: Vec<(&str, u64, u64, usize)> = got
+            .iter()
+            .map(|r| (r.pack.as_str(), r.start, r.length, r.files.len()))
+            .collect();
+        assert_eq!(
+            shape,
+            [("p", 0, 25, 2), ("p", 1000, 10, 1), ("q", 5, 10, 1)]
+        );
+    }
+
+    /// A series is found in the path or in the body, and only if the data has it.
+    #[test]
+    fn finds_the_series_a_call_names() {
+        let series: HashSet<String> = ["F010", "G070"].iter().map(|s| s.to_string()).collect();
+        let body = json!({"fa": {"type": "F010", "other": ["E060", 5]}});
+        assert_eq!(series_named("/logic/x", Some(&body), &series), ["F010"]);
+        assert_eq!(
+            series_named("/configuration/requestbaureihenverbund/G070", None, &series),
+            ["G070"]
+        );
+        assert!(series_named("/vcm/requestfa/abc", None, &series).is_empty());
+    }
 
     #[test]
     fn finds_coding_data_in_a_target_state() {

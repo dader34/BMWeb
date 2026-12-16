@@ -23,9 +23,9 @@ use crate::{note, Shared};
 
 /// Where the signed release manifest is published.
 pub const MANIFEST_URL: &str = "https://bmweb.danner.ink/gateway/latest.json";
-/// The owner's Ed25519 public key, 64 hex digits.
-/// Placeholder: empty means no update key is built in and nothing is installed.
-pub const PUBLIC_KEY_HEX: &str = "";
+/// The owner's Ed25519 public key, 64 hex digits. Empty means no update key
+/// is built in and nothing is installed.
+pub const PUBLIC_KEY_HEX: &str = "fc2b1fb531d0d8955d52519b9e98b6bc3851a0f38f6cc0cc844b17e8ad9effd4";
 /// What a manifest must name, so a signature for another program is refused.
 pub const PRODUCT: &str = "bmweb-gateway";
 /// The largest manifest read, bytes.
@@ -516,9 +516,15 @@ impl Updater {
         self.phase.lock().map(|p| p.clone()).unwrap_or(Phase::Idle)
     }
 
+    /// Moves to a phase and puts the change in the activity.
     fn set(&self, phase: Phase) {
-        if let Ok(mut p) = self.phase.lock() {
-            *p = phase;
+        let line = phase.line();
+        let changed = match self.phase.lock() {
+            Ok(mut p) => std::mem::replace(&mut *p, phase.clone()) != phase,
+            Err(_) => false,
+        };
+        if changed && !matches!(phase, Phase::Idle | Phase::NoKey) {
+            note(&self.status, format!("update: {line}"));
         }
     }
 
@@ -614,7 +620,6 @@ impl Updater {
                 }
             }
             Err(e) => {
-                note(&self.status, format!("update refused: {e}"));
                 self.set(Phase::Failed(format!("Update refused: {e}")));
             }
         }
@@ -647,7 +652,6 @@ impl Updater {
         let checked = match download(http, &release.artifact, temp_beside(&target)).await {
             Ok(path) => path,
             Err(e) => {
-                note(&self.status, format!("update to {v} not installed: {e}"));
                 return self.set(Phase::Failed(format!("Update failed: {e}")));
             }
         };
@@ -658,20 +662,11 @@ impl Updater {
         };
         if let Err(e) = placed {
             let _ = std::fs::remove_file(&checked);
-            note(&self.status, format!("update to {v} not installed: {e}"));
             return self.set(Phase::Failed(format!("Update failed: {e}")));
         }
         if reveal {
-            note(
-                &self.status,
-                format!("version {v} downloaded to {}", target.display()),
-            );
             self.set(Phase::Downloaded(v, target));
         } else {
-            note(
-                &self.status,
-                format!("version {v} installed; restart to use it"),
-            );
             self.set(Phase::Installed(v));
         }
     }
