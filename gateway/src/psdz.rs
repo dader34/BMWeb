@@ -998,11 +998,15 @@ impl Engine {
             .and_then(|b| b.get("url"))
             .and_then(Value::as_str)
             .map(str::to_string);
-        let port = self.ready().await?;
-        // a series' planning data is fetched when a call first names it
+        let mut port = self.ready().await?;
+        // a series' planning data is fetched when a call first names it; the
+        // engine finds it only at its start, so it is started again
         if let Some(store) = self.store() {
             let say = |line: String| note(&self.status, line);
-            store.ensure_series(path, body, &say).await?;
+            if store.ensure_series(path, body, &say).await? {
+                self.stop().await;
+                port = self.ready().await?;
+            }
         }
         // what an execution or a software check needs is fetched first
         if let Some(b) = body {
@@ -1054,7 +1058,8 @@ impl Engine {
         };
         let files = crate::psdzdata::needed_files(json);
         let say = |line: String| note(&self.status, line);
-        store.ensure(&files, &say).await
+        store.ensure(&files, &say).await?;
+        Ok(())
     }
 
     /// Fetches every file of the software a plan or a list of ids names.
