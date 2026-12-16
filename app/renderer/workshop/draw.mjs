@@ -332,6 +332,14 @@ function gatewayPortField() {
   return row;
 }
 
+/** A padding on the left side only, as ISTA writes a tab header's, and the room kept right of its label. */
+const LEFT_ONLY = /^\s*[1-9][\d.]*(?:[ ,]+0(?:\.0+)?){3}\s*$/;
+const TAB_LABEL_INSET = '6px';
+/** The space between tab headers that bring none of their own. */
+const TAB_GAP = '2px';
+/** Black, as an element's style gives it back. */
+const BLACK = 'rgb(0, 0, 0)';
+
 /**
  * Whether a drawing node has any text in it, its own or its children's.
  * @param {object} n
@@ -401,6 +409,9 @@ function node(n, parent) {
   if (num(a.MaxHeight) !== null) s.maxHeight = `${num(a.MaxHeight)}px`;
   if (a.Margin) s.margin = sides(a.Margin);
   if (a.Padding) s.padding = sides(a.Padding);
+  // a tab header padded on its left only: its label would run up to the right edge
+  if (n.t === 'CommandBorder' && LEFT_ONLY.test(a.Padding || ''))
+    s.paddingRight = TAB_LABEL_INSET;
   if (a.Background) s.background = colour(a.Background);
   if (a.Foreground) s.color = colour(a.Foreground);
   if (parseFloat(a.FontSize) > 0) s.fontSize = `${parseFloat(a.FontSize)}px`;
@@ -1260,7 +1271,8 @@ function tabs(el, n, kids) {
   el.style.display = 'flex';
   el.style.flexDirection = 'column';
   const row = document.createElement('div');
-  row.style.cssText = 'display:flex;flex:0 0 auto;gap:2px;background:#e6e6e6';
+  row.style.cssText = 'display:flex;flex:0 0 auto';
+  row.dataset.tabRow = '1';
   for (const k of shown) {
     const a = k.a || {};
     const label = a.Header ?? a.HeaderPar;
@@ -1288,6 +1300,30 @@ function tabs(el, n, kids) {
     if (a.Width) h.style.minWidth = `${parseFloat(a.Width)}px`;
     row.append(h);
   }
+  // the bar behind the headers: what their cut corners show, else light grey;
+  // black headers stand on a black bar, with the gaps between them left light
+  const corner = row.querySelector('svg :not([fill="none"])');
+  row.style.background = corner ? corner.getAttribute('fill') : '#e6e6e6';
+  const headers = [...row.children];
+  const black = headers.some((h) => h.style.backgroundColor === BLACK);
+  // headers stand on one grid: those with their own spacing get none added,
+  // and one that ISTA draws wider (the picked one) is drawn as the others are
+  const px = (v) => parseFloat(v) || 0;
+  if (!headers.some((h) => px(h.style.marginRight) > 0)) {
+    row.style.gap = TAB_GAP;
+    const usual = headers.reduce((a, b) =>
+      px(b.style.width) < px(a.style.width) ? b : a
+    );
+    for (const h of headers)
+      if (px(h.style.width) > px(usual.style.width))
+        for (const side of ['marginLeft', 'paddingLeft', 'width'])
+          h.style[side] = usual.style[side];
+  }
+  if (black) {
+    const rest = document.createElement('div');
+    rest.style.cssText = `flex:1 1 auto;background:${BLACK}`;
+    row.append(rest);
+  }
   if (row.children.length) el.append(row);
   if (!picked) return;
   const body = document.createElement('div');
@@ -1297,6 +1333,10 @@ function tabs(el, n, kids) {
     if (c) body.append(c);
   }
   el.append(body);
+  // the top bar starts where the row of tabs under it does
+  const under = body.querySelector('[data-tab-row]');
+  if (black && under)
+    row.style.paddingLeft = under.parentElement.style.marginLeft;
 }
 
 /** A dock panel: each child takes a side of what is left, the last one the rest. */
@@ -1316,6 +1356,8 @@ function dock(el, kids, fill) {
     // the last child has the rest, placed in it by its own alignment
     if (last) {
       box.style.display = 'grid';
+      // what does not fit the rest is cut off, as a tab's corner piece is at the tab's edge
+      if (box !== el) box.style.overflow = 'hidden';
       box.append(c);
       return;
     }
