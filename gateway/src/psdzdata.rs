@@ -741,9 +741,44 @@ impl Store {
         Ok(())
     }
 
+    /// Removes the planning data of a series that is not all there, and the
+    /// planning folder when nothing is left in it. The engine does not start
+    /// with a planning folder it finds no series in.
+    async fn prune_planning(&self, say: &(dyn Fn(String) + Sync)) -> Result<(), String> {
+        const PLANNING: &str = "psdzdata/kiswb";
+        let Some(root) = local_path(&self.data, PLANNING) else {
+            return Ok(());
+        };
+        let Ok(mut series) = tokio::fs::read_dir(&root).await else {
+            return Ok(());
+        };
+        let manifest = self.manifest(say).await?;
+        while let Ok(Some(dir)) = series.next_entry().await {
+            let start = format!("{PLANNING}/{}/", dir.file_name().to_string_lossy());
+            let mut files = manifest.iter().filter(|(rel, _)| rel.starts_with(&start));
+            let mut whole = files.clone().next().is_some();
+            for (rel, entry) in &mut files {
+                let there = match local_path(&self.data, rel) {
+                    Some(at) => tokio::fs::metadata(&at)
+                        .await
+                        .is_ok_and(|m| m.len() == entry.size),
+                    None => false,
+                };
+                whole &= there;
+            }
+            if !whole {
+                let _ = tokio::fs::remove_dir_all(dir.path()).await;
+            }
+        }
+        // goes only when it is empty
+        let _ = tokio::fs::remove_dir(&root).await;
+        Ok(())
+    }
+
     /// Fetches what the engine reads once at start-up and does not fetch
     /// later: the vehicle-profile table of each series.
     pub async fn ensure_startup(&self, say: &(dyn Fn(String) + Sync)) -> Result<(), String> {
+        self.prune_planning(say).await?;
         self.ensure(&[SERIES_MAP.to_string()], say).await?;
         let map = local_path(&self.data, SERIES_MAP).ok_or("series mapping: not a data path")?;
         let text = tokio::fs::read_to_string(&map)
