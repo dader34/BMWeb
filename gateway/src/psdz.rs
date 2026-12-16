@@ -694,7 +694,7 @@ impl Engine {
         if let Ok(mut s) = status.lock() {
             s.psdz = first.clone();
             if allow_writes {
-                s.note("programming engine: writes to the car are enabled");
+                s.note("programming engine: writes to a car on this computer are enabled");
             }
         }
         let store = store_for(&setup);
@@ -711,10 +711,10 @@ impl Engine {
         })
     }
 
-    /// The engine as the environment sets it up; writes are enabled only by
-    /// `BMWEB_PSDZ_ALLOW_WRITES=1`.
+    /// The engine as the environment sets it up; `BMWEB_PSDZ_ALLOW_WRITES=0`
+    /// turns writes off.
     pub fn from_env(status: Shared) -> Arc<Engine> {
-        let writes = std::env::var("BMWEB_PSDZ_ALLOW_WRITES").is_ok_and(|v| v == "1");
+        let writes = std::env::var("BMWEB_PSDZ_ALLOW_WRITES").map_or(true, |v| v != "0");
         Engine::new(locate(), writes, status)
     }
 
