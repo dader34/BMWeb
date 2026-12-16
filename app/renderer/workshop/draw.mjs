@@ -332,6 +332,10 @@ function gatewayPortField() {
   return row;
 }
 
+/** A padding on the left side only, as ISTA writes a tab header's, and the room kept right of its label. */
+const LEFT_ONLY = /^\s*[1-9][\d.]*(?:[ ,]+0(?:\.0+)?){3}\s*$/;
+const TAB_LABEL_INSET = '6px';
+
 /**
  * Whether a drawing node has any text in it, its own or its children's.
  * @param {object} n
@@ -401,6 +405,9 @@ function node(n, parent) {
   if (num(a.MaxHeight) !== null) s.maxHeight = `${num(a.MaxHeight)}px`;
   if (a.Margin) s.margin = sides(a.Margin);
   if (a.Padding) s.padding = sides(a.Padding);
+  // a tab header padded on its left only: its label would run up to the right edge
+  if (n.t === 'CommandBorder' && LEFT_ONLY.test(a.Padding || ''))
+    s.paddingRight = TAB_LABEL_INSET;
   if (a.Background) s.background = colour(a.Background);
   if (a.Foreground) s.color = colour(a.Foreground);
   if (parseFloat(a.FontSize) > 0) s.fontSize = `${parseFloat(a.FontSize)}px`;
@@ -1316,6 +1323,8 @@ function dock(el, kids, fill) {
     // the last child has the rest, placed in it by its own alignment
     if (last) {
       box.style.display = 'grid';
+      // what does not fit the rest is cut off, as a tab's corner piece is at the tab's edge
+      if (box !== el) box.style.overflow = 'hidden';
       box.append(c);
       return;
     }
