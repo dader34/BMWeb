@@ -109,8 +109,10 @@ SHA-256. It waits while a tab is connected or programming is busy.
 
 - Windows and Linux: the new program replaces the old one by rename beside
   it; "Restart now" stops the engine and starts it.
-- macOS: the checked file goes to Downloads and "Show file" reveals it; the
-  user installs it.
+- macOS: the app is replaced the same way where it can be written (the
+  Applications folder). An app run from where it was unzipped sits in a
+  read-only copy; there the checked file goes to Downloads and "Show file"
+  reveals it for the user to install.
 
 The owner's public key is `PUBLIC_KEY_HEX` in `src/update.rs`; with it
 empty the gateway says "No update key built in" and fetches nothing. The
