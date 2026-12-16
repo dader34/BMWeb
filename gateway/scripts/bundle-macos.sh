@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 # Makes the macOS app, for Apple silicon and Intel in one, and zips it.
 #
-# - The app is signed ad hoc, not by Apple: a first open needs right-click > Open.
+# - With SIGN_ID and NOTARY_PROFILE set, the app is signed with that
+#   Developer ID and notarized by Apple, so it opens without a warning.
+#   Without them it is signed ad hoc and macOS blocks its first open.
 #
 #   scripts/bundle-macos.sh [OUT_DIR]     # default gateway/dist
+#
+# SIGN_ID is the certificate's name in the keychain ("Developer ID
+# Application: NAME (TEAM)"); NOTARY_PROFILE is a profile saved with
+# `xcrun notarytool store-credentials`.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 out="${1:-$here/dist}"
@@ -52,6 +58,16 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --sign - "$app"
-(cd "$out" && rm -f BMWeb-gateway-macos.zip && ditto -c -k --keepParent "BMWeb gateway.app" BMWeb-gateway-macos.zip)
-echo "app at $app, zip at $out/BMWeb-gateway-macos.zip"
+zip="$out/BMWeb-gateway-macos.zip"
+zipped() { rm -f "$zip" && ditto -c -k --keepParent "$app" "$zip"; }
+if [ -n "${SIGN_ID:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$app"
+  zipped
+  xcrun notarytool submit "$zip" --keychain-profile "$NOTARY_PROFILE" --wait
+  # the app carries Apple's ticket, so it opens offline too
+  xcrun stapler staple "$app"
+else
+  codesign --force --sign - "$app"
+fi
+zipped
+echo "app at $app, zip at $zip"
