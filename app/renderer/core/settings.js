@@ -3,7 +3,7 @@
  * Loads first; the rest of the core reads it.
  */
 
-/* exported API, THEMES, DEFAULT_THEME, itemLabel, testerNcsOn, testerUnlock */
+/* exported API, THEMES, DEFAULT_THEME, itemLabel, testerOn, testerUnlock */
 
 /**
  * Base URL of the diagnostic engine, answered in-page by the fetch shim; `?api=` overrides.
@@ -69,16 +69,16 @@ const TESTER_CODE_SHA256 =
   'a487227193a213ef8302a9c70a12aafb1cb87137b5767a173f24f095c941a2da';
 
 /**
- * Whether this browser entered the tester code, which opens the original
- * NCS Expert from the Coding tile.
+ * Whether this browser entered the tester code, which shows the Workshop app
+ * and opens the original NCS Expert from the Coding tile.
  * @returns {boolean}
  */
-function testerNcsOn() {
+function testerOn() {
   return Settings.get('testerNcs', false) === true;
 }
 
 /**
- * Check a tester code and turn the original NCS Expert on when it matches.
+ * Check a tester code and turn tester access on when it matches.
  * @param {string} code
  * @returns {Promise<boolean>} Whether it matched.
  */
@@ -107,6 +107,7 @@ const THEMES = [
   { id: 'metal', name: 'Brushed Metal' },
   { id: 'brackets', name: 'Brackets' },
   { id: 'gt1', name: 'GT1' },
+  { id: 'christmas', name: 'Christmas' },
 ];
 
 /** Favicon edge, px. */

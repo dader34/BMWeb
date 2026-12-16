@@ -130,20 +130,20 @@ function showSettings() {
 
   const testerRow = document.createElement('div');
   testerRow.className = 'setting-row';
-  const testerOn = typeof testerNcsOn === 'function' && testerNcsOn();
-  testerRow.innerHTML = testerOn
+  const tester = typeof testerOn === 'function' && testerOn();
+  testerRow.innerHTML = tester
     ? `
     <div class="setting-text">
       <div class="setting-title">Tester access</div>
-      <div class="setting-desc">The original NCS Expert opens from the Coding
-        tile in this browser.</div>
+      <div class="setting-desc">The Workshop app shows, and the original NCS
+        Expert opens from the Coding tile, in this browser.</div>
     </div>
     <button class="btn" id="set-tester-off">Turn off</button>`
     : `
     <div class="setting-text">
       <div class="setting-title">Tester access</div>
       <div class="setting-desc">Enter the code you were given to try the
-        original NCS Expert.</div>
+        Workshop app and the original NCS Expert.</div>
       <div class="setting-desc" id="set-tester-msg"></div>
     </div>
     <div class="setting-btns">
@@ -151,7 +151,7 @@ function showSettings() {
         spellcheck="false" autocomplete="off" placeholder="Code" />
       <button class="btn" id="set-tester-go">Unlock</button>
     </div>`;
-  if (testerOn)
+  if (tester)
     testerRow.querySelector('#set-tester-off').onclick = () => {
       Settings.set('testerNcs', false);
       showSettings();

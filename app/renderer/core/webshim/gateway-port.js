@@ -28,6 +28,8 @@ function gatewayWsUrl(value) {
   if (/^wss?:\/\//i.test(text)) return text;
   // WiFi adapter address, kept as is
   if (/^adapter(\+ws)?:\/\//i.test(text)) return text;
+  // the car's Ethernet port through the gateway program, kept as is
+  if (/^enet:\/\//i.test(text)) return text;
   if (/^https?:\/\//i.test(text)) return text.replace(/^http/i, 'ws');
   return `ws://${text.includes(':') ? text : `${text}:${GATEWAY_DEFAULT_PORT}`}`;
 }
@@ -176,7 +178,8 @@ class GatewayPort {
     const p = this.pendingCalls.get(msg.id);
     if (!p) return;
     this.pendingCalls.delete(msg.id);
-    if (msg.ok === false)
+    // an engine's error status is still an answer: its caller reads the status
+    if (msg.ok === false && typeof msg.status !== 'number')
       p.reject(new Error(String(msg.error || 'the gateway refused the call')));
     else p.resolve(msg);
   }
@@ -185,9 +188,10 @@ class GatewayPort {
    * Send a control message and wait for its reply.
    * @param {string} op
    * @param {Object} [extra]
+   * @param {number} [waitMs] - how long the reply may take
    * @returns {Promise<Object>}
    */
-  _call(op, extra) {
+  _call(op, extra, waitMs = GATEWAY_REPLY_MS) {
     if (!this.ws || this.gone)
       return Promise.reject(
         new Error(
@@ -198,12 +202,8 @@ class GatewayPort {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingCalls.delete(id);
-        reject(
-          new Error(
-            `the gateway did not answer ${op} in ${GATEWAY_REPLY_MS} ms`
-          )
-        );
-      }, GATEWAY_REPLY_MS);
+        reject(new Error(`the gateway did not answer ${op} in ${waitMs} ms`));
+      }, waitMs);
       this.pendingCalls.set(id, {
         resolve: (v) => {
           clearTimeout(timer);

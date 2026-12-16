@@ -91,6 +91,11 @@ class WebSerialBus extends SerialTransportBase {
       await port.dial();
       return port;
     }
+    if (url && /^enet:\/\//i.test(url) && typeof EnetPort === 'function') {
+      const car = new EnetPort(url);
+      await car.dial();
+      return car;
+    }
     if (url) {
       const remote = new GatewayPort(url);
       await remote.dial();

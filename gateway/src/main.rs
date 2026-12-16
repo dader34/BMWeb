@@ -1,0 +1,439 @@
+//! The BMWeb gateway program: serves the car's Ethernet port to BMWeb in a
+//! small window that shows it is running, and hosts the programming engine.
+//! Closing the window stops both.
+//!
+//!   bmweb-gateway [--listen HOST:PORT] [--headless]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bmweb_gateway::psdz::{home, Engine, State};
+use bmweb_gateway::psdzdata::{downloaded_size, remove_downloaded};
+use bmweb_gateway::{run, Options, Shared, Status, DEFAULT_LISTEN};
+use eframe::egui;
+
+mod icon;
+
+/// How often the window redraws from the status, ms.
+const REDRAW_MS: u64 = 500;
+/// How often the window counts the downloaded files again, ms.
+const COUNT_MS: u64 = 3000;
+
+/// Where the window's one setting is kept.
+fn settings_file() -> PathBuf {
+    home().join("settings.json")
+}
+
+/// What the window lets the user set, kept in the settings file.
+#[derive(Clone, Copy)]
+struct Settings {
+    /// keep downloaded programming files after the gateway closes
+    keep: bool,
+    /// the port BMWeb connects to, when not the default
+    port: Option<u16>,
+}
+
+fn load_settings() -> Settings {
+    let v = std::fs::read_to_string(settings_file())
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .unwrap_or_default();
+    Settings {
+        keep: v
+            .get("keepFiles")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
+        port: v
+            .get("port")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|p| u16::try_from(p).ok()),
+    }
+}
+
+fn save_settings(settings: Settings) {
+    let at = settings_file();
+    if let Some(dir) = at.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut v = serde_json::json!({ "keepFiles": settings.keep });
+    if let Some(port) = settings.port {
+        v["port"] = port.into();
+    }
+    let _ = std::fs::write(at, v.to_string());
+}
+
+/// A port number BMWeb can connect to, from what was typed.
+fn port_from(text: &str) -> Option<u16> {
+    text.trim().parse::<u16>().ok().filter(|p| *p >= 1024)
+}
+
+/// Shows a folder in the system's file manager.
+fn open_folder(dir: &Path) {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(program).arg(dir).spawn();
+}
+
+/// Deletes the downloaded programming files unless they are to be kept.
+fn tidy(data: Option<&Path>, keep: bool) {
+    if let (Some(dir), false) = (data, keep) {
+        let (files, bytes) = remove_downloaded(dir);
+        if files > 0 {
+            eprintln!(
+                "removed {files} downloaded programming files ({} MB)",
+                bytes >> 20
+            );
+        }
+    }
+}
+
+fn usage() -> ! {
+    eprintln!(
+        "usage: bmweb-gateway [--listen HOST:PORT] [--headless]\n\
+         \n\
+         Serves the car's Ethernet port (ENET cable) to BMWeb in the browser.\n\
+         --listen    where BMWeb connects (default {DEFAULT_LISTEN}; 0.0.0.0:PORT serves the LAN)\n\
+         --headless  no window: events go to the terminal"
+    );
+    std::process::exit(2)
+}
+
+fn main() {
+    let mut opts = Options::default();
+    let mut headless = false;
+    let mut settings = load_settings();
+    let mut listen_given = false;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--listen" | "-l" => {
+                let v = args.next().unwrap_or_else(|| usage());
+                opts.listen = v.parse().unwrap_or_else(|_| {
+                    eprintln!("--listen {v}: expected HOST:PORT, e.g. {DEFAULT_LISTEN}");
+                    std::process::exit(2)
+                });
+                listen_given = true;
+            }
+            "--headless" => headless = true,
+            _ => usage(),
+        }
+    }
+    let status: Shared = Arc::new(Mutex::new(Status {
+        echo: headless,
+        ..Status::default()
+    }));
+    let engine = Engine::from_env(status.clone());
+    opts.psdz = Some(engine.clone());
+    let data = engine.data_dir();
+    // the port set in the window is used unless the command line names an address
+    if let (false, Some(port)) = (listen_given, settings.port) {
+        opts.listen.set_port(port);
+    } else {
+        settings.port = None;
+    }
+    let keep = Arc::new(AtomicBool::new(settings.keep));
+    // files left by a run that could not tidy up
+    tidy(data.as_deref(), keep.load(Ordering::Relaxed));
+    let runtime = tokio::runtime::Runtime::new().expect("the async runtime starts");
+    if headless {
+        runtime.block_on(async {
+            tokio::select! {
+                _ = run(opts, status.clone()) => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            engine.stop().await;
+        });
+        tidy(data.as_deref(), keep.load(Ordering::Relaxed));
+        std::process::exit(1);
+    }
+    let serving = runtime.spawn(run(opts.clone(), status.clone()));
+    let window = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("BMWeb gateway")
+            .with_inner_size([400.0, 380.0])
+            .with_min_inner_size([320.0, 300.0])
+            .with_icon(egui::IconData {
+                rgba: icon::cable(),
+                width: icon::SIZE as u32,
+                height: icon::SIZE as u32,
+            }),
+        ..Default::default()
+    };
+    let shown = eframe::run_native(
+        "BMWeb gateway",
+        window,
+        Box::new({
+            let (data, keep) = (data.clone(), keep.clone());
+            let tasks = runtime.handle().clone();
+            move |_| {
+                Ok(Box::new(Window {
+                    port_text: opts.listen.port().to_string(),
+                    port_note: String::new(),
+                    tab: Tab::Status,
+                    settings,
+                    opts,
+                    tasks,
+                    serving,
+                    status,
+                    stored: data.as_deref().map(downloaded_size).unwrap_or_default(),
+                    counted: Instant::now(),
+                    data,
+                    keep,
+                }))
+            }
+        }),
+    );
+    runtime.block_on(engine.stop());
+    tidy(data.as_deref(), keep.load(Ordering::Relaxed));
+    if let Err(e) = shown {
+        eprintln!("the window could not open ({e}); run with --headless");
+        std::process::exit(1);
+    }
+}
+
+const GREEN: egui::Color32 = egui::Color32::from_rgb(60, 180, 90);
+const AMBER: egui::Color32 = egui::Color32::from_rgb(230, 165, 40);
+const RED: egui::Color32 = egui::Color32::from_rgb(220, 60, 60);
+const GREY: egui::Color32 = egui::Color32::from_rgb(130, 130, 130);
+
+/// A rounded box that groups related lines.
+fn card(ui: &mut egui::Ui, inside: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::group(ui.style())
+        .corner_radius(8.0)
+        .inner_margin(10.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            inside(ui);
+        });
+}
+
+/// A coloured dot: the state of what the text beside it names.
+fn dot(ui: &mut egui::Ui, colour: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 5.0, colour);
+}
+
+/// One status line: a light, what it is for, and its state in words.
+fn light(ui: &mut egui::Ui, colour: egui::Color32, name: &str, state: &str) {
+    ui.horizontal(|ui| {
+        dot(ui, colour);
+        ui.strong(name);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(state).weak()).truncate());
+        });
+    });
+}
+
+/// A small coloured tag with a light, for the gateway's own state.
+fn pill(ui: &mut egui::Ui, colour: egui::Color32, text: &str) {
+    egui::Frame::new()
+        .fill(colour.gamma_multiply(0.18))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                // laid out right to left: the text first, the light before it
+                ui.colored_label(colour, text);
+                dot(ui, colour);
+            });
+        });
+}
+
+/// The window: whether it runs, who is connected, and what happened.
+struct Window {
+    status: Shared,
+    /// the folder programming data is kept in
+    data: Option<PathBuf>,
+    /// keep downloaded files after closing
+    keep: Arc<AtomicBool>,
+    /// downloaded files there now, and their bytes
+    stored: (usize, u64),
+    counted: Instant,
+    settings: Settings,
+    /// how the gateway serves now
+    opts: Options,
+    tasks: tokio::runtime::Handle,
+    /// the task serving BMWeb
+    serving: tokio::task::JoinHandle<()>,
+    /// the port as typed in the settings, and what came of applying it
+    port_text: String,
+    port_note: String,
+    /// the page shown
+    tab: Tab,
+}
+
+/// The window's pages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Status,
+    Settings,
+}
+
+impl Window {
+    /// Serves on another port from now on, and remembers it.
+    fn serve_on(&mut self, port: u16) {
+        self.serving.abort();
+        self.opts.listen.set_port(port);
+        if let Ok(mut s) = self.status.lock() {
+            s.listening = None;
+            s.error = None;
+            s.note(format!("serving on port {port} from now on"));
+        }
+        self.serving = self
+            .tasks
+            .spawn(run(self.opts.clone(), self.status.clone()));
+        self.settings.port = Some(port);
+        save_settings(self.settings);
+    }
+}
+
+impl eframe::App for Window {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        ctx.request_repaint_after(Duration::from_millis(REDRAW_MS));
+        if self.counted.elapsed() > Duration::from_millis(COUNT_MS) {
+            self.counted = Instant::now();
+            self.stored = self
+                .data
+                .as_deref()
+                .map(downloaded_size)
+                .unwrap_or_default();
+        }
+        // a port to move to, chosen in the settings
+        let mut move_to = None;
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let Ok(s) = self.status.lock() else { return };
+            ui.spacing_mut().item_spacing.y = 8.0;
+            // the three things the gateway links: BMWeb, the car, the programming engine
+            let (colour, title, problem) = match (&s.error, s.listening) {
+                (Some(e), _) => (RED, "Stopped", e.clone()),
+                (None, Some(_)) => (GREEN, "Running", String::new()),
+                _ => (AMBER, "Starting", String::new()),
+            };
+            ui.horizontal(|ui| {
+                ui.heading("BMWeb gateway");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    pill(ui, colour, title);
+                });
+            });
+            if !problem.is_empty() {
+                ui.colored_label(RED, problem);
+            }
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.tab, Tab::Status, "Status");
+                ui.selectable_value(&mut self.tab, Tab::Settings, "Settings");
+            });
+            if self.tab == Tab::Settings {
+                card(ui, |ui| {
+                    ui.strong("Connection");
+                    ui.weak(match s.listening {
+                        Some(at) => format!("BMWeb connects at {at}"),
+                        None => "Not serving".to_string(),
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Port");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.port_text).desired_width(64.0),
+                        );
+                        if ui.button("Apply").clicked() {
+                            match port_from(&self.port_text) {
+                                Some(port) if port == self.opts.listen.port() => {
+                                    self.port_note = format!("Already on port {port}.");
+                                }
+                                Some(port) => {
+                                    move_to = Some(port);
+                                    self.port_note =
+                                        format!("Now on port {port}. Set the same port in BMWeb.");
+                                }
+                                None => {
+                                    self.port_note = "Enter a port from 1024 to 65535.".into()
+                                }
+                            }
+                        }
+                    });
+                    if !self.port_note.is_empty() {
+                        ui.weak(&self.port_note);
+                    }
+                });
+                return;
+            }
+            card(ui, |ui| {
+                light(
+                    ui,
+                    if s.clients > 0 { GREEN } else { GREY },
+                    "BMWeb",
+                    &match s.clients {
+                        0 => "Not connected".to_string(),
+                        1 => "Connected".to_string(),
+                        n => format!("Connected ({n} tabs)"),
+                    },
+                );
+                let car = !s.connections.is_empty();
+                light(
+                    ui,
+                    if car { GREEN } else { GREY },
+                    "Car",
+                    if car { "Connected" } else { "Not connected" },
+                );
+                let (colour, text) = match &s.psdz {
+                    State::NotInstalled(why) => (GREY, format!("Not installed ({why})")),
+                    // installed and waiting: the engine starts when BMWeb first needs it
+                    State::Idle => (GREEN, "Ready".to_string()),
+                    State::Starting => (AMBER, "Starting...".to_string()),
+                    State::Ready => (GREEN, "Connected".to_string()),
+                    State::Failed(e) => (RED, format!("Failed ({e})")),
+                };
+                light(ui, colour, "Programming", &text);
+            });
+            if let Some(dir) = &self.data {
+                card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (files, bytes) = self.stored;
+                        ui.vertical(|ui| {
+                            ui.strong("Downloaded files");
+                            ui.weak(format!(
+                                "{files} files, {:.1} MB",
+                                bytes as f64 / (1 << 20) as f64
+                            ));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Open folder").clicked() {
+                                open_folder(dir);
+                            }
+                        });
+                    });
+                    let mut keep = self.keep.load(Ordering::Relaxed);
+                    if ui
+                        .checkbox(&mut keep, "Keep them after closing")
+                        .on_hover_text("Off: files downloaded for programming are deleted when the gateway closes.")
+                        .changed()
+                    {
+                        self.keep.store(keep, Ordering::Relaxed);
+                        self.settings.keep = keep;
+                        save_settings(self.settings);
+                    }
+                });
+            }
+            ui.weak("Keep this window open while BMWeb uses the cable.");
+            egui::CollapsingHeader::new("Activity").show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for line in &s.log {
+                            ui.small(line);
+                        }
+                    });
+            });
+        });
+        if let Some(port) = move_to {
+            self.serve_on(port);
+        }
+    }
+}

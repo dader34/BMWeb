@@ -553,9 +553,6 @@ async function routeState() {
   });
 }
 
-/** a group SGBD's name: D_ + the diagnostic address or a family (D_MOTOR) */
-const GROUP_SGBD_RE = /^d_[a-z0-9_]+$/i;
-
 /**
  * /api/ecu/<sgbd>/run/<job>?arg=...: run the job in the VM over the bus.
  *
@@ -592,13 +589,13 @@ async function routeRun(rel, sgbd, jobRaw) {
     // One SGBD is "loaded" at a time, like the engine: moving to a
     // different ECU ends the previous session (ENDE) before the new
     // one initialises.
-    // A group SGBD is how INPA's whole-vehicle scripts address a module:
+    // A group SGBD is how INPA's and ISTA's whole-vehicle code addresses a module:
     // EDIABAS runs the group's IDENTIFIKATION on the wire, loads the variant
     // it names and hands the job to that. Same here (the variant is what
     // gets loaded, so a run of jobs on one module keeps its session), and
     // a silent address is a job error the script reports as such.
     let variant = null;
-    if (GROUP_SGBD_RE.test(sgbd)) {
+    if (await webIsGroup(sgbd)) {
       variant = await webResolveVariant(sgbd);
       if (!variant) {
         apiTrace.add({ sgbd, job, arg, error: 'no module answered' });

@@ -1,8 +1,9 @@
 /**
- * @file Resolves a group file (d_xxxx) to the ECU's SGBD over the live bus
- * by running the group's IDENTIFIKATION and reading VARIANTE.
+ * @file Resolves a group file (INPA's d_xxxx, ISTA's g_xxx) to the ECU's
+ * SGBD over the live bus by running the group's IDENTIFIKATION and reading
+ * VARIANTE.
  */
-/* exported forgetResolvedVariants, webResolveVariantLast, webResolveVariant */
+/* exported forgetResolvedVariants, webIsGroup, webResolveVariantLast, webResolveVariant */
 
 /**
  * How the last resolve ended.
@@ -23,6 +24,8 @@
 const groupCodeCache = new Map();
 /** @type {Promise<any|null>|null} */
 let groupVariantsPromise = null;
+/** @type {Promise<Set<string>>|null} */
+let groupNamesPromise = null;
 /**
  * Resolved variants by group; failures are not cached.
  * @type {Map<string, string>}
@@ -50,6 +53,22 @@ function loadGroupCode(name) {
 }
 
 /**
+ * Whether a name is a group file, as EDIABAS decides it: one is shipped.
+ * @param {string} name
+ * @returns {Promise<boolean>}
+ */
+async function webIsGroup(name) {
+  if (!groupNamesPromise) {
+    groupNamesPromise = webFetchJson('data/groups/index.json').then(
+      (d) =>
+        new Set(((d && d.groups) || []).map((g) => String(g).toLowerCase())),
+      () => new Set()
+    );
+  }
+  return (await groupNamesPromise).has(String(name).toLowerCase());
+}
+
+/**
  * Load the variant assignment table, once.
  * @returns {Promise<{table?: string, rows: any[]}|null>}
  */
@@ -67,15 +86,22 @@ function forgetResolvedVariants() {
 }
 
 /**
- * Tables for a group probe: its own tables plus t_grtb, each filling in for
- * the other when missing.
+ * Tables for a group probe: its own tables plus every t_grtb table, each
+ * filling in for the other when missing.
  * @param {any} code
  * @param {{table?: string, rows: any[]}|null} variants
  * @returns {{tables: Record<string, any>, extTables: Record<string, any>}}
  */
 function groupProbeTables(code, variants) {
   const tables = Object.assign({}, code.tables || {});
-  const extTables = { t_grtb: Object.assign({}, code.tables || {}) };
+  // every t_grtb table: UDS groups look up ZuordnungsTabelleUDS
+  const extTables = {
+    t_grtb: Object.assign(
+      {},
+      (variants && variants.tables) || {},
+      code.tables || {}
+    ),
+  };
   if (variants && Array.isArray(variants.rows)) {
     const tname = variants.table || 'ZuordnungsTabelle';
     extTables.t_grtb[tname] = variants.rows;

@@ -20,6 +20,8 @@ const APPS_ROUTES = {
   // the Workshop page sends here when it was opened without its data folders; Back then skips it
   'apps/workshop': () => {
     history.replaceState(null, '', '#apps');
+    // testers only
+    if (typeof testerOn !== 'function' || !testerOn()) return showApps();
     return typeof workshopOpen === 'function' ? workshopOpen() : null;
   },
   'apps/tool32': () => (typeof showTool32 === 'function' ? showTool32() : null),
