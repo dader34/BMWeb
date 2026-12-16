@@ -68,6 +68,20 @@ async function workshopOpen() {
   location.assign(`${WORKSHOP_PAGE}?look=${look}`);
 }
 
+/** The B-Sys program's page, the mirror folder its program pack is read from, and the storage key the page reads that from. */
+const BSYS_PAGE = 'bsys/index.html';
+const BSYS_DATA = 'esys/25.10.03/';
+const BSYS_DATA_KEY = 'bmweb-bsys-data';
+
+/** Opens the B-Sys program in this tab; it reaches the car through the gateway. */
+function bsysOpen() {
+  localStorage.setItem(
+    BSYS_DATA_KEY,
+    HF_MIRRORS.map((mirror) => mirror + BSYS_DATA).join(',')
+  );
+  location.assign(BSYS_PAGE);
+}
+
 /** Stagger step (ms) of the app cards. */
 const APPS_STAGGER = 20;
 
@@ -95,6 +109,17 @@ const APP_REGISTRY = [
     open: () => workshopOpen(),
     // tab availability is decided per car inside the app
     hasData: async () => typeof showIsta === 'function',
+  },
+  {
+    id: 'bsys',
+    icon: '▥',
+    title: 'B-Sys',
+    short: 'F, G and I series coding',
+    desc: 'Code and program F, G and I series cars over the gateway',
+    tag: 'E-Sys',
+    testers: true,
+    open: () => bsysOpen(),
+    hasData: async () => /^https?:$/.test(location.protocol),
   },
   {
     // Full car scan: every module identified with its fault count.
