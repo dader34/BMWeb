@@ -6,15 +6,19 @@
  * index, the VIN and its own reads; other reads are refused as out of range.
  * A profile (JSON: modules by address, each with a name and reads as hex) adds
  * more modules; requests to the functional address get one answer per module.
+ * A module's "lists" are the lists it has stored (installed software and
+ * the like), by list number as hex.
  * A module's "flashed" is a list of reads, one per flash it takes: each
  * replaces its reads when that flash has been checked. Its "faults" are the
  * fault codes it has stored (hex, 3 bytes each) until they are cleared.
  * Its "follows" answer a read with part of the last write to another id, as
  * a motor reports the position it was sent to:
  * { "d941": { "from": "d86e", "bytes": [2, 4], "times": 2 } }.
+ * --state FILE keeps what is written to the modules (coding data, stored
+ * lists) across restarts.
  * Made-up data.
  *
- *   node gateway/fake-car.mjs [--vin WBA...] [--profile car.json]
+ *   node gateway/fake-car.mjs [--vin WBA...] [--profile car.json] [--state state.json]
  */
 import fs, { readFileSync } from 'node:fs';
 import { createSocket } from 'node:dgram';
@@ -97,26 +101,38 @@ const MODULES = {
   },
 };
 
+/** Buffers by number, from and to hex by hex number. */
+const fromHex = (kept) =>
+  Object.fromEntries(
+    Object.entries(kept || {}).map(([id, hex]) => [
+      parseInt(id, 16),
+      Buffer.from(hex, 'hex'),
+    ])
+  );
+const toHex = (held) =>
+  Object.fromEntries(
+    Object.entries(held || {}).map(([id, data]) => [
+      Number(id).toString(16),
+      data.toString('hex'),
+    ])
+  );
+
 const profileAt = process.argv.indexOf('--profile');
 if (profileAt > 0) {
   const profile = JSON.parse(readFileSync(process.argv[profileAt + 1], 'utf8'));
-  const asReads = (given) =>
-    Object.fromEntries(
-      Object.entries(given || {}).map(([did, hex]) => [
-        parseInt(did, 16),
-        Buffer.from(hex, 'hex'),
-      ])
-    );
   for (const [addr, m] of Object.entries(profile.modules)) {
-    const reads = asReads(m.reads);
+    const reads = fromHex(m.reads);
     const known = MODULES[parseInt(addr, 16)];
-    if (known) Object.assign(known.reads, reads);
-    else
+    if (known) {
+      Object.assign(known.reads, reads);
+      known.lists = fromHex(m.lists);
+    } else
       MODULES[parseInt(addr, 16)] = {
         name: m.name,
         index: m.index || '',
         reads,
-        flashed: (m.flashed || []).map(asReads),
+        lists: fromHex(m.lists),
+        flashed: (m.flashed || []).map(fromHex),
         faults: (m.faults || []).map((hex) => Buffer.from(hex, 'hex')),
         follows: Object.fromEntries(
           Object.entries(m.follows || {}).map(([did, f]) => [
@@ -126,6 +142,33 @@ if (profileAt > 0) {
         ),
       };
   }
+}
+
+const stateAt = process.argv.indexOf('--state');
+/** The file what is written to the modules is kept in across restarts, if any: by module, its written identifiers and stored lists as hex. */
+const STATE_FILE = stateAt > 0 ? process.argv[stateAt + 1] : null;
+if (STATE_FILE && fs.existsSync(STATE_FILE)) {
+  const kept = JSON.parse(readFileSync(STATE_FILE, 'utf8'));
+  for (const [addr, { written, lists }] of Object.entries(kept)) {
+    const module = MODULES[parseInt(addr, 16)];
+    if (!module) continue;
+    module.written = fromHex(written);
+    module.lists = { ...module.lists, ...fromHex(lists) };
+  }
+}
+
+/** Writes what every module has been written to the state file. */
+function saveState() {
+  if (!STATE_FILE) return;
+  const all = {};
+  for (const [addr, module] of Object.entries(MODULES)) {
+    if (!module.written && !module.lists) continue;
+    all[Number(addr).toString(16)] = {
+      written: toHex(module.written),
+      lists: toHex(module.lists),
+    };
+  }
+  fs.writeFileSync(STATE_FILE, JSON.stringify(all));
 }
 
 /** The supply voltage the car reports. */
@@ -154,19 +197,26 @@ function supply(did) {
 
 /** The routine that asks where a stored list (installed software, vehicle order) may be written. */
 const LIST_ENTRY = 0x0200;
+/** The routines that read the status block of the key master and of a key client. */
+const KEY_STATUS = [0x0215, 0x0233];
 /** The routine run before and after a stored list is transferred. */
 const LIST_PROCESSING = 0x7000;
 /** The most bytes of a stored list a module takes. */
 const LIST_BYTES = 0x8000;
+/** How a transfer of a stored list gives its address and size: a 1-byte list name, a 4-byte size. */
+const LIST_TRANSFER = 0x41;
 
 /**
- * The answer to a list entry request: the entry is open, takes LIST_BYTES
- * uncompressed, and is named by the request's last byte.
+ * The answer to a list entry request: the entry is open, uncompressed, and
+ * named by the request's last byte; its size is the stored list's, or
+ * LIST_BYTES for a list not stored yet.
+ * @param {Object} module
  * @param {number[]} rest The request after its service byte.
  */
-function listEntry(rest) {
+function listEntry(module, rest) {
+  const stored = module.lists && module.lists[rest[rest.length - 1]];
   const size = Buffer.alloc(4);
-  size.writeUInt32BE(LIST_BYTES);
+  size.writeUInt32BE(stored ? stored.length : LIST_BYTES);
   return Buffer.concat([
     Buffer.from([0x71, rest[0], rest[1], rest[2]]),
     // read method as asked, entry valid and not final
@@ -274,7 +324,37 @@ function answer(unit, req) {
     const did = (rest[0] << 8) | rest[1];
     if (did === 0xf15a && now.session === PROGRAMMING) now.state = 3;
     (module.written ||= {})[did] = Buffer.from(rest.slice(2));
+    saveState();
     return Buffer.from([0x6e, rest[0], rest[1]]);
+  }
+  // a stored list is kept as sent, and sent back as kept
+  if (sid === 0x34 && rest[1] === LIST_TRANSFER) {
+    now.list = { name: rest[2], taken: [] };
+    return Buffer.from([0x74, 0x20, MAX_BLOCK >> 8, MAX_BLOCK & 0xff]);
+  }
+  if (sid === 0x35 && rest[1] === LIST_TRANSFER) {
+    const stored = module.lists && module.lists[rest[2]];
+    if (!stored) return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
+    now.list = { left: stored };
+    return Buffer.from([0x75, 0x20, MAX_BLOCK >> 8, MAX_BLOCK & 0xff]);
+  }
+  if (sid === 0x36 && now.list) {
+    if (now.list.taken) {
+      now.list.taken.push(Buffer.from(rest.slice(1)));
+      return Buffer.from([0x76, rest[0]]);
+    }
+    // a block holds its service and counter, then data
+    const block = now.list.left.subarray(0, MAX_BLOCK - 2);
+    now.list.left = now.list.left.subarray(block.length);
+    return Buffer.concat([Buffer.from([0x76, rest[0]]), block]);
+  }
+  if (sid === 0x37 && now.list) {
+    if (now.list.taken) {
+      (module.lists ||= {})[now.list.name] = Buffer.concat(now.list.taken);
+      saveState();
+    }
+    now.list = null;
+    return Buffer.from([0x77]);
   }
   // flashing: any download is taken, in blocks of up to MAX_BLOCK bytes
   if (sid === 0x34) {
@@ -309,7 +389,10 @@ function answer(unit, req) {
       console.log(`${module.name}: flashed, ${module.received} bytes received`);
       module.received = 0;
     }
-    if (routine === LIST_ENTRY) return listEntry(rest);
+    // older key units have no status block; the tester then treats them as such
+    if (KEY_STATUS.includes(routine))
+      return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
+    if (routine === LIST_ENTRY) return listEntry(module, rest);
     // the flash check and the list processing steps answer 1 for a correct result; the others answer 0
     const result =
       routine === 0xff01 || routine === LIST_PROCESSING ? 0x01 : 0x00;
