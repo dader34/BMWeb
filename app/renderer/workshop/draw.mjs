@@ -352,10 +352,13 @@ function node(n, parent) {
     const ediabas = node({ ...n, drawn: true }, parent);
     return ediabas ? gatewayChoice(ediabas) : null;
   }
-  // BMWeb leaves out ISTA's history and feedback buttons; the settings button takes the freed place next to close
+  // BMWeb leaves out ISTA's history, feedback and remote help buttons; the settings button takes the freed place next to close
   if (n.t === 'Button' && parent === 'Grid' && n.tpl) {
     const icon = (JSON.stringify(n.tpl).match(/img:[^"]*/) || [''])[0];
-    if (a.Name === 'btnHistory' || /\/(history|mail|help)_\w+\.\w+$/.test(icon))
+    if (
+      a.Name === 'btnHistory' ||
+      /\/(history|mail|help|teleservice-help)_\w+\.\w+$/.test(icon)
+    )
       return null;
     // print and settings move up one place, into the gap the help button leaves
     if (/\/(print|settings)_\w+\.\w+$/.test(icon))
@@ -1093,18 +1096,22 @@ const cable = {
 const cableText = () =>
   cable.connected ? cable.label || 'Cable connected' : cable.note || 'No cable';
 
-/** Shows the cable's state on a drawn cable button. */
+/** The cable lamp's colours: connected, and not. */
+const LAMP_ON = '#2e9e4f';
+const LAMP_OFF = '#c0392b';
+
+/** Shows the cable's state on a drawn cable button: the lamp, and the words on hover. */
 function cableShow(el) {
   el.title = cable.connected
     ? `Cable: ${cable.label}. Click to choose another.`
     : `${cableText()}. Click to choose a cable.`;
-  el.querySelector('[data-cable-label]').textContent = cableText();
-  el.querySelector('[data-cable-lamp]').style.display = cable.connected
-    ? ''
-    : 'none';
+  el.querySelector('[data-cable-lamp]').setAttribute(
+    'fill',
+    cable.connected ? LAMP_ON : LAMP_OFF
+  );
 }
 
-/** The button that picks the car cable and shows which is connected, beside ISTA's close button. */
+/** The button that picks the car cable and shows whether one is connected, beside ISTA's close button. */
 function cableButton() {
   const el = document.createElement('div');
   el.dataset.cable = '1';
@@ -1112,12 +1119,11 @@ function cableButton() {
     'grid-row:1;grid-column:10 / span 6;justify-self:end;align-self:center;display:flex;align-items:center;gap:8px;cursor:pointer;margin-right:8px;font:12px Arial,sans-serif;color:#666';
   // drawn like ISTA's own icon buttons: same size, frame and two greys
   el.innerHTML =
-    '<span data-cable-label></span>' +
     '<svg viewBox="0 0 33 32" width="33" height="32" shape-rendering="crispEdges" style="flex:none;display:block">' +
     '<rect x=".5" y=".5" width="32" height="31" fill="#ccc" stroke="#666"/>' +
     '<path fill="#666" d="M11 5h3v6h-3zM19 5h3v6h-3zM8 11h17v3h-17zM15 22h3v5h-3z"/>' +
     '<path fill="#666" shape-rendering="geometricPrecision" d="M8 14h17a8.5 8.5 0 0 1-17 0z"/>' +
-    '<circle data-cable-lamp shape-rendering="geometricPrecision" cx="25.5" cy="24.5" r="4" fill="#2e9e4f" stroke="#ccc" stroke-width="1.5"/></svg>';
+    '<circle data-cable-lamp shape-rendering="geometricPrecision" cx="25.5" cy="24.5" r="4" stroke="#ccc" stroke-width="1.5"/></svg>';
   cableShow(el);
   // the same drawn size as the close button next to it
   requestAnimationFrame(() => {
