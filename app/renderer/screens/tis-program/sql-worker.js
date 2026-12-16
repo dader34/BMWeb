@@ -4,7 +4,7 @@
  *
  * Messages in: {id, op: 'open', name, urls, local} and {id, op: 'query', sql, params}.
  * `local`, for a page opened from disk: {folder, sqlite, wasm}, the pieces'
- * folder as a handle, SQLite's module as a URL and its wasm as bytes.
+ * folder as a handle, SQLite's module as text and its wasm as bytes.
  * Out: {id, ok} / {id, rows} / {id, changes} / {id, error}.
  * `urls` are the folders holding the pieces (index.json, startup.bin,
  * pNNNNN.zst), tried in order; `name` names the kept copy.
@@ -353,8 +353,13 @@ async function tisSqlOpen(name, urls, local) {
   const pieces = local
     ? await tisSqlFolder(local.folder)
     : await tisSqlFetched(name, urls);
+  // from disk the worker may only import a URL it made itself
   const { default: init } = await import(
-    local ? local.sqlite : '../../vendor/sqlite/sqlite3.mjs'
+    local
+      ? URL.createObjectURL(
+          new Blob([local.sqlite], { type: 'text/javascript' })
+        )
+      : '../../vendor/sqlite/sqlite3.mjs'
   );
   const sqlite3 = await init(
     local

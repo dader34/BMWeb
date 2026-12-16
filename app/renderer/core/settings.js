@@ -3,7 +3,7 @@
  * Loads first; the rest of the core reads it.
  */
 
-/* exported API, THEMES, DEFAULT_THEME, itemLabel */
+/* exported API, THEMES, DEFAULT_THEME, itemLabel, testerNcsOn, testerUnlock */
 
 /**
  * Base URL of the diagnostic engine, answered in-page by the fetch shim; `?api=` overrides.
@@ -63,6 +63,35 @@ const Settings = {
     localStorage.setItem('bmweb.settings', json);
   },
 };
+
+/** SHA-256 of the tester code (upper case); the code itself is not kept here. */
+const TESTER_CODE_SHA256 =
+  'a487227193a213ef8302a9c70a12aafb1cb87137b5767a173f24f095c941a2da';
+
+/**
+ * Whether this browser entered the tester code, which opens the original
+ * NCS Expert from the Coding tile.
+ * @returns {boolean}
+ */
+function testerNcsOn() {
+  return Settings.get('testerNcs', false) === true;
+}
+
+/**
+ * Check a tester code and turn the original NCS Expert on when it matches.
+ * @param {string} code
+ * @returns {Promise<boolean>} Whether it matched.
+ */
+async function testerUnlock(code) {
+  const bytes = new TextEncoder().encode(String(code).trim().toUpperCase());
+  const sum = await crypto.subtle.digest('SHA-256', bytes);
+  const hex = [...new Uint8Array(sum)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  if (hex !== TESTER_CODE_SHA256) return false;
+  Settings.set('testerNcs', true);
+  return true;
+}
 
 /** The skin a first-time user gets (no theme saved yet). */
 const DEFAULT_THEME = 'instrument';

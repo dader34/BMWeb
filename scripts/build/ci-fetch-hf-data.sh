@@ -119,7 +119,7 @@ import sys, os
 from huggingface_hub import snapshot_download
 repo, out = sys.argv[1:3]
 snapshot_download(repo_id=repo, repo_type="dataset", local_dir=out,
-                  ignore_patterns=["bundles/*", "faults/*", "ista/*", ".gitattributes", "README.md"],
+                  ignore_patterns=["bundles/*", "faults/*", "ista/*", "tis/*", ".gitattributes", "README.md"],
                   max_workers=8)
 n = sum(1 for f in os.listdir(out) if f.endswith(".etk"))
 print(f"{n} .etk bundles")
