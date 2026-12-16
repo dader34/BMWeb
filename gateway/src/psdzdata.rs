@@ -597,13 +597,13 @@ impl Store {
     }
 
     /// Makes sure the planning data of each series a call names is in the
-    /// data folder.
+    /// data folder; whether any of it was fetched.
     pub async fn ensure_series(
         &self,
         path: &str,
         body: Option<&Value>,
         say: &(dyn Fn(String) + Sync),
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let manifest = self.manifest(say).await?;
         let series = self
             .series
@@ -616,6 +616,7 @@ impl Store {
                     .collect()
             })
             .await;
+        let mut fetched = false;
         for name in series_named(path, body, series) {
             let start = format!("psdzdata/kiswb/{name}/");
             let files: Vec<String> = manifest
@@ -623,20 +624,21 @@ impl Store {
                 .filter(|k| k.starts_with(&start))
                 .cloned()
                 .collect();
-            self.ensure(&files, say).await?;
+            fetched |= self.ensure(&files, say).await?;
         }
-        Ok(())
+        Ok(fetched)
     }
 
     /// Makes sure the files are in the data folder, fetching the missing
-    /// ones; reports each fetch. Files the manifest does not know are left out.
+    /// ones; reports each fetch and answers whether there was any. Files the
+    /// manifest does not know are left out.
     pub async fn ensure(
         &self,
         files: &[String],
         say: &(dyn Fn(String) + Sync),
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         if files.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let manifest = self.manifest(say).await?;
         let mut missing = Vec::new();
@@ -657,7 +659,7 @@ impl Store {
             }
         }
         if missing.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let batch = Batch::new(
             &self.progress,
@@ -693,7 +695,7 @@ impl Store {
                 started.elapsed().as_millis()
             ));
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -735,7 +737,8 @@ impl Store {
             return Ok(());
         }
         let manifest = self.manifest(say).await?;
-        self.ensure(&files_of(ids, &manifest), say).await
+        self.ensure(&files_of(ids, &manifest), say).await?;
+        Ok(())
     }
 
     /// Fetches what the engine reads once at start-up and does not fetch
@@ -747,7 +750,8 @@ impl Store {
             .await
             .map_err(|e| format!("{}: {e}", map.display()))?;
         let manifest = self.manifest(say).await?;
-        self.ensure(&profile_tables(&text, &manifest), say).await
+        self.ensure(&profile_tables(&text, &manifest), say).await?;
+        Ok(())
     }
 }
 
