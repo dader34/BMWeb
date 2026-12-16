@@ -17,8 +17,6 @@ const PROGRAM_STORE = 'bmweb-bsys-program-v1';
 const PROGRAM_MARK = 'program-kept';
 /** The storage key the Apps hub leaves the data folders under. */
 const DATA_KEY = 'bmweb-bsys-data';
-/** BMWeb's Apps screen, where closing the program leads. */
-const APPS = new URL('../index.html#apps', location.href).href;
 /** The Java runtime's loader, and the Java version E-Sys is built for. */
 const RUNTIME = 'https://cjrtnc.leaningtech.com/5.0/loader.js';
 const JAVA_VERSION = 11;
@@ -332,6 +330,18 @@ function fetchingNote() {
   };
 }
 
+/**
+ * BMWeb's Apps screen, where closing the program leads: in the app page
+ * where the site has one beside its front page.
+ * @returns {Promise<string>}
+ */
+async function appsScreen() {
+  const app = await fetch('../app.html', { method: 'HEAD' })
+    .then((r) => r.ok)
+    .catch(() => false);
+  return new URL(`../${app ? 'app' : 'index'}.html#apps`, location.href).href;
+}
+
 async function start() {
   gatewayLink();
   const folders = (options.get('data') || localStorage.getItem(DATA_KEY) || '')
@@ -392,7 +402,7 @@ async function start() {
   globalThis.cheerpjCreateDisplay(-1, -1, document.getElementById('display'));
   await globalThis.cheerpjRunMain('bmweb.esys.Start', classpath, MAIN);
   // the program was closed
-  location.assign(APPS);
+  location.assign(await appsScreen());
 }
 
 start().catch((e) => {
