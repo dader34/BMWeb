@@ -143,16 +143,6 @@ html[data-theme='gateway'] .home-group-title {
   color: var(--ink);
   border-bottom: 2px solid var(--amber);
 }
-html[data-theme='gateway'] .home-group-title span {
-  min-width: 22px;
-  padding: 1px 8px;
-  font-size: 12px;
-  font-weight: 600;
-  text-align: center;
-  color: var(--amber);
-  background: var(--amber-glow);
-  border-radius: 999px;
-}
 html[data-theme='gateway'] .home-card {
   gap: 14px;
   padding: 14px 0;
