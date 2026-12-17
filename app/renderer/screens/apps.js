@@ -336,6 +336,8 @@ async function appIsReady(app, late) {
 
 /** Line icons per app id: inner <svg> markup on a 24 px grid. */
 const APP_ICONS = {
+  // a control module with an Ethernet socket
+  bsys: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M6.5 9h4"/><path d="M6.5 12.5h2.5"/><path d="M12.5 8.5h5.5v5.5h-1.5v1.5h-2.5v-1.5h-1.5z"/><path d="M14.5 10.5v1"/><path d="M16 10.5v1"/>',
   inpa: '<path d="M4 13a8 8 0 0 1 16 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1.2"/><path d="M5 18h14"/>',
   ista: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 9.5h17"/><path d="M8 5v4.5"/><path d="M13 5v4.5"/>',
   scanner:
@@ -364,6 +366,8 @@ const APP_ICONS = {
 
 /** Classic home's colour icons per app id: inner <svg> markup, 24 px grid. */
 const APP_ICONS_RETRO = {
+  // a control module with an Ethernet cable plugged in
+  bsys: '<rect x="2.5" y="2.5" width="19" height="13" fill="#c0c0c0" stroke="#000"/><rect x="3" y="3" width="18" height="1" fill="#fff"/><rect x="4" y="5" width="9" height="3" fill="#2040ff"/><rect x="4" y="10" width="7" height="1" fill="#808080"/><rect x="4" y="12" width="5" height="1" fill="#808080"/><rect x="18" y="5" width="2" height="2" fill="#00d000"/><rect x="13.5" y="9.5" width="7" height="6" fill="#404040" stroke="#000"/><rect x="15" y="11" width="1" height="2" fill="#ffc000"/><rect x="17" y="11" width="1" height="2" fill="#ffc000"/><rect x="19" y="11" width="1" height="2" fill="#ffc000"/><rect x="15.5" y="15.5" width="3" height="4" fill="#2060f0" stroke="#000"/><rect x="16.5" y="19.5" width="1" height="3" fill="#000"/>',
   inpa: '<circle cx="12" cy="13" r="9.5" fill="#c0c0c0" stroke="#000"/><circle cx="12" cy="13" r="7" fill="#fff" stroke="#808080"/><rect x="6" y="12" width="2" height="1"/><rect x="12" y="7" width="1" height="2"/><rect x="17" y="12" width="2" height="1"/><path d="M12 13l4-5" stroke="#e00000" stroke-width="2"/><rect x="11" y="12" width="2" height="2"/>',
   ista: '<rect x="2.5" y="3.5" width="19" height="17" fill="#fff" stroke="#000"/><rect x="3" y="4" width="18" height="3" fill="#000080"/><rect x="18" y="5" width="2" height="1" fill="#c0c0c0"/><rect x="5" y="9" width="3" height="2" fill="#e00000"/><rect x="9" y="9" width="10" height="2" fill="#808080"/><rect x="5" y="13" width="3" height="2" fill="#008000"/><rect x="9" y="13" width="10" height="2" fill="#808080"/><rect x="5" y="17" width="3" height="2" fill="#ffcc00"/><rect x="9" y="17" width="7" height="2" fill="#808080"/>',
   scanner:
