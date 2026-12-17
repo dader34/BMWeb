@@ -14,7 +14,9 @@
  * Its "follows" answer a read with part of the last write to another id, as
  * a motor reports the position it was sent to:
  * { "d941": { "from": "d86e", "bytes": [2, 4], "times": 2 } }.
- * Its "results" answer routines by id, with what follows the routine id.
+ * Its "results" answer routines with what follows the routine id, keyed by
+ * id ("10ab"), sub-function and id ("030fff"), or those and the data the
+ * routine was started with ("030fff:ff10").
  * Its "swt" holds its enabling codes (FSC): "apps" the software ids it
  * knows (application number and upgrade index, 8 hex digits), "fsc" the codes
  * stored by software id, "certs" its certificates by type (1 signature,
@@ -270,7 +272,7 @@ if (profileAt > 0) {
     if (known) {
       Object.assign(known.reads, reads);
       known.lists = fromHex(m.lists);
-      known.results = fromHex(m.results);
+      known.results = m.results;
       if (m.swt) known.swt = swtFrom(m.swt);
     } else
       MODULES[parseInt(addr, 16)] = {
@@ -287,7 +289,7 @@ if (profileAt > 0) {
           ])
         ),
         swt: m.swt && swtFrom(m.swt),
-        results: fromHex(m.results),
+        results: m.results,
       };
   }
 }
@@ -550,9 +552,20 @@ function answer(unit, req) {
       module.received = 0;
     }
     if (routine === SWT_ROUTINE && module.swt) return swtAnswer(module, rest);
-    const kept = module.results && module.results[routine];
-    if (kept)
-      return Buffer.concat([Buffer.from([0x71, ...rest.slice(0, 3)]), kept]);
+    // kept results: by sub-function, id and what the routine was started
+    // with (030fff:ff10), by sub-function and id (030fff), or by id (10ab)
+    const id = routine.toString(16).padStart(4, '0');
+    const sub = rest[0].toString(16).padStart(2, '0') + id;
+    if (rest[0] === 1)
+      (now.started ||= {})[id] = Buffer.from(rest.slice(3)).toString('hex');
+    const results = module.results || {};
+    const kept =
+      results[`${sub}:${now.started?.[id]}`] ?? results[sub] ?? results[id];
+    if (kept !== undefined)
+      return Buffer.concat([
+        Buffer.from([0x71, ...rest.slice(0, 3)]),
+        Buffer.from(kept, 'hex'),
+      ]);
     // the tester then treats the unit as one without them
     if (NOT_FITTED.includes(routine))
       return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
