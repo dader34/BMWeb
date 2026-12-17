@@ -24,6 +24,8 @@ const FILE_MODE = 0o444;
 const READ_WHOLE = /^mainseries\//;
 /** How many files are fetched at once when a folder is read as a whole. */
 const AT_ONCE = 8;
+/** How long without a fetch before the next one starts a new count, ms. */
+const QUIET_MS = 1500;
 /** The time every file is shown with, seconds since 1970. */
 const STAMP = 1767225600;
 
@@ -69,7 +71,8 @@ async function fetched(pack, offset, length) {
  * @param {{packs: string[], tree: object}} index - every file: a folder is an
  *   object of its entries, a file is [size, pack number, offset, length]
  * @param {Map<string, Uint8Array>} seed - files already here, by path under the folder
- * @param {(name: string) => void} [fetching] - told the file being fetched, and '' when done
+ * @param {(state: {waiting: number, done: number, total: number, name: string}) => void} [fetching] -
+ *   told, at each change, how many reads wait on the mirrors and how far the current fetches are
  * @param {(name: string, bytes: Uint8Array) => Uint8Array} [asRead] - what Java reads for a file, from its bytes
  */
 export function mountSeriesData(
@@ -100,18 +103,32 @@ export function mountSeriesData(
     new URL('data/' + encodeURIComponent(name), location.href).href;
   /** Fetches in flight, by file name. */
   const coming = new Map();
+  /** Fetches since the mirrors were last quiet, how many are done, and reads waiting on them. */
+  const state = { waiting: 0, done: 0, total: 0, name: '' };
+  const tell = () => fetching({ ...state });
+  let quiet = 0;
   /** A file's bytes from the mirrors, kept for the next visit. */
   const fromMirrors = (name, [, pack, offset, length]) => {
     if (!coming.has(name))
       coming.set(
         name,
         (async () => {
+          clearTimeout(quiet);
+          state.total++;
+          tell();
           try {
             const bytes = await fetched(index.packs[pack], offset, length);
             await (await kept).put(key(name), new Response(bytes));
             return bytes;
           } finally {
             coming.delete(name);
+            state.done++;
+            tell();
+            // the count starts again once the mirrors have been quiet a while
+            if (!coming.size)
+              quiet = setTimeout(() => {
+                state.done = state.total = 0;
+              }, QUIET_MS);
           }
         })()
       );
@@ -143,14 +160,18 @@ export function mountSeriesData(
     if (seed.has(name)) return seed.get(name);
     if (!e[0]) return new Uint8Array(0);
     readAhead(path.slice(0, path.lastIndexOf('/')));
-    if (coming.has(name)) return coming.get(name);
-    const hit = await (await kept).match(key(name));
-    if (hit) return new Uint8Array(await hit.arrayBuffer());
-    fetching(name);
+    if (!coming.has(name)) {
+      const hit = await (await kept).match(key(name));
+      if (hit) return new Uint8Array(await hit.arrayBuffer());
+    }
+    state.waiting++;
+    state.name = name;
+    tell();
     try {
       return await fromMirrors(name, e);
     } finally {
-      fetching('');
+      state.waiting--;
+      tell();
     }
   };
 

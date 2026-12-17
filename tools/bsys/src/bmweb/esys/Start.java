@@ -46,7 +46,7 @@ public final class Start {
         Warm.start();
     }
 
-    /** Gives the wheel a usable step, right-clicks their menus, file dialogs their work file buttons, the File menu its entry; trims Settings. */
+    /** Gives the wheel a usable step, right-clicks their menus, file dialogs their work file buttons, the File menu its entry; trims Settings and Open Connection. */
     private static void seen(AWTEvent event) {
         if (event instanceof MouseWheelEvent) {
             Component at = ((MouseWheelEvent) event).getComponent();
@@ -62,6 +62,7 @@ public final class Start {
             Window window = (Window) event.getSource();
             if (fileDialogs(window)) window.pack();
             Settings.trim(window);
+            Connection.trim(window);
             if (window instanceof Frame) workFilesEntry((Frame) window);
         }
     }

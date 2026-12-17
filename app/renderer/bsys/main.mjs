@@ -12,7 +12,7 @@ import { mountSeriesData, workingFolder } from './datafolder.mjs';
 const options = new URLSearchParams(location.search);
 
 /** The program's pack in a data folder, the browser storage it is kept in, and the entry naming the pack kept. */
-const PROGRAM_PACK = 'program-1.zip';
+const PROGRAM_PACK = 'program-2.zip';
 const PROGRAM_STORE = 'bmweb-bsys-program-v1';
 const PROGRAM_MARK = 'program-kept';
 /** The storage key the Apps hub leaves the data folders under. */
@@ -57,6 +57,11 @@ const XML_PARSERS = [
   'javax.xml.parsers.SAXParserFactory=org.apache.xerces.jaxp.SAXParserFactoryImpl',
   'org.apache.xerces.xni.parser.XMLParserConfiguration=org.apache.xerces.parsers.XIncludeAwareParserConfiguration',
 ];
+
+/** How long the program waits on series data before the loading note shows, ms. */
+const FETCH_NOTE_MS = 400;
+/** How long the note stays once nothing waits, so it does not blink between files, ms. */
+const FETCH_NOTE_HIDE_MS = 1200;
 
 /** The loading note, in the look the other programs are shown in. */
 const loading = (() => {
@@ -318,15 +323,51 @@ function asContainer(name, bytes) {
   return globalThis.fflate.zipSync({ [inside]: bytes }, { level: 0 });
 }
 
-/** A line at the foot of the page naming the series data file being fetched. */
+/**
+ * A note with a bar while the program waits on series data from the mirrors,
+ * so a slow fetch does not look like a hang. Shown after a short wait.
+ */
 function fetchingNote() {
-  const note = document.createElement('div');
-  note.style.cssText =
-    'position:fixed;left:8px;bottom:8px;z-index:40;padding:4px 10px;background:#202020;color:#f0f0f0;font:12px system-ui,sans-serif;border-radius:4px;display:none';
-  document.body.append(note);
-  return (name) => {
-    note.textContent = name ? `Fetching ${name}` : '';
-    note.style.display = name ? '' : 'none';
+  const box = document.createElement('div');
+  box.style.cssText =
+    'position:fixed;inset:0;z-index:40;display:none;place-items:center;pointer-events:none;background:rgba(0,0,0,.18)';
+  box.innerHTML =
+    '<div role="status" style=\'width:320px;background:#f3f3f3;border:1px solid #bcbcbc;border-radius:8px;box-shadow:0 8px 28px rgba(0,0,0,.45);font:12px "Segoe UI",system-ui,sans-serif;color:#1a1a1a\'>' +
+    '<div style="padding:7px 10px">Loading vehicle data</div>' +
+    '<div style="padding:14px 14px 16px"><div style="height:6px;background:#d9d9d9;border-radius:3px;overflow:hidden">' +
+    '<div data-bar style="height:100%;width:0;background:#0067c0;border-radius:3px;transition:width .2s"></div></div>' +
+    '<div data-count style="margin-top:10px;text-align:center"></div>' +
+    '<div data-name style="margin-top:4px;text-align:center;color:#606060;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div></div></div>';
+  document.body.append(box);
+  const bar = box.querySelector('[data-bar]');
+  const count = box.querySelector('[data-count]');
+  const name = box.querySelector('[data-name]');
+  let showing = 0;
+  let hiding = 0;
+  return ({ waiting, done, total, name: file }) => {
+    if (total) {
+      bar.style.width = `${Math.round((100 * done) / total)}%`;
+      count.textContent = `${done} of ${total} files`;
+    }
+    if (!waiting) {
+      // stays up across the short gaps between one file and the next
+      clearTimeout(showing);
+      showing = 0;
+      if (!hiding)
+        hiding = setTimeout(() => {
+          hiding = 0;
+          box.style.display = 'none';
+        }, FETCH_NOTE_HIDE_MS);
+      return;
+    }
+    clearTimeout(hiding);
+    hiding = 0;
+    name.textContent = file.slice(file.lastIndexOf('/') + 1);
+    if (box.style.display === 'none' && !showing)
+      showing = setTimeout(() => {
+        showing = 0;
+        box.style.display = 'grid';
+      }, FETCH_NOTE_MS);
   };
 }
 
