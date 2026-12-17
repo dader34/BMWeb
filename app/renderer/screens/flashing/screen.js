@@ -285,11 +285,6 @@ function fbMount(host, returning) {
           <div class="fb-dim">Once Flash Tune, Flash Program or a transmission write has finished and the module answers again, both modules' stored faults are cleared: a programming session leaves faults in the module written, and the other one logs losing it on the bus meanwhile. A transmission not identified is tried by variant. Nothing is cleared after a read or after a write that failed.</div>
         </div>
         <div class="fb-section">
-          <div class="fb-code">TESTING ONLY</div>
-          <button class="btn" id="fb-verify-program" disabled>Finish Programming</button>
-          <div class="fb-dim">Runs the DME's program and calibration signature checks and resets it; nothing is written. For a DME left in the bootloader by a flash that stopped part-way. Needs an identified DME.</div>
-        </div>
-        <div class="fb-section">
           <div class="fb-code">DEVELOPMENT</div>
           <label class="fb-check"><input type="checkbox" id="fb-set-dev"> Allow loading files and Custom Options without an identified module</label>
           <div class="fb-dim">For building and checking files on the bench. Also shows the AIF and ISN/EWS rail pages at all times. Every write still needs the car identified.</div>
@@ -367,7 +362,6 @@ function fbMount(host, returning) {
     Settings.set('flashDevUi', fbEls['set-dev'].checked);
     fbRefreshAll();
   };
-  fbEls['verify-program'].onclick = () => fbDmeVerifyProgramming();
 
   fbEls['history-clear'].onclick = () => fbHistoryClear();
   fbEls['history-remove'].onclick = () => fbHistoryRemove();
@@ -1170,7 +1164,6 @@ function fbRefreshAll() {
   fbMs43Refresh();
   fbFaultsPaint();
   fbRefreshCustomOptionsGate();
-  fbEls['verify-program'].disabled = !(fbState.dme && fbState.dme.identified);
   fbEls['rail-aif'].hidden = !fbAifEdAvailable();
   if (fbState.page === 'aif') {
     if (fbEls['rail-aif'].hidden) fbShowPage('flashing');
