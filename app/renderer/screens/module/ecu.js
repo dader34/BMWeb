@@ -119,6 +119,42 @@ async function irResolveGroupVariant(ecu) {
 }
 
 /**
+ * The chassis-config row for an SGBD, with its section; null if none.
+ * @param {{sections?: Array<{name: string, ecus?: EcuRecord[]}>}|null} ch
+ * @param {string} sgbd - case-insensitive
+ * @returns {{sec: {name: string}, ecu: EcuRecord}|null}
+ */
+function chassisEntryFor(ch, sgbd) {
+  const want = String(sgbd).toLowerCase();
+  for (const sec of (ch && ch.sections) || []) {
+    const ecu = (sec.ecus || []).find(
+      (e) => String(e.sgbd).toLowerCase() === want
+    );
+    if (ecu) return { sec, ecu };
+  }
+  return null;
+}
+
+/**
+ * Heading and crumb text for a module: from its configured row, or from the
+ * identified SGBD's own row when the car carries a different one.
+ * @param {EcuRecord} ecu
+ * @param {string} sectionName - section of the configured row
+ * @param {object|null} [ch] - chassis config, needed once the SGBD changed
+ * @returns {{eyebrow: string, title: string}}
+ */
+function ecuHeading(ecu, sectionName, ch) {
+  if (!ecu._sgbdBase || ecu._sgbdBase === ecu.sgbd)
+    return { eyebrow: `${sectionName} · ${ecu.code}`, title: ecu.label };
+  const own = chassisEntryFor(ch, ecu.sgbd);
+  if (!own) return { eyebrow: `${sectionName} · ${ecu.sgbd}`, title: ecu.sgbd };
+  return {
+    eyebrow: `${own.sec.name} · ${own.ecu.code || own.ecu.sgbd}`,
+    title: own.ecu.label || own.ecu.sgbd,
+  };
+}
+
+/**
  * Open a module from a deep link (#car/<CHASSIS>/<SGBD>[/<MENU>[/<SCREEN>]]),
  * else the module list.
  * @param {string} chassisId
@@ -139,12 +175,9 @@ async function showEcuDeep(chassisId, sgbd, menuName, screenName) {
   // The chassis name opens the whole-vehicle script.
   if (want === String(chassisId).toLowerCase())
     return showVehicleScript(chassisId, menuName, screenName);
-  for (const sec of ch.sections || []) {
-    const hit = (sec.ecus || []).find(
-      (e) => String(e.sgbd).toLowerCase() === want
-    );
-    if (hit) return showEcu(chassisId, sec.name, hit, menuName, screenName);
-  }
+  const hit = chassisEntryFor(ch, want);
+  if (hit)
+    return showEcu(chassisId, hit.sec.name, hit.ecu, menuName, screenName);
   // The link may name an identified variant: open a configured row on the
   // same address with that variant set.
   const rec = await tryApi(`/api/ecu/${encodeURIComponent(want)}/ecu`, null);
@@ -231,13 +264,24 @@ async function showEcu(
   if (window.cableReady) await window.cableReady.catch(() => {});
 
   await irResolveGroupVariant(ecu);
-  // Show the identified SGBD in the header.
+  // Name the identified module in the header and crumb.
   if (ecu._sgbdBase && ecu._sgbdBase !== ecu.sgbd) {
-    const sub = view.querySelector('.subtitle');
-    if (sub) {
-      sub.textContent =
-        `SGBD ${ecu.sgbd}.prg · identified by the car ` +
-        `(configured ${ecu._sgbdBase})`;
+    const ch = await api(`/api/chassis/${chassisId}`).catch(() => null);
+    if (_mine()) {
+      const h = ecuHeading(ecu, sectionName, ch);
+      const eyebrow = view.querySelector('.screen-head .eyebrow');
+      if (eyebrow) eyebrow.textContent = h.eyebrow;
+      const title = view.querySelector('.screen-head .title');
+      if (title) title.textContent = h.title;
+      const sub = view.querySelector('.screen-head .subtitle');
+      if (sub)
+        sub.textContent =
+          `SGBD ${ecu.sgbd}.prg · identified by the car ` +
+          `(configured ${ecu._sgbdBase})`;
+      // Rename the last crumb in place; setCrumbs would start a new screen.
+      const last = crumbsEl.querySelector('.crumb.active');
+      if (last) last.textContent = h.title;
+      if (crumbs.length) crumbs[crumbs.length - 1].label = h.title;
     }
   }
   // Jobs go to the SGBD; the script may come from the row's code, or the
