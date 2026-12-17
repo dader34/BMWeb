@@ -226,6 +226,10 @@ async function istaShowEquipment(host, car, chassis) {
       `<div class="ista-none-box">No option list came back. Either no ` +
       `module on this car holds the build record, or nothing answered on ` +
       `the bus.</div>`;
+    if (typeof istaReadOnCable === 'function')
+      istaReadOnCable(body.firstElementChild, () =>
+        istaShowEquipment(host, car, chassis)
+      );
     return;
   }
 
