@@ -14,8 +14,12 @@
  * Its "follows" answer a read with part of the last write to another id, as
  * a motor reports the position it was sent to:
  * { "d941": { "from": "d86e", "bytes": [2, 4], "times": 2 } }.
+ * Its "swt" holds its enabling codes (FSC): "apps" the software ids it
+ * knows (application number and upgrade index, 8 hex digits), "fsc" the codes
+ * stored by software id, "certs" its certificates by type (1 signature,
+ * 2 enabling codes, 3 root). Codes are kept as written, never checked.
  * --state FILE keeps what is written to the modules (coding data, stored
- * lists) across restarts.
+ * lists, enabling codes) across restarts.
  * --port N and --control-port N move the car off 6801 and 6811, to run
  * several at once.
  * Made-up data.
@@ -123,6 +127,138 @@ const toHex = (held) =>
     ])
   );
 
+/** The routine of a unit's enabling codes (FSC); its option byte picks the step. */
+const SWT_ROUTINE = 0x0f1f;
+/** Its steps. */
+const SWT = {
+  SWIDS: 1,
+  SIGNATURE_ID: 3,
+  STATUS: 4,
+  CERT_CHECK: 5,
+  CERT_READ: 6,
+  FSC_WRITE: 7,
+  CERT_WRITE: 8,
+  FSC_CHECK: 9,
+  FSC_CANCEL: 10,
+  FSC_READ: 11,
+  PERIODIC_CHECK: 12,
+  UNIT_DATA: 13,
+  SIGNATURE_STATUS: 15,
+};
+/** Its results: done, no such code, bad parameter. */
+const SWT_OK = 0x00,
+  SWT_INVALID_FSC = 0xd1,
+  SWT_BAD_PARAM = 0xd6;
+/** Code and certificate states: none, accepted, cancelled. */
+const SWT_NONE = 0,
+  SWT_ACCEPTED = 2,
+  SWT_CANCELLED = 4;
+/** The type every stored code reports: classic, full. */
+const SWT_CLASSIC_FULL = 2;
+/** Certificate types. */
+const CERT_SIGNATURE = '1',
+  CERT_FSC = '2',
+  CERT_ROOT = '3';
+
+/**
+ * A profile's enabling codes as the module keeps them.
+ * @param {{apps?: string[], fsc?: Record<string, string>, certs?: Record<string, string>}} swt
+ */
+function swtFrom(swt) {
+  return {
+    apps: swt.apps || [],
+    fsc: Object.fromEntries(
+      Object.entries(swt.fsc || {}).map(([id, data]) => [
+        id,
+        { data, status: SWT_ACCEPTED },
+      ])
+    ),
+    certs: { ...swt.certs },
+  };
+}
+
+/**
+ * The answer to the enabling-code routine.
+ * @param {Object} module
+ * @param {number[]} rest The request after its service byte.
+ */
+function swtAnswer(module, rest) {
+  const swt = module.swt;
+  const [, , , step, ...args] = rest;
+  const head = (result, ...data) =>
+    Buffer.concat([
+      Buffer.from([0x71, ...rest.slice(0, 4), result]),
+      ...data.map((d) => Buffer.from(d)),
+    ]);
+  const hex = (bytes) => Buffer.from(bytes).toString('hex');
+  const certState = (type) => (swt.certs[type] ? SWT_ACCEPTED : SWT_NONE);
+  // software id, and the code stored under it
+  const id = (at) => hex(args.slice(at, at + 4));
+  const code = swt.fsc[id(0)];
+  switch (step) {
+    case SWT.SWIDS:
+      return head(
+        SWT_OK,
+        [0x01],
+        Buffer.concat(swt.apps.map((a) => Buffer.from(a, 'hex')))
+      );
+    case SWT.STATUS: {
+      const ids = [...new Set([...swt.apps, ...Object.keys(swt.fsc)])];
+      return head(
+        SWT_OK,
+        [certState(CERT_ROOT), certState(CERT_SIGNATURE), SWT_ACCEPTED],
+        ...ids.map((a) => [
+          ...Buffer.from(a, 'hex'),
+          certState(CERT_FSC),
+          swt.fsc[a] ? swt.fsc[a].status : SWT_NONE,
+          SWT_CLASSIC_FULL,
+        ])
+      );
+    }
+    case SWT.SIGNATURE_STATUS:
+      return head(
+        SWT_OK,
+        ...swt.apps.map((a) => [...Buffer.from(a, 'hex'), SWT_ACCEPTED])
+      );
+    case SWT.CERT_READ: {
+      const cert = swt.certs[String(args[0])];
+      return cert
+        ? head(SWT_OK, Buffer.from(cert, 'hex'))
+        : head(SWT_BAD_PARAM);
+    }
+    case SWT.CERT_CHECK:
+      return head(swt.certs[String(args[0])] ? SWT_OK : SWT_BAD_PARAM);
+    case SWT.CERT_WRITE:
+      swt.certs[String(args[0])] = hex(args.slice(5));
+      saveState();
+      return head(SWT_OK);
+    case SWT.FSC_WRITE:
+      swt.fsc[id(0)] = { data: hex(args.slice(4)), status: SWT_ACCEPTED };
+      saveState();
+      return head(SWT_OK);
+    case SWT.FSC_READ:
+      return code
+        ? head(SWT_OK, Buffer.from(code.data, 'hex'))
+        : head(SWT_INVALID_FSC);
+    case SWT.FSC_CHECK:
+    case SWT.PERIODIC_CHECK:
+      return head(
+        code && code.status === SWT_ACCEPTED ? SWT_OK : SWT_INVALID_FSC
+      );
+    case SWT.FSC_CANCEL:
+      if (!code) return head(SWT_INVALID_FSC);
+      code.status = SWT_CANCELLED;
+      saveState();
+      return head(SWT_OK);
+    case SWT.SIGNATURE_ID:
+    case SWT.UNIT_DATA:
+      return head(SWT_OK);
+    default:
+      // a unit older than the version read
+      return Buffer.from([0x7f, 0x31, OUT_OF_RANGE]);
+  }
+}
+
 const profileAt = process.argv.indexOf('--profile');
 if (profileAt > 0) {
   const profile = JSON.parse(readFileSync(process.argv[profileAt + 1], 'utf8'));
@@ -146,6 +282,7 @@ if (profileAt > 0) {
             { ...f, from: parseInt(f.from, 16) },
           ])
         ),
+        swt: m.swt && swtFrom(m.swt),
       };
   }
 }
@@ -155,11 +292,12 @@ const stateAt = process.argv.indexOf('--state');
 const STATE_FILE = stateAt > 0 ? process.argv[stateAt + 1] : null;
 if (STATE_FILE && fs.existsSync(STATE_FILE)) {
   const kept = JSON.parse(readFileSync(STATE_FILE, 'utf8'));
-  for (const [addr, { written, lists }] of Object.entries(kept)) {
+  for (const [addr, { written, lists, swt }] of Object.entries(kept)) {
     const module = MODULES[parseInt(addr, 16)];
     if (!module) continue;
     module.written = fromHex(written);
     module.lists = { ...module.lists, ...fromHex(lists) };
+    if (swt) module.swt = swt;
   }
 }
 
@@ -168,10 +306,11 @@ function saveState() {
   if (!STATE_FILE) return;
   const all = {};
   for (const [addr, module] of Object.entries(MODULES)) {
-    if (!module.written && !module.lists) continue;
+    if (!module.written && !module.lists && !module.swt) continue;
     all[Number(addr).toString(16)] = {
       written: toHex(module.written),
       lists: toHex(module.lists),
+      swt: module.swt,
     };
   }
   fs.writeFileSync(STATE_FILE, JSON.stringify(all));
@@ -405,6 +544,7 @@ function answer(unit, req) {
       console.log(`${module.name}: flashed, ${module.received} bytes received`);
       module.received = 0;
     }
+    if (routine === SWT_ROUTINE && module.swt) return swtAnswer(module, rest);
     // the tester then treats the unit as one without them
     if (NOT_FITTED.includes(routine))
       return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
