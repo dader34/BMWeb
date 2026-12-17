@@ -194,7 +194,8 @@ export function mountSeriesData(
       if (e === undefined) fileRef.permType = 0;
       else if (Array.isArray(e)) {
         fileRef.permType = CheerpJFileData.S_IFREG | FILE_MODE;
-        fileRef.fileLength = e[0];
+        // a file the pack brings may differ from the mirrors' copy
+        fileRef.fileLength = seed.get(path.slice(1))?.length ?? e[0];
       } else fileRef.permType = CheerpJFileData.S_IFDIR | DIR_MODE;
       if (e !== undefined) {
         fileRef.inodeId = inode(path);

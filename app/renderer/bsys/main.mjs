@@ -17,16 +17,12 @@ const PROGRAM_STORE = 'bmweb-bsys-program-v1';
 const PROGRAM_MARK = 'program-kept';
 /** The storage key the Apps hub leaves the data folders under. */
 const DATA_KEY = 'bmweb-bsys-data';
-/** The Java runtime's loader, and the Java version E-Sys is built for. */
+/** The Java runtime's loader, and the Java version: the series data's KIS library needs 17. */
 const RUNTIME = 'https://cjrtnc.leaningtech.com/5.0/loader.js';
-const JAVA_VERSION = 11;
+const JAVA_VERSION = 17;
 /** Where the Java version last run is kept, and the runtime's storage for /files. */
 const JAVA_RAN_KEY = 'bmweb-bsys-java';
 const JAVA_STORAGE = 'cjFS_/files/';
-/** A series' job library, the class file version it is built as (Java 17), and the one this Java takes (11). */
-const JOB_LIBRARY = /\/PSDZ_JOBS\.jar$/;
-const JOBS_BUILT_AS = 61;
-const JOBS_READ_AS = 55;
 /** Where Java sees the pack's files, and the file that marks this pack's home folder as in place. */
 const PACK_ROOT = '/str/';
 const HOME_MARK = `/files/bsys-home-${PROGRAM_PACK}.txt`;
@@ -50,6 +46,12 @@ const FETCH_SHARE = 0.25;
 const START_MS = 100000;
 /** Where the time the last start took is kept. */
 const START_MS_KEY = 'bmweb-bsys-start-ms';
+/**
+ * Where the series whose KIS data E-Sys gets are kept (comma-separated, e.g.
+ * F010); ?kis= sets them. E-Sys opens every series' KIS data at start, each
+ * hundreds of MB, so only these are shown to it.
+ */
+const KIS_KEY = 'bmweb-bsys-kis';
 
 /** The XML parser classes, named so Java does not search every jar for them at each parse. */
 const XML_PARSERS = [
@@ -267,30 +269,6 @@ async function javaStorageFresh() {
   localStorage.setItem(JAVA_RAN_KEY, String(JAVA_VERSION));
 }
 
-/** Job libraries already rewritten, by name. */
-const jobLibraries = new Map();
-
-/**
- * A job library as this Java can load it: its class files marked as the
- * older version. Every other file is passed through.
- */
-function asJavaReads(name, bytes) {
-  if (!JOB_LIBRARY.test(name)) return bytes;
-  if (!jobLibraries.has(name)) {
-    const files = globalThis.fflate.unzipSync(bytes);
-    for (const [entry, data] of Object.entries(files))
-      // a class file: magic number, minor version, major version
-      if (
-        entry.endsWith('.class') &&
-        data[7] === JOBS_BUILT_AS &&
-        data[6] === 0
-      )
-        data[7] = JOBS_READ_AS;
-    jobLibraries.set(name, globalThis.fflate.zipSync(files, { level: 0 }));
-  }
-  return jobLibraries.get(name);
-}
-
 /**
  * The series data's software units as the program's explorer for them reads
  * them: a folder per kind with "swe" in its name, and per unit a container
@@ -315,6 +293,15 @@ function unitsIndex(index) {
     if (Object.keys(shown).length) tree[`${kind}_swe`] = shown;
   }
   return { packs: index.packs, tree };
+}
+
+/** Leaves in the series data only the KIS data of the series chosen. */
+function kisSeries(index) {
+  if (options.has('kis')) localStorage.setItem(KIS_KEY, options.get('kis'));
+  const wanted = (localStorage.getItem(KIS_KEY) || '').split(',');
+  const all = index.tree.kiswb || {};
+  for (const series of Object.keys(all))
+    if (!wanted.includes(series)) delete all[series];
 }
 
 /** A unit's container, from its description's bytes. */
@@ -424,8 +411,9 @@ async function start() {
     'The series data could not be set up.'
   );
   const index = JSON.parse(new TextDecoder().decode(files.get(DATA_INDEX)));
+  kisSeries(index);
   const fetching = fetchingNote();
-  mountSeriesData(DATA_MOUNT, index, seed, fetching, asJavaReads);
+  mountSeriesData(DATA_MOUNT, index, seed, fetching);
   mountSeriesData(
     UNITS_MOUNT,
     unitsIndex(index),
