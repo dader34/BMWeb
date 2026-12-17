@@ -84,6 +84,8 @@ function tracks(defs, size) {
       if (star && max[i] !== null) return `minmax(0, ${max[i]}px)`;
       if (stars[i])
         return `minmax(0, ${total < 1 ? stars[i] / total : stars[i]}fr)`;
+      // an Auto row is as tall as its content wants, as WPF measures it: never squeezed
+      if (size === 'Height' && /^auto$/i.test(v || '')) return 'max-content';
       return track(v);
     })
     .join(' ');
@@ -119,6 +121,10 @@ const TEXT = new Set([
   'TextBox',
   'Paragraph',
 ]);
+/** How wide ISTA's calendar is drawn, as a date field. */
+const CALENDAR_WIDTH = '200px';
+/** A document's blocks of text, which stack at their own height. */
+const FLOW = new Set(['Section', 'List', 'ListItem', 'Paragraph']);
 /** Pieces of running text: they flow in a line instead of stacking. */
 const INLINE = new Set([
   'Run',
@@ -471,6 +477,15 @@ function node(n, parent) {
     if (a.CharacterCasing === 'Upper') box.style.textTransform = 'uppercase';
     box.style.cssText +=
       ';width:100%;box-sizing:border-box;font:inherit;padding:4px 6px;border:1px solid #888';
+    // ISTA's calendar: a date field, its picked date sent as year-month-day
+    if (n.t === 'Calendar') {
+      box.type = 'date';
+      box.value = /^\d{4}-\d\d-\d\d/.test(a.SelectedDate || '')
+        ? a.SelectedDate.slice(0, 10)
+        : '';
+      s.width = CALENDAR_WIDTH;
+      s.height = '';
+    }
     el.append(box);
     return el;
   }
@@ -830,6 +845,11 @@ function node(n, parent) {
       s.justifyContent = 'flex-end';
     }
   }
+  // a document's blocks follow one another at their full height
+  if (FLOW.has(n.t)) {
+    s.display = 'block';
+    s.minHeight = '';
+  }
   return el;
 }
 
@@ -1015,6 +1035,15 @@ function table(el, n) {
         box.dataset.toggle = col;
         box.style.cssText = 'width:18px;height:18px;cursor:pointer';
         td.append(box);
+      } else if ((n.grid.cols[col] || {}).k === 'dot') {
+        // a status dot in its colour, framed as ISTA draws it
+        const frame = document.createElement('span');
+        frame.style.cssText =
+          'display:inline-grid;place-items:center;width:16px;height:16px;box-sizing:border-box;border:1px solid #000;background:#fff';
+        const dot = document.createElement('span');
+        dot.style.cssText = `width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:1px solid #666;background:${colour(text) || 'transparent'}`;
+        frame.append(dot);
+        td.append(frame);
       } else td.textContent = text;
     });
   });
@@ -1365,7 +1394,9 @@ function dock(el, kids, fill) {
     box.style.flexDirection = column ? 'column' : 'row';
     const rest = document.createElement('div');
     rest.style.cssText = 'flex:1 1 auto;min-width:0;min-height:0;display:flex';
-    c.style.flex = '0 0 auto';
+    // wrapping text beside others takes the width left, as WPF measures it
+    c.style.flex =
+      !column && (k.a || {}).TextWrapping === 'Wrap' ? '0 1 auto' : '0 0 auto';
     if (side === 'Top' || side === 'Left') box.append(c, rest);
     else box.append(rest, c);
     box = rest;
@@ -1727,7 +1758,7 @@ async function sharedMemory() {
 }
 
 /** The program's pack in a data folder, the browser storage its files are kept in, and the entry naming the pack kept. */
-const PROGRAM_PACK = 'program-7.zip',
+const PROGRAM_PACK = 'program-8.zip',
   PROGRAM_STORE = 'bmweb-workshop-program-v1',
   PROGRAM_MARK = 'program-kept';
 const PROGRAM_TYPES = {

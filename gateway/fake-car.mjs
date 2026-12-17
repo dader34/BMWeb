@@ -197,8 +197,8 @@ function supply(did) {
 
 /** The routine that asks where a stored list (installed software, vehicle order) may be written. */
 const LIST_ENTRY = 0x0200;
-/** The routines that read the status block of the key master and of a key client. */
-const KEY_STATUS = [0x0215, 0x0233];
+/** Routines the modules do not have: the status block of the key master and of a key client, and the status of a unit's enabling codes. */
+const NOT_FITTED = [0x0215, 0x0233, 0x0f1f];
 /** The routine run before and after a stored list is transferred. */
 const LIST_PROCESSING = 0x7000;
 /** The most bytes of a stored list a module takes. */
@@ -233,6 +233,9 @@ function listEntry(module, rest) {
 
 /** The address every UDS module answers. */
 const FUNCTIONAL = 0xdf;
+/** The gateway, and the second address it takes routing requests at. */
+const GATEWAY = 0x10;
+const GATEWAY_ROUTING = 0xf0;
 /** Bit in a sub-function asking for no positive answer. */
 const SUPPRESS = 0x80;
 
@@ -276,7 +279,7 @@ function followed(module, did) {
  * @returns {Buffer|null}
  */
 function answer(unit, req) {
-  const module = MODULES[unit];
+  const module = MODULES[unit === GATEWAY_ROUTING ? GATEWAY : unit];
   if (!module) return null;
   const [sid, ...rest] = req;
   const now = (module.now ||= { session: DEFAULT, state: 0x81, energy: 0 });
@@ -312,6 +315,13 @@ function answer(unit, req) {
       return Buffer.concat([Buffer.from([0x59, rest[0], 0xff]), list]);
     if (rest[0] === 0x01)
       return Buffer.from([0x59, 0x01, 0xff, 0x01, 0, stored.length]);
+    // a stored fault's snapshot or extended data: the fault and its status, no records
+    if ((rest[0] === 0x04 || rest[0] === 0x06) && rest.length >= 4) {
+      const code = rest.slice(1, 4);
+      if (!stored.some((c) => c.equals(Buffer.from(code))))
+        return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
+      return Buffer.from([0x59, rest[0], ...code, FAULT_STATUS]);
+    }
     return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
   }
   // clearing the fault memory empties it
@@ -389,8 +399,8 @@ function answer(unit, req) {
       console.log(`${module.name}: flashed, ${module.received} bytes received`);
       module.received = 0;
     }
-    // older key units have no status block; the tester then treats them as such
-    if (KEY_STATUS.includes(routine))
+    // the tester then treats the unit as one without them
+    if (NOT_FITTED.includes(routine))
       return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
     if (routine === LIST_ENTRY) return listEntry(module, rest);
     // the flash check and the list processing steps answer 1 for a correct result; the others answer 0
@@ -487,7 +497,7 @@ createServer((s) => {
       const from =
         unit === FUNCTIONAL ? Object.keys(MODULES).map(Number) : [unit];
       const replies = from
-        .map((u) => [u, answer(u, req)])
+        .map((u) => [u === GATEWAY_ROUTING ? GATEWAY : u, answer(u, req)])
         .filter(([, r]) => r && (unit !== FUNCTIONAL || r[0] !== 0x7f));
       console.log(
         `unit ${unit.toString(16).padStart(2, '0')} <- ${Buffer.from(req.slice(0, 40)).toString('hex')}` +
