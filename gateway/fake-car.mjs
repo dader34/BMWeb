@@ -58,6 +58,9 @@ const ISTUFE = 'F010-10-12-503';
 /** The vehicle order: F10 535i, built 01/2011, as F010's profile table knows it (date code 0910, paint, upholstery, options). */
 const FA =
   '034194509904509b25d1421613b23cf784638524d04946125554d04934925124d44985134144d15144545595195154125506154d45546164195914165555975966585a18d6ba65b68d75906154d8610000';
+/** The vehicle profile the programming engine derives from that order. */
+const FP =
+  '01120001013480010006010101818101001e22010b80040100a6070100a7091c000e000f0011001600220023002400250026002d0036003b003c0042004f0050005d00600067009c00c100d100e302040263027f046208310b01008e0c0100b90d0101621101009b1301021415010b7f170106fd19010b7d1c010b6cff0103f1';
 
 /**
  * An I-level as the gateway stores it: series, year, month, 2-byte count.
@@ -99,6 +102,7 @@ const MODULES = {
       // current, last and factory I-level
       0x100b: Buffer.concat([ISTUFE, ISTUFE, ISTUFE].map(istufeBytes)),
       0x3f06: withLength(Buffer.from(FA, 'hex')),
+      0x3f09: withLength(Buffer.from(FP, 'hex')),
       // the default diagnostic session
       0xf186: Buffer.from([0x01]),
       // the layout version of the stored list of installed software; the engine writes 4, 5 or 6
@@ -201,12 +205,193 @@ function supply(did) {
   return counts;
 }
 
+/** A unit's serial number read, and the gateway's list of every unit's serial number. */
+const SERIAL_NUMBER = 0xf18c;
+const SERIAL_LIST = 0x3f05;
+
+/**
+ * A unit's serial number: its own read if it has one, else 10 characters
+ * made from its address and the VIN.
+ * @param {number} addr
+ * @returns {Buffer}
+ */
+function serialNumber(addr) {
+  const own = MODULES[addr].reads?.[SERIAL_NUMBER];
+  if (own) return own;
+  const hex = addr.toString(16).toUpperCase().padStart(2, '0');
+  return Buffer.from(`SN${hex}${VIN.slice(-6)}`, 'ascii');
+}
+
+/**
+ * The gateway's list of serial numbers: every unit by address with its
+ * serial number. A profile's own list for the gateway shows exchanged units.
+ * @returns {Buffer}
+ */
+function serialList() {
+  const units = Object.keys(MODULES).map(Number);
+  const count = Buffer.alloc(2);
+  count.writeUInt16BE(units.length);
+  return Buffer.concat([
+    count,
+    ...units.map((u) => Buffer.concat([Buffer.from([u]), serialNumber(u)])),
+  ]);
+}
+
+/** The unit that keeps a backup of the gateway's vehicle order and I-levels, and the two halves of the order it holds. */
+const VCM_BACKUP = 0x40;
+const BACKUP_FA_PARTS = [0x3f1c, 0x3f1d];
+const BACKUP_FA_PART_BYTES = 160;
+/** The gateway's vehicle order and I-levels, and the length of the I-levels without a signature. */
+const VCM_FA = 0x3f06;
+const VCM_ISTUFE = 0x100b;
+const ISTUFE_BYTES = 24;
+
+/**
+ * The backup unit's copy of the gateway's vehicle order or I-levels until
+ * its own are written, or null for any other read.
+ * @param {number} did
+ * @returns {Buffer|null}
+ */
+function backupRead(did) {
+  const gateway = MODULES[GATEWAY];
+  const kept = (id) => gateway.written?.[id] || gateway.reads[id];
+  if (did === VCM_ISTUFE) return kept(VCM_ISTUFE).subarray(0, ISTUFE_BYTES);
+  const part = BACKUP_FA_PARTS.indexOf(did);
+  if (part < 0) return null;
+  const record = kept(VCM_FA);
+  const fa = record.subarray(2, 2 + record.readUInt16BE(0));
+  const out = Buffer.alloc(BACKUP_FA_PART_BYTES);
+  fa.subarray(part * BACKUP_FA_PART_BYTES).copy(out);
+  return out;
+}
+
 /** The routine that asks where a stored list (installed software, vehicle order) may be written. */
 const LIST_ENTRY = 0x0200;
 /** Routines the modules do not have: the status block of the key master and of a key client, and the status of a unit's enabling codes. */
 const NOT_FITTED = [0x0215, 0x0233, 0x0f1f];
 /** The routine run before and after a stored list is transferred. */
 const LIST_PROCESSING = 0x7000;
+/** The gateway's routine that takes the VIN from the unit that holds the master VIN. */
+const MASTER_VIN = 0x1007;
+/** The gateway's routine that checks every unit's identity and rebuilds the list of installed software. */
+const GENERATE_SVT = 0x0207;
+/** A unit's identity check result in that list: identity correct. */
+const IDENTITY_OK = 0x01;
+/** The gateway's stored lists: target software, installed software. */
+const SVT_SOLL = 1;
+const SVT_IST = 2;
+/** How a unit is entered in that list when the old list does not name it: UDS unit, on one bus. */
+const SVT_UNIT_FLAGS = [0x87, 0x02];
+const SVT_UNIT_BUS = 0x01;
+/** A unit's software identification read. */
+const SVK = 0xf101;
+
+/** A unit's current software identification, or undefined for a unit without one. */
+const svkOf = (u) => MODULES[u].written?.[SVK] || MODULES[u].reads?.[SVK];
+/** The units the installed-software list names: those with a software identification. */
+const svtUnits = () =>
+  Object.keys(MODULES)
+    .map(Number)
+    .filter(svkOf)
+    .sort((a, b) => a - b);
+
+/**
+ * A unit's software identification as the list keeps it: its read without
+ * the fingerprint between the header and the parts.
+ * @param {Buffer} svk - the unit's 22 F101 answer
+ */
+function listedSvk(svk) {
+  const parts = svk.readUInt16BE(2);
+  return Buffer.concat([
+    svk.subarray(0, 4),
+    svk.subarray(svk.length - parts * 8),
+  ]);
+}
+
+/**
+ * Rebuilds the gateway's list of installed software from every unit's
+ * current software identification, keeping each unit's flags and buses from
+ * the old list. The new list is unsigned.
+ */
+function rebuildSvt() {
+  const gateway = MODULES[GATEWAY];
+  const old = gateway.lists?.[SVT_IST];
+  const kept = new Map();
+  let version = gateway.reads[0x3f1a][0];
+  let tail = Buffer.alloc(10);
+  if (old) {
+    const mvt = old.subarray(2, 2 + old.readUInt16BE(0));
+    version = mvt[0];
+    const count = mvt.readUInt16BE(1);
+    const at = (i) => mvt.readUInt16BE(3 + 2 * i);
+    const end = at(count);
+    for (let i = 0; i < count; i++) {
+      const entry = mvt.subarray(at(i), i + 1 < count ? at(i + 1) : end);
+      const das = entry[2];
+      const buses = entry[3 + das];
+      kept.set(entry[3], entry.subarray(0, 4 + das + buses));
+    }
+    // the HO signature and date
+    tail = mvt.subarray(end, end + 10);
+  }
+  const units = svtUnits();
+  const entries = units.map((u) => {
+    const head =
+      kept.get(u) || Buffer.from([...SVT_UNIT_FLAGS, 1, u, 1, SVT_UNIT_BUS]);
+    return Buffer.concat([head, listedSvk(svkOf(u))]);
+  });
+  const header = Buffer.alloc(5 + 2 * units.length);
+  header[0] = version;
+  header.writeUInt16BE(units.length, 1);
+  let offset = header.length;
+  entries.forEach((e, i) => {
+    header.writeUInt16BE(offset, 3 + 2 * i);
+    offset += e.length;
+  });
+  header.writeUInt16BE(offset, 3 + 2 * units.length);
+  (gateway.lists ||= {})[SVT_IST] = withLength(
+    Buffer.concat([header, ...entries, tail])
+  );
+  saveState();
+}
+
+/**
+ * A module's stored list by name. The gateway builds its installed-software
+ * list when it has none, and its target list is the installed one until a
+ * target is written.
+ * @param {Object} module
+ * @param {number} name
+ * @returns {Buffer|undefined}
+ */
+function storedList(module, name) {
+  const stored = module.lists && module.lists[name];
+  if (stored || module !== MODULES[GATEWAY]) return stored;
+  if (name !== SVT_SOLL && name !== SVT_IST) return undefined;
+  if (!module.lists?.[SVT_IST]) rebuildSvt();
+  return module.lists[SVT_IST];
+}
+
+/**
+ * The answer to the identity check: a start rebuilds the list and finishes
+ * at once; its results give every listed unit with its check result.
+ * @param {number[]} rest The request after its service byte.
+ */
+function generateSvt(rest) {
+  const head = Buffer.from([0x71, rest[0], rest[1], rest[2]]);
+  if (rest[0] !== 0x03) {
+    rebuildSvt();
+    return Buffer.concat([head, Buffer.from([0x00])]);
+  }
+  const units = svtUnits();
+  const count = Buffer.alloc(2);
+  count.writeUInt16BE(units.length);
+  return Buffer.concat([
+    head,
+    count,
+    Buffer.from(units.flatMap((u) => [u, IDENTITY_OK])),
+  ]);
+}
+
 /** The most bytes of a stored list a module takes. */
 const LIST_BYTES = 0x8000;
 /** How a transfer of a stored list gives its address and size: a 1-byte list name, a 4-byte size. */
@@ -220,7 +405,7 @@ const LIST_TRANSFER = 0x41;
  * @param {number[]} rest The request after its service byte.
  */
 function listEntry(module, rest) {
-  const stored = module.lists && module.lists[rest[rest.length - 1]];
+  const stored = storedList(module, rest[rest.length - 1]);
   const size = Buffer.alloc(4);
   size.writeUInt32BE(stored ? stored.length : LIST_BYTES);
   return Buffer.concat([
@@ -307,7 +492,15 @@ function answer(unit, req) {
                   : followed(module, did) ||
                     (module.written && module.written[did]) ||
                     (module.reads && module.reads[did]) ||
-                    supply(did);
+                    supply(did) ||
+                    (did === SERIAL_NUMBER &&
+                      serialNumber(
+                        unit === GATEWAY_ROUTING ? GATEWAY : unit
+                      )) ||
+                    (did === SERIAL_LIST &&
+                      module === MODULES[GATEWAY] &&
+                      serialList()) ||
+                    (module === MODULES[VCM_BACKUP] && backupRead(did));
     if (!data) return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
     return Buffer.concat([Buffer.from([0x62, rest[0], rest[1]]), data]);
   }
@@ -349,7 +542,7 @@ function answer(unit, req) {
     return Buffer.from([0x74, 0x20, MAX_BLOCK >> 8, MAX_BLOCK & 0xff]);
   }
   if (sid === 0x35 && rest[1] === LIST_TRANSFER) {
-    const stored = module.lists && module.lists[rest[2]];
+    const stored = storedList(module, rest[2]);
     if (!stored) return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
     now.list = { left: stored };
     return Buffer.from([0x75, 0x20, MAX_BLOCK >> 8, MAX_BLOCK & 0xff]);
@@ -409,9 +602,15 @@ function answer(unit, req) {
     if (NOT_FITTED.includes(routine))
       return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
     if (routine === LIST_ENTRY) return listEntry(module, rest);
-    // the flash check and the list processing steps answer 1 for a correct result; the others answer 0
+    if (routine === GENERATE_SVT && module === MODULES[GATEWAY])
+      return generateSvt(rest);
+    // the flash check, the list processing steps and the VIN update answer 1 for a correct result; the others answer 0
     const result =
-      routine === 0xff01 || routine === LIST_PROCESSING ? 0x01 : 0x00;
+      routine === 0xff01 ||
+      routine === LIST_PROCESSING ||
+      routine === MASTER_VIN
+        ? 0x01
+        : 0x00;
     return Buffer.from([0x71, rest[0], rest[1], rest[2], result]);
   }
   // security access: a random seed, as a real unit gives; any key is taken
