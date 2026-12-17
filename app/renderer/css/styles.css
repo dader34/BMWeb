@@ -1063,7 +1063,7 @@ body.fb-screen-on .layout-toggle {
 }
 .btn:hover {
   border-color: var(--amber);
-  color: #fff;
+  color: var(--ink);
   transform: translateY(-1px);
 }
 .btn:active {
