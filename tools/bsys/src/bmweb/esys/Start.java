@@ -46,6 +46,7 @@ public final class Start {
         }
         shown();
         WorkFiles.menus();
+        Screen.follow();
         Warm.start();
     }
 
