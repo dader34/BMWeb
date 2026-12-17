@@ -212,6 +212,11 @@ const LIST_BYTES = 0x8000;
 /** How a transfer of a stored list gives its address and size: a 1-byte list name, a 4-byte size. */
 const LIST_TRANSFER = 0x41;
 
+/** The coding stamp a module keeps: written after each coding, read before. */
+const CODING_STAMP = 0x37fe;
+/** The stamp of a module not coded here yet: the last 7 characters of the VIN, as the tester writes it. */
+const FACTORY_STAMP = Buffer.from(VIN.slice(-7), 'ascii');
+
 /**
  * The answer to a list entry request: the entry is open, uncompressed, and
  * named by the request's last byte; its size is the stored list's, or
@@ -307,7 +312,8 @@ function answer(unit, req) {
                   : followed(module, did) ||
                     (module.written && module.written[did]) ||
                     (module.reads && module.reads[did]) ||
-                    supply(did);
+                    supply(did) ||
+                    (did === CODING_STAMP ? FACTORY_STAMP : null);
     if (!data) return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
     return Buffer.concat([Buffer.from([0x62, rest[0], rest[1]]), data]);
   }
