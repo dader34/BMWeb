@@ -20,8 +20,10 @@ ROOT = os.path.join(HERE, "..", "..")
 CACHE = os.path.join(ROOT, "data", "chassis-config")
 ECU_SRC = os.path.join(ROOT, "data", "ecu-src")
 
-# Catch-all chassis for the SGBDs no chassis config names.
+# Catch-all chassis for the SGBDs no chassis config names: _SGBD, _SGBD2, ...
 SGBD_CATCHALL = "_SGBD"
+# The most bytes in one catch-all archive: opening one of its SGBDs downloads all of it.
+CATCHALL_BYTES = 32 * 1024 * 1024
 
 # requests that fell back to the committed cache while the app was running
 FALLBACKS = []
@@ -493,27 +495,33 @@ def main():
         with open(os.path.join(api, "chassis", f"{cid}.chassis"), "wb") as f:
             f.write(chassis_zip_bytes)
 
-    # 3b. the orphan catch-all chassis
-    orphan_packed = set()
-    if orphan_zips:
-        catchall_contents = {"config.json": json.dumps(
-            {"chassis": SGBD_CATCHALL, "sections": [],
-             "note": "synthetic catch-all: every .prg no chassis config names, "
+    # 3b. the orphan catch-all chassis, split so none is larger than CATCHALL_BYTES
+    orphan_packed = {}
+    buckets = []
+    for sgbd in sorted(orphan_zips):
+        size = len(orphan_zips[sgbd])
+        if not buckets or (buckets[-1][1] and buckets[-1][1] + size > CATCHALL_BYTES):
+            buckets.append([[], 0])
+        buckets[-1][0].append(sgbd)
+        buckets[-1][1] += size
+    for n, (names, _) in enumerate(buckets):
+        cid = SGBD_CATCHALL if n == 0 else f"{SGBD_CATCHALL}{n + 1}"
+        contents = {"config.json": json.dumps(
+            {"chassis": cid, "sections": [],
+             "note": "synthetic catch-all: .prg files no chassis config names, "
                      "so the live IDENTIFIKATION always lands on shipped data"},
             separators=(",", ":"))}
-        for sgbd in sorted(orphan_zips):
-            catchall_contents[f"ecu/{sgbd}.ecu"] = orphan_zips[sgbd]
-            orphan_packed.add(sgbd)
-        catchall_bytes = make_zip(catchall_contents, compress=False)
-        with open(os.path.join(api, "chassis",
-                               f"{SGBD_CATCHALL}.chassis"), "wb") as f:
-            f.write(catchall_bytes)
-        print(f"  packaged {SGBD_CATCHALL}.chassis "
-              f"({len(orphan_packed)} orphan ECUs, "
-              f"{len(catchall_bytes)//(1024*1024)} MB)")
+        for sgbd in names:
+            contents[f"ecu/{sgbd}.ecu"] = orphan_zips[sgbd]
+            orphan_packed[sgbd] = cid
+        data = make_zip(contents, compress=False)
+        with open(os.path.join(api, "chassis", f"{cid}.chassis"), "wb") as f:
+            f.write(data)
+        print(f"  packaged {cid}.chassis ({len(names)} orphan ECUs, "
+              f"{len(data)//(1024*1024)} MB)")
 
     print(f"  packaged {len(ids)} .chassis archives"
-          + (f" + {SGBD_CATCHALL}" if orphan_packed else ""))
+          + (f" + {len(buckets)} catch-all" if orphan_packed else ""))
 
     # which chassis archive holds each SGBD
     owner = {}
@@ -523,11 +531,11 @@ def main():
                 owner[sgbd] = cid
     # orphans point at the catch-all; a real chassis owner always wins
     for sgbd in sorted(orphan_packed):
-        owner.setdefault(sgbd, SGBD_CATCHALL)
+        owner.setdefault(sgbd, orphan_packed[sgbd])
     with open(os.path.join(api, "ecu-index.json"), "w") as f:
         json.dump(owner, f, ensure_ascii=False, separators=(",", ":"))
     print(f"  ecu-index.json: {len(owner)} sgbds "
-          f"({len(orphan_packed)} via {SGBD_CATCHALL})")
+          f"({len(orphan_packed)} via the catch-all)")
 
     # 4. the global job-code index
     src_idx = os.path.join(ROOT, "data", "job-code", "index.json")
