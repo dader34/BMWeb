@@ -18,4 +18,10 @@ public final class Page {
 
     /** Hands a file to the browser to download. */
     public static native void download(String name, byte[] data);
+
+    /** Opens a web page in a new tab. */
+    public static native void openTab(String url);
+
+    /** Makes the page start the program again once it has closed. */
+    public static native void restartOnExit();
 }

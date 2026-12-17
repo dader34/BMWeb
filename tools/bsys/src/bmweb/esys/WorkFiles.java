@@ -155,9 +155,10 @@ public final class WorkFiles {
         return files;
     }
 
-    /** Puts the two buttons beside a file dialog that has nothing there; whether it did. */
+    /** Puts the two buttons beside a file dialog that has nothing there, and opens it on the work files in place of the storage above them; whether it did. */
     public static boolean beside(JFileChooser chooser) {
         if (chooser.getAccessory() != null) return false;
+        if (ROOT.getParentFile().equals(chooser.getCurrentDirectory())) chooser.setCurrentDirectory(ROOT);
         JButton add = new JButton("Add file from computer...");
         add.addActionListener(e -> add(chooser));
         JButton save = new JButton("Save to computer");
