@@ -43,6 +43,7 @@ public final class Start {
         for (Frame frame : Frame.getFrames()) {
             workFilesEntry(frame);
             Settings.statusBar(frame);
+            Menus.trim(frame);
         }
         shown();
         WorkFiles.menus();
@@ -50,7 +51,7 @@ public final class Start {
         Warm.start();
     }
 
-    /** Gives the wheel a usable step, right-clicks their menus, file dialogs their work file buttons, the File menu its entry; trims Settings and Open Connection. */
+    /** Gives the wheel a usable step, right-clicks their menus, file dialogs their work file buttons, the File menu its entry; trims Settings, Open Connection and the Help and Report menus. */
     private static void seen(AWTEvent event) {
         if (event instanceof MouseWheelEvent) {
             Component at = ((MouseWheelEvent) event).getComponent();
@@ -67,6 +68,7 @@ public final class Start {
             if (fileDialogs(window)) window.pack();
             Settings.trim(window);
             Connection.trim(window);
+            Menus.trim(window);
             if (window instanceof Frame) workFilesEntry((Frame) window);
         }
     }
