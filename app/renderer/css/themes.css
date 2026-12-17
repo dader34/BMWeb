@@ -83,7 +83,7 @@ html[data-theme='gateway'] .breadcrumbs .crumb {
   text-transform: none;
 }
 html[data-theme='gateway'] .apps-list.home {
-  max-width: 1080px;
+  max-width: 1320px;
   margin: 0 auto;
 }
 html[data-theme='gateway'] .home-bar {
@@ -114,7 +114,7 @@ html[data-theme='gateway'] .home-key {
   border-radius: 6px;
 }
 html[data-theme='gateway'] .home-cols {
-  grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
   gap: 20px;
   align-items: stretch;
 }
