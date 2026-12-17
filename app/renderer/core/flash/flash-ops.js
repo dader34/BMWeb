@@ -210,7 +210,6 @@ async function flashDmeProgram(p, c) {
   if (ok && p.hasCal)
     ok = await ms45FinishFlash('Daten', true, p.diagProtocol, c.stage);
   if (ok) return { ok, status: 'Flash successful' };
-  // Only the close failed; Finish Programming can complete it.
   return { ok, status: 'Flash failed' };
 }
 

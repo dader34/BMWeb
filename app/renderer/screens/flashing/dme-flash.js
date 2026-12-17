@@ -1,6 +1,6 @@
-// DME writes through the stock loader over KWP: Flash Tune, Flash Program
-// and Finish Programming. Shares scope with dme.js.
-/* exported fbDmeFlashTune, fbDmePrepareTuneCal, fbDmeFlashProgram, fbDmeProgramMatchPrompts, fbDmeApplyProgramEdits, fbDmeChipImage, fbDmeVerifyProgramming */
+// DME writes through the stock loader over KWP: Flash Tune and Flash
+// Program. Shares scope with dme.js.
+/* exported fbDmeFlashTune, fbDmePrepareTuneCal, fbDmeFlashProgram, fbDmeProgramMatchPrompts, fbDmeApplyProgramEdits, fbDmeChipImage */
 
 // ---- Flash Tune ----
 async function fbDmeFlashTune() {
@@ -341,82 +341,4 @@ async function fbDmeFlashProgram(opts = {}) {
     }
   }
   return success;
-}
-
-// ---- Finish Programming ----
-async function fbDmeVerifyProgramming() {
-  const d = fbState.dme;
-  if (!d.identified || fbState.running) return;
-  if (
-    !(await fbConfirm(
-      "Runs the DME's signature checks and restarts it. Nothing is written. Use it when a flash stopped before it was verified and the DME is stuck in its bootloader.\n\nIgnition on, engine off. Continue?",
-      'Finish Programming'
-    ))
-  ) {
-    return;
-  }
-  if (!(await fbEnsureCable())) return;
-  fbBusy(true);
-  fbShowPage('flashing');
-  let success = true;
-  fbFlashingBar(true);
-  try {
-    // Inside the try so the finally releases the screen lock.
-    await fbSessionStart('verify-program', {
-      vin: d.ident.vin,
-      module: d.ident.hwRef,
-    });
-    flashLog.note(
-      `DME ${d.ident.hwRef} / prog ${d.ident.progRef} / diag ${d.ident.diagProtocol}`
-    );
-    if (!(await ms45SecurityAccess(d.ident.diagProtocol, fbSetStatus))) {
-      fbSetStatus('Security Access Denied');
-      success = false;
-      return;
-    }
-    fbSetStatus('Checking the program signature');
-    success = await ms45FinishFlash(
-      'Programm',
-      false,
-      d.ident.diagProtocol,
-      fbSetStatus
-    );
-    if (!success) {
-      fbSetStatus('Program signature check failed');
-      return;
-    }
-    fbProgress(50);
-    fbSetStatus('Checking the calibration signature');
-    success = await ms45FinishFlash(
-      'Daten',
-      true,
-      d.ident.diagProtocol,
-      fbSetStatus
-    );
-    if (!success) {
-      fbSetStatus('Calibration signature check failed');
-      return;
-    }
-    fbProgress(100);
-    fbSetStatus('Both signatures verified, DME reset');
-  } catch (e) {
-    success = false;
-    fbSetStatus(`Verification failed: ${e.message}`);
-    await fbMessage(fbDescribeError(e), 'Finish Programming');
-  } finally {
-    fbFlashingBar(false);
-    fbProgress(0);
-    // Log the outcome before the identify.
-    flashLog.outcome(success ? 'ok' : 'failed');
-    if (success) {
-      try {
-        await fbDmeIdentify(true);
-      } catch (e) {
-        fbSetStatus(`Identify failed: ${e.message}`);
-      }
-    }
-    await fbSessionStop();
-    fbBusy(false);
-    fbRefreshAll();
-  }
 }
