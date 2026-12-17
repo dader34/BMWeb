@@ -113,8 +113,6 @@ const THEMES = [
 
 /** Favicon edge, px. */
 const LOGO_PNG_SIZE = 256;
-/** Cursor logo edge, px; browsers refuse cursors over 128px. */
-const LOGO_CURSOR_SIZE = 28;
 /** Delay before redrawing the logo after a theme swap. */
 const LOGO_REPAINT_MS = 100;
 /** Panel translucency under the aero skin. */
@@ -136,35 +134,6 @@ function applyTheme(id) {
   }
   applyAeroOpacity();
   setTimeout(updateFavicon, LOGO_REPAINT_MS);
-  setTimeout(applyCursor, LOGO_REPAINT_MS);
-}
-
-/**
- * Is the logo cursor turned on? Off by default.
- * @returns {boolean}
- */
-function bmwebCursor() {
-  return Settings.get('bmwebCursor', false) === true;
-}
-
-/**
- * Use the logo as the mouse pointer, or restore the system pointer when off.
- * @returns {void}
- */
-function applyCursor() {
-  const root = document.documentElement;
-  if (!bmwebCursor()) {
-    root.classList.remove('bmweb-cursor');
-    root.style.removeProperty('--app-cursor');
-    return;
-  }
-  const svg = logoSvg(LOGO_CURSOR_SIZE);
-  const mid = Math.round(LOGO_CURSOR_SIZE / 2);
-  root.style.setProperty(
-    '--app-cursor',
-    `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${mid} ${mid}, auto`
-  );
-  root.classList.add('bmweb-cursor');
 }
 
 /**
@@ -246,7 +215,6 @@ function updateFavicon() {
   img.src = url;
 }
 applyTheme(Settings.get('theme', DEFAULT_THEME));
-applyCursor();
 
 /**
  * The caption language: 'en' = translated English, 'orig' = raw EDIABAS names.

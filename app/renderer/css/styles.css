@@ -8203,31 +8203,6 @@ body.remote-helper::after {
   }
 }
 
-/* App-logo mouse pointer (Settings), drawn by applyCursor(). Overrides every
-   cursor with !important except text, resize, zoom and not-allowed. */
-.bmweb-cursor,
-.bmweb-cursor *:not(:disabled):not([disabled]) {
-  cursor: var(--app-cursor) !important;
-}
-/* the pointers that say something the logo cannot */
-.bmweb-cursor
-  input:not([type='button']):not([type='submit']):not([type='checkbox']):not(
-    [type='radio']
-  ),
-.bmweb-cursor textarea,
-.bmweb-cursor [contenteditable='true'] {
-  cursor: text !important;
-}
-.bmweb-cursor :disabled,
-.bmweb-cursor [disabled] {
-  cursor: not-allowed !important;
-}
-.bmweb-cursor [class*='resize'],
-.bmweb-cursor [class*='drag'],
-.bmweb-cursor .split-handle {
-  cursor: inherit;
-}
-
 /* Clickable key legends printed by the script ("< F4 > Read fault memory");
    only the legend under the pointer lights. */
 .ipo-key {

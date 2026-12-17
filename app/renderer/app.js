@@ -87,23 +87,6 @@ function showSettings() {
   themeRow.appendChild(themeGrid);
   add('look', themeRow);
 
-  const cursorRow = document.createElement('div');
-  cursorRow.className = 'setting-row';
-  const cursorOn = typeof bmwebCursor === 'function' ? bmwebCursor() : false;
-  cursorRow.innerHTML = `
-    <div class="setting-text">
-      <div class="setting-title">${APP_NAME} cursor</div>
-      <div class="setting-desc">Use the ${APP_NAME} logo as the mouse pointer.
-        It follows the skin, so it always matches the icon in the tab.</div>
-    </div>
-    ${switchButton('set-cursor-toggle', cursorOn)}`;
-  cursorRow.querySelector('#set-cursor-toggle').onclick = () => {
-    Settings.set('bmwebCursor', !cursorOn);
-    if (typeof applyCursor === 'function') applyCursor();
-    showSettings();
-  };
-  add('look', cursorRow);
-
   add(
     'look',
     settingRow(
@@ -383,7 +366,11 @@ class StatusPoller {
       const { port } = await api('/api/port');
       if (port) {
         led.className = 'led ok';
-        linkText.textContent = 'cable: ' + port.replace('/dev/', '');
+        // the full name stays for the picker; the chip names the gateway's Ethernet cable plainly
+        linkText.dataset.full = port.replace('/dev/', '');
+        linkText.textContent = / \(enet\)$/.test(port)
+          ? 'Gateway (ENET)'
+          : 'cable: ' + linkText.dataset.full;
       } else if (typeof pasoftCable !== 'undefined' && pasoftCable.connected) {
         // PA Soft cable: only the scanner can use it
         led.className = 'led ok';
@@ -766,7 +753,7 @@ function setScreenLayout(v) {
           name: 'K+DCAN cable',
           uses: 'Diagnostics, coding, flashing and the scanner',
           connected: webBus.connected && !onEnet(),
-          detail: linkText.textContent.replace(/^cable:\s*/, ''),
+          detail: linkText.dataset.full || '',
           unavailable:
             'serial' in navigator ? '' : 'Needs Chrome or Edge on a computer',
           connect: () =>
@@ -783,7 +770,7 @@ function setScreenLayout(v) {
           name: 'ENET cable',
           uses: 'F, G and I series through the BMWeb gateway program',
           connected: onEnet(),
-          detail: linkText.textContent.replace(/^cable:\s*/, ''),
+          detail: linkText.dataset.full || '',
           connect: () =>
             act(async () => {
               await releaseCables();

@@ -1439,13 +1439,3 @@
   font-family: Tahoma, 'Segoe UI', sans-serif;
   color: inherit !important;
 }
-.bmweb-cursor .etk-parts td,
-.bmweb-cursor .etk-dtitle,
-.bmweb-cursor .etk-sachnr,
-.bmweb-cursor .etk-name {
-  cursor: text !important;
-}
-.bmweb-cursor .etk-figure,
-.bmweb-cursor .etk-lightbox-img {
-  cursor: zoom-in !important;
-}
