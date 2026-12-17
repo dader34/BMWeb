@@ -14,6 +14,7 @@
  * Its "follows" answer a read with part of the last write to another id, as
  * a motor reports the position it was sent to:
  * { "d941": { "from": "d86e", "bytes": [2, 4], "times": 2 } }.
+ * Its "results" answer routines by id, with what follows the routine id.
  * Its "swt" holds its enabling codes (FSC): "apps" the software ids it
  * knows (application number and upgrade index, 8 hex digits), "fsc" the codes
  * stored by software id, "certs" its certificates by type (1 signature,
@@ -269,6 +270,8 @@ if (profileAt > 0) {
     if (known) {
       Object.assign(known.reads, reads);
       known.lists = fromHex(m.lists);
+      known.results = fromHex(m.results);
+      if (m.swt) known.swt = swtFrom(m.swt);
     } else
       MODULES[parseInt(addr, 16)] = {
         name: m.name,
@@ -284,6 +287,7 @@ if (profileAt > 0) {
           ])
         ),
         swt: m.swt && swtFrom(m.swt),
+        results: fromHex(m.results),
       };
   }
 }
@@ -546,6 +550,9 @@ function answer(unit, req) {
       module.received = 0;
     }
     if (routine === SWT_ROUTINE && module.swt) return swtAnswer(module, rest);
+    const kept = module.results && module.results[routine];
+    if (kept)
+      return Buffer.concat([Buffer.from([0x71, ...rest.slice(0, 3)]), kept]);
     // the tester then treats the unit as one without them
     if (NOT_FITTED.includes(routine))
       return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
