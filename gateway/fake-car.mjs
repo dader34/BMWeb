@@ -16,9 +16,11 @@
  * { "d941": { "from": "d86e", "bytes": [2, 4], "times": 2 } }.
  * --state FILE keeps what is written to the modules (coding data, stored
  * lists) across restarts.
+ * --port N and --control-port N move the car off 6801 and 6811, to run
+ * several at once.
  * Made-up data.
  *
- *   node gateway/fake-car.mjs [--vin WBA...] [--profile car.json] [--state state.json]
+ *   node gateway/fake-car.mjs [--vin WBA...] [--profile car.json] [--state state.json] [--port N] [--control-port N]
  */
 import fs, { readFileSync } from 'node:fs';
 import { createSocket } from 'node:dgram';
@@ -27,9 +29,13 @@ import { randomBytes } from 'node:crypto';
 
 const vinAt = process.argv.indexOf('--vin');
 const VIN = vinAt > 0 ? process.argv[vinAt + 1] : 'WBAFR71C7BC263215';
-/** The car's ports, as a real one has them. */
-const DIAG_PORT = 6801;
-const CONTROL_PORT = 6811;
+/** The car's ports, as a real one has them, unless set. */
+const portArg = (flag, fallback) => {
+  const at = process.argv.indexOf(flag);
+  return at > 0 ? Number(process.argv[at + 1]) : fallback;
+};
+const DIAG_PORT = portArg('--port', 6801);
+const CONTROL_PORT = portArg('--control-port', 6811);
 /** HSFZ control words: diagnostic data, and the receipt for it. */
 const DATA = 0x0001;
 const ACK = 0x0002;
