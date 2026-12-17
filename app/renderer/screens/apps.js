@@ -434,8 +434,6 @@ function appCard(app, ready) {
   card.className = 'home-card app-entry' + (ready ? '' : ' app-absent');
   card.dataset.app = app.id;
   card.title = app.desc;
-  card.dataset.find =
-    `${app.title} ${app.short || ''} ${app.desc} ${app.tag || ''}`.toLowerCase();
   card.innerHTML = `
       <span class="home-card-ico">${appIconSvg(app)}</span>
       <span class="home-card-text">
@@ -453,7 +451,7 @@ function appCard(app, ready) {
 }
 
 /**
- * The modern home: a search box over the tools in labelled sections.
+ * The modern home: the tools in labelled sections.
  * @param {HTMLElement} list - the .apps-list container
  * @param {{app: AppEntry, ready: boolean}[]} states
  * @returns {void}
@@ -465,22 +463,13 @@ function appsHome(list, states) {
   bar.innerHTML = `
     <div class="home-head">
       <h1 class="home-title">${esc(APP_NAME)}</h1>
-      <span class="home-count"></span>
-    </div>
-    <label class="home-search">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
-      <input type="search" placeholder="Search tools" aria-label="Search tools" autocomplete="off" spellcheck="false">
-      <kbd class="home-key">/</kbd>
-    </label>`;
+    </div>`;
   list.appendChild(bar);
   const cols = document.createElement('div');
   cols.className = 'home-cols';
   list.appendChild(cols);
-  const input = bar.querySelector('input');
-  const count = bar.querySelector('.home-count');
 
   const grouped = (id) => APPS_HOME_GROUPS.some((g) => g.ids.includes(id));
-  const sections = [];
   APPS_HOME_GROUPS.forEach((g, gi) => {
     const last = gi === APPS_HOME_GROUPS.length - 1;
     const members = states
@@ -500,55 +489,7 @@ function appsHome(list, states) {
     for (const { app, ready } of members) grid.appendChild(appCard(app, ready));
     cols.appendChild(sec);
     stagger(grid, APPS_STAGGER);
-    sections.push(sec);
   });
-  const none = document.createElement('div');
-  none.className = 'home-none';
-  none.hidden = true;
-  list.appendChild(none);
-
-  const cards = () => [...list.querySelectorAll('.home-card')];
-  const filter = () => {
-    const q = input.value.trim().toLowerCase();
-    let shown = 0;
-    for (const c of cards()) {
-      const hit = !q || q.split(/\s+/).every((w) => c.dataset.find.includes(w));
-      c.hidden = !hit;
-      if (hit) shown++;
-    }
-    for (const sec of sections)
-      sec.hidden = !sec.querySelector('.home-card:not([hidden])');
-    none.hidden = shown > 0;
-    none.textContent = shown ? '' : `No tool matches "${input.value.trim()}".`;
-    count.textContent = q
-      ? `${shown} of ${states.length}`
-      : `${states.length} tools`;
-  };
-  input.oninput = filter;
-  input.onkeydown = (e) => {
-    if (e.key === 'Enter') {
-      const first = cards().find((c) => !c.hidden && !c.disabled);
-      if (first) first.click();
-    } else if (e.key === 'Escape' && input.value) {
-      e.stopPropagation();
-      input.value = '';
-      filter();
-    }
-  };
-  // "/" from anywhere on the page puts the cursor in the box
-  const slash = (e) => {
-    if (!document.body.contains(input)) {
-      document.removeEventListener('keydown', slash);
-      return;
-    }
-    const t = e.target;
-    if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
-    e.preventDefault();
-    input.focus();
-  };
-  document.addEventListener('keydown', slash);
-  filter();
 }
 
 /** Classic launcher groups; unlisted apps go in the last. */
@@ -684,14 +625,13 @@ async function showApps() {
   loading.innerHTML = `<span class="wiring-spinner"></span><span>Loading apps…</span>`;
   view.appendChild(loading);
 
-  // A late yes repaints the home, keeping the search text.
+  // A late yes repaints the home.
   /** @type {{app: AppEntry, ready: boolean}[]} */
   let states = [];
   let host = list;
   let painted = false;
   const paint = () => {
     const openable = states.filter((s) => s.ready).length;
-    const typed = host.querySelector('.home-search input');
     let next;
     if (inpaMode()) {
       next = appsClassicWindow(appsClassicGroups(states), openable);
@@ -699,11 +639,6 @@ async function showApps() {
       next = document.createElement('div');
       next.className = 'apps-list';
       appsHome(next, states);
-      const box = next.querySelector('.home-search input');
-      if (typed && typed.value && box) {
-        box.value = typed.value;
-        box.dispatchEvent(new Event('input', { bubbles: true }));
-      }
     }
     host.replaceWith(next);
     host = next;
