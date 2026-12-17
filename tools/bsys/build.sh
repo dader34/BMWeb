@@ -10,7 +10,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$OUT" "$WORK/classes" "$WORK/gui" "$WORK/patched"
 
-javac --release 11 -cp "$APP/lib/esysCore.jar:$APP/lib/PsdZ/psdz-core.jar:$APP/lib/PsdZ/psdz-api.jar:$APP/lib/3rd-party/log4j-api-2.17.2.jar:$APP/lib/3rd-party/log4j-core-2.17.2.jar:$APP/lib/3rd-party/jakarta.xml.bind-api-2.3.3.jar" -d "$WORK/classes" $(find "$HERE/src" -name '*.java')
+javac --release 11 -cp "$APP/lib/esysCore.jar:$APP/lib/PsdZ/psdz-core.jar:$APP/lib/PsdZ/psdz-api.jar:$APP/lib/3rd-party/log4j-api-2.17.2.jar:$APP/lib/3rd-party/log4j-core-2.17.2.jar" -d "$WORK/classes" $(find "$HERE/src" -name '*.java')
 jar cf "$OUT/standin.jar" -C "$WORK/classes" .
 
 # the classes are read as data and rewritten; nothing of E-Sys is run
