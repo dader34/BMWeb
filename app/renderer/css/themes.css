@@ -1,5 +1,54 @@
 /* Skins, picked in Settings via <html data-theme>. No attribute = Instrument. */
 
+/* GATEWAY: the BMWeb gateway window's light sky blue, blue for what is chosen. */
+html[data-theme='gateway'] {
+  --bg: #d7e9f7;
+  --panel: #f3f9fd;
+  --panel-2: #ecf5fc;
+  --raised: #e3eff9;
+  --line: #b3cee2;
+  --line-bright: #94b6cf;
+  --ink: #10222f;
+  --ink-dim: #476073;
+  --ink-faint: #7a92a5;
+  --amber: #0b84d1; /* the accent: what is chosen or set */
+  --amber-soft: #2f97d9;
+  --amber-glow: rgba(11, 132, 209, 0.14);
+  --amber-ink: #ffffff;
+  --red: #d0302f;
+  --green: #1a9a58;
+  --cyan: #0b84d1;
+  --shadow: 0 14px 34px -18px rgba(16, 34, 47, 0.35);
+  --sb-track: rgba(16, 34, 47, 0.04);
+  --sb-thumb: #b3cee2;
+  --sb-thumb-hover: #0b84d1;
+  --gauge-track: #e3eff9;
+  --gauge-fill: #0b84d1;
+  --gauge-ok: #9fd8b9;
+  --gauge-warn: #f0b3b2;
+  --gauge-mark: #10222f;
+  /* logo */
+  --logo-bg: #f3f9fd;
+  --logo-border: #94b6cf;
+  --logo-quad-1: #10222f;
+  --logo-quad-2: #0b84d1;
+  --logo-inner-border: #d7e9f7;
+}
+html[data-theme='gateway'],
+html[data-theme='gateway'] body {
+  background: #d7e9f7 !important;
+  color-scheme: light;
+}
+html[data-theme='gateway'] .topbar {
+  background: #f3f9fd;
+}
+html[data-theme='gateway'] .fkeybar {
+  background: #ecf5fc;
+}
+html[data-theme='gateway'] {
+  --key-bg: #ffffff;
+}
+
 /* FRUTIGER AERO: glossy Y2K glass, sky-blue to lime. */
 html[data-theme='aero'] {
   --bg: #0b3b6f;
@@ -500,6 +549,9 @@ html[data-theme='inpa'] .grain {
 }
 
 /* mini previews */
+.sw-gateway {
+  background: linear-gradient(135deg, #d7e9f7 50%, #0b84d1 50%);
+}
 .sw-instrument {
   background: linear-gradient(135deg, #11161c 50%, #ff9e2c 50%);
 }
