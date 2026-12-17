@@ -705,6 +705,8 @@ async function istaDrawPage(s, host) {
         ? VehicleIdentity.saName
         : null;
     istaRealEquipment(host, codes, (c) => (names ? names(c, date) || '' : ''));
+    if (!codes.length)
+      istaReadOnCable(host.querySelector('.ireq'), () => istaDrawPage(s, host));
     return;
   }
 

@@ -5,7 +5,7 @@
  * Sub-tabs open the app's existing screens with the picked car filled in.
  */
 
-/* exported ISTA_CAR_KEY, ISTA_CHASSIS_KEY, istaState, istaChassis, istaSetCar, istaRestoreCar, istaOpenFaultMemory, istaTestRun, istaTestDone, istaTestError, istaOpenVehicleTest, istaTestPhase, istaTestCancel, istaOpenIdentScan, istaOpenService, istaOpenServiceResets, istaOpenTree, istaOpenHistory, istaOpenLatestReport, istaOpenModules, istaOpenCoding, istaProbe, istaSubReady */
+/* exported ISTA_CAR_KEY, ISTA_CHASSIS_KEY, istaState, istaChassis, istaSetCar, istaRestoreCar, istaOpenFaultMemory, istaTestRun, istaTestDone, istaTestError, istaOpenVehicleTest, istaTestPhase, istaTestCancel, istaOpenIdentScan, istaOpenService, istaOpenServiceResets, istaOpenTree, istaOpenHistory, istaOpenLatestReport, istaOpenModules, istaOpenCoding, istaProbe, istaReadOnCable, istaSubReady */
 
 /** Settings key for the last picked car. */
 const ISTA_CAR_KEY = 'bmweb.ista.car';
@@ -486,6 +486,26 @@ async function istaProbe(probe) {
   } catch (e) {
     return null;
   }
+}
+
+/**
+ * Run a read again once a cable connects, if its empty result is still shown.
+ * @param {Element} shown - the element that shows the empty result
+ * @param {() => void} reread - draws the page again
+ * @returns {void}
+ */
+function istaReadOnCable(shown, reread) {
+  if (typeof window === 'undefined' || !shown) return;
+  const onCable = (ev) => {
+    if (!shown.isConnected) {
+      window.removeEventListener('bmweb-cable', onCable);
+      return;
+    }
+    if (!ev.detail || !ev.detail.connected) return;
+    window.removeEventListener('bmweb-cable', onCable);
+    reread();
+  };
+  window.addEventListener('bmweb-cable', onCable);
 }
 
 /**

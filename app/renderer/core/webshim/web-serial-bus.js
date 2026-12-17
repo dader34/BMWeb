@@ -124,6 +124,7 @@ class WebSerialBus extends SerialTransportBase {
     await this._applyIdleSignals(KDCAN);
     this._resetWireState();
     this._watchPort();
+    this._announce(true);
     return this.portLabel();
   }
 
@@ -158,11 +159,7 @@ class WebSerialBus extends SerialTransportBase {
         this._replugWatched = true;
         serial.addEventListener('connect', () => {
           if (this.connected) return;
-          this.reconnect()
-            .then((label) => {
-              if (label) this._announce(true);
-            })
-            .catch(() => {});
+          this.reconnect().catch(() => {});
         });
       }
     }
@@ -248,6 +245,7 @@ class WebSerialBus extends SerialTransportBase {
     await this._applyIdleSignals(KDCAN);
     this._resetWireState();
     this._watchPort();
+    this._announce(true);
     console.info(
       '[serial] reconnected to a previously-granted port, no picker'
     );
