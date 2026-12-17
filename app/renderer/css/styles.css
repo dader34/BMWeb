@@ -997,7 +997,7 @@ body.fb-screen-on .layout-toggle {
 }
 .btn.primary {
   background: linear-gradient(180deg, var(--amber), var(--amber-soft));
-  color: #1a1206;
+  color: var(--amber-ink);
   border-color: transparent;
 }
 .btn.danger:hover {
