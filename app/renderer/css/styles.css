@@ -10551,10 +10551,6 @@ html .apps-list.home .home-search input[type]:focus-visible {
   color: var(--ink-dim);
   border-bottom: 1px solid var(--line);
 }
-.home-group-title span {
-  letter-spacing: 0;
-  color: var(--ink-faint);
-}
 .home-grid {
   display: flex;
   flex-direction: column;

@@ -495,7 +495,7 @@ function appsHome(list, states) {
     if (!members.length) return;
     const sec = document.createElement('section');
     sec.className = 'home-group';
-    sec.innerHTML = `<h2 class="home-group-title">${esc(g.title)}<span>${members.length}</span></h2><div class="home-grid stagger"></div>`;
+    sec.innerHTML = `<h2 class="home-group-title">${esc(g.title)}</h2><div class="home-grid stagger"></div>`;
     const grid = sec.querySelector('.home-grid');
     for (const { app, ready } of members) grid.appendChild(appCard(app, ready));
     cols.appendChild(sec);
