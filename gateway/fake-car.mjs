@@ -20,6 +20,7 @@
  * 2 enabling codes, 3 root). Codes are kept as written, never checked.
  * --state FILE keeps what is written to the modules (coding data, stored
  * lists, enabling codes) across restarts.
+ * Connections that open with DoIP framing are answered in DoIP.
  * --port N and --control-port N move the car off 6801 and 6811, to run
  * several at once.
  * Made-up data.
@@ -626,12 +627,99 @@ function captured(conn, way, from, to, data) {
   );
 }
 
+/** DoIP payload types: routing activation, alive check, diagnostic message and its receipt. */
+const DOIP = {
+  ACTIVATE: 0x0005,
+  ACTIVATED: 0x0006,
+  ALIVE: 0x0007,
+  ALIVE_ANSWER: 0x0008,
+  MESSAGE: 0x8001,
+  RECEIPT: 0x8002,
+};
+/** The gateway's DoIP address; units take their diagnostic address. */
+const DOIP_GATEWAY = 0x0010;
+
+/** Whether a connection's first bytes are a DoIP header (version, then its inverse). */
+const isDoip = (b) =>
+  (b[0] === 0x02 || b[0] === 0x03) && b[1] === (~b[0] & 0xff);
+
+/**
+ * One DoIP frame.
+ * @param {number} type
+ * @param {Buffer} payload
+ */
+function doipFrame(type, payload) {
+  const head = Buffer.from([0x03, 0xfc, 0, 0, 0, 0, 0, 0]);
+  head.writeUInt16BE(type, 2);
+  head.writeUInt32BE(payload.length, 4);
+  return Buffer.concat([head, payload]);
+}
+
+/**
+ * Answers the whole DoIP frames in a connection's buffer, as the gateway does
+ * for the units behind it; returns what is left.
+ * @param {import('node:net').Socket} s
+ * @param {number} conn
+ * @param {Buffer} buf
+ */
+function doipFrames(s, conn, buf) {
+  while (buf.length >= 8 && buf.length >= 8 + buf.readUInt32BE(4)) {
+    const type = buf.readUInt16BE(2);
+    const body = buf.subarray(8, 8 + buf.readUInt32BE(4));
+    buf = buf.subarray(8 + body.length);
+    if (type === DOIP.ACTIVATE) {
+      // routing activated for the tester that asked
+      const reply = Buffer.alloc(9);
+      body.copy(reply, 0, 0, 2);
+      reply.writeUInt16BE(DOIP_GATEWAY, 2);
+      reply[4] = 0x10;
+      s.write(doipFrame(DOIP.ACTIVATED, reply));
+    } else if (type === DOIP.ALIVE) {
+      s.write(doipFrame(DOIP.ALIVE_ANSWER, Buffer.from([0x0e, 0xf4])));
+    } else if (type === DOIP.MESSAGE && body.length >= 5) {
+      const tester = body.readUInt16BE(0);
+      const target = body.readUInt16BE(2);
+      const req = [...body.subarray(4)];
+      captured(conn, '->', tester & 0xff, target & 0xff, req);
+      s.write(
+        doipFrame(
+          DOIP.RECEIPT,
+          Buffer.concat([
+            body.subarray(2, 4),
+            body.subarray(0, 2),
+            Buffer.from([0]),
+          ])
+        )
+      );
+      const unit = target & 0xff;
+      const from =
+        unit === FUNCTIONAL ? Object.keys(MODULES).map(Number) : [unit];
+      for (const u of from) {
+        const r = answer(u, req);
+        if (!r || (unit === FUNCTIONAL && r[0] === 0x7f)) continue;
+        captured(conn, '<-', u, tester & 0xff, r);
+        const addr = Buffer.alloc(4);
+        addr.writeUInt16BE((target & 0xff00) | u, 0);
+        addr.writeUInt16BE(tester, 2);
+        s.write(doipFrame(DOIP.MESSAGE, Buffer.concat([addr, r])));
+      }
+    }
+  }
+  return buf;
+}
+
 // diagnostic requests: a receipt, then the answer from the unit asked
 createServer((s) => {
   const conn = ++connections;
   let buf = Buffer.alloc(0);
   s.on('data', (d) => {
     buf = Buffer.concat([buf, d]);
+    // the newer cars' units are reached over DoIP on the same port
+    if (s.doip || (buf.length >= 2 && isDoip(buf))) {
+      s.doip = true;
+      buf = doipFrames(s, conn, buf);
+      return;
+    }
     while (buf.length >= 6 && buf.length >= 6 + buf.readUInt32BE(0)) {
       const len = buf.readUInt32BE(0);
       const body = buf.subarray(6, 6 + len);
