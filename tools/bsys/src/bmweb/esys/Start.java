@@ -8,6 +8,8 @@ import java.awt.Toolkit;
 import java.awt.Window;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
+import java.io.File;
+import java.io.IOException;
 import java.net.Socket;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
@@ -19,6 +21,7 @@ import javax.swing.MenuSelectionManager;
 import javax.swing.Scrollable;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
+import com.bmw.esys.commons.util.SystemUtils;
 
 /** Starts a program with its TCP connections carried by the page: Start MAIN-CLASS [args]. */
 public final class Start {
@@ -43,6 +46,7 @@ public final class Start {
         }
         shown();
         WorkFiles.menus();
+        Screen.follow();
         Warm.start();
     }
 
@@ -106,7 +110,23 @@ public final class Start {
         menu.insert(entry, 0);
     }
 
+    /**
+     * Gives the program's folder the files it checks to tell it is installed;
+     * without them it does not save its settings on closing.
+     */
+    private static void installed() {
+        File folder = new File(System.getProperty("user.dir"), "../..");
+        try {
+            new File(folder, "doc").mkdirs();
+            new File(folder, SystemUtils.isUnix() ? "E-Sys.sh" : "E-Sys.bat").createNewFile();
+            if (!SystemUtils.isUnix()) new File(folder, "unins000.exe").createNewFile();
+        } catch (IOException e) {
+            // the settings are then not saved on closing
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        installed();
         Socket.setSocketImplFactory(BridgeSocketImpl::new);
         Logs.limit();
         String[] rest = new String[args.length - 1];

@@ -249,6 +249,9 @@ function download(name, data) {
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 
+/** Whether the program asked to be started again once it has closed. */
+export let restartAsked = false;
+
 /** The Java natives of bmweb.esys.BridgeSocketImpl, bmweb.esys.Cars and bmweb.esys.Page. */
 export const bridgeNatives = {
   Java_bmweb_esys_BridgeSocketImpl_open: (lib, host, port, ms) =>
@@ -265,4 +268,10 @@ export const bridgeNatives = {
   Java_bmweb_esys_Page_pickedSize: () => picked.length,
   Java_bmweb_esys_Page_pickedRead: (lib, data) => pickedRead(data),
   Java_bmweb_esys_Page_download: (lib, name, data) => download(name, data),
+  Java_bmweb_esys_Page_openTab: (lib, url) => {
+    window.open(url, '_blank', 'noopener');
+  },
+  Java_bmweb_esys_Page_restartOnExit: () => {
+    restartAsked = true;
+  },
 };

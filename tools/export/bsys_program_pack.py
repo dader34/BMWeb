@@ -27,6 +27,7 @@ In the zip:
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,8 @@ SETTINGS = {
     # the engine's own HTTP server needs a listener a browser does not have
     'HttpUpdate.Activation': 'false',
 }
+# the log viewer's folder: where E-Sys writes its logs (Path.Home/Logs)
+LOG_FOLDER = '<path>/files/data/Logs</path>'
 # the series data E-Sys reads at every start (its tables, and each series'
 # own tables); the rest is fetched when opened
 SEED = ('mapping', 'security', 'extLibs', 'mainseries/*/*/mapping', 'mainseries/*/*/*.*',
@@ -125,6 +128,9 @@ def main():
             name = 'home/esys/' + os.path.relpath(path, app).replace(os.sep, '/')
             if name.endswith('/Esys.properties'):
                 z.writestr(name, settings(open(path, encoding='latin-1').read()))
+            elif name.endswith('/logconfigs.xml'):
+                text = open(path, encoding='utf-8').read()
+                z.writestr(name, re.sub(r'<path>[^<]*</path>', LOG_FOLDER, text, count=1))
             else:
                 z.write(path, name)
         env = os.path.join(app, 'lib', 'environment')

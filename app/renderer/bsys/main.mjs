@@ -6,7 +6,7 @@
  * - The series data is listed whole and fetched file by file (datafolder.mjs).
  * - Its TCP connections go through BMWeb's gateway program (bridge.mjs).
  */
-import { bridgeNatives, gatewayLink } from './bridge.mjs';
+import { bridgeNatives, gatewayLink, restartAsked } from './bridge.mjs';
 import { mountSeriesData, workingFolder } from './datafolder.mjs';
 
 const options = new URLSearchParams(location.search);
@@ -382,6 +382,8 @@ async function start() {
   await globalThis.cheerpjInit({
     version: JAVA_VERSION,
     status: 'none',
+    // copy and paste go to and from the computer's clipboard
+    clipboardMode: 'system',
     natives: {
       ...bridgeNatives,
       Java_bmweb_esys_Start_shown: () => loading.done(),
@@ -430,8 +432,9 @@ async function start() {
     .join(':');
   globalThis.cheerpjCreateDisplay(-1, -1, document.getElementById('display'));
   await globalThis.cheerpjRunMain('bmweb.esys.Start', classpath, MAIN);
-  // the program was closed
-  location.assign(await appsScreen());
+  // the program was closed, or restarts itself
+  if (restartAsked) location.reload();
+  else location.assign(await appsScreen());
 }
 
 start().catch((e) => {
