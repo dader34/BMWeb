@@ -54,6 +54,7 @@ async function showGarageCar(carId) {
   lastScreen = () => showGarageCar(carId);
   setCrumbs([
     { label: 'Vehicles', fn: showChassis },
+    { label: 'Apps', fn: showApps },
     { label: 'Garage', fn: showGarage },
     { label: garageCarLabel(car) },
   ]);
@@ -299,6 +300,7 @@ async function showGarageScan(carId, scanId) {
   lastScreen = () => showGarageScan(carId, scanId);
   setCrumbs([
     { label: 'Vehicles', fn: showChassis },
+    { label: 'Apps', fn: showApps },
     { label: 'Garage', fn: showGarage },
     { label: garageCarLabel(car), fn: () => showGarageCar(carId) },
     { label: garageDateText(scan.at) },

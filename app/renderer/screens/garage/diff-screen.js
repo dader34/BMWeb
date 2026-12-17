@@ -27,6 +27,7 @@ async function showGarageDiff(carId, fromId, toId) {
   lastScreen = () => showGarageDiff(carId, from.id, to.id);
   setCrumbs([
     { label: 'Vehicles', fn: showChassis },
+    { label: 'Apps', fn: showApps },
     { label: 'Garage', fn: showGarage },
     { label: garageCarLabel(car), fn: () => showGarageCar(carId) },
     { label: 'Changes' },
