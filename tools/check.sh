@@ -185,6 +185,7 @@ run node tools/verify/test_fa_stream.js
 
 section "== group SGBDs resolve variants (address -> concrete SGBD) =="
 run node tools/verify/test_groups.js
+run node tools/verify/test_module_heading.js
 
 section "== whole-vehicle sweep plans every chassis from its own config =="
 run node tools/verify/test_sweep.js
