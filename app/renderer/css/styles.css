@@ -567,6 +567,80 @@ body.fb-screen-on .layout-toggle {
   gap: 12px;
   max-width: 860px;
 }
+/* a group of settings: a rounded panel, its rows on hairlines */
+.settings-section {
+  padding: 4px 22px 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+.settings-section-title {
+  margin: 0;
+  padding: 16px 0 12px;
+  font-family: var(--display);
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0;
+  color: var(--ink);
+  border-bottom: 2px solid var(--amber);
+}
+.settings-section .setting-row {
+  padding: 16px 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+.settings-section .setting-row + .setting-row {
+  border-top: 1px solid var(--line);
+}
+.settings-section .theme-row {
+  display: block;
+}
+/* several controls sit side by side */
+.settings-section .setting-row .setting-btns {
+  flex-direction: row;
+  align-items: center;
+}
+.settings-section .btn:not(.switch),
+.settings-section .seg,
+.settings-section .tester-code {
+  border-radius: 8px;
+}
+.settings-section .theme-card {
+  border-radius: 10px;
+}
+/* an on/off switch */
+.btn.switch {
+  position: relative;
+  flex: none;
+  width: 46px;
+  min-width: 0;
+  height: 26px;
+  padding: 0;
+  background: var(--raised);
+  border: 1px solid var(--line-bright);
+  border-radius: 999px;
+}
+.btn.switch .switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  background: var(--ink-faint);
+  border-radius: 50%;
+  transition:
+    left 0.15s,
+    background 0.15s;
+}
+.btn.switch.on {
+  background: var(--amber);
+  border-color: var(--amber);
+}
+.btn.switch.on .switch-knob {
+  left: 22px;
+  background: var(--amber-ink);
+}
 .setting-row {
   display: flex;
   align-items: center;
@@ -621,8 +695,8 @@ body.fb-screen-on .layout-toggle {
 }
 /* version footer under the settings list */
 .settings-version {
-  max-width: 720px;
-  margin: 16px auto 0;
+  max-width: 860px;
+  margin: 16px 0 0;
   text-align: center;
   font-family: var(--mono);
   font-size: 11px;
@@ -673,7 +747,7 @@ body.fb-screen-on .layout-toggle {
 }
 .seg-btn.active {
   background: linear-gradient(180deg, var(--amber), var(--amber-soft));
-  color: #1a1206;
+  color: var(--amber-ink);
 }
 
 /* Connection light: outline when idle, filled when the cable is connected */
@@ -997,7 +1071,7 @@ body.fb-screen-on .layout-toggle {
 }
 .btn.primary {
   background: linear-gradient(180deg, var(--amber), var(--amber-soft));
-  color: #1a1206;
+  color: var(--amber-ink);
   border-color: transparent;
 }
 .btn.danger:hover {
@@ -10271,15 +10345,14 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
 .cable-picker {
   position: fixed;
   z-index: 10000;
-  width: min(380px, calc(100vw - 16px));
-  padding: 10px;
+  width: min(420px, calc(100vw - 16px));
+  padding: 6px 20px 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
   color: var(--ink);
   background: var(--panel);
   border: 1px solid var(--line-bright);
-  border-radius: 8px;
+  border-radius: 16px;
   box-shadow: var(--shadow);
   animation: cable-picker-in 0.12s ease-out;
 }
@@ -10295,27 +10368,47 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
   }
 }
 .cable-picker-head {
-  padding: 2px 4px 0;
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--ink-dim);
+  padding: 14px 0 12px;
+  font-family: var(--display);
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--ink);
+  border-bottom: 2px solid var(--amber);
 }
+/* one row per cable, on hairlines */
 .cable-card {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  gap: 14px;
+  padding: 14px 0;
 }
-.cable-card.is-on {
-  border-color: var(--green);
+.cable-card + .cable-card {
+  border-top: 1px solid var(--line);
 }
 .cable-card.is-off {
   opacity: 0.55;
+}
+.cable-card-ico {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  color: var(--amber);
+  background: var(--amber-glow);
+  border-radius: 10px;
+}
+.cable-card-ico svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.cable-card.is-on .cable-card-ico {
+  color: var(--green);
 }
 .cable-card-body {
   flex: 1;
@@ -10323,18 +10416,12 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
 }
 .cable-card-name {
   font-weight: 700;
-  font-size: 14px;
-}
-.cable-card-sub {
-  margin-left: 8px;
-  font-family: var(--mono);
-  font-weight: 400;
-  font-size: 10px;
-  color: var(--ink-faint);
+  font-size: 15px;
 }
 .cable-card-uses {
   margin-top: 2px;
-  font-size: 12px;
+  font-size: 12.5px;
+  line-height: 1.35;
   color: var(--ink-dim);
 }
 .cable-card-state {
@@ -10342,16 +10429,23 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
   align-items: center;
   gap: 6px;
   margin-top: 6px;
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--ink-dim);
+  font-size: 12px;
+  color: var(--ink-faint);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.cable-card.is-on .cable-card-state {
+  color: var(--green);
+}
+.cable-card.is-on .led {
+  background: var(--green);
+  border-color: var(--green);
+}
 .cable-card-btn {
   flex: none;
-  min-width: 96px;
+  min-width: 104px;
+  border-radius: 8px;
 }
 @media (max-width: 480px) {
   .cable-card {

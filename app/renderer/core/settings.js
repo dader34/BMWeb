@@ -94,13 +94,14 @@ async function testerUnlock(code) {
 }
 
 /** The skin a first-time user gets (no theme saved yet). */
-const DEFAULT_THEME = 'instrument';
+const DEFAULT_THEME = 'gateway';
 
 /**
  * The skins the Settings screen offers.
  * @type {Array<{id: string, name: string}>}
  */
 const THEMES = [
+  { id: 'gateway', name: 'Gateway' },
   { id: 'instrument', name: 'Instrument' },
   { id: 'inpa', name: 'INPA' },
   { id: 'aero', name: 'Frutiger' },

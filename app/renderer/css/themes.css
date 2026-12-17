@@ -1,5 +1,214 @@
 /* Skins, picked in Settings via <html data-theme>. No attribute = Instrument. */
 
+/* GATEWAY: the BMWeb gateway window's light sky blue, blue for what is chosen. */
+html[data-theme='gateway'] {
+  --bg: #d7e9f7;
+  --panel: #f3f9fd;
+  --panel-2: #ecf5fc;
+  --raised: #e3eff9;
+  --line: #b3cee2;
+  --line-bright: #94b6cf;
+  --ink: #10222f;
+  --ink-dim: #476073;
+  --ink-faint: #7a92a5;
+  --amber: #0b84d1; /* the accent: what is chosen or set */
+  --amber-soft: #2f97d9;
+  --amber-glow: rgba(11, 132, 209, 0.14);
+  --amber-ink: #ffffff;
+  --red: #d0302f;
+  --green: #1a9a58;
+  --cyan: #0b84d1;
+  --shadow: 0 14px 34px -18px rgba(16, 34, 47, 0.35);
+  --sb-track: rgba(16, 34, 47, 0.04);
+  --sb-thumb: #b3cee2;
+  --sb-thumb-hover: #0b84d1;
+  --gauge-track: #e3eff9;
+  --gauge-fill: #0b84d1;
+  --gauge-ok: #9fd8b9;
+  --gauge-warn: #f0b3b2;
+  --gauge-mark: #10222f;
+  /* logo */
+  --logo-bg: #f3f9fd;
+  --logo-border: #94b6cf;
+  --logo-quad-1: #10222f;
+  --logo-quad-2: #0b84d1;
+  --logo-inner-border: #d7e9f7;
+}
+html[data-theme='gateway'],
+html[data-theme='gateway'] body {
+  background: #d7e9f7 !important;
+  color-scheme: light;
+}
+html[data-theme='gateway'] .topbar {
+  background: #f3f9fd;
+}
+html[data-theme='gateway'] .fkeybar {
+  background: #ecf5fc;
+}
+html[data-theme='gateway'] {
+  --key-bg: #ffffff;
+}
+
+/* Gateway skin, the Apps page and top bar drawn as the gateway window is:
+   rounded panels, roomy rows on hairlines, plain bold headings. */
+html[data-theme='gateway'] .topbar {
+  height: 60px;
+  border-bottom-color: var(--line);
+}
+html[data-theme='gateway'] .topbar .icon-btn,
+html[data-theme='gateway'] .topbar .layout-toggle button,
+html[data-theme='gateway'] .topbar .status {
+  font-family: var(--display);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+html[data-theme='gateway'] .topbar .icon-btn {
+  padding: 7px 14px;
+  color: var(--ink);
+  background: #ffffff;
+  border: 1px solid var(--line-bright);
+  border-radius: 8px;
+}
+html[data-theme='gateway'] .topbar .icon-btn:hover {
+  color: var(--amber);
+  border-color: var(--amber);
+}
+html[data-theme='gateway'] .breadcrumbs,
+html[data-theme='gateway'] .breadcrumbs .crumb {
+  font-family: var(--display);
+  font-size: 14px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+html[data-theme='gateway'] .apps-list.home {
+  max-width: 1320px;
+  margin: 0 auto;
+}
+html[data-theme='gateway'] .home-bar {
+  margin-bottom: 24px;
+}
+html[data-theme='gateway'] .home-title {
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: 0;
+}
+html[data-theme='gateway'] .home-count {
+  font-family: var(--display);
+  font-size: 14px;
+  color: var(--ink-dim);
+}
+html[data-theme='gateway'] .home-search {
+  width: min(360px, 100%);
+  height: 40px;
+  padding: 0 12px 0 14px;
+  background: #ffffff;
+  border: 1px solid var(--line-bright);
+  border-radius: 999px;
+}
+html[data-theme='gateway'] .apps-list.home .home-search input[type] {
+  font-size: 14px;
+}
+html[data-theme='gateway'] .home-key {
+  border-radius: 6px;
+}
+html[data-theme='gateway'] .home-cols {
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+  gap: 20px;
+  align-items: stretch;
+}
+html[data-theme='gateway'] .topbar .status {
+  border-radius: 8px;
+}
+html[data-theme='gateway'] .topbar .layout-toggle {
+  border-radius: 8px;
+  overflow: hidden;
+}
+html[data-theme='gateway'] .home-group {
+  padding: 6px 20px 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 10px 28px -20px rgba(16, 34, 47, 0.45);
+}
+html[data-theme='gateway'] .home-group-title {
+  padding: 14px 0 12px;
+  font-family: var(--display);
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink);
+  border-bottom: 2px solid var(--amber);
+}
+html[data-theme='gateway'] .home-group-title span {
+  min-width: 22px;
+  padding: 1px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--amber);
+  background: var(--amber-glow);
+  border-radius: 999px;
+}
+html[data-theme='gateway'] .home-card {
+  gap: 14px;
+  padding: 14px 0;
+  border-radius: 0;
+}
+html[data-theme='gateway'] .home-card + .home-card {
+  border-top-color: var(--line);
+}
+html[data-theme='gateway'] .home-card::before {
+  display: none;
+}
+html[data-theme='gateway'] .home-card:not(:disabled):hover,
+html[data-theme='gateway'] .home-card:focus-visible {
+  background: none;
+}
+html[data-theme='gateway'] .home-card-ico {
+  width: 38px;
+  height: 38px;
+  color: var(--amber);
+  background: var(--amber-glow);
+  border-radius: 10px;
+}
+html[data-theme='gateway'] .home-card-ico svg {
+  width: 20px;
+  height: 20px;
+}
+html[data-theme='gateway'] .home-card-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+html[data-theme='gateway'] .home-card-desc {
+  font-size: 13px;
+  color: var(--ink-dim);
+}
+/* a chevron on each row, blue as the gateway's ticks */
+html[data-theme='gateway'] .home-card-go {
+  display: block;
+  font-size: 0;
+  width: 9px;
+  height: 9px;
+  border-top: 2px solid var(--amber);
+  border-right: 2px solid var(--amber);
+  transform: rotate(45deg);
+  opacity: 0.7;
+}
+html[data-theme='gateway'] .home-card:not(:disabled):hover .home-card-go,
+html[data-theme='gateway'] .home-card:focus-visible .home-card-go {
+  opacity: 1;
+}
+html[data-theme='gateway'] .home-card:not(:disabled):hover .home-card-title {
+  color: var(--amber);
+}
+html[data-theme='gateway'] .home-pill {
+  font-family: var(--display);
+  font-size: 12px;
+}
+
 /* FRUTIGER AERO: glossy Y2K glass, sky-blue to lime. */
 html[data-theme='aero'] {
   --bg: #0b3b6f;
@@ -500,6 +709,9 @@ html[data-theme='inpa'] .grain {
 }
 
 /* mini previews */
+.sw-gateway {
+  background: linear-gradient(135deg, #d7e9f7 50%, #0b84d1 50%);
+}
 .sw-instrument {
   background: linear-gradient(135deg, #11161c 50%, #ff9e2c 50%);
 }

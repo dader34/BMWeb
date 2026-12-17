@@ -10,9 +10,31 @@ let lastScreen = showChassis;
  * Render the Settings screen.
  * @returns {void}
  */
+/** The Settings screen's sections, in order: id and heading. */
+const SETTINGS_SECTIONS = [
+  ['look', 'Appearance'],
+  ['diag', 'Diagnostics'],
+  ['help', 'Help and feedback'],
+  ['access', 'Access'],
+];
+
+/**
+ * An on/off switch for a settings row.
+ * @param {string} id
+ * @param {boolean} on
+ * @returns {string} Markup.
+ */
+function switchButton(id, on) {
+  return `<button class="btn switch${on ? ' on' : ''}" id="${id}" role="switch" aria-checked="${on}" aria-label="${on ? 'On' : 'Off'}"><span class="switch-knob"></span></button>`;
+}
+
 function showSettings() {
   if (typeof cancelSweep === 'function') cancelSweep();
-  setCrumbs([{ label: 'Vehicles', fn: showChassis }, { label: 'Settings' }]);
+  setCrumbs([
+    { label: 'Vehicles', fn: showChassis },
+    { label: 'Apps', fn: showApps },
+    { label: 'Settings' },
+  ]);
   sbLeft.textContent = 'settings';
   view.innerHTML = head(
     'Preferences',
@@ -24,6 +46,17 @@ function showSettings() {
   wrap.className = inpaMode()
     ? 'settings-list inpa-settings'
     : 'settings-list stagger';
+  // rows are grouped in sections, except in INPA mode where each row is an F-key
+  const sections = new Map();
+  for (const [id, title] of SETTINGS_SECTIONS) {
+    const sec = document.createElement('section');
+    sec.className = 'settings-section';
+    sec.innerHTML = `<h2 class="settings-section-title">${title}</h2>`;
+    sections.set(id, sec);
+    if (!inpaMode()) wrap.appendChild(sec);
+  }
+  const add = (section, row) =>
+    (inpaMode() ? wrap : sections.get(section)).appendChild(row);
 
   const themeRow = document.createElement('div');
   themeRow.className = 'setting-row theme-row';
@@ -52,7 +85,7 @@ function showSettings() {
     themeGrid.appendChild(card);
   });
   themeRow.appendChild(themeGrid);
-  wrap.appendChild(themeRow);
+  add('look', themeRow);
 
   const cursorRow = document.createElement('div');
   cursorRow.className = 'setting-row';
@@ -63,15 +96,16 @@ function showSettings() {
       <div class="setting-desc">Use the ${APP_NAME} logo as the mouse pointer.
         It follows the skin, so it always matches the icon in the tab.</div>
     </div>
-    <button class="btn" id="set-cursor-toggle">${cursorOn ? 'On' : 'Off'}</button>`;
+    ${switchButton('set-cursor-toggle', cursorOn)}`;
   cursorRow.querySelector('#set-cursor-toggle').onclick = () => {
     Settings.set('bmwebCursor', !cursorOn);
     if (typeof applyCursor === 'function') applyCursor();
     showSettings();
   };
-  wrap.appendChild(cursorRow);
+  add('look', cursorRow);
 
-  wrap.appendChild(
+  add(
+    'look',
     settingRow(
       'Function labels',
       'Show translated English names, or the original EDIABAS job names.',
@@ -86,7 +120,8 @@ function showSettings() {
 
   // Desktop only: INPA mode is always off below 760px.
   if (!window.matchMedia('(max-width: 760px)').matches) {
-    wrap.appendChild(
+    add(
+      'look',
       settingRow(
         'INPA-style screens',
         'Lay out the ECU menu and fault memory exactly like the original INPA frontend.',
@@ -101,7 +136,8 @@ function showSettings() {
   }
 
   // Actuator tests move real parts; keep the confirm on by default.
-  wrap.appendChild(
+  add(
+    'diag',
     settingRow(
       'Confirm actuator tests',
       'Ask before firing activations',
@@ -126,7 +162,7 @@ function showSettings() {
   tourBtn.textContent = 'Show the tour';
   tourBtn.onclick = () => startTutorial();
   tourRow.appendChild(tourBtn);
-  wrap.appendChild(tourRow);
+  add('help', tourRow);
 
   const testerRow = document.createElement('div');
   testerRow.className = 'setting-row';
@@ -170,7 +206,7 @@ function showSettings() {
       if (e.key === 'Enter') go();
     });
   }
-  wrap.appendChild(testerRow);
+  add('access', testerRow);
 
   const betaRow = document.createElement('div');
   betaRow.className = 'setting-row';
@@ -184,7 +220,7 @@ function showSettings() {
     </div>
     <div class="setting-btns">
       <button class="btn" id="set-beta-file">File a report…</button>
-      <button class="btn" id="set-beta-toggle">${betaOn ? 'On' : 'Off'}</button>
+      ${switchButton('set-beta-toggle', betaOn)}
     </div>`;
   betaRow.querySelector('#set-beta-file').onclick = () =>
     typeof showBetaReport === 'function' ? showBetaReport() : null;
@@ -209,14 +245,16 @@ function showSettings() {
     typeof showRemoteDialog === 'function' ? showRemoteDialog() : null;
   // Not in offline builds: a session needs the internet.
   if (!(typeof window !== 'undefined' && window.BMWEB_OFFLINE)) {
-    wrap.appendChild(remoteRow);
+    add('help', remoteRow);
   }
 
   // Offline builds have no report collector.
   if (!(typeof window !== 'undefined' && window.BMWEB_OFFLINE)) {
-    wrap.appendChild(betaRow);
+    add('help', betaRow);
   }
 
+  for (const sec of sections.values())
+    if (!sec.querySelector('.setting-row')) sec.remove();
   view.appendChild(wrap);
 
   const ver = document.createElement('div');
@@ -392,10 +430,34 @@ class StatusPoller {
   }
 }
 
+/** Line drawings for the cable picker: a USB plug, the gateway's Ethernet plug, a scanner. */
+const CABLE_ICONS = {
+  usb: '<path d="M9 3h6v5H9zM7 8h10v6a5 5 0 0 1-10 0zM12 19v2"/>',
+  // the gateway program's own icon: plug head with its latch, the boot, the cable
+  enet: '<rect x="7" y="2.5" width="10" height="10" rx="1.4"/><path d="M10 12.5V8.5h4v4"/><rect x="7" y="12.5" width="10" height="5" rx="1.4"/><path d="M10 17.5V22M14 17.5V22"/>',
+  scanner: '<path d="M7 3h10v18H7zM10 6h4M10 17h4"/>',
+};
+
+/** The gateway program's Ethernet cable on this computer, on the port the Workshop keeps. */
+const ENET_DEFAULT_PORT = 6802;
+const ENET_PORT_KEY = 'bmweb-workshop-gateway-port';
+/** Where the cable used before the Ethernet cable is kept, shared with the Workshop. */
+const CABLE_BEFORE_KEY = 'bmweb-workshop-cable-before';
+
+/** The address of the gateway program's Ethernet cable. */
+function enetCableUrl() {
+  const set = Number(localStorage.getItem(ENET_PORT_KEY));
+  const port =
+    Number.isInteger(set) && set >= 1024 && set <= 65535
+      ? set
+      : ENET_DEFAULT_PORT;
+  return `enet://127.0.0.1:${port}`;
+}
+
 /**
- * Show the cable picker under the status chip, one card per cable kind.
+ * Show the cable picker under the status chip, one row per cable kind.
  * @param {HTMLElement} anchor - The chip.
- * @param {{id: string, name: string, sub: string, uses: string,
+ * @param {{id: string, icon: string, name: string, uses: string,
  *   connected: boolean, detail?: string, unavailable?: string,
  *   connect: () => void, disconnect: () => void}[]} cables
  * @returns {void}
@@ -430,17 +492,18 @@ function showCablePicker(anchor, cables) {
   };
   const head = document.createElement('div');
   head.className = 'cable-picker-head';
-  head.textContent = 'Cable';
+  head.textContent = 'Connect to the car';
   pop.appendChild(head);
   for (const c of cables) {
-    const card = document.createElement('div');
-    card.className =
+    const row = document.createElement('div');
+    row.className =
       'cable-card' +
       (c.connected ? ' is-on' : '') +
       (c.unavailable ? ' is-off' : '');
-    card.innerHTML = `
+    row.innerHTML = `
+      <span class="cable-card-ico" aria-hidden="true"><svg viewBox="0 0 24 24">${CABLE_ICONS[c.icon] || ''}</svg></span>
       <div class="cable-card-body">
-        <div class="cable-card-name">${esc(c.name)}<span class="cable-card-sub">${esc(c.sub)}</span></div>
+        <div class="cable-card-name">${esc(c.name)}</div>
         <div class="cable-card-uses">${esc(c.uses)}</div>
         <div class="cable-card-state"><span class="led ${c.connected ? 'ok' : 'idle'}"></span>${esc(
           c.unavailable ||
@@ -457,8 +520,8 @@ function showCablePicker(anchor, cables) {
       close();
       (c.connected ? c.disconnect : c.connect)();
     };
-    card.appendChild(b);
-    pop.appendChild(card);
+    row.appendChild(b);
+    pop.appendChild(row);
   }
   document.body.appendChild(pop);
   document.addEventListener('click', away, true);
@@ -678,47 +741,75 @@ function setScreenLayout(v) {
       }
       await statusPoller.refresh();
     };
-    chip.onclick = () => {
-      // One cable kind only: plain connect/disconnect.
-      if (!paUsable()) {
-        act(async () => {
-          if (webBus.connected) await webBus.disconnect();
-          else await connectCable('kdcan');
-        });
-        return;
+    /** Whether the cable in use is the car's Ethernet port through the gateway program. */
+    const onEnet = () =>
+      webBus.connected && !!webBus.port && webBus.port.device === 'enet';
+    /** Points BMWeb's cable at the gateway program's Ethernet cable, or back at what was used before. */
+    const useEnet = (on) => {
+      const now = Settings.get('gatewayUrl', '') || '';
+      const isEnet = /^enet:\/\//i.test(now);
+      if (on && !isEnet) {
+        localStorage.setItem(CABLE_BEFORE_KEY, now);
+        Settings.set('gatewayUrl', enetCableUrl());
+      } else if (!on && isEnet) {
+        Settings.set(
+          'gatewayUrl',
+          localStorage.getItem(CABLE_BEFORE_KEY) || ''
+        );
       }
-      showCablePicker(chip, [
+    };
+    chip.onclick = () => {
+      const cables = [
         {
           id: 'kdcan',
+          icon: 'usb',
           name: 'K+DCAN cable',
-          sub: 'Web Serial',
-          uses: 'Everything: diagnostics, coding, flashing, the scanner',
-          connected: webBus.connected,
-          detail: webBus.connected
-            ? linkText.textContent.replace(/^cable:\s*/, 'Connected: ')
-            : '',
+          uses: 'Diagnostics, coding, flashing and the scanner',
+          connected: webBus.connected && !onEnet(),
+          detail: linkText.textContent.replace(/^cable:\s*/, ''),
+          unavailable:
+            'serial' in navigator ? '' : 'Needs Chrome or Edge on a computer',
           connect: () =>
             act(async () => {
               await releaseCables();
+              useEnet(false);
               await connectCable('kdcan');
             }),
           disconnect: () => act(() => webBus.disconnect()),
         },
         {
+          id: 'enet',
+          icon: 'enet',
+          name: 'ENET cable',
+          uses: 'F, G and I series through the BMWeb gateway program',
+          connected: onEnet(),
+          detail: linkText.textContent.replace(/^cable:\s*/, ''),
+          connect: () =>
+            act(async () => {
+              await releaseCables();
+              useEnet(true);
+              await connectCable('kdcan');
+            }),
+          disconnect: () => act(() => webBus.disconnect()),
+        },
+      ];
+      if (pa)
+        cables.push({
           id: 'pasoft',
+          icon: 'scanner',
           name: 'BMW Scanner cable',
-          sub: 'Web USB',
           uses: 'BMWeb Scanner only',
-          connected: !!pa && pa.connected,
-          detail: pa && pa.connected ? `Connected: ${pa.label}` : '',
+          connected: pa.connected,
+          detail: pa.connected ? pa.label : '',
+          unavailable: paUsable() ? '' : 'Needs Chrome or Edge on a computer',
           connect: () =>
             act(async () => {
               await releaseCables();
               await connectCable('pasoft');
             }),
           disconnect: () => act(() => pa.disconnect()),
-        },
-      ]);
+        });
+      showCablePicker(chip, cables);
     };
     // reopen a PA Soft cable picked last time
     if (paUsable() && !webBus.connected) {

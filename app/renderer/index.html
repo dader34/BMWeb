@@ -20,7 +20,7 @@
       content="black-translucent"
     />
     <meta name="apple-mobile-web-app-title" content="BMWeb" />
-    <meta name="theme-color" content="#ff9e2c" />
+    <meta name="theme-color" content="#d7e9f7" />
     <link rel="manifest" href="manifest.webmanifest" />
     <link
       rel="apple-touch-icon"
@@ -244,9 +244,9 @@
             localStorage.getItem('bmacw.settings') ||
             '{}'
         );
-        // a first visit (nothing saved) gets the default skin, instrument
+        // a first visit (nothing saved) gets the default skin, gateway
         // (core/settings.js DEFAULT_THEME; the two must agree)
-        const theme = early.theme || 'instrument';
+        const theme = early.theme || 'gateway';
         if (theme !== 'instrument') {
           document.documentElement.setAttribute('data-theme', theme);
         }
