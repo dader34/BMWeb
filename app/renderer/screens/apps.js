@@ -336,6 +336,8 @@ async function appIsReady(app, late) {
 
 /** Line icons per app id: inner <svg> markup on a 24 px grid. */
 const APP_ICONS = {
+  // a control module with an Ethernet socket
+  bsys: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M6.5 9h4"/><path d="M6.5 12.5h2.5"/><path d="M12.5 8.5h5.5v5.5h-1.5v1.5h-2.5v-1.5h-1.5z"/><path d="M14.5 10.5v1"/><path d="M16 10.5v1"/>',
   inpa: '<path d="M4 13a8 8 0 0 1 16 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1.2"/><path d="M5 18h14"/>',
   ista: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 9.5h17"/><path d="M8 5v4.5"/><path d="M13 5v4.5"/>',
   scanner:
@@ -364,6 +366,8 @@ const APP_ICONS = {
 
 /** Classic home's colour icons per app id: inner <svg> markup, 24 px grid. */
 const APP_ICONS_RETRO = {
+  // a control module with an Ethernet cable plugged in
+  bsys: '<rect x="2.5" y="2.5" width="19" height="13" fill="#c0c0c0" stroke="#000"/><rect x="3" y="3" width="18" height="1" fill="#fff"/><rect x="4" y="5" width="9" height="3" fill="#2040ff"/><rect x="4" y="10" width="7" height="1" fill="#808080"/><rect x="4" y="12" width="5" height="1" fill="#808080"/><rect x="18" y="5" width="2" height="2" fill="#00d000"/><rect x="13.5" y="9.5" width="7" height="6" fill="#404040" stroke="#000"/><rect x="15" y="11" width="1" height="2" fill="#ffc000"/><rect x="17" y="11" width="1" height="2" fill="#ffc000"/><rect x="19" y="11" width="1" height="2" fill="#ffc000"/><rect x="15.5" y="15.5" width="3" height="4" fill="#2060f0" stroke="#000"/><rect x="16.5" y="19.5" width="1" height="3" fill="#000"/>',
   inpa: '<circle cx="12" cy="13" r="9.5" fill="#c0c0c0" stroke="#000"/><circle cx="12" cy="13" r="7" fill="#fff" stroke="#808080"/><rect x="6" y="12" width="2" height="1"/><rect x="12" y="7" width="1" height="2"/><rect x="17" y="12" width="2" height="1"/><path d="M12 13l4-5" stroke="#e00000" stroke-width="2"/><rect x="11" y="12" width="2" height="2"/>',
   ista: '<rect x="2.5" y="3.5" width="19" height="17" fill="#fff" stroke="#000"/><rect x="3" y="4" width="18" height="3" fill="#000080"/><rect x="18" y="5" width="2" height="1" fill="#c0c0c0"/><rect x="5" y="9" width="3" height="2" fill="#e00000"/><rect x="9" y="9" width="10" height="2" fill="#808080"/><rect x="5" y="13" width="3" height="2" fill="#008000"/><rect x="9" y="13" width="10" height="2" fill="#808080"/><rect x="5" y="17" width="3" height="2" fill="#ffcc00"/><rect x="9" y="17" width="7" height="2" fill="#808080"/>',
   scanner:
@@ -430,8 +434,6 @@ function appCard(app, ready) {
   card.className = 'home-card app-entry' + (ready ? '' : ' app-absent');
   card.dataset.app = app.id;
   card.title = app.desc;
-  card.dataset.find =
-    `${app.title} ${app.short || ''} ${app.desc} ${app.tag || ''}`.toLowerCase();
   card.innerHTML = `
       <span class="home-card-ico">${appIconSvg(app)}</span>
       <span class="home-card-text">
@@ -449,7 +451,7 @@ function appCard(app, ready) {
 }
 
 /**
- * The modern home: a search box over the tools in labelled sections.
+ * The modern home: the tools in labelled sections.
  * @param {HTMLElement} list - the .apps-list container
  * @param {{app: AppEntry, ready: boolean}[]} states
  * @returns {void}
@@ -461,22 +463,13 @@ function appsHome(list, states) {
   bar.innerHTML = `
     <div class="home-head">
       <h1 class="home-title">${esc(APP_NAME)}</h1>
-      <span class="home-count"></span>
-    </div>
-    <label class="home-search">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
-      <input type="search" placeholder="Search tools" aria-label="Search tools" autocomplete="off" spellcheck="false">
-      <kbd class="home-key">/</kbd>
-    </label>`;
+    </div>`;
   list.appendChild(bar);
   const cols = document.createElement('div');
   cols.className = 'home-cols';
   list.appendChild(cols);
-  const input = bar.querySelector('input');
-  const count = bar.querySelector('.home-count');
 
   const grouped = (id) => APPS_HOME_GROUPS.some((g) => g.ids.includes(id));
-  const sections = [];
   APPS_HOME_GROUPS.forEach((g, gi) => {
     const last = gi === APPS_HOME_GROUPS.length - 1;
     const members = states
@@ -491,60 +484,12 @@ function appsHome(list, states) {
     if (!members.length) return;
     const sec = document.createElement('section');
     sec.className = 'home-group';
-    sec.innerHTML = `<h2 class="home-group-title">${esc(g.title)}<span>${members.length}</span></h2><div class="home-grid stagger"></div>`;
+    sec.innerHTML = `<h2 class="home-group-title">${esc(g.title)}</h2><div class="home-grid stagger"></div>`;
     const grid = sec.querySelector('.home-grid');
     for (const { app, ready } of members) grid.appendChild(appCard(app, ready));
     cols.appendChild(sec);
     stagger(grid, APPS_STAGGER);
-    sections.push(sec);
   });
-  const none = document.createElement('div');
-  none.className = 'home-none';
-  none.hidden = true;
-  list.appendChild(none);
-
-  const cards = () => [...list.querySelectorAll('.home-card')];
-  const filter = () => {
-    const q = input.value.trim().toLowerCase();
-    let shown = 0;
-    for (const c of cards()) {
-      const hit = !q || q.split(/\s+/).every((w) => c.dataset.find.includes(w));
-      c.hidden = !hit;
-      if (hit) shown++;
-    }
-    for (const sec of sections)
-      sec.hidden = !sec.querySelector('.home-card:not([hidden])');
-    none.hidden = shown > 0;
-    none.textContent = shown ? '' : `No tool matches "${input.value.trim()}".`;
-    count.textContent = q
-      ? `${shown} of ${states.length}`
-      : `${states.length} tools`;
-  };
-  input.oninput = filter;
-  input.onkeydown = (e) => {
-    if (e.key === 'Enter') {
-      const first = cards().find((c) => !c.hidden && !c.disabled);
-      if (first) first.click();
-    } else if (e.key === 'Escape' && input.value) {
-      e.stopPropagation();
-      input.value = '';
-      filter();
-    }
-  };
-  // "/" from anywhere on the page puts the cursor in the box
-  const slash = (e) => {
-    if (!document.body.contains(input)) {
-      document.removeEventListener('keydown', slash);
-      return;
-    }
-    const t = e.target;
-    if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
-    e.preventDefault();
-    input.focus();
-  };
-  document.addEventListener('keydown', slash);
-  filter();
 }
 
 /** Classic launcher groups; unlisted apps go in the last. */
@@ -680,14 +625,13 @@ async function showApps() {
   loading.innerHTML = `<span class="wiring-spinner"></span><span>Loading apps…</span>`;
   view.appendChild(loading);
 
-  // A late yes repaints the home, keeping the search text.
+  // A late yes repaints the home.
   /** @type {{app: AppEntry, ready: boolean}[]} */
   let states = [];
   let host = list;
   let painted = false;
   const paint = () => {
     const openable = states.filter((s) => s.ready).length;
-    const typed = host.querySelector('.home-search input');
     let next;
     if (inpaMode()) {
       next = appsClassicWindow(appsClassicGroups(states), openable);
@@ -695,11 +639,6 @@ async function showApps() {
       next = document.createElement('div');
       next.className = 'apps-list';
       appsHome(next, states);
-      const box = next.querySelector('.home-search input');
-      if (typed && typed.value && box) {
-        box.value = typed.value;
-        box.dispatchEvent(new Event('input', { bubbles: true }));
-      }
     }
     host.replaceWith(next);
     host = next;
