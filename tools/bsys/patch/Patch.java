@@ -17,7 +17,8 @@ import java.nio.file.Path;
 
 /**
  * Rewrites methods of the interface: the window title, the first notices,
- * the connect dialog (which first asks the page), the report's screenshot,
+ * the connect dialog (which first asks the page), the changes to the series
+ * data (which say it is only read), the report's screenshot,
  * and its calls that start programs on the computer (which go to the page's
  * helper); and the engine's task runner, which gets its thread pool from the
  * page's helper.
@@ -35,7 +36,11 @@ public class Patch {
         ClassHierarchyResolver known = ClassHierarchyResolver.ofResourceParsing(new URLClassLoader(jars, null))
             .orElse(ClassHierarchyResolver.defaultResolver());
         ClassFile cf = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(known));
-        guard(cf, in, out, "com/bmw/esys/gui/control/programframe/ToolbarController.class", "openDialogConnection");
+        guard(cf, in, out, "com/bmw/esys/gui/control/programframe/ToolbarController.class", "openDialogConnection", "Page", "gatewayPrompt");
+        // the series data comes from the mirrors and is only read
+        guard(cf, in, out, "com/bmw/esys/gui/pdx/controller/PDXDeleteDialogController.class", "doDelete", "Programs", "seriesDataChanged");
+        guard(cf, in, out, "com/bmw/esys/gui/pdx/controller/PDXDeleteDialogController.class", "doDeleteAll", "Programs", "seriesDataChanged");
+        first(cf, in, out, "com/bmw/esys/gui/pdx/controller/PDXChargerController.class", "preparePdxImport", "Programs", "seriesDataImport");
         pool(cf, in, out, "com/bmw/psdz/tasks/base/scheduler/Scheduler.class", "initialize");
         for (String file : PROGRAM_STARTS) programs(cf, in, out, file);
         screenshot(cf, in, out, "com/bmw/esys/gui/control/programframe/actions/CreateReportAction.class");
@@ -121,8 +126,34 @@ public class Patch {
         System.out.println("pooled " + file + " " + method);
     }
 
-    /** One method first asks the page whether to go on, and returns when the answer is no. */
-    static void guard(ClassFile cf, Path in, Path out, String file, String method) throws Exception {
+    /** One method first calls a helper of bmweb.esys, which ends it by throwing when it is not to go on. */
+    static void first(ClassFile cf, Path in, Path out, String file, String method, String helper, String call) throws Exception {
+        boolean[] found = { false };
+        CodeTransform prepend = new CodeTransform() {
+            private boolean called;
+
+            @Override public void accept(CodeBuilder code, CodeElement element) {
+                if (!called) {
+                    called = true;
+                    code.invokestatic(ClassDesc.of("bmweb.esys." + helper), call, MethodTypeDesc.of(ConstantDescs.CD_void));
+                }
+                code.with(element);
+            }
+        };
+        byte[] made = cf.transform(cf.parse(Files.readAllBytes(in.resolve(file))),
+            ClassTransform.transformingMethodBodies(m -> {
+                boolean match = m.methodName().equalsString(method);
+                found[0] |= match;
+                return match;
+            }, prepend));
+        if (!found[0]) throw new IllegalStateException(method + " not found in " + file);
+        Files.createDirectories(out.resolve(file).getParent());
+        Files.write(out.resolve(file), made);
+        System.out.println("prefixed " + file + " " + method);
+    }
+
+    /** One method first asks a helper of bmweb.esys whether to go on, and returns when the answer is no. */
+    static void guard(ClassFile cf, Path in, Path out, String file, String method, String helper, String question) throws Exception {
         boolean[] found = { false };
         CodeTransform ask = new CodeTransform() {
             private boolean asked;
@@ -131,7 +162,7 @@ public class Patch {
                 if (!asked) {
                     asked = true;
                     Label go = code.newLabel();
-                    code.invokestatic(ClassDesc.of("bmweb.esys.Page"), "gatewayPrompt", MethodTypeDesc.of(ConstantDescs.CD_boolean))
+                    code.invokestatic(ClassDesc.of("bmweb.esys." + helper), question, MethodTypeDesc.of(ConstantDescs.CD_boolean))
                         .ifne(go)
                         .return_()
                         .labelBinding(go);
@@ -139,7 +170,8 @@ public class Patch {
                 code.with(element);
             }
         };
-        byte[] made = cf.transform(cf.parse(Files.readAllBytes(in.resolve(file))),
+        Path from = Files.exists(out.resolve(file)) ? out.resolve(file) : in.resolve(file);
+        byte[] made = cf.transform(cf.parse(Files.readAllBytes(from)),
             ClassTransform.transformingMethodBodies(m -> {
                 boolean match = m.methodName().equalsString(method);
                 found[0] |= match;

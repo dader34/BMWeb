@@ -15,6 +15,7 @@ import javax.imageio.ImageIO;
 import javax.swing.JFrame;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
+import com.bmw.esys.commons.exception.UserCanceledException;
 
 /**
  * What the program does in place of starting programs on the computer, which
@@ -24,6 +25,8 @@ import javax.swing.SwingUtilities;
 public final class Programs {
     private static final String NOT_HERE = "B-Sys runs in the browser and cannot start programs on this computer.\n"
         + "To open a file in another program, save it to the computer first (Work files...).";
+    private static final String DATA_FIXED = "The series data comes from the BMWeb mirrors and cannot be changed in the browser:\n"
+        + "importing or deleting PDX containers is not available.";
     /** The program's own start scripts, which it runs to restart itself. */
     private static final String RESTART = "E-Sys.";
 
@@ -49,6 +52,18 @@ public final class Programs {
         String scheme = uri.getScheme();
         if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) Page.openTab(uri.toString());
         else say(NOT_HERE);
+    }
+
+    /** Says the series data cannot be changed; answers that the change is not to go on. */
+    public static boolean seriesDataChanged() {
+        say(DATA_FIXED);
+        return false;
+    }
+
+    /** Says the series data cannot be changed, and cancels the import that was to change it. */
+    public static void seriesDataImport() throws UserCanceledException {
+        say(DATA_FIXED);
+        throw new UserCanceledException();
     }
 
     /** A picture of a window, as the program's report takes one, drawn from the window itself. */

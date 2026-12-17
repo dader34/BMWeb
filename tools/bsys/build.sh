@@ -19,7 +19,8 @@ jar cf "$OUT/standin.jar" -C "$WORK/classes" .
   'com/bmw/esys/gui/control/EsysController.class' 'com/bmw/esys/gui/control/HelpController.class' \
   'com/bmw/esys/gui/control/SupportDialog$1.class' 'com/bmw/esys/gui/control/CreateReportDialog$1.class' \
   'com/bmw/esys/gui/extapp/ExternalAppsController.class' 'com/bmw/esys/gui/fileexp/view/LogisticDataView.class' \
-  'com/bmw/esys/gui/logexp/LogView.class' 'com/bmw/esys/gui/control/programframe/actions/CreateReportAction.class'
+  'com/bmw/esys/gui/logexp/LogView.class' 'com/bmw/esys/gui/control/programframe/actions/CreateReportAction.class' \
+  'com/bmw/esys/gui/pdx/controller/PDXDeleteDialogController.class' 'com/bmw/esys/gui/pdx/controller/PDXChargerController.class'
  unzip -q "$APP/lib/PsdZ/psdz-core.jar" 'com/bmw/psdz/tasks/base/scheduler/Scheduler.class')
 java --enable-preview --source 23 "$HERE/patch/Patch.java" "$WORK/gui" "$WORK/patched" \
   "$APP/lib/esysGui.jar" "$APP/lib/esysCore.jar" "$APP/lib/PsdZ/psdz-core.jar" "$APP/lib/PsdZ/psdz-api.jar" "$OUT/standin.jar"
