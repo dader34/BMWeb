@@ -1063,7 +1063,7 @@ body.fb-screen-on .layout-toggle {
 }
 .btn:hover {
   border-color: var(--amber);
-  color: #fff;
+  color: var(--ink);
   transform: translateY(-1px);
 }
 .btn:active {
@@ -10457,73 +10457,6 @@ body:is(.fb-skin-tabs-on, .fb-skin-rail-on) .modal-overlay .fb-logview {
   letter-spacing: 0.01em;
   color: var(--ink);
 }
-.home-count {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--ink-faint);
-}
-.home-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: min(320px, 100%);
-  height: 32px;
-  padding: 0 8px 0 10px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  transition: border-color 0.12s;
-}
-.home-search:focus-within {
-  border-color: var(--amber);
-}
-.home-search svg {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: var(--ink-faint);
-  stroke-width: 2;
-  stroke-linecap: round;
-}
-/* heavier selector to beat the themes' input border and focus ring */
-html .apps-list.home .home-search input[type],
-html .apps-list.home .home-search input[type]:focus,
-html .apps-list.home .home-search input[type]:focus-visible {
-  flex: 1;
-  min-width: 0;
-  height: auto;
-  margin: 0;
-  padding: 0 !important;
-  appearance: none;
-  -webkit-appearance: none;
-  background: none !important;
-  border: 0 !important;
-  border-radius: 0;
-  box-shadow: none !important;
-  outline: none !important;
-  color: var(--ink);
-  font-family: inherit;
-  font-size: 13px;
-}
-.home-search input::placeholder {
-  color: var(--ink-faint);
-}
-.home-search input::-webkit-search-cancel-button {
-  display: none;
-}
-.home-key {
-  flex: none;
-  min-width: 16px;
-  padding: 0 4px;
-  font-family: var(--mono);
-  font-size: 10px;
-  line-height: 16px;
-  text-align: center;
-  color: var(--ink-faint);
-  background: none;
-  border: 1px solid var(--line);
-  box-shadow: none;
-}
 .home-cols {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
@@ -10653,20 +10586,11 @@ html .apps-list.home .home-search input[type]:focus-visible {
   color: var(--ink-faint);
   white-space: nowrap;
 }
-.home-none {
-  padding: 24px 0;
-  font-size: 13px;
-  color: var(--ink-dim);
-}
 @media (max-width: 760px) {
   .home-bar {
     flex-direction: column;
     align-items: stretch;
     gap: 10px;
-  }
-  .home-search {
-    width: 100%;
-    height: 38px;
   }
   .home-card {
     padding: 12px;

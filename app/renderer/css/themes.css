@@ -95,25 +95,6 @@ html[data-theme='gateway'] .home-title {
   font-weight: 800;
   letter-spacing: 0;
 }
-html[data-theme='gateway'] .home-count {
-  font-family: var(--display);
-  font-size: 14px;
-  color: var(--ink-dim);
-}
-html[data-theme='gateway'] .home-search {
-  width: min(360px, 100%);
-  height: 40px;
-  padding: 0 12px 0 14px;
-  background: #ffffff;
-  border: 1px solid var(--line-bright);
-  border-radius: 999px;
-}
-html[data-theme='gateway'] .apps-list.home .home-search input[type] {
-  font-size: 14px;
-}
-html[data-theme='gateway'] .home-key {
-  border-radius: 6px;
-}
 html[data-theme='gateway'] .home-cols {
   grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
   gap: 20px;

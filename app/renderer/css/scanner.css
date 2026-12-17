@@ -747,6 +747,10 @@ body.program-look-page
   position: relative;
   flex: none;
 }
+/* room under the modern look's window for the shadow the program draws */
+.scn-program:has(> .scn-program-modern) {
+  padding-bottom: 40px;
+}
 /* classic dialogs over the program (wkfpDialog) */
 .scn-program-window {
   --wk-face: #f0f0f0;
@@ -887,7 +891,6 @@ body.program-look-page
 .scn-program-full .scn-program-window {
   transform-origin: center;
 }
-/* the modern look: a soft shadow under the main window's round corners */
 /* the dark look: the page's dialogs over the program follow it */
 .scn-program-window.scn-program-dark {
   --wk-face: #202020;
