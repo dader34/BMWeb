@@ -10,9 +10,31 @@ let lastScreen = showChassis;
  * Render the Settings screen.
  * @returns {void}
  */
+/** The Settings screen's sections, in order: id and heading. */
+const SETTINGS_SECTIONS = [
+  ['look', 'Appearance'],
+  ['diag', 'Diagnostics'],
+  ['help', 'Help and feedback'],
+  ['access', 'Access'],
+];
+
+/**
+ * An on/off switch for a settings row.
+ * @param {string} id
+ * @param {boolean} on
+ * @returns {string} Markup.
+ */
+function switchButton(id, on) {
+  return `<button class="btn switch${on ? ' on' : ''}" id="${id}" role="switch" aria-checked="${on}" aria-label="${on ? 'On' : 'Off'}"><span class="switch-knob"></span></button>`;
+}
+
 function showSettings() {
   if (typeof cancelSweep === 'function') cancelSweep();
-  setCrumbs([{ label: 'Vehicles', fn: showChassis }, { label: 'Settings' }]);
+  setCrumbs([
+    { label: 'Vehicles', fn: showChassis },
+    { label: 'Apps', fn: showApps },
+    { label: 'Settings' },
+  ]);
   sbLeft.textContent = 'settings';
   view.innerHTML = head(
     'Preferences',
@@ -24,6 +46,17 @@ function showSettings() {
   wrap.className = inpaMode()
     ? 'settings-list inpa-settings'
     : 'settings-list stagger';
+  // rows are grouped in sections, except in INPA mode where each row is an F-key
+  const sections = new Map();
+  for (const [id, title] of SETTINGS_SECTIONS) {
+    const sec = document.createElement('section');
+    sec.className = 'settings-section';
+    sec.innerHTML = `<h2 class="settings-section-title">${title}</h2>`;
+    sections.set(id, sec);
+    if (!inpaMode()) wrap.appendChild(sec);
+  }
+  const add = (section, row) =>
+    (inpaMode() ? wrap : sections.get(section)).appendChild(row);
 
   const themeRow = document.createElement('div');
   themeRow.className = 'setting-row theme-row';
@@ -52,7 +85,7 @@ function showSettings() {
     themeGrid.appendChild(card);
   });
   themeRow.appendChild(themeGrid);
-  wrap.appendChild(themeRow);
+  add('look', themeRow);
 
   const cursorRow = document.createElement('div');
   cursorRow.className = 'setting-row';
@@ -63,15 +96,16 @@ function showSettings() {
       <div class="setting-desc">Use the ${APP_NAME} logo as the mouse pointer.
         It follows the skin, so it always matches the icon in the tab.</div>
     </div>
-    <button class="btn" id="set-cursor-toggle">${cursorOn ? 'On' : 'Off'}</button>`;
+    ${switchButton('set-cursor-toggle', cursorOn)}`;
   cursorRow.querySelector('#set-cursor-toggle').onclick = () => {
     Settings.set('bmwebCursor', !cursorOn);
     if (typeof applyCursor === 'function') applyCursor();
     showSettings();
   };
-  wrap.appendChild(cursorRow);
+  add('look', cursorRow);
 
-  wrap.appendChild(
+  add(
+    'look',
     settingRow(
       'Function labels',
       'Show translated English names, or the original EDIABAS job names.',
@@ -86,7 +120,8 @@ function showSettings() {
 
   // Desktop only: INPA mode is always off below 760px.
   if (!window.matchMedia('(max-width: 760px)').matches) {
-    wrap.appendChild(
+    add(
+      'look',
       settingRow(
         'INPA-style screens',
         'Lay out the ECU menu and fault memory exactly like the original INPA frontend.',
@@ -101,7 +136,8 @@ function showSettings() {
   }
 
   // Actuator tests move real parts; keep the confirm on by default.
-  wrap.appendChild(
+  add(
+    'diag',
     settingRow(
       'Confirm actuator tests',
       'Ask before firing activations',
@@ -126,7 +162,7 @@ function showSettings() {
   tourBtn.textContent = 'Show the tour';
   tourBtn.onclick = () => startTutorial();
   tourRow.appendChild(tourBtn);
-  wrap.appendChild(tourRow);
+  add('help', tourRow);
 
   const testerRow = document.createElement('div');
   testerRow.className = 'setting-row';
@@ -170,7 +206,7 @@ function showSettings() {
       if (e.key === 'Enter') go();
     });
   }
-  wrap.appendChild(testerRow);
+  add('access', testerRow);
 
   const betaRow = document.createElement('div');
   betaRow.className = 'setting-row';
@@ -184,7 +220,7 @@ function showSettings() {
     </div>
     <div class="setting-btns">
       <button class="btn" id="set-beta-file">File a report…</button>
-      <button class="btn" id="set-beta-toggle">${betaOn ? 'On' : 'Off'}</button>
+      ${switchButton('set-beta-toggle', betaOn)}
     </div>`;
   betaRow.querySelector('#set-beta-file').onclick = () =>
     typeof showBetaReport === 'function' ? showBetaReport() : null;
@@ -209,14 +245,16 @@ function showSettings() {
     typeof showRemoteDialog === 'function' ? showRemoteDialog() : null;
   // Not in offline builds: a session needs the internet.
   if (!(typeof window !== 'undefined' && window.BMWEB_OFFLINE)) {
-    wrap.appendChild(remoteRow);
+    add('help', remoteRow);
   }
 
   // Offline builds have no report collector.
   if (!(typeof window !== 'undefined' && window.BMWEB_OFFLINE)) {
-    wrap.appendChild(betaRow);
+    add('help', betaRow);
   }
 
+  for (const sec of sections.values())
+    if (!sec.querySelector('.setting-row')) sec.remove();
   view.appendChild(wrap);
 
   const ver = document.createElement('div');

@@ -567,6 +567,80 @@ body.fb-screen-on .layout-toggle {
   gap: 12px;
   max-width: 860px;
 }
+/* a group of settings: a rounded panel, its rows on hairlines */
+.settings-section {
+  padding: 4px 22px 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+.settings-section-title {
+  margin: 0;
+  padding: 16px 0 12px;
+  font-family: var(--display);
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0;
+  color: var(--ink);
+  border-bottom: 2px solid var(--amber);
+}
+.settings-section .setting-row {
+  padding: 16px 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+.settings-section .setting-row + .setting-row {
+  border-top: 1px solid var(--line);
+}
+.settings-section .theme-row {
+  display: block;
+}
+/* several controls sit side by side */
+.settings-section .setting-row .setting-btns {
+  flex-direction: row;
+  align-items: center;
+}
+.settings-section .btn:not(.switch),
+.settings-section .seg,
+.settings-section .tester-code {
+  border-radius: 8px;
+}
+.settings-section .theme-card {
+  border-radius: 10px;
+}
+/* an on/off switch */
+.btn.switch {
+  position: relative;
+  flex: none;
+  width: 46px;
+  min-width: 0;
+  height: 26px;
+  padding: 0;
+  background: var(--raised);
+  border: 1px solid var(--line-bright);
+  border-radius: 999px;
+}
+.btn.switch .switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  background: var(--ink-faint);
+  border-radius: 50%;
+  transition:
+    left 0.15s,
+    background 0.15s;
+}
+.btn.switch.on {
+  background: var(--amber);
+  border-color: var(--amber);
+}
+.btn.switch.on .switch-knob {
+  left: 22px;
+  background: var(--amber-ink);
+}
 .setting-row {
   display: flex;
   align-items: center;
@@ -621,8 +695,8 @@ body.fb-screen-on .layout-toggle {
 }
 /* version footer under the settings list */
 .settings-version {
-  max-width: 720px;
-  margin: 16px auto 0;
+  max-width: 860px;
+  margin: 16px 0 0;
   text-align: center;
   font-family: var(--mono);
   font-size: 11px;
@@ -673,7 +747,7 @@ body.fb-screen-on .layout-toggle {
 }
 .seg-btn.active {
   background: linear-gradient(180deg, var(--amber), var(--amber-soft));
-  color: #1a1206;
+  color: var(--amber-ink);
 }
 
 /* Connection light: outline when idle, filled when the cable is connected */
