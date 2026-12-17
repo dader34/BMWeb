@@ -373,6 +373,7 @@ run node tools/verify/test_techdata.js
 # the rule facts are not in the published data
 needs app/renderer/data/ista/techdata/rulefacts.json run node tools/verify/test_techdata_rules.js
 run python3 tools/verify/test_techdata_extract.py
+run node tools/verify/test_workshop_db_mirrors.mjs
 
 # Table completeness; needs a running app. BMACW_PORT is accepted too.
 BMWEB_PORT="${BMWEB_PORT:-${BMACW_PORT:-}}"

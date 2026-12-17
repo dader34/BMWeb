@@ -816,7 +816,10 @@ const DB_RUN = 64;
  * A file whose bytes stay on the server until read. Reads are synchronous,
  * as the database engine needs them.
  */
-function lazyFile(FS, path, url) {
+function lazyFile(FS, path, urls) {
+  // the same file on each mirror, the one that answered first in front
+  let mirror = 0,
+    url = urls[0];
   const name = url.slice(url.lastIndexOf('/') + 1);
   // a mirror answers with a short-lived address of the file itself: ranges go there, and the mirror is asked again when that runs out
   let direct = url,
@@ -838,10 +841,16 @@ function lazyFile(FS, path, url) {
     size = total ? Number(total[1]) : 0;
     return size > 0;
   };
-  /** Bytes [from, to) of the file, read synchronously. */
+  /** Bytes [from, to) of the file, read synchronously; a mirror that refuses (busy, gone) gives way to the next. */
   const range = (from, to) => {
     let x = ask(from, to, direct);
     if (x.status >= 400 && direct !== url && find()) x = ask(from, to, direct);
+    for (let tried = 1; x.status >= 400 && tried < urls.length; tried++) {
+      mirror = (mirror + 1) % urls.length;
+      url = urls[mirror];
+      direct = url;
+      if (find()) x = ask(from, to, direct);
+    }
     if (x.status >= 400)
       throw new Error(`${url}: ${x.status} for bytes ${from}-${to}`);
     dbStats.requests = (dbStats.requests || 0) + 1;
@@ -1115,7 +1124,12 @@ try {
   };
   for (const [path, names] of Object.entries(ISTA_DATABASES)) {
     const urls = ISTA_DATA.flatMap((base) => names.map((name) => base + name));
-    lazyFile(FS, path, urls.find(there) || urls[0]);
+    const first = urls.find(there) || urls[0];
+    // the others of the same name, should the first one stop answering
+    const same = urls.filter(
+      (u) => u !== first && u.endsWith(first.slice(first.lastIndexOf('/')))
+    );
+    lazyFile(FS, path, [first, ...same]);
   }
   if (onPage) {
     // the threaded program runs its own loop and says when it is ready (istaReady)
