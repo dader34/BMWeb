@@ -15,8 +15,16 @@
  * Its "follows" answer a read with part of the last write to another id, as
  * a motor reports the position it was sent to:
  * { "d941": { "from": "d86e", "bytes": [2, 4], "times": 2 } }.
+ * Its "results" answer routines with what follows the routine id, keyed by
+ * id ("10ab"), sub-function and id ("030fff"), or those and the data the
+ * routine was started with ("030fff:ff10").
+ * Its "swt" holds its enabling codes (FSC): "apps" the software ids it
+ * knows (application number and upgrade index, 8 hex digits), "fsc" the codes
+ * stored by software id, "certs" its certificates by type (1 signature,
+ * 2 enabling codes, 3 root). Codes are kept as written, never checked.
  * --state FILE keeps what is written to the modules (coding data, stored
- * lists) across restarts.
+ * lists, enabling codes) across restarts.
+ * Connections that open with DoIP framing are answered in DoIP.
  * --port N and --control-port N move the car off 6801 and 6811, to run
  * several at once.
  * Made-up data.
@@ -130,6 +138,138 @@ const toHex = (held) =>
     ])
   );
 
+/** The routine of a unit's enabling codes (FSC); its option byte picks the step. */
+const SWT_ROUTINE = 0x0f1f;
+/** Its steps. */
+const SWT = {
+  SWIDS: 1,
+  SIGNATURE_ID: 3,
+  STATUS: 4,
+  CERT_CHECK: 5,
+  CERT_READ: 6,
+  FSC_WRITE: 7,
+  CERT_WRITE: 8,
+  FSC_CHECK: 9,
+  FSC_CANCEL: 10,
+  FSC_READ: 11,
+  PERIODIC_CHECK: 12,
+  UNIT_DATA: 13,
+  SIGNATURE_STATUS: 15,
+};
+/** Its results: done, no such code, bad parameter. */
+const SWT_OK = 0x00,
+  SWT_INVALID_FSC = 0xd1,
+  SWT_BAD_PARAM = 0xd6;
+/** Code and certificate states: none, accepted, cancelled. */
+const SWT_NONE = 0,
+  SWT_ACCEPTED = 2,
+  SWT_CANCELLED = 4;
+/** The type every stored code reports: classic, full. */
+const SWT_CLASSIC_FULL = 2;
+/** Certificate types. */
+const CERT_SIGNATURE = '1',
+  CERT_FSC = '2',
+  CERT_ROOT = '3';
+
+/**
+ * A profile's enabling codes as the module keeps them.
+ * @param {{apps?: string[], fsc?: Record<string, string>, certs?: Record<string, string>}} swt
+ */
+function swtFrom(swt) {
+  return {
+    apps: swt.apps || [],
+    fsc: Object.fromEntries(
+      Object.entries(swt.fsc || {}).map(([id, data]) => [
+        id,
+        { data, status: SWT_ACCEPTED },
+      ])
+    ),
+    certs: { ...swt.certs },
+  };
+}
+
+/**
+ * The answer to the enabling-code routine.
+ * @param {Object} module
+ * @param {number[]} rest The request after its service byte.
+ */
+function swtAnswer(module, rest) {
+  const swt = module.swt;
+  const [, , , step, ...args] = rest;
+  const head = (result, ...data) =>
+    Buffer.concat([
+      Buffer.from([0x71, ...rest.slice(0, 4), result]),
+      ...data.map((d) => Buffer.from(d)),
+    ]);
+  const hex = (bytes) => Buffer.from(bytes).toString('hex');
+  const certState = (type) => (swt.certs[type] ? SWT_ACCEPTED : SWT_NONE);
+  // software id, and the code stored under it
+  const id = (at) => hex(args.slice(at, at + 4));
+  const code = swt.fsc[id(0)];
+  switch (step) {
+    case SWT.SWIDS:
+      return head(
+        SWT_OK,
+        [0x01],
+        Buffer.concat(swt.apps.map((a) => Buffer.from(a, 'hex')))
+      );
+    case SWT.STATUS: {
+      const ids = [...new Set([...swt.apps, ...Object.keys(swt.fsc)])];
+      return head(
+        SWT_OK,
+        [certState(CERT_ROOT), certState(CERT_SIGNATURE), SWT_ACCEPTED],
+        ...ids.map((a) => [
+          ...Buffer.from(a, 'hex'),
+          certState(CERT_FSC),
+          swt.fsc[a] ? swt.fsc[a].status : SWT_NONE,
+          SWT_CLASSIC_FULL,
+        ])
+      );
+    }
+    case SWT.SIGNATURE_STATUS:
+      return head(
+        SWT_OK,
+        ...swt.apps.map((a) => [...Buffer.from(a, 'hex'), SWT_ACCEPTED])
+      );
+    case SWT.CERT_READ: {
+      const cert = swt.certs[String(args[0])];
+      return cert
+        ? head(SWT_OK, Buffer.from(cert, 'hex'))
+        : head(SWT_BAD_PARAM);
+    }
+    case SWT.CERT_CHECK:
+      return head(swt.certs[String(args[0])] ? SWT_OK : SWT_BAD_PARAM);
+    case SWT.CERT_WRITE:
+      swt.certs[String(args[0])] = hex(args.slice(5));
+      saveState();
+      return head(SWT_OK);
+    case SWT.FSC_WRITE:
+      swt.fsc[id(0)] = { data: hex(args.slice(4)), status: SWT_ACCEPTED };
+      saveState();
+      return head(SWT_OK);
+    case SWT.FSC_READ:
+      return code
+        ? head(SWT_OK, Buffer.from(code.data, 'hex'))
+        : head(SWT_INVALID_FSC);
+    case SWT.FSC_CHECK:
+    case SWT.PERIODIC_CHECK:
+      return head(
+        code && code.status === SWT_ACCEPTED ? SWT_OK : SWT_INVALID_FSC
+      );
+    case SWT.FSC_CANCEL:
+      if (!code) return head(SWT_INVALID_FSC);
+      code.status = SWT_CANCELLED;
+      saveState();
+      return head(SWT_OK);
+    case SWT.SIGNATURE_ID:
+    case SWT.UNIT_DATA:
+      return head(SWT_OK);
+    default:
+      // a unit older than the version read
+      return Buffer.from([0x7f, 0x31, OUT_OF_RANGE]);
+  }
+}
+
 const profileAt = process.argv.indexOf('--profile');
 if (profileAt > 0) {
   const profile = JSON.parse(readFileSync(process.argv[profileAt + 1], 'utf8'));
@@ -139,6 +279,8 @@ if (profileAt > 0) {
     if (known) {
       Object.assign(known.reads, reads);
       known.lists = fromHex(m.lists);
+      known.results = m.results;
+      if (m.swt) known.swt = swtFrom(m.swt);
     } else
       MODULES[parseInt(addr, 16)] = {
         name: m.name,
@@ -153,6 +295,8 @@ if (profileAt > 0) {
             { ...f, from: parseInt(f.from, 16) },
           ])
         ),
+        swt: m.swt && swtFrom(m.swt),
+        results: m.results,
       };
   }
 }
@@ -162,7 +306,7 @@ const stateAt = process.argv.indexOf('--state');
 const STATE_FILE = stateAt > 0 ? process.argv[stateAt + 1] : null;
 if (STATE_FILE && fs.existsSync(STATE_FILE)) {
   const kept = JSON.parse(readFileSync(STATE_FILE, 'utf8'));
-  for (const [addr, { written, lists, flashes }] of Object.entries(kept)) {
+  for (const [addr, { written, lists, flashes, swt }] of Object.entries(kept)) {
     const module = MODULES[parseInt(addr, 16)];
     if (!module) continue;
     module.written = fromHex(written);
@@ -170,6 +314,7 @@ if (STATE_FILE && fs.existsSync(STATE_FILE)) {
     // flashes taken are not taken again
     module.flashes = flashes || 0;
     module.flashed?.splice(0, module.flashes);
+    if (swt) module.swt = swt;
   }
 }
 
@@ -178,11 +323,12 @@ function saveState() {
   if (!STATE_FILE) return;
   const all = {};
   for (const [addr, module] of Object.entries(MODULES)) {
-    if (!module.written && !module.lists) continue;
+    if (!module.written && !module.lists && !module.swt) continue;
     all[Number(addr).toString(16)] = {
       written: toHex(module.written),
       lists: toHex(module.lists),
       ...(module.flashes ? { flashes: module.flashes } : {}),
+      swt: module.swt,
     };
   }
   fs.writeFileSync(STATE_FILE, JSON.stringify(all));
@@ -614,6 +760,21 @@ function answer(unit, req) {
       console.log(`${module.name}: flashed, ${module.received} bytes received`);
       module.received = 0;
     }
+    if (routine === SWT_ROUTINE && module.swt) return swtAnswer(module, rest);
+    // kept results: by sub-function, id and what the routine was started
+    // with (030fff:ff10), by sub-function and id (030fff), or by id (10ab)
+    const id = routine.toString(16).padStart(4, '0');
+    const sub = rest[0].toString(16).padStart(2, '0') + id;
+    if (rest[0] === 1)
+      (now.started ||= {})[id] = Buffer.from(rest.slice(3)).toString('hex');
+    const results = module.results || {};
+    const kept =
+      results[`${sub}:${now.started?.[id]}`] ?? results[sub] ?? results[id];
+    if (kept !== undefined)
+      return Buffer.concat([
+        Buffer.from([0x71, ...rest.slice(0, 3)]),
+        Buffer.from(kept, 'hex'),
+      ]);
     // the tester then treats the unit as one without them
     if (NOT_FITTED.includes(routine))
       return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
@@ -701,12 +862,99 @@ function captured(conn, way, from, to, data) {
   );
 }
 
+/** DoIP payload types: routing activation, alive check, diagnostic message and its receipt. */
+const DOIP = {
+  ACTIVATE: 0x0005,
+  ACTIVATED: 0x0006,
+  ALIVE: 0x0007,
+  ALIVE_ANSWER: 0x0008,
+  MESSAGE: 0x8001,
+  RECEIPT: 0x8002,
+};
+/** The gateway's DoIP address; units take their diagnostic address. */
+const DOIP_GATEWAY = 0x0010;
+
+/** Whether a connection's first bytes are a DoIP header (version, then its inverse). */
+const isDoip = (b) =>
+  (b[0] === 0x02 || b[0] === 0x03) && b[1] === (~b[0] & 0xff);
+
+/**
+ * One DoIP frame.
+ * @param {number} type
+ * @param {Buffer} payload
+ */
+function doipFrame(type, payload) {
+  const head = Buffer.from([0x03, 0xfc, 0, 0, 0, 0, 0, 0]);
+  head.writeUInt16BE(type, 2);
+  head.writeUInt32BE(payload.length, 4);
+  return Buffer.concat([head, payload]);
+}
+
+/**
+ * Answers the whole DoIP frames in a connection's buffer, as the gateway does
+ * for the units behind it; returns what is left.
+ * @param {import('node:net').Socket} s
+ * @param {number} conn
+ * @param {Buffer} buf
+ */
+function doipFrames(s, conn, buf) {
+  while (buf.length >= 8 && buf.length >= 8 + buf.readUInt32BE(4)) {
+    const type = buf.readUInt16BE(2);
+    const body = buf.subarray(8, 8 + buf.readUInt32BE(4));
+    buf = buf.subarray(8 + body.length);
+    if (type === DOIP.ACTIVATE) {
+      // routing activated for the tester that asked
+      const reply = Buffer.alloc(9);
+      body.copy(reply, 0, 0, 2);
+      reply.writeUInt16BE(DOIP_GATEWAY, 2);
+      reply[4] = 0x10;
+      s.write(doipFrame(DOIP.ACTIVATED, reply));
+    } else if (type === DOIP.ALIVE) {
+      s.write(doipFrame(DOIP.ALIVE_ANSWER, Buffer.from([0x0e, 0xf4])));
+    } else if (type === DOIP.MESSAGE && body.length >= 5) {
+      const tester = body.readUInt16BE(0);
+      const target = body.readUInt16BE(2);
+      const req = [...body.subarray(4)];
+      captured(conn, '->', tester & 0xff, target & 0xff, req);
+      s.write(
+        doipFrame(
+          DOIP.RECEIPT,
+          Buffer.concat([
+            body.subarray(2, 4),
+            body.subarray(0, 2),
+            Buffer.from([0]),
+          ])
+        )
+      );
+      const unit = target & 0xff;
+      const from =
+        unit === FUNCTIONAL ? Object.keys(MODULES).map(Number) : [unit];
+      for (const u of from) {
+        const r = answer(u, req);
+        if (!r || (unit === FUNCTIONAL && r[0] === 0x7f)) continue;
+        captured(conn, '<-', u, tester & 0xff, r);
+        const addr = Buffer.alloc(4);
+        addr.writeUInt16BE((target & 0xff00) | u, 0);
+        addr.writeUInt16BE(tester, 2);
+        s.write(doipFrame(DOIP.MESSAGE, Buffer.concat([addr, r])));
+      }
+    }
+  }
+  return buf;
+}
+
 // diagnostic requests: a receipt, then the answer from the unit asked
 createServer((s) => {
   const conn = ++connections;
   let buf = Buffer.alloc(0);
   s.on('data', (d) => {
     buf = Buffer.concat([buf, d]);
+    // the newer cars' units are reached over DoIP on the same port
+    if (s.doip || (buf.length >= 2 && isDoip(buf))) {
+      s.doip = true;
+      buf = doipFrames(s, conn, buf);
+      return;
+    }
     while (buf.length >= 6 && buf.length >= 6 + buf.readUInt32BE(0)) {
       const len = buf.readUInt32BE(0);
       const body = buf.subarray(6, 6 + len);
