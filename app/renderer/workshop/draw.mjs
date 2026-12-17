@@ -1309,7 +1309,7 @@ function tabs(el, n, kids) {
   // headers stand on one grid: those with their own spacing get none added,
   // and one that ISTA draws wider (the picked one) is drawn as the others are
   const px = (v) => parseFloat(v) || 0;
-  if (!headers.some((h) => px(h.style.marginRight) > 0)) {
+  if (headers.length && !headers.some((h) => px(h.style.marginRight) > 0)) {
     row.style.gap = TAB_GAP;
     const usual = headers.reduce((a, b) =>
       px(b.style.width) < px(a.style.width) ? b : a
