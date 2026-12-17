@@ -9,7 +9,8 @@
  * A module's "lists" are the lists it has stored (installed software and
  * the like), by list number as hex.
  * A module's "flashed" is a list of reads, one per flash it takes: each
- * replaces its reads when that flash has been checked. Its "faults" are the
+ * replaces its reads when that flash has been checked, and --state keeps it.
+ * Its "faults" are the
  * fault codes it has stored (hex, 3 bytes each) until they are cleared.
  * Its "follows" answer a read with part of the last write to another id, as
  * a motor reports the position it was sent to:
@@ -107,6 +108,8 @@ const MODULES = {
       0xf186: Buffer.from([0x01]),
       // the layout version of the stored list of installed software; the engine writes 4, 5 or 6
       0x3f1a: Buffer.from([0x05]),
+      // IP settings, read before flashing: IPv4, address, mask, default gateway; loopback, where the tester reaches it
+      0x172a: Buffer.from([0x00, 127, 0, 0, 1, 255, 0, 0, 0, 0, 0, 0, 0]),
     },
   },
 };
@@ -155,15 +158,18 @@ if (profileAt > 0) {
 }
 
 const stateAt = process.argv.indexOf('--state');
-/** The file what is written to the modules is kept in across restarts, if any: by module, its written identifiers and stored lists as hex. */
+/** The file what is written to the modules is kept in across restarts, if any: by module, its written identifiers and stored lists as hex, and how many flashes it has taken. */
 const STATE_FILE = stateAt > 0 ? process.argv[stateAt + 1] : null;
 if (STATE_FILE && fs.existsSync(STATE_FILE)) {
   const kept = JSON.parse(readFileSync(STATE_FILE, 'utf8'));
-  for (const [addr, { written, lists }] of Object.entries(kept)) {
+  for (const [addr, { written, lists, flashes }] of Object.entries(kept)) {
     const module = MODULES[parseInt(addr, 16)];
     if (!module) continue;
     module.written = fromHex(written);
     module.lists = { ...module.lists, ...fromHex(lists) };
+    // flashes taken are not taken again
+    module.flashes = flashes || 0;
+    module.flashed?.splice(0, module.flashes);
   }
 }
 
@@ -176,6 +182,7 @@ function saveState() {
     all[Number(addr).toString(16)] = {
       written: toHex(module.written),
       lists: toHex(module.lists),
+      ...(module.flashes ? { flashes: module.flashes } : {}),
     };
   }
   fs.writeFileSync(STATE_FILE, JSON.stringify(all));
@@ -594,7 +601,10 @@ function answer(unit, req) {
     } else if (routine === 0x1003 && now.session === EXTENDED) now.state = 0x84;
     // the closing check of a flash: the module now holds what that flash brought
     if (routine === 0xff01 && module.received && module.flashed?.length) {
-      Object.assign(module.reads, module.flashed.shift());
+      // kept as written, so the state file holds the new software
+      Object.assign((module.written ||= {}), module.flashed.shift());
+      module.flashes = (module.flashes || 0) + 1;
+      saveState();
       console.log(`${module.name}: flashed, ${module.received} bytes received`);
       module.received = 0;
     }
