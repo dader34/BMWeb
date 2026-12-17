@@ -3,7 +3,7 @@
  * Loads first; the rest of the core reads it.
  */
 
-/* exported API, THEMES, DEFAULT_THEME, itemLabel, testerOn, testerUnlock */
+/* exported API, THEMES, DEFAULT_THEME, itemLabel, testerOn, testerLocal, testerUnlock */
 
 /**
  * Base URL of the diagnostic engine, answered in-page by the fetch shim; `?api=` overrides.
@@ -74,7 +74,20 @@ const TESTER_CODE_SHA256 =
  * @returns {boolean}
  */
 function testerOn() {
-  return Settings.get('testerNcs', false) === true;
+  return testerLocal() || Settings.get('testerNcs', false) === true;
+}
+
+/**
+ * Whether this page is served from this computer (development), where tester
+ * access is always on.
+ * @returns {boolean}
+ */
+function testerLocal() {
+  try {
+    return /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/.test(location.hostname);
+  } catch {
+    return false;
+  }
 }
 
 /**
