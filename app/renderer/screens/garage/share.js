@@ -173,6 +173,7 @@ async function showGarageSharedReport(payload) {
   lastScreen = () => showGarageSharedReport(payload);
   setCrumbs([
     { label: 'Vehicles', fn: showChassis },
+    { label: 'Apps', fn: showApps },
     { label: 'Garage', fn: showGarage },
     { label: 'Shared report' },
   ]);

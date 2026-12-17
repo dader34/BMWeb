@@ -69,7 +69,11 @@ function garageCarBits(car) {
  */
 async function showGarage() {
   lastScreen = showGarage;
-  setCrumbs([{ label: 'Vehicles', fn: showChassis }, { label: 'Garage' }]);
+  setCrumbs([
+    { label: 'Vehicles', fn: showChassis },
+    { label: 'Apps', fn: showApps },
+    { label: 'Garage' },
+  ]);
   document.body.classList.add('apps-section'); // After setCrumbs, which clears it.
   sbLeft.textContent = 'garage';
   view.innerHTML = head(
@@ -114,7 +118,7 @@ async function showGarage() {
       label: garageCarLabel(c).split(' ')[0],
       fn: () => showGarageCar(c.id),
     })),
-    garageBackAction(showChassis),
+    garageBackAction(showApps),
   ]);
 }
 
@@ -182,6 +186,7 @@ function showGarageAdd() {
       'Enter your VIN, or identify the vehicle by series, body and model, to keep it in the garage.',
     crumbs: [
       { label: 'Vehicles', fn: showChassis },
+      { label: 'Apps', fn: showApps },
       { label: 'Garage', fn: showGarage },
       { label: 'Add' },
     ],
@@ -203,6 +208,7 @@ async function showGarageAddChassis() {
   lastScreen = showGarageAddChassis;
   setCrumbs([
     { label: 'Vehicles', fn: showChassis },
+    { label: 'Apps', fn: showApps },
     { label: 'Garage', fn: showGarage },
     { label: 'Add' },
   ]);
