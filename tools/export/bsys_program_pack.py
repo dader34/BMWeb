@@ -4,7 +4,10 @@
   tools/export/bsys_program_pack.py ESYS_INSTALL HELPER_JARS PSDZDATA MANIFEST OUT.zip
 
 ESYS_INSTALL is an unpacked E-Sys installer (its app folder and its data
-folder), HELPER_JARS the output of tools/bsys/build.sh, PSDZDATA a psdzdata
+folder), HELPER_JARS the output of tools/bsys/build.sh plus a jakarta/ folder
+with JAXB 4 (jakarta.xml.bind-api, jaxb-runtime, jaxb-core, jakarta.activation-api,
+angus-activation, as ISTA's PSdZ ships them; the KIS library needs them and
+E-Sys's Java 11 edition lacks them), PSDZDATA a psdzdata
 folder, MANIFEST the mirrors' list of every psdzdata file (path ->
 [sha256, size, pack, offset, length]). The page fetches the zip from the mirrors as
 esys/<version>/program-<n>.zip and keeps its files in the browser. A changed
@@ -24,7 +27,10 @@ In the zip:
 import glob
 import json
 import os
+import re
+import subprocess
 import sys
+import tempfile
 import zipfile
 
 # E-Sys's own jar folders, in its start script's order
@@ -47,10 +53,15 @@ SETTINGS = {
     # the engine's own HTTP server needs a listener a browser does not have
     'HttpUpdate.Activation': 'false',
 }
+# the log viewer's folder: where E-Sys writes its logs (Path.Home/Logs)
+LOG_FOLDER = '<path>/files/data/Logs</path>'
 # the series data E-Sys reads at every start (its tables, and each series'
 # own tables); the rest is fetched when opened
 SEED = ('mapping', 'security', 'extLibs', 'mainseries/*/*/mapping', 'mainseries/*/*/*.*',
         'mainseries/*/*/odx/src/odx-c', 'mainseries/*/*/odx/src/odx-v')
+# series data jars rewritten for the browser's Java (tools/bsys/patch/Defaults.java)
+REWRITTEN = ('extLibs/kis.jar',)
+DEFAULTS_TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'bsys', 'patch', 'Defaults.java')
 
 
 def settings(text):
@@ -108,11 +119,18 @@ def main():
                 name = 'lib/' + os.path.relpath(jar, os.path.join(app, 'lib')).replace(os.sep, '/')
                 z.write(jar, name)
                 classpath.append(name)
+        for jar in sorted(glob.glob(os.path.join(helpers, 'jakarta', '*.jar'))):
+            name = 'lib/jakarta/' + os.path.basename(jar)
+            z.write(jar, name)
+            classpath.append(name)
         z.writestr('classpath.txt', '\n'.join(classpath) + '\n')
         for path in files_under(os.path.join(app, 'config')):
             name = 'home/esys/' + os.path.relpath(path, app).replace(os.sep, '/')
             if name.endswith('/Esys.properties'):
                 z.writestr(name, settings(open(path, encoding='latin-1').read()))
+            elif name.endswith('/logconfigs.xml'):
+                text = open(path, encoding='utf-8').read()
+                z.writestr(name, re.sub(r'<path>[^<]*</path>', LOG_FOLDER, text, count=1))
             else:
                 z.write(path, name)
         env = os.path.join(app, 'lib', 'environment')
@@ -133,7 +151,14 @@ def main():
         seeded = sorted(p for part in SEED for p in glob.glob(os.path.join(psdzdata, part)))
         for found in seeded:
             for path in [found] if os.path.isfile(found) else files_under(found):
-                z.write(path, 'psdzdata/' + os.path.relpath(path, psdzdata).replace(os.sep, '/'))
+                rel = os.path.relpath(path, psdzdata).replace(os.sep, '/')
+                if rel in REWRITTEN:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        made = os.path.join(tmp, os.path.basename(path))
+                        subprocess.run(['java', '--enable-preview', '--source', '23', DEFAULTS_TOOL, path, made], check=True)
+                        z.write(made, 'psdzdata/' + rel)
+                    continue
+                z.write(path, 'psdzdata/' + rel)
         z.writestr('psdz-index.json', index(manifest))
         count = len(z.namelist())
     print(f'{out}: {count} entries, {os.path.getsize(out) >> 20} MB')

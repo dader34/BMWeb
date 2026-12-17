@@ -8,6 +8,7 @@ import java.awt.GridLayout;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.util.Arrays;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
@@ -23,9 +24,11 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JTable;
+import javax.swing.Icon;
 import javax.swing.JTree;
 import javax.swing.MenuElement;
 import javax.swing.MenuSelectionManager;
+import javax.swing.filechooser.FileSystemView;
 import javax.swing.tree.DefaultMutableTreeNode;
 
 /**
@@ -37,6 +40,8 @@ import javax.swing.tree.DefaultMutableTreeNode;
 public final class WorkFiles {
     /** The folder the work files are in. */
     public static final File ROOT = new File("/files/data");
+    /** The Java runtime's own folders: files saved in the first are lost, the second is not the computer's. */
+    private static final List<File> RUNTIME_FOLDERS = List.of(new File("/files/uploads"), new File("/files/downloads"));
     /** Marks a menu that has its "Save to computer" entry. */
     private static final String ENTRY = "bmweb.save";
 
@@ -155,9 +160,11 @@ public final class WorkFiles {
         return files;
     }
 
-    /** Puts the two buttons beside a file dialog that has nothing there; whether it did. */
+    /** Puts the two buttons beside a file dialog that has nothing there, and opens it on the work files in place of the storage above them; whether it did. */
     public static boolean beside(JFileChooser chooser) {
         if (chooser.getAccessory() != null) return false;
+        chooser.setFileSystemView(new WithoutRuntimeFolders(chooser.getFileSystemView()));
+        if (ROOT.getParentFile().equals(chooser.getCurrentDirectory())) chooser.setCurrentDirectory(ROOT);
         JButton add = new JButton("Add file from computer...");
         add.addActionListener(e -> add(chooser));
         JButton save = new JButton("Save to computer");
@@ -170,6 +177,70 @@ public final class WorkFiles {
         side.add(buttons, BorderLayout.NORTH);
         chooser.setAccessory(side);
         return true;
+    }
+
+    /** The files a dialog lists, without the runtime's own folders. */
+    private static final class WithoutRuntimeFolders extends FileSystemView {
+        private final FileSystemView view;
+
+        WithoutRuntimeFolders(FileSystemView view) {
+            this.view = view;
+        }
+
+        @Override
+        public File[] getFiles(File dir, boolean useFileHiding) {
+            return Arrays.stream(view.getFiles(dir, useFileHiding)).filter(f -> !RUNTIME_FOLDERS.contains(f)).toArray(File[]::new);
+        }
+
+        @Override
+        public boolean isHiddenFile(File f) {
+            return RUNTIME_FOLDERS.contains(f) || view.isHiddenFile(f);
+        }
+
+        @Override
+        public File createNewFolder(File in) throws IOException {
+            return view.createNewFolder(in);
+        }
+
+        @Override
+        public File[] getRoots() {
+            return view.getRoots();
+        }
+
+        @Override
+        public File getHomeDirectory() {
+            return view.getHomeDirectory();
+        }
+
+        @Override
+        public File getDefaultDirectory() {
+            return view.getDefaultDirectory();
+        }
+
+        @Override
+        public File getParentDirectory(File f) {
+            return view.getParentDirectory(f);
+        }
+
+        @Override
+        public boolean isRoot(File f) {
+            return view.isRoot(f);
+        }
+
+        @Override
+        public Boolean isTraversable(File f) {
+            return view.isTraversable(f);
+        }
+
+        @Override
+        public String getSystemDisplayName(File f) {
+            return view.getSystemDisplayName(f);
+        }
+
+        @Override
+        public Icon getSystemIcon(File f) {
+            return view.getSystemIcon(f);
+        }
     }
 
     /** Shows the Work files window. */

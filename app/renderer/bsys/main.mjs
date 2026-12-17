@@ -6,27 +6,23 @@
  * - The series data is listed whole and fetched file by file (datafolder.mjs).
  * - Its TCP connections go through BMWeb's gateway program (bridge.mjs).
  */
-import { bridgeNatives, gatewayLink } from './bridge.mjs';
+import { bridgeNatives, gatewayLink, restartAsked } from './bridge.mjs';
 import { mountSeriesData, workingFolder } from './datafolder.mjs';
 
 const options = new URLSearchParams(location.search);
 
 /** The program's pack in a data folder, the browser storage it is kept in, and the entry naming the pack kept. */
-const PROGRAM_PACK = 'program-1.zip';
+const PROGRAM_PACK = 'program-2.zip';
 const PROGRAM_STORE = 'bmweb-bsys-program-v1';
 const PROGRAM_MARK = 'program-kept';
 /** The storage key the Apps hub leaves the data folders under. */
 const DATA_KEY = 'bmweb-bsys-data';
-/** The Java runtime's loader, and the Java version E-Sys is built for. */
+/** The Java runtime's loader, and the Java version: the series data's KIS library needs 17. */
 const RUNTIME = 'https://cjrtnc.leaningtech.com/5.0/loader.js';
-const JAVA_VERSION = 11;
+const JAVA_VERSION = 17;
 /** Where the Java version last run is kept, and the runtime's storage for /files. */
 const JAVA_RAN_KEY = 'bmweb-bsys-java';
 const JAVA_STORAGE = 'cjFS_/files/';
-/** A series' job library, the class file version it is built as (Java 17), and the one this Java takes (11). */
-const JOB_LIBRARY = /\/PSDZ_JOBS\.jar$/;
-const JOBS_BUILT_AS = 61;
-const JOBS_READ_AS = 55;
 /** Where Java sees the pack's files, and the file that marks this pack's home folder as in place. */
 const PACK_ROOT = '/str/';
 const HOME_MARK = `/files/bsys-home-${PROGRAM_PACK}.txt`;
@@ -50,6 +46,12 @@ const FETCH_SHARE = 0.25;
 const START_MS = 100000;
 /** Where the time the last start took is kept. */
 const START_MS_KEY = 'bmweb-bsys-start-ms';
+/**
+ * Where the series whose KIS data E-Sys gets are kept (comma-separated, e.g.
+ * F010); ?kis= sets them. E-Sys opens every series' KIS data at start, each
+ * hundreds of MB, so only these are shown to it.
+ */
+const KIS_KEY = 'bmweb-bsys-kis';
 
 /** The XML parser classes, named so Java does not search every jar for them at each parse. */
 const XML_PARSERS = [
@@ -57,6 +59,11 @@ const XML_PARSERS = [
   'javax.xml.parsers.SAXParserFactory=org.apache.xerces.jaxp.SAXParserFactoryImpl',
   'org.apache.xerces.xni.parser.XMLParserConfiguration=org.apache.xerces.parsers.XIncludeAwareParserConfiguration',
 ];
+
+/** How long the program waits on series data before the loading note shows, ms. */
+const FETCH_NOTE_MS = 400;
+/** How long the note stays once nothing waits, so it does not blink between files, ms. */
+const FETCH_NOTE_HIDE_MS = 1200;
 
 /** The loading note, in the look the other programs are shown in. */
 const loading = (() => {
@@ -262,30 +269,6 @@ async function javaStorageFresh() {
   localStorage.setItem(JAVA_RAN_KEY, String(JAVA_VERSION));
 }
 
-/** Job libraries already rewritten, by name. */
-const jobLibraries = new Map();
-
-/**
- * A job library as this Java can load it: its class files marked as the
- * older version. Every other file is passed through.
- */
-function asJavaReads(name, bytes) {
-  if (!JOB_LIBRARY.test(name)) return bytes;
-  if (!jobLibraries.has(name)) {
-    const files = globalThis.fflate.unzipSync(bytes);
-    for (const [entry, data] of Object.entries(files))
-      // a class file: magic number, minor version, major version
-      if (
-        entry.endsWith('.class') &&
-        data[7] === JOBS_BUILT_AS &&
-        data[6] === 0
-      )
-        data[7] = JOBS_READ_AS;
-    jobLibraries.set(name, globalThis.fflate.zipSync(files, { level: 0 }));
-  }
-  return jobLibraries.get(name);
-}
-
 /**
  * The series data's software units as the program's explorer for them reads
  * them: a folder per kind with "swe" in its name, and per unit a container
@@ -312,21 +295,66 @@ function unitsIndex(index) {
   return { packs: index.packs, tree };
 }
 
+/** Leaves in the series data only the KIS data of the series chosen. */
+function kisSeries(index) {
+  if (options.has('kis')) localStorage.setItem(KIS_KEY, options.get('kis'));
+  const wanted = (localStorage.getItem(KIS_KEY) || '').split(',');
+  const all = index.tree.kiswb || {};
+  for (const series of Object.keys(all))
+    if (!wanted.includes(series)) delete all[series];
+}
+
 /** A unit's container, from its description's bytes. */
 function asContainer(name, bytes) {
   const inside = name.slice(name.lastIndexOf('/') + 1).replace(/bsw$/, 'xml');
   return globalThis.fflate.zipSync({ [inside]: bytes }, { level: 0 });
 }
 
-/** A line at the foot of the page naming the series data file being fetched. */
+/**
+ * A note with a bar while the program waits on series data from the mirrors,
+ * so a slow fetch does not look like a hang. Shown after a short wait.
+ */
 function fetchingNote() {
-  const note = document.createElement('div');
-  note.style.cssText =
-    'position:fixed;left:8px;bottom:8px;z-index:40;padding:4px 10px;background:#202020;color:#f0f0f0;font:12px system-ui,sans-serif;border-radius:4px;display:none';
-  document.body.append(note);
-  return (name) => {
-    note.textContent = name ? `Fetching ${name}` : '';
-    note.style.display = name ? '' : 'none';
+  const box = document.createElement('div');
+  box.style.cssText =
+    'position:fixed;inset:0;z-index:40;display:none;place-items:center;pointer-events:none;background:rgba(0,0,0,.18)';
+  box.innerHTML =
+    '<div role="status" style=\'width:320px;background:#f3f3f3;border:1px solid #bcbcbc;border-radius:8px;box-shadow:0 8px 28px rgba(0,0,0,.45);font:12px "Segoe UI",system-ui,sans-serif;color:#1a1a1a\'>' +
+    '<div style="padding:7px 10px">Loading vehicle data</div>' +
+    '<div style="padding:14px 14px 16px"><div style="height:6px;background:#d9d9d9;border-radius:3px;overflow:hidden">' +
+    '<div data-bar style="height:100%;width:0;background:#0067c0;border-radius:3px;transition:width .2s"></div></div>' +
+    '<div data-count style="margin-top:10px;text-align:center"></div>' +
+    '<div data-name style="margin-top:4px;text-align:center;color:#606060;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div></div></div>';
+  document.body.append(box);
+  const bar = box.querySelector('[data-bar]');
+  const count = box.querySelector('[data-count]');
+  const name = box.querySelector('[data-name]');
+  let showing = 0;
+  let hiding = 0;
+  return ({ waiting, done, total, name: file }) => {
+    if (total) {
+      bar.style.width = `${Math.round((100 * done) / total)}%`;
+      count.textContent = `${done} of ${total} files`;
+    }
+    if (!waiting) {
+      // stays up across the short gaps between one file and the next
+      clearTimeout(showing);
+      showing = 0;
+      if (!hiding)
+        hiding = setTimeout(() => {
+          hiding = 0;
+          box.style.display = 'none';
+        }, FETCH_NOTE_HIDE_MS);
+      return;
+    }
+    clearTimeout(hiding);
+    hiding = 0;
+    name.textContent = file.slice(file.lastIndexOf('/') + 1);
+    if (box.style.display === 'none' && !showing)
+      showing = setTimeout(() => {
+        showing = 0;
+        box.style.display = 'grid';
+      }, FETCH_NOTE_MS);
   };
 }
 
@@ -354,6 +382,8 @@ async function start() {
   await globalThis.cheerpjInit({
     version: JAVA_VERSION,
     status: 'none',
+    // copy and paste go to and from the computer's clipboard
+    clipboardMode: 'system',
     natives: {
       ...bridgeNatives,
       Java_bmweb_esys_Start_shown: () => loading.done(),
@@ -383,8 +413,9 @@ async function start() {
     'The series data could not be set up.'
   );
   const index = JSON.parse(new TextDecoder().decode(files.get(DATA_INDEX)));
+  kisSeries(index);
   const fetching = fetchingNote();
-  mountSeriesData(DATA_MOUNT, index, seed, fetching, asJavaReads);
+  mountSeriesData(DATA_MOUNT, index, seed, fetching);
   mountSeriesData(
     UNITS_MOUNT,
     unitsIndex(index),
@@ -401,8 +432,9 @@ async function start() {
     .join(':');
   globalThis.cheerpjCreateDisplay(-1, -1, document.getElementById('display'));
   await globalThis.cheerpjRunMain('bmweb.esys.Start', classpath, MAIN);
-  // the program was closed
-  location.assign(await appsScreen());
+  // the program was closed, or restarts itself
+  if (restartAsked) location.reload();
+  else location.assign(await appsScreen());
 }
 
 start().catch((e) => {

@@ -9,16 +9,27 @@
  * A module's "lists" are the lists it has stored (installed software and
  * the like), by list number as hex.
  * A module's "flashed" is a list of reads, one per flash it takes: each
- * replaces its reads when that flash has been checked. Its "faults" are the
+ * replaces its reads when that flash has been checked, and --state keeps it.
+ * Its "faults" are the
  * fault codes it has stored (hex, 3 bytes each) until they are cleared.
  * Its "follows" answer a read with part of the last write to another id, as
  * a motor reports the position it was sent to:
  * { "d941": { "from": "d86e", "bytes": [2, 4], "times": 2 } }.
+ * Its "results" answer routines with what follows the routine id, keyed by
+ * id ("10ab"), sub-function and id ("030fff"), or those and the data the
+ * routine was started with ("030fff:ff10").
+ * Its "swt" holds its enabling codes (FSC): "apps" the software ids it
+ * knows (application number and upgrade index, 8 hex digits), "fsc" the codes
+ * stored by software id, "certs" its certificates by type (1 signature,
+ * 2 enabling codes, 3 root). Codes are kept as written, never checked.
  * --state FILE keeps what is written to the modules (coding data, stored
- * lists) across restarts.
+ * lists, enabling codes) across restarts.
+ * Connections that open with DoIP framing are answered in DoIP.
+ * --port N and --control-port N move the car off 6801 and 6811, to run
+ * several at once.
  * Made-up data.
  *
- *   node gateway/fake-car.mjs [--vin WBA...] [--profile car.json] [--state state.json]
+ *   node gateway/fake-car.mjs [--vin WBA...] [--profile car.json] [--state state.json] [--port N] [--control-port N]
  */
 import fs, { readFileSync } from 'node:fs';
 import { createSocket } from 'node:dgram';
@@ -27,9 +38,13 @@ import { randomBytes } from 'node:crypto';
 
 const vinAt = process.argv.indexOf('--vin');
 const VIN = vinAt > 0 ? process.argv[vinAt + 1] : 'WBAFR71C7BC263215';
-/** The car's ports, as a real one has them. */
-const DIAG_PORT = 6801;
-const CONTROL_PORT = 6811;
+/** The car's ports, as a real one has them, unless set. */
+const portArg = (flag, fallback) => {
+  const at = process.argv.indexOf(flag);
+  return at > 0 ? Number(process.argv[at + 1]) : fallback;
+};
+const DIAG_PORT = portArg('--port', 6801);
+const CONTROL_PORT = portArg('--control-port', 6811);
 /** HSFZ control words: diagnostic data, and the receipt for it. */
 const DATA = 0x0001;
 const ACK = 0x0002;
@@ -52,6 +67,9 @@ const ISTUFE = 'F010-10-12-503';
 /** The vehicle order: F10 535i, built 01/2011, as F010's profile table knows it (date code 0910, paint, upholstery, options). */
 const FA =
   '034194509904509b25d1421613b23cf784638524d04946125554d04934925124d44985134144d15144545595195154125506154d45546164195914165555975966585a18d6ba65b68d75906154d8610000';
+/** The vehicle profile the programming engine derives from that order. */
+const FP =
+  '01120001013480010006010101818101001e22010b80040100a6070100a7091c000e000f0011001600220023002400250026002d0036003b003c0042004f0050005d00600067009c00c100d100e302040263027f046208310b01008e0c0100b90d0101621101009b1301021415010b7f170106fd19010b7d1c010b6cff0103f1';
 
 /**
  * An I-level as the gateway stores it: series, year, month, 2-byte count.
@@ -93,10 +111,13 @@ const MODULES = {
       // current, last and factory I-level
       0x100b: Buffer.concat([ISTUFE, ISTUFE, ISTUFE].map(istufeBytes)),
       0x3f06: withLength(Buffer.from(FA, 'hex')),
+      0x3f09: withLength(Buffer.from(FP, 'hex')),
       // the default diagnostic session
       0xf186: Buffer.from([0x01]),
       // the layout version of the stored list of installed software; the engine writes 4, 5 or 6
       0x3f1a: Buffer.from([0x05]),
+      // IP settings, read before flashing: IPv4, address, mask, default gateway; loopback, where the tester reaches it
+      0x172a: Buffer.from([0x00, 127, 0, 0, 1, 255, 0, 0, 0, 0, 0, 0, 0]),
     },
   },
 };
@@ -117,6 +138,138 @@ const toHex = (held) =>
     ])
   );
 
+/** The routine of a unit's enabling codes (FSC); its option byte picks the step. */
+const SWT_ROUTINE = 0x0f1f;
+/** Its steps. */
+const SWT = {
+  SWIDS: 1,
+  SIGNATURE_ID: 3,
+  STATUS: 4,
+  CERT_CHECK: 5,
+  CERT_READ: 6,
+  FSC_WRITE: 7,
+  CERT_WRITE: 8,
+  FSC_CHECK: 9,
+  FSC_CANCEL: 10,
+  FSC_READ: 11,
+  PERIODIC_CHECK: 12,
+  UNIT_DATA: 13,
+  SIGNATURE_STATUS: 15,
+};
+/** Its results: done, no such code, bad parameter. */
+const SWT_OK = 0x00,
+  SWT_INVALID_FSC = 0xd1,
+  SWT_BAD_PARAM = 0xd6;
+/** Code and certificate states: none, accepted, cancelled. */
+const SWT_NONE = 0,
+  SWT_ACCEPTED = 2,
+  SWT_CANCELLED = 4;
+/** The type every stored code reports: classic, full. */
+const SWT_CLASSIC_FULL = 2;
+/** Certificate types. */
+const CERT_SIGNATURE = '1',
+  CERT_FSC = '2',
+  CERT_ROOT = '3';
+
+/**
+ * A profile's enabling codes as the module keeps them.
+ * @param {{apps?: string[], fsc?: Record<string, string>, certs?: Record<string, string>}} swt
+ */
+function swtFrom(swt) {
+  return {
+    apps: swt.apps || [],
+    fsc: Object.fromEntries(
+      Object.entries(swt.fsc || {}).map(([id, data]) => [
+        id,
+        { data, status: SWT_ACCEPTED },
+      ])
+    ),
+    certs: { ...swt.certs },
+  };
+}
+
+/**
+ * The answer to the enabling-code routine.
+ * @param {Object} module
+ * @param {number[]} rest The request after its service byte.
+ */
+function swtAnswer(module, rest) {
+  const swt = module.swt;
+  const [, , , step, ...args] = rest;
+  const head = (result, ...data) =>
+    Buffer.concat([
+      Buffer.from([0x71, ...rest.slice(0, 4), result]),
+      ...data.map((d) => Buffer.from(d)),
+    ]);
+  const hex = (bytes) => Buffer.from(bytes).toString('hex');
+  const certState = (type) => (swt.certs[type] ? SWT_ACCEPTED : SWT_NONE);
+  // software id, and the code stored under it
+  const id = (at) => hex(args.slice(at, at + 4));
+  const code = swt.fsc[id(0)];
+  switch (step) {
+    case SWT.SWIDS:
+      return head(
+        SWT_OK,
+        [0x01],
+        Buffer.concat(swt.apps.map((a) => Buffer.from(a, 'hex')))
+      );
+    case SWT.STATUS: {
+      const ids = [...new Set([...swt.apps, ...Object.keys(swt.fsc)])];
+      return head(
+        SWT_OK,
+        [certState(CERT_ROOT), certState(CERT_SIGNATURE), SWT_ACCEPTED],
+        ...ids.map((a) => [
+          ...Buffer.from(a, 'hex'),
+          certState(CERT_FSC),
+          swt.fsc[a] ? swt.fsc[a].status : SWT_NONE,
+          SWT_CLASSIC_FULL,
+        ])
+      );
+    }
+    case SWT.SIGNATURE_STATUS:
+      return head(
+        SWT_OK,
+        ...swt.apps.map((a) => [...Buffer.from(a, 'hex'), SWT_ACCEPTED])
+      );
+    case SWT.CERT_READ: {
+      const cert = swt.certs[String(args[0])];
+      return cert
+        ? head(SWT_OK, Buffer.from(cert, 'hex'))
+        : head(SWT_BAD_PARAM);
+    }
+    case SWT.CERT_CHECK:
+      return head(swt.certs[String(args[0])] ? SWT_OK : SWT_BAD_PARAM);
+    case SWT.CERT_WRITE:
+      swt.certs[String(args[0])] = hex(args.slice(5));
+      saveState();
+      return head(SWT_OK);
+    case SWT.FSC_WRITE:
+      swt.fsc[id(0)] = { data: hex(args.slice(4)), status: SWT_ACCEPTED };
+      saveState();
+      return head(SWT_OK);
+    case SWT.FSC_READ:
+      return code
+        ? head(SWT_OK, Buffer.from(code.data, 'hex'))
+        : head(SWT_INVALID_FSC);
+    case SWT.FSC_CHECK:
+    case SWT.PERIODIC_CHECK:
+      return head(
+        code && code.status === SWT_ACCEPTED ? SWT_OK : SWT_INVALID_FSC
+      );
+    case SWT.FSC_CANCEL:
+      if (!code) return head(SWT_INVALID_FSC);
+      code.status = SWT_CANCELLED;
+      saveState();
+      return head(SWT_OK);
+    case SWT.SIGNATURE_ID:
+    case SWT.UNIT_DATA:
+      return head(SWT_OK);
+    default:
+      // a unit older than the version read
+      return Buffer.from([0x7f, 0x31, OUT_OF_RANGE]);
+  }
+}
+
 const profileAt = process.argv.indexOf('--profile');
 if (profileAt > 0) {
   const profile = JSON.parse(readFileSync(process.argv[profileAt + 1], 'utf8'));
@@ -126,6 +279,8 @@ if (profileAt > 0) {
     if (known) {
       Object.assign(known.reads, reads);
       known.lists = fromHex(m.lists);
+      known.results = m.results;
+      if (m.swt) known.swt = swtFrom(m.swt);
     } else
       MODULES[parseInt(addr, 16)] = {
         name: m.name,
@@ -140,20 +295,26 @@ if (profileAt > 0) {
             { ...f, from: parseInt(f.from, 16) },
           ])
         ),
+        swt: m.swt && swtFrom(m.swt),
+        results: m.results,
       };
   }
 }
 
 const stateAt = process.argv.indexOf('--state');
-/** The file what is written to the modules is kept in across restarts, if any: by module, its written identifiers and stored lists as hex. */
+/** The file what is written to the modules is kept in across restarts, if any: by module, its written identifiers and stored lists as hex, and how many flashes it has taken. */
 const STATE_FILE = stateAt > 0 ? process.argv[stateAt + 1] : null;
 if (STATE_FILE && fs.existsSync(STATE_FILE)) {
   const kept = JSON.parse(readFileSync(STATE_FILE, 'utf8'));
-  for (const [addr, { written, lists }] of Object.entries(kept)) {
+  for (const [addr, { written, lists, flashes, swt }] of Object.entries(kept)) {
     const module = MODULES[parseInt(addr, 16)];
     if (!module) continue;
     module.written = fromHex(written);
     module.lists = { ...module.lists, ...fromHex(lists) };
+    // flashes taken are not taken again
+    module.flashes = flashes || 0;
+    module.flashed?.splice(0, module.flashes);
+    if (swt) module.swt = swt;
   }
 }
 
@@ -162,10 +323,12 @@ function saveState() {
   if (!STATE_FILE) return;
   const all = {};
   for (const [addr, module] of Object.entries(MODULES)) {
-    if (!module.written && !module.lists) continue;
+    if (!module.written && !module.lists && !module.swt) continue;
     all[Number(addr).toString(16)] = {
       written: toHex(module.written),
       lists: toHex(module.lists),
+      ...(module.flashes ? { flashes: module.flashes } : {}),
+      swt: module.swt,
     };
   }
   fs.writeFileSync(STATE_FILE, JSON.stringify(all));
@@ -195,16 +358,202 @@ function supply(did) {
   return counts;
 }
 
+/** A unit's serial number read, and the gateway's list of every unit's serial number. */
+const SERIAL_NUMBER = 0xf18c;
+const SERIAL_LIST = 0x3f05;
+
+/**
+ * A unit's serial number: its own read if it has one, else 10 characters
+ * made from its address and the VIN.
+ * @param {number} addr
+ * @returns {Buffer}
+ */
+function serialNumber(addr) {
+  const own = MODULES[addr].reads?.[SERIAL_NUMBER];
+  if (own) return own;
+  const hex = addr.toString(16).toUpperCase().padStart(2, '0');
+  return Buffer.from(`SN${hex}${VIN.slice(-6)}`, 'ascii');
+}
+
+/**
+ * The gateway's list of serial numbers: every unit by address with its
+ * serial number. A profile's own list for the gateway shows exchanged units.
+ * @returns {Buffer}
+ */
+function serialList() {
+  const units = Object.keys(MODULES).map(Number);
+  const count = Buffer.alloc(2);
+  count.writeUInt16BE(units.length);
+  return Buffer.concat([
+    count,
+    ...units.map((u) => Buffer.concat([Buffer.from([u]), serialNumber(u)])),
+  ]);
+}
+
+/** The unit that keeps a backup of the gateway's vehicle order and I-levels, and the two halves of the order it holds. */
+const VCM_BACKUP = 0x40;
+const BACKUP_FA_PARTS = [0x3f1c, 0x3f1d];
+const BACKUP_FA_PART_BYTES = 160;
+/** The gateway's vehicle order and I-levels, and the length of the I-levels without a signature. */
+const VCM_FA = 0x3f06;
+const VCM_ISTUFE = 0x100b;
+const ISTUFE_BYTES = 24;
+
+/**
+ * The backup unit's copy of the gateway's vehicle order or I-levels until
+ * its own are written, or null for any other read.
+ * @param {number} did
+ * @returns {Buffer|null}
+ */
+function backupRead(did) {
+  const gateway = MODULES[GATEWAY];
+  const kept = (id) => gateway.written?.[id] || gateway.reads[id];
+  if (did === VCM_ISTUFE) return kept(VCM_ISTUFE).subarray(0, ISTUFE_BYTES);
+  const part = BACKUP_FA_PARTS.indexOf(did);
+  if (part < 0) return null;
+  const record = kept(VCM_FA);
+  const fa = record.subarray(2, 2 + record.readUInt16BE(0));
+  const out = Buffer.alloc(BACKUP_FA_PART_BYTES);
+  fa.subarray(part * BACKUP_FA_PART_BYTES).copy(out);
+  return out;
+}
+
 /** The routine that asks where a stored list (installed software, vehicle order) may be written. */
 const LIST_ENTRY = 0x0200;
 /** Routines the modules do not have: the status block of the key master and of a key client, and the status of a unit's enabling codes. */
 const NOT_FITTED = [0x0215, 0x0233, 0x0f1f];
 /** The routine run before and after a stored list is transferred. */
 const LIST_PROCESSING = 0x7000;
+/** The gateway's routine that takes the VIN from the unit that holds the master VIN. */
+const MASTER_VIN = 0x1007;
+/** The gateway's routine that checks every unit's identity and rebuilds the list of installed software. */
+const GENERATE_SVT = 0x0207;
+/** A unit's identity check result in that list: identity correct. */
+const IDENTITY_OK = 0x01;
+/** The gateway's stored lists: target software, installed software. */
+const SVT_SOLL = 1;
+const SVT_IST = 2;
+/** How a unit is entered in that list when the old list does not name it: UDS unit, on one bus. */
+const SVT_UNIT_FLAGS = [0x87, 0x02];
+const SVT_UNIT_BUS = 0x01;
+/** A unit's software identification read. */
+const SVK = 0xf101;
+
+/** A unit's current software identification, or undefined for a unit without one. */
+const svkOf = (u) => MODULES[u].written?.[SVK] || MODULES[u].reads?.[SVK];
+/** The units the installed-software list names: those with a software identification. */
+const svtUnits = () =>
+  Object.keys(MODULES)
+    .map(Number)
+    .filter(svkOf)
+    .sort((a, b) => a - b);
+
+/**
+ * A unit's software identification as the list keeps it: its read without
+ * the fingerprint between the header and the parts.
+ * @param {Buffer} svk - the unit's 22 F101 answer
+ */
+function listedSvk(svk) {
+  const parts = svk.readUInt16BE(2);
+  return Buffer.concat([
+    svk.subarray(0, 4),
+    svk.subarray(svk.length - parts * 8),
+  ]);
+}
+
+/**
+ * Rebuilds the gateway's list of installed software from every unit's
+ * current software identification, keeping each unit's flags and buses from
+ * the old list. The new list is unsigned.
+ */
+function rebuildSvt() {
+  const gateway = MODULES[GATEWAY];
+  const old = gateway.lists?.[SVT_IST];
+  const kept = new Map();
+  let version = gateway.reads[0x3f1a][0];
+  let tail = Buffer.alloc(10);
+  if (old) {
+    const mvt = old.subarray(2, 2 + old.readUInt16BE(0));
+    version = mvt[0];
+    const count = mvt.readUInt16BE(1);
+    const at = (i) => mvt.readUInt16BE(3 + 2 * i);
+    const end = at(count);
+    for (let i = 0; i < count; i++) {
+      const entry = mvt.subarray(at(i), i + 1 < count ? at(i + 1) : end);
+      const das = entry[2];
+      const buses = entry[3 + das];
+      kept.set(entry[3], entry.subarray(0, 4 + das + buses));
+    }
+    // the HO signature and date
+    tail = mvt.subarray(end, end + 10);
+  }
+  const units = svtUnits();
+  const entries = units.map((u) => {
+    const head =
+      kept.get(u) || Buffer.from([...SVT_UNIT_FLAGS, 1, u, 1, SVT_UNIT_BUS]);
+    return Buffer.concat([head, listedSvk(svkOf(u))]);
+  });
+  const header = Buffer.alloc(5 + 2 * units.length);
+  header[0] = version;
+  header.writeUInt16BE(units.length, 1);
+  let offset = header.length;
+  entries.forEach((e, i) => {
+    header.writeUInt16BE(offset, 3 + 2 * i);
+    offset += e.length;
+  });
+  header.writeUInt16BE(offset, 3 + 2 * units.length);
+  (gateway.lists ||= {})[SVT_IST] = withLength(
+    Buffer.concat([header, ...entries, tail])
+  );
+  saveState();
+}
+
+/**
+ * A module's stored list by name. The gateway builds its installed-software
+ * list when it has none, and its target list is the installed one until a
+ * target is written.
+ * @param {Object} module
+ * @param {number} name
+ * @returns {Buffer|undefined}
+ */
+function storedList(module, name) {
+  const stored = module.lists && module.lists[name];
+  if (stored || module !== MODULES[GATEWAY]) return stored;
+  if (name !== SVT_SOLL && name !== SVT_IST) return undefined;
+  if (!module.lists?.[SVT_IST]) rebuildSvt();
+  return module.lists[SVT_IST];
+}
+
+/**
+ * The answer to the identity check: a start rebuilds the list and finishes
+ * at once; its results give every listed unit with its check result.
+ * @param {number[]} rest The request after its service byte.
+ */
+function generateSvt(rest) {
+  const head = Buffer.from([0x71, rest[0], rest[1], rest[2]]);
+  if (rest[0] !== 0x03) {
+    rebuildSvt();
+    return Buffer.concat([head, Buffer.from([0x00])]);
+  }
+  const units = svtUnits();
+  const count = Buffer.alloc(2);
+  count.writeUInt16BE(units.length);
+  return Buffer.concat([
+    head,
+    count,
+    Buffer.from(units.flatMap((u) => [u, IDENTITY_OK])),
+  ]);
+}
+
 /** The most bytes of a stored list a module takes. */
 const LIST_BYTES = 0x8000;
 /** How a transfer of a stored list gives its address and size: a 1-byte list name, a 4-byte size. */
 const LIST_TRANSFER = 0x41;
+
+/** The coding stamp a module keeps: written after each coding, read before. */
+const CODING_STAMP = 0x37fe;
+/** The stamp of a module not coded here yet: the last 7 characters of the VIN, as the tester writes it. */
+const FACTORY_STAMP = Buffer.from(VIN.slice(-7), 'ascii');
 
 /**
  * The answer to a list entry request: the entry is open, uncompressed, and
@@ -214,7 +563,7 @@ const LIST_TRANSFER = 0x41;
  * @param {number[]} rest The request after its service byte.
  */
 function listEntry(module, rest) {
-  const stored = module.lists && module.lists[rest[rest.length - 1]];
+  const stored = storedList(module, rest[rest.length - 1]);
   const size = Buffer.alloc(4);
   size.writeUInt32BE(stored ? stored.length : LIST_BYTES);
   return Buffer.concat([
@@ -301,7 +650,16 @@ function answer(unit, req) {
                   : followed(module, did) ||
                     (module.written && module.written[did]) ||
                     (module.reads && module.reads[did]) ||
-                    supply(did);
+                    supply(did) ||
+                    (did === SERIAL_NUMBER &&
+                      serialNumber(
+                        unit === GATEWAY_ROUTING ? GATEWAY : unit
+                      )) ||
+                    (did === SERIAL_LIST &&
+                      module === MODULES[GATEWAY] &&
+                      serialList()) ||
+                    (module === MODULES[VCM_BACKUP] && backupRead(did)) ||
+                    (did === CODING_STAMP ? FACTORY_STAMP : null);
     if (!data) return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
     return Buffer.concat([Buffer.from([0x62, rest[0], rest[1]]), data]);
   }
@@ -343,7 +701,7 @@ function answer(unit, req) {
     return Buffer.from([0x74, 0x20, MAX_BLOCK >> 8, MAX_BLOCK & 0xff]);
   }
   if (sid === 0x35 && rest[1] === LIST_TRANSFER) {
-    const stored = module.lists && module.lists[rest[2]];
+    const stored = storedList(module, rest[2]);
     if (!stored) return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
     now.list = { left: stored };
     return Buffer.from([0x75, 0x20, MAX_BLOCK >> 8, MAX_BLOCK & 0xff]);
@@ -395,17 +753,41 @@ function answer(unit, req) {
     } else if (routine === 0x1003 && now.session === EXTENDED) now.state = 0x84;
     // the closing check of a flash: the module now holds what that flash brought
     if (routine === 0xff01 && module.received && module.flashed?.length) {
-      Object.assign(module.reads, module.flashed.shift());
+      // kept as written, so the state file holds the new software
+      Object.assign((module.written ||= {}), module.flashed.shift());
+      module.flashes = (module.flashes || 0) + 1;
+      saveState();
       console.log(`${module.name}: flashed, ${module.received} bytes received`);
       module.received = 0;
     }
+    if (routine === SWT_ROUTINE && module.swt) return swtAnswer(module, rest);
+    // kept results: by sub-function, id and what the routine was started
+    // with (030fff:ff10), by sub-function and id (030fff), or by id (10ab)
+    const id = routine.toString(16).padStart(4, '0');
+    const sub = rest[0].toString(16).padStart(2, '0') + id;
+    if (rest[0] === 1)
+      (now.started ||= {})[id] = Buffer.from(rest.slice(3)).toString('hex');
+    const results = module.results || {};
+    const kept =
+      results[`${sub}:${now.started?.[id]}`] ?? results[sub] ?? results[id];
+    if (kept !== undefined)
+      return Buffer.concat([
+        Buffer.from([0x71, ...rest.slice(0, 3)]),
+        Buffer.from(kept, 'hex'),
+      ]);
     // the tester then treats the unit as one without them
     if (NOT_FITTED.includes(routine))
       return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
     if (routine === LIST_ENTRY) return listEntry(module, rest);
-    // the flash check and the list processing steps answer 1 for a correct result; the others answer 0
+    if (routine === GENERATE_SVT && module === MODULES[GATEWAY])
+      return generateSvt(rest);
+    // the flash check, the list processing steps and the VIN update answer 1 for a correct result; the others answer 0
     const result =
-      routine === 0xff01 || routine === LIST_PROCESSING ? 0x01 : 0x00;
+      routine === 0xff01 ||
+      routine === LIST_PROCESSING ||
+      routine === MASTER_VIN
+        ? 0x01
+        : 0x00;
     return Buffer.from([0x71, rest[0], rest[1], rest[2], result]);
   }
   // security access: a random seed, as a real unit gives; any key is taken
@@ -480,12 +862,99 @@ function captured(conn, way, from, to, data) {
   );
 }
 
+/** DoIP payload types: routing activation, alive check, diagnostic message and its receipt. */
+const DOIP = {
+  ACTIVATE: 0x0005,
+  ACTIVATED: 0x0006,
+  ALIVE: 0x0007,
+  ALIVE_ANSWER: 0x0008,
+  MESSAGE: 0x8001,
+  RECEIPT: 0x8002,
+};
+/** The gateway's DoIP address; units take their diagnostic address. */
+const DOIP_GATEWAY = 0x0010;
+
+/** Whether a connection's first bytes are a DoIP header (version, then its inverse). */
+const isDoip = (b) =>
+  (b[0] === 0x02 || b[0] === 0x03) && b[1] === (~b[0] & 0xff);
+
+/**
+ * One DoIP frame.
+ * @param {number} type
+ * @param {Buffer} payload
+ */
+function doipFrame(type, payload) {
+  const head = Buffer.from([0x03, 0xfc, 0, 0, 0, 0, 0, 0]);
+  head.writeUInt16BE(type, 2);
+  head.writeUInt32BE(payload.length, 4);
+  return Buffer.concat([head, payload]);
+}
+
+/**
+ * Answers the whole DoIP frames in a connection's buffer, as the gateway does
+ * for the units behind it; returns what is left.
+ * @param {import('node:net').Socket} s
+ * @param {number} conn
+ * @param {Buffer} buf
+ */
+function doipFrames(s, conn, buf) {
+  while (buf.length >= 8 && buf.length >= 8 + buf.readUInt32BE(4)) {
+    const type = buf.readUInt16BE(2);
+    const body = buf.subarray(8, 8 + buf.readUInt32BE(4));
+    buf = buf.subarray(8 + body.length);
+    if (type === DOIP.ACTIVATE) {
+      // routing activated for the tester that asked
+      const reply = Buffer.alloc(9);
+      body.copy(reply, 0, 0, 2);
+      reply.writeUInt16BE(DOIP_GATEWAY, 2);
+      reply[4] = 0x10;
+      s.write(doipFrame(DOIP.ACTIVATED, reply));
+    } else if (type === DOIP.ALIVE) {
+      s.write(doipFrame(DOIP.ALIVE_ANSWER, Buffer.from([0x0e, 0xf4])));
+    } else if (type === DOIP.MESSAGE && body.length >= 5) {
+      const tester = body.readUInt16BE(0);
+      const target = body.readUInt16BE(2);
+      const req = [...body.subarray(4)];
+      captured(conn, '->', tester & 0xff, target & 0xff, req);
+      s.write(
+        doipFrame(
+          DOIP.RECEIPT,
+          Buffer.concat([
+            body.subarray(2, 4),
+            body.subarray(0, 2),
+            Buffer.from([0]),
+          ])
+        )
+      );
+      const unit = target & 0xff;
+      const from =
+        unit === FUNCTIONAL ? Object.keys(MODULES).map(Number) : [unit];
+      for (const u of from) {
+        const r = answer(u, req);
+        if (!r || (unit === FUNCTIONAL && r[0] === 0x7f)) continue;
+        captured(conn, '<-', u, tester & 0xff, r);
+        const addr = Buffer.alloc(4);
+        addr.writeUInt16BE((target & 0xff00) | u, 0);
+        addr.writeUInt16BE(tester, 2);
+        s.write(doipFrame(DOIP.MESSAGE, Buffer.concat([addr, r])));
+      }
+    }
+  }
+  return buf;
+}
+
 // diagnostic requests: a receipt, then the answer from the unit asked
 createServer((s) => {
   const conn = ++connections;
   let buf = Buffer.alloc(0);
   s.on('data', (d) => {
     buf = Buffer.concat([buf, d]);
+    // the newer cars' units are reached over DoIP on the same port
+    if (s.doip || (buf.length >= 2 && isDoip(buf))) {
+      s.doip = true;
+      buf = doipFrames(s, conn, buf);
+      return;
+    }
     while (buf.length >= 6 && buf.length >= 6 + buf.readUInt32BE(0)) {
       const len = buf.readUInt32BE(0);
       const body = buf.subarray(6, 6 + len);
