@@ -127,6 +127,18 @@ def exec_ecu_name(folder):
         return None
 
 
+def row_dir(cid, code):
+    """A row's folder in the per-car tree, whatever the case of its name (Linux matches case)."""
+    for car in (cid, cid.lower(), cid.upper()):
+        base = os.path.join(T.TREE, car)
+        if not os.path.isdir(base):
+            continue
+        for name in os.listdir(base):
+            if name.lower() == code.lower():
+                return os.path.join(base, name)
+    return os.path.join(T.TREE, cid, code)
+
+
 def row_script_stems(chassis_configs, packed_sgbds):
     """Menu rows whose script differs from their SGBD's: [(chassis, code, sgbd)]."""
     out = []
@@ -140,8 +152,7 @@ def row_script_stems(chassis_configs, packed_sgbds):
                     continue
                 if code in packed_sgbds:
                     continue
-                own = exec_ecu_name(os.path.join(T.TREE, cid, code)) \
-                    or exec_ecu_name(os.path.join(T.TREE, cid.lower(), code))
+                own = exec_ecu_name(row_dir(cid, code))
                 if not own:
                     continue
                 shipped = None
@@ -405,9 +416,7 @@ def main():
     # 2d. a row's own script under the row's code (see row_script_stems)
     code_zips = {}
     for cid, code, sgbd in row_script_stems(chassis_configs, set(ecu_zips)):
-        d = os.path.join(T.TREE, cid, code)
-        if not os.path.isdir(d):
-            d = os.path.join(T.TREE, cid.lower(), code)
+        d = row_dir(cid, code)
 
         def code_read(name, _d=d):
             """`name` from the row's own tree folder, decompressed."""

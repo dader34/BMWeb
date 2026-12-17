@@ -1,15 +1,17 @@
 /* Site chrome for install.html, files.html and docs.html, using the app's tokens. */
 
 :root {
-  --bg: #0d1217;
-  --surface: #141b22; /* raised panel */
-  --surface-2: #182029; /* hover */
-  --line: #1e2831;
-  --ink: #e8edf2;
-  --dim: #93a1ad;
-  --faint: #5d6b78;
-  --amber: #ff9e2c;
-  --amber-hover: #ffb152;
+  /* the BMWeb gateway's light sky blue, blue for what is chosen */
+  --bg: #d7e9f7;
+  --surface: #f3f9fd; /* raised panel */
+  --surface-2: #ffffff; /* hover */
+  --line: #b3cee2;
+  --ink: #10222f;
+  --dim: #476073;
+  --faint: #7a92a5;
+  --amber: #0b84d1;
+  --amber-hover: #2f97d9;
+  --on-accent: #ffffff;
 
   --sans:
     'Inter', ui-sans-serif, -apple-system, 'Segoe UI', system-ui, sans-serif;
@@ -81,7 +83,7 @@ a {
   stroke-width: 3;
 }
 .q-white {
-  fill: #e8edf2;
+  fill: #ffffff;
 }
 .q-color {
   fill: var(--amber);
@@ -157,7 +159,7 @@ a {
   padding: 12px 18px;
   border-radius: 8px;
   border: 0;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(16, 34, 47, 0.06);
   color: var(--ink);
   font: 500 14.5px/1 var(--sans);
   letter-spacing: -0.01em;
@@ -168,11 +170,11 @@ a {
     color 0.15s ease;
 }
 .btn:hover {
-  background: rgba(255, 255, 255, 0.11);
+  background: rgba(16, 34, 47, 0.11);
 }
 .btn.solid {
   background: var(--amber);
-  color: #11161c;
+  color: var(--on-accent);
   font-weight: 600;
 }
 .btn.solid:hover {
@@ -260,7 +262,7 @@ a {
   cursor: pointer;
   font: 500 12.5px var(--sans);
   color: var(--ink);
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(16, 34, 47, 0.08);
   border: 0;
   border-radius: 6px;
   padding: 0 14px;
@@ -268,7 +270,7 @@ a {
   transition: background-color 0.15s ease;
 }
 .cmd button:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(16, 34, 47, 0.14);
 }
 
 /* ---- footer ---- */
