@@ -392,10 +392,11 @@ class StatusPoller {
   }
 }
 
-/** Line drawings for the cable picker: a USB plug, an Ethernet plug, a scanner. */
+/** Line drawings for the cable picker: a USB plug, the gateway's Ethernet plug, a scanner. */
 const CABLE_ICONS = {
   usb: '<path d="M9 3h6v5H9zM7 8h10v6a5 5 0 0 1-10 0zM12 19v2"/>',
-  enet: '<path d="M5 5h14v9H5zM8 14v3h8v-3M9 8v3M12 8v3M15 8v3M12 17v4"/>',
+  // the gateway program's own icon: plug head with its latch, the boot, the cable
+  enet: '<rect x="7" y="2.5" width="10" height="10" rx="1.4"/><path d="M10 12.5V8.5h4v4"/><rect x="7" y="12.5" width="10" height="5" rx="1.4"/><path d="M10 17.5V22M14 17.5V22"/>',
   scanner: '<path d="M7 3h10v18H7zM10 6h4M10 17h4"/>',
 };
 
