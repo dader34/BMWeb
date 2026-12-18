@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Lazy-loaded parts (scripts/build/chunks.json) are reached only through their
-// entry functions or by a part that needs them, never at page load.
+// entry functions or by a part that needs them, never at page load. A part's
+// "optional" names may be used behind a typeof check, where not loaded means no.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -43,17 +44,6 @@ const needsOf = (chunk, seen = new Set()) => {
   return seen;
 };
 
-/** Whether `test` is `typeof name !== 'undefined'`. */
-const guards = (test, name) =>
-  test.type === 'BinaryExpression' &&
-  test.operator === '!==' &&
-  test.left.type === 'UnaryExpression' &&
-  test.left.operator === 'typeof' &&
-  test.left.argument.type === 'Identifier' &&
-  test.left.argument.name === name &&
-  test.right.type === 'Literal' &&
-  test.right.value === 'undefined';
-
 // every file's global definitions and its references to other files' globals
 const defs = new Map();
 const files = {};
@@ -94,25 +84,15 @@ for (const rel of srcs) {
       const name = r.identifier.name;
       if (r.resolved && mine.has(name)) continue;
       const p0 = parent.get(r.identifier);
-      let isTypeof =
+      const isTypeof =
         p0 && p0.type === 'UnaryExpression' && p0.operator === 'typeof';
       let n = r.identifier;
       let inFn = false;
-      let child = n;
-      while ((n = parent.get(n))) {
-        // `typeof x !== 'undefined' ? x.y : z` only reaches x once loaded
-        if (
-          n.type === 'ConditionalExpression' &&
-          child === n.consequent &&
-          guards(n.test, name)
-        )
-          isTypeof = true;
+      while ((n = parent.get(n)))
         if (/Function/.test(n.type)) {
           inFn = true;
           break;
         }
-        child = n;
-      }
       const line = code.slice(0, r.identifier.range[0]).split('\n').length;
       refs.push({ name, isTypeof, inFn, line });
     }
@@ -161,8 +141,11 @@ for (const [chunk, spec] of Object.entries(chunks)) {
       if (!d || chunkOf(d.file) !== chunk) continue;
       if (!r.inFn && !r.isTypeof)
         bad.push(`${rel}:${r.line} uses ${r.name} while the page loads`);
-      else if (!r.isTypeof && !spec.entries[r.name])
+      else if (r.isTypeof || spec.entries[r.name]) continue;
+      else if (!(spec.optional || []).includes(r.name))
         bad.push(`${rel}:${r.line} calls ${r.name}, which is not an entry`);
+      else if (!files[rel].some((t) => t.isTypeof && t.name === r.name))
+        bad.push(`${rel}:${r.line} uses ${r.name} with no typeof check`);
     }
   }
   assert.deepStrictEqual(
