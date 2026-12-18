@@ -1,7 +1,7 @@
 // WebKFP data: programming scripts, SGBDs and error texts from data/kfp, and
 // the SP-Daten flash files from the build, Hugging Face, or an imported folder.
 
-/* exported WKFP_ERR_FLASH, wkfpHasData, wkfpScript, WKFP_JOB_PASSES, wkfpSpdIndex, wkfpRemoteFile, wkfpFamilies, wkfpCoapi, wkfpModuleFiles, wkfpText */
+/* exported WKFP_ERR_FLASH, wkfpScript, WKFP_JOB_PASSES, wkfpSpdIndex, wkfpRemoteFile, wkfpFamilies, wkfpCoapi, wkfpModuleFiles, wkfpText */
 
 /** WinKFP's error for a failed programming. */
 const WKFP_ERR_FLASH = { code: 211, text: 'Error on flash programming!' };
@@ -9,20 +9,6 @@ const WKFP_ERR_FLASH = { code: 211, text: 'Error on flash programming!' };
 const wkfpScripts = new Map();
 /** COAPI error texts. @type {Promise<Record<string, string>>|null} */
 let wkfpCoapiTexts = null;
-/**
- * Whether this build has the programming engine and scripts.
- * @returns {Promise<boolean>}
- */
-async function wkfpHasData() {
-  if (typeof kfp === 'undefined' || typeof kfpDaten === 'undefined')
-    return false;
-  try {
-    const r = await fetch('data/kfp/families.json', { method: 'HEAD' });
-    return !!(r && r.ok);
-  } catch (e) {
-    return false;
-  }
-}
 /**
  * Load a module's programming script and its SGBD.
  * @param {KfpModule} mod

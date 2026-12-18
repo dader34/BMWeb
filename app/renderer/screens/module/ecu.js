@@ -1,4 +1,4 @@
-/* exported jobLabel, showEcuDeep, FKEY_SLOTS */
+/* exported showEcuDeep, FKEY_SLOTS */
 
 // ECU menu: job labels, variant resolution, showEcu.
 
@@ -18,34 +18,6 @@
  * @property {object|null} [_ir] - loaded script
  * @property {string} [_irFrom] - where `_ir` came from, when not `sgbd`
  */
-
-/**
- * English captions for common job names.
- * @type {Object<string, string>}
- */
-const JOB_LABELS = {
-  FS_LESEN: 'Read fault codes',
-  FS_LESEN_DETAIL: 'Read fault codes (detail)',
-  FS_LOESCHEN: 'Clear fault codes',
-  IDENT: 'Identify ECU',
-  INFO: 'ECU info',
-  STATUS_LESEN: 'Read status',
-  SERIENNUMMER_LESEN: 'Read serial number',
-  CBS_DATEN_LESEN: 'Read CBS service data',
-};
-
-/**
- * A caption for a job name.
- * @param {string} j
- * @returns {string}
- */
-const jobLabel = (j) => {
-  if (JOB_LABELS[j]) return JOB_LABELS[j];
-  return j
-    .replace(/_/g, ' ')
-    .toLowerCase()
-    .replace(/\b\w/g, (c) => c.toUpperCase());
-};
 
 /** @type {Promise<{groups?: string[]}|null>|null} */
 let _ecuGroupIndexP = null;
