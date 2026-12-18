@@ -1,6 +1,21 @@
 {
+  "flashcore": {
+    "about": "The DME and transmission read/write code under core/flash and the MS45 protocol: loaded before Flashing/Tuning or a program on the x86 engine opens, and when a remote helper asks the owner to run a flash operation.",
+    "include": [
+      "core/flash/",
+      "core/ms45/ms45.js",
+      "core/generated/bl-blob.js",
+      "core/generated/livetune-blob.js",
+      "core/generated/fast-flasher-blob.js",
+      "core/generated/ms43-fast-blob.js"
+    ],
+    "entries": {
+      "flashOperationsLoad": "load"
+    }
+  },
   "flashing": {
     "about": "Flashing/Tuning & Logging: loaded the first time the app is opened. tools/verify/test_chunks.js holds the rest of the app to reaching it only through the entries below.",
+    "needs": ["flashcore"],
     "include": [
       "screens/flashing/",
       "screens/tuning/",
@@ -26,6 +41,7 @@
   },
   "scanner": {
     "about": "BMWeb Scanner, the original Tool32, WinKFP, NCS Expert and TIS, the programs run on the x86 engine: loaded the first time one is opened (their packs are fetched from the data mirrors, not bundled).",
+    "needs": ["flashcore"],
     "include": [
       "screens/scanner/",
       "screens/tool32-program/",

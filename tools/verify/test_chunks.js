@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Lazy-loaded parts (scripts/build/chunks.json) are reached only through their
-// entry functions, never at page load.
+// entry functions or by a part that needs them, never at page load.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -33,12 +33,34 @@ const chunkOf = (rel) =>
       p.endsWith('/') ? rel.startsWith(p) : rel === p
     )
   );
+// every part loaded before this one: its "needs", and theirs
+const needsOf = (chunk, seen = new Set()) => {
+  for (const n of (chunks[chunk] && chunks[chunk].needs) || [])
+    if (!seen.has(n)) {
+      seen.add(n);
+      needsOf(n, seen);
+    }
+  return seen;
+};
+
+/** Whether `test` is `typeof name !== 'undefined'`. */
+const guards = (test, name) =>
+  test.type === 'BinaryExpression' &&
+  test.operator === '!==' &&
+  test.left.type === 'UnaryExpression' &&
+  test.left.operator === 'typeof' &&
+  test.left.argument.type === 'Identifier' &&
+  test.left.argument.name === name &&
+  test.right.type === 'Literal' &&
+  test.right.value === 'undefined';
 
 // every file's global definitions and its references to other files' globals
 const defs = new Map();
 const files = {};
+const sources = {};
 for (const rel of srcs) {
   const code = fs.readFileSync(path.join(R, rel), 'utf8');
+  sources[rel] = code;
   const ast = espree.parse(code, {
     ecmaVersion: 'latest',
     sourceType: 'script',
@@ -72,15 +94,25 @@ for (const rel of srcs) {
       const name = r.identifier.name;
       if (r.resolved && mine.has(name)) continue;
       const p0 = parent.get(r.identifier);
-      const isTypeof =
+      let isTypeof =
         p0 && p0.type === 'UnaryExpression' && p0.operator === 'typeof';
       let n = r.identifier;
       let inFn = false;
-      while ((n = parent.get(n)))
+      let child = n;
+      while ((n = parent.get(n))) {
+        // `typeof x !== 'undefined' ? x.y : z` only reaches x once loaded
+        if (
+          n.type === 'ConditionalExpression' &&
+          child === n.consequent &&
+          guards(n.test, name)
+        )
+          isTypeof = true;
         if (/Function/.test(n.type)) {
           inFn = true;
           break;
         }
+        child = n;
+      }
       const line = code.slice(0, r.identifier.range[0]).split('\n').length;
       refs.push({ name, isTypeof, inFn, line });
     }
@@ -92,6 +124,9 @@ for (const rel of srcs) {
 for (const [chunk, spec] of Object.entries(chunks)) {
   const members = srcs.filter((s) => chunkOf(s) === chunk);
   assert(members.length, `${chunk}: no file of index.html is in it`);
+  for (const n of spec.needs || [])
+    assert(chunks[n], `${chunk}: needs ${n}, which is no part`);
+  assert(!needsOf(chunk).has(chunk), `${chunk}: needs itself`);
   for (const p of spec.include)
     assert(
       srcs.some((s) => (p.endsWith('/') ? s.startsWith(p) : s === p)),
@@ -119,6 +154,8 @@ for (const [chunk, spec] of Object.entries(chunks)) {
   const bad = [];
   for (const rel of srcs) {
     if (chunkOf(rel) === chunk) continue;
+    // a part that needs this one loads after it and may use all of it
+    if (needsOf(chunkOf(rel)).has(chunk)) continue;
     for (const r of files[rel]) {
       const d = defs.get(r.name);
       if (!d || chunkOf(d.file) !== chunk) continue;
@@ -134,6 +171,29 @@ for (const [chunk, spec] of Object.entries(chunks)) {
     `${chunk}: reached other than through its entries:\n  ` + bad.join('\n  ')
   );
   ok(`${chunk}: the rest of the app reaches it only through its entries`);
+
+  // what the part puts on window is read only by a file that loads it first
+  const onWindow = new Set();
+  for (const rel of members)
+    for (const m of sources[rel].matchAll(
+      /\bwindow\.([A-Za-z_$][\w$]*)\s*=(?!=)/g
+    ))
+      onWindow.add(m[1]);
+  const loads = Object.keys(spec.entries).filter(
+    (fn) => spec.entries[fn] === 'load'
+  );
+  const blind = [];
+  for (const rel of srcs) {
+    if (chunkOf(rel) === chunk || needsOf(chunkOf(rel)).has(chunk)) continue;
+    if (files[rel].some((r) => loads.includes(r.name))) continue;
+    for (const m of sources[rel].matchAll(
+      /\b(?:window|globalThis)\.([A-Za-z_$][\w$]*)(?!\s*=(?!=))/g
+    ))
+      if (onWindow.has(m[1]))
+        blind.push(`${rel} reads window.${m[1]} without loading the part`);
+  }
+  assert.deepStrictEqual(blind, [], `${chunk}: read through window`);
+  ok(`${chunk}: nothing reads its window names without loading it`);
 }
 
 // split build: stubs in the bundle, parts written beside it

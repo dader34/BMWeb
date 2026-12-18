@@ -1,6 +1,6 @@
 // DME and transmission flash/read operations without screen code; progress
 // goes through callbacks. Also run on the owner's side of a shared car (core/remote.js).
-/* exported flashOps, flashOperations */
+/* exported flashOps, flashOperations, flashOperationsLoad */
 
 /** Operation route names. */
 const FLASH_OPS = [
@@ -725,6 +725,9 @@ for (const op of FLASH_OPS) {
     },
   };
 }
+
+/** Call before reading window.flashOperations: a build that loads this file late loads it now. */
+function flashOperationsLoad() {}
 
 if (typeof window !== 'undefined') {
   window.flashOps = flashOps;
