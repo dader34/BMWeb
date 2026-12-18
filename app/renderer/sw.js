@@ -12,6 +12,8 @@ const WORKSHOP_CACHE = 'bmweb-workshop-program-v1';
 const KEPT_CACHES = [DATA_CACHE, PACK_CACHE, WORKSHOP_CACHE];
 
 const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest'];
+// The page's scripts and styles, and the code parts loaded later; stamped at deploy.
+const PRECACHE = [];
 
 // Large data payloads; checked before the shell test since data/ holds .js files too.
 function isDataRequest(url) {
@@ -55,8 +57,25 @@ self.addEventListener('activate', (event) => {
         )
       )
       .then(() => self.clients.claim())
+      .then(() => precache())
   );
 });
+
+// Keep every stamped file, so a part not opened yet still loads with no network.
+async function precache() {
+  const cache = await caches.open(SHELL_CACHE);
+  await Promise.all(
+    PRECACHE.map(async (path) => {
+      try {
+        if (await cache.match(path)) return;
+        const res = await fetch(path, { cache: 'no-cache' });
+        if (cacheable(res)) await cache.put(path, res);
+      } catch {
+        /* offline */
+      }
+    })
+  );
+}
 
 self.addEventListener('message', (event) => {
   if (event.data === 'SKIP_WAITING') self.skipWaiting();

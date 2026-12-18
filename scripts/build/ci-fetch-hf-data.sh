@@ -67,6 +67,7 @@ case "${1:-}" in
         app/renderer/screens/scanner/scanner-assets.js \
         app/renderer/screens/webkfp/winkfp-program.js \
         app/renderer/screens/tool32-program/tool32-program.js \
+        app/renderer/screens/ncs-program/ncs-program.js \
         | sed "s/.*'\(.*\)'/\1/"); do
       get "$rel" "$DIST/data/$rel" 100000
     done

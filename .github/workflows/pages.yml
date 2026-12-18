@@ -217,6 +217,7 @@ jobs:
           test -s dist-web/bundle.js.map
           grep -q bundle.js dist-web/index.html
           grep -q "bmweb-shell-${GITHUB_SHA::8}" dist-web/sw.js
+          grep -q '"./bundle-ista.js"' dist-web/sw.js
           # A build that exported nothing must FAIL here, not deploy a shell
           # of a site: an earlier run shipped 63 files and looked green, and a
           # later one shipped archives that were present but hollow. Check
