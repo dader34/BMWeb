@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Lazy-loaded parts (scripts/build/chunks.json) are reached only through their
 // entry functions or by a part that needs them, never at page load. A part's
-// "optional" names may be used behind a typeof check, where not loaded means no.
+// "optional" names may be used behind a typeof check, where not loaded means
+// no; its "exclude" files stay in the bundle.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -29,10 +30,12 @@ const srcs = [...html.matchAll(/<script\s+src="([^"]+)"><\/script>/g)]
   .map((m) => m[1])
   .filter((s) => !/^https?:/.test(s) && s !== 'version.js');
 const chunkOf = (rel) =>
-  Object.keys(chunks).find((c) =>
-    chunks[c].include.some((p) =>
-      p.endsWith('/') ? rel.startsWith(p) : rel === p
-    )
+  Object.keys(chunks).find(
+    (c) =>
+      !(chunks[c].exclude || []).includes(rel) &&
+      chunks[c].include.some((p) =>
+        p.endsWith('/') ? rel.startsWith(p) : rel === p
+      )
   );
 // every part loaded before this one: its "needs", and theirs
 const needsOf = (chunk, seen = new Set()) => {
@@ -112,6 +115,8 @@ for (const [chunk, spec] of Object.entries(chunks)) {
       srcs.some((s) => (p.endsWith('/') ? s.startsWith(p) : s === p)),
       `${chunk}: ${p} matches no script index.html loads`
     );
+  for (const p of spec.exclude || [])
+    assert(srcs.includes(p), `${chunk}: excludes ${p}, which is not loaded`);
 
   // the entries are functions the part declares
   for (const fn of Object.keys(spec.entries)) {
@@ -144,7 +149,11 @@ for (const [chunk, spec] of Object.entries(chunks)) {
       else if (r.isTypeof || spec.entries[r.name]) continue;
       else if (!(spec.optional || []).includes(r.name))
         bad.push(`${rel}:${r.line} calls ${r.name}, which is not an entry`);
-      else if (!files[rel].some((t) => t.isTypeof && t.name === r.name))
+      else if (
+        !files[rel].some(
+          (t) => t.isTypeof && (spec.optional || []).includes(t.name)
+        )
+      )
         bad.push(`${rel}:${r.line} uses ${r.name} with no typeof check`);
     }
   }

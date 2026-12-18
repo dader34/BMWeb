@@ -14,7 +14,8 @@
 // the bundle and writes each as bundle-<name>.js beside it, loaded the first
 // time one of its entry functions is called: the bundle carries a stub of
 // that name which loads the part, whose own declaration then replaces it.
-// A part's "needs" are the parts loaded before it.
+// A part's "needs" are the parts loaded before it; its "exclude" files stay
+// in the bundle.
 // A stub marked "noop" just returns (the part cannot be running yet); its
 // body is not empty, or the minifier deletes the calls to it.
 //
@@ -54,10 +55,12 @@ const chunks = SPLIT
   ? JSON.parse(readFileSync(join(ROOT, 'scripts/build/chunks.json'), 'utf8'))
   : {};
 const chunkOf = (rel) =>
-  Object.keys(chunks).find((c) =>
-    chunks[c].include.some((p) =>
-      p.endsWith('/') ? rel.startsWith(p) : rel === p
-    )
+  Object.keys(chunks).find(
+    (c) =>
+      !(chunks[c].exclude || []).includes(rel) &&
+      chunks[c].include.some((p) =>
+        p.endsWith('/') ? rel.startsWith(p) : rel === p
+      )
   );
 
 /**

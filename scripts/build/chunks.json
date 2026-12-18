@@ -76,5 +76,22 @@
     "entries": {
       "showNcsProgram": "load"
     }
+  },
+  "ista": {
+    "about": "The ISTA app and the test module engine: loaded the first time ISTA is opened, by its app tile or by an #ista link. Its tab and route table (screens/ista/model.js) stays in the main bundle so the router can read such a link.",
+    "include": ["screens/ista/", "core/abl/"],
+    "exclude": ["screens/ista/model.js"],
+    "entries": {
+      "showIsta": "load",
+      "istaLoadSlots": "load"
+    },
+    "optional": [
+      "istaChromeActive",
+      "istaOpening",
+      "istaChromeHide",
+      "istaSkinOn",
+      "istaState",
+      "istaBrowseShell"
+    ]
   }
 }
