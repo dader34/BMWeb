@@ -16,6 +16,7 @@ Object.assign(global, faults);
 const scan = require('../../app/renderer/screens/scanner/scanner-scan.js');
 Object.assign(global, scan);
 const rep = require('../../app/renderer/screens/scanner/scanner-report.js');
+const covers = require('../../app/renderer/screens/scanner-chassis.js');
 
 let chain = Promise.resolve();
 const ok = (name, fn) => {
@@ -315,10 +316,10 @@ ok('only the K-line series are scanned this way', async () => {
   const buses = async (ch) =>
     ({ E46: ['FACAN', 'KBUS', 'ROOT'], E90: ['FACAN', 'KCAN', 'MOST'] })[ch] ||
     [];
-  assert.strictEqual(await rep.scannerScansChassis('E46', buses), true);
-  assert.strictEqual(await rep.scannerScansChassis('E90', buses), false);
-  assert.strictEqual(await rep.scannerScansChassis('F10', buses), false);
-  assert.strictEqual(await rep.scannerScansChassis('', buses), false);
+  assert.strictEqual(await covers.scannerScansChassis('E46', buses), true);
+  assert.strictEqual(await covers.scannerScansChassis('E90', buses), false);
+  assert.strictEqual(await covers.scannerScansChassis('F10', buses), false);
+  assert.strictEqual(await covers.scannerScansChassis('', buses), false);
 });
 
 ok(

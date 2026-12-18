@@ -1260,25 +1260,7 @@ body.fb-screen-on .layout-toggle {
   gap: 8px;
   align-items: center;
 }
-.quick-clear-all {
-  cursor: pointer;
-  font-family: var(--mono);
-  font-size: 11.5px;
-  color: var(--red);
-  background: none;
-  border: 1px solid var(--red);
-  border-radius: 3px;
-  padding: 4px 12px;
-  white-space: nowrap;
-}
-.quick-clear-all:hover:not(:disabled) {
-  background: var(--red);
-  color: #fff;
-}
-.quick-clear-all:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
+
 .quick-pdf {
   cursor: pointer;
   font-family: var(--mono);
@@ -1474,33 +1456,7 @@ body.fb-screen-on .layout-toggle {
   display: grid;
   gap: 4px;
 }
-.fd-row {
-  display: grid;
-  grid-template-columns: 90px 1fr;
-  gap: 12px;
-  font-size: 12.5px;
-}
-.fd-k {
-  color: var(--ink-faint);
-  font-family: var(--mono);
-  font-size: 11px;
-}
-.fd-v {
-  color: var(--ink-dim);
-}
-.fd-env-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 18px;
-  margin-top: 2px;
-}
-.fd-env {
-  font-size: 12px;
-  color: var(--ink-dim);
-}
-.fd-env-k {
-  color: var(--ink-faint);
-}
+
 .fault-flags {
   display: flex;
   gap: 6px;
@@ -1741,85 +1697,6 @@ body.fb-screen-on .layout-toggle {
   color: var(--ink-faint);
   margin: 0 0 12px;
 }
-/* Special: INPA's hex memory dump */
-.mem-dump {
-  margin-top: 6px;
-  font-family: var(--mono);
-  font-size: 12.5px;
-}
-.mem-row {
-  display: grid;
-  grid-template-columns: 110px 1fr 150px;
-  gap: 14px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--line);
-}
-.mem-head {
-  color: var(--ink-faint);
-  font-size: 11px;
-  letter-spacing: 0.04em;
-}
-.mem-addr {
-  color: var(--cyan);
-}
-.mem-bytes {
-  word-break: break-all;
-}
-.mem-ascii {
-  color: var(--ink-faint);
-  word-break: break-all;
-}
-
-/* ID-data card; the view scrolls it, not the card */
-.ident-card {
-  display: grid;
-  gap: 1px;
-  max-width: 620px;
-  margin-top: 4px;
-}
-
-/* INPA mode: one monospace line per field, colons aligned */
-.ident-line {
-  display: grid;
-  grid-template-columns: 25ch 1ch 1fr;
-  gap: 6px;
-  font-family: var(--mono);
-  font-size: 12.5px;
-  padding: 2px 0;
-}
-.ident-lk {
-  color: var(--ink-faint);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ident-lc {
-  color: var(--ink-faint);
-}
-.ident-lv {
-  color: var(--ink);
-}
-/* a field the SGBD supplied that INPA's own screen does not show */
-.ident-extra .ident-lk,
-.ident-extra .ident-k {
-  opacity: 0.72;
-}
-.ident-row {
-  display: grid;
-  grid-template-columns: 210px 1fr;
-  gap: 14px;
-  padding: 5px 0;
-  align-items: baseline;
-}
-.ident-k {
-  font-size: 12.5px;
-  color: var(--ink-faint);
-}
-.ident-v {
-  font-family: var(--mono);
-  font-size: 13px;
-  color: var(--ink);
-}
 
 /* Coding editor: label, SGBD name, then the value */
 /* ---- Coding hub tabs ---- */
@@ -2045,12 +1922,6 @@ html[data-theme='inpa'] .coding-tab.active {
   font-size: 18px;
   font-weight: 600;
 }
-.sys-item.sys-coding .nav-count {
-  color: var(--amber);
-}
-.sys-item.sys-identity .nav-count {
-  color: var(--amber);
-}
 
 /* ---- Coding scan ---- */
 .coding-scan {
@@ -2250,128 +2121,24 @@ html[data-theme='inpa'] .coding-tab.active {
   max-width: 860px;
   margin-top: 6px;
 }
-.cod-row {
-  display: grid;
-  grid-template-columns: 1fr 260px 92px 84px;
-  gap: 14px;
-  align-items: baseline;
-  padding: 4px 6px;
-  border-left: 2px solid transparent;
-}
-.cod-row:nth-child(even) {
-  background: var(--row-alt, rgba(127, 127, 127, 0.045));
-}
+
 .cod-name {
   font-size: 13px;
   color: var(--ink);
 }
-/* list of permitted values */
-.cod-hint {
-  font-family: var(--mono);
-  font-size: 10.5px;
-  color: var(--ink-faint);
-  margin-left: 8px;
-}
-.cod-key {
-  font-size: 11px;
-  color: var(--ink-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* mark edited rows */
-.cod-row.staged {
-  border-left-color: var(--amber, #d79921);
-}
 
-/* Nav voice languages: three stacked label + picker slots */
-.nav-pickers {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px 18px;
-  margin: 14px 0 12px;
-}
-.nav-pickers .dat-pick {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-}
-.nav-pickers select {
-  min-width: 230px;
-  font-family: var(--mono);
-  font-size: 12px;
-}
 /* the staged telegram sits under the pickers, not beside them */
 #nav-send {
   max-width: 720px;
   margin-top: 4px;
 }
 
-/* coding data reference toolbar: chassis, index, search */
-.dat-bar {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-  margin: 2px 0 6px;
-}
-.dat-pick {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--ink-faint);
-}
-.dat-pick select {
-  font-family: var(--mono);
-  font-size: 12px;
-  color: var(--ink);
-  background: var(--panel, transparent);
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  padding: 3px 6px;
-}
-.dat-pick-fixed {
-  font-size: 11.5px;
-  color: var(--ink-faint);
-}
 .dat-search {
   width: auto;
   flex: 1;
   min-width: 160px;
   max-width: 320px;
   margin: 0;
-}
-
-/* coding data reference rows: name, address, values */
-.dat-row {
-  grid-template-columns: 1fr 240px 1fr;
-}
-.dat-row .cod-name {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.dat-row .cod-hint {
-  margin-left: 0;
-}
-.dat-vals {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-}
-.dat-val {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-}
-.dat-val-n {
-  font-size: 11.5px;
-  color: var(--ink-dim);
-}
-.dat-val-v {
-  font-size: 10.5px;
-  color: var(--ink-faint);
 }
 
 .cod-note {
@@ -2384,23 +2151,6 @@ html[data-theme='inpa'] .coding-tab.active {
 .cod-note-staged {
   color: var(--amber, #d79921);
   font-weight: 600;
-}
-/* "nothing is sent" note; not a warning */
-.cod-blocked {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--ink-dim);
-  border-left: 2px solid var(--line);
-  padding-left: 10px;
-}
-
-@media (max-width: 900px) {
-  .cod-row {
-    grid-template-columns: 1fr 92px 74px;
-  }
-  .cod-key {
-    display: none;
-  }
 }
 
 /* mark the Shift row of the key bar */
@@ -2686,56 +2436,12 @@ html[data-theme='inpa'] {
   color: var(--ink-faint);
 }
 /* multi-field job-argument dialog (built from the _ARGUMENTS schema) */
-/* the field list scrolls; title and buttons stay */
-.arg-fields {
-  margin-bottom: 18px;
-  max-height: 52vh;
-  overflow-y: auto;
-  padding-right: 4px;
-}
-.arg-row {
-  margin-bottom: 14px;
-}
-.arg-row:last-child {
-  margin-bottom: 0;
-}
-.arg-label {
-  display: block;
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--ink);
-  margin-bottom: 6px;
-}
-.arg-label .arg-type {
-  font-family: var(--mono);
-  font-size: 10.5px;
-  font-weight: 400;
-  color: var(--ink-faint);
-}
-.arg-row .modal-input {
-  margin-bottom: 5px;
-}
-.arg-hint {
-  font-size: 11px;
-  color: var(--ink-faint);
-  line-height: 1.4;
-}
+
 select.modal-input {
   appearance: none;
   cursor: pointer;
 }
-.arg-warn {
-  font-size: 11px;
-  color: var(--red);
-  line-height: 1.45;
-  margin-top: 5px;
-  border-left: 2px solid var(--red);
-  padding-left: 8px;
-}
-.arg-warn .mono {
-  font-family: var(--mono);
-  color: var(--amber);
-}
+
 .modal-actions {
   display: flex;
   justify-content: flex-end;
@@ -4280,30 +3986,6 @@ body.apps-section .view {
     outline: 2px solid var(--ios-amber);
     outline-offset: -2px;
   }
-}
-
-/* notice for modules hidden by the car's equipment codes */
-.cod-fa-note {
-  margin: 8px 0 4px;
-  padding: 8px 12px;
-  border: 1px solid var(--line);
-  border-left: 2px solid var(--amber);
-  border-radius: 4px;
-  background: var(--panel-2);
-  font-size: 12.5px;
-  color: var(--ink-dim);
-}
-.cod-fa-note .linklike {
-  background: none;
-  border: 0;
-  padding: 0;
-  font: inherit;
-  color: var(--amber);
-  cursor: pointer;
-  text-decoration: underline;
-}
-.cod-fa-note .linklike:hover {
-  color: var(--ink);
 }
 
 /* coding block header over its fields */

@@ -1,6 +1,22 @@
 {
+  "flashcore": {
+    "about": "The DME and transmission read/write code under core/flash and the MS45 protocol: loaded before Flashing/Tuning or a program on the x86 engine opens, and when a remote helper asks the owner to run a flash operation.",
+    "include": [
+      "core/flash/",
+      "core/ms45/ms45.js",
+      "core/generated/bl-blob.js",
+      "core/generated/livetune-blob.js",
+      "core/generated/fast-flasher-blob.js",
+      "core/generated/ms43-fast-blob.js"
+    ],
+    "entries": {
+      "flashOperationsLoad": "load"
+    },
+    "optional": ["flashOps"]
+  },
   "flashing": {
     "about": "Flashing/Tuning & Logging: loaded the first time the app is opened. tools/verify/test_chunks.js holds the rest of the app to reaching it only through the entries below.",
+    "needs": ["flashcore"],
     "include": [
       "screens/flashing/",
       "screens/tuning/",
@@ -25,24 +41,57 @@
     }
   },
   "scanner": {
-    "about": "BMWeb Scanner, the original Tool32, WinKFP, NCS Expert and TIS, the programs run on the x86 engine: loaded the first time one is opened (their packs are fetched from the data mirrors, not bundled).",
+    "about": "BMWeb Scanner, the original Tool32, WinKFP and TIS, the programs run on the x86 engine: loaded the first time one is opened (their packs are fetched from the data mirrors, not bundled).",
+    "needs": ["flashcore"],
     "include": [
       "screens/scanner/",
       "screens/tool32-program/",
       "screens/tis-program/",
       "core/x86/",
       "screens/webkfp/winkfp-program.js",
-      "screens/webkfp/winkfp-ms45.js",
-      "screens/ncs-program/"
+      "screens/webkfp/winkfp-ms45.js"
     ],
     "entries": {
       "showScanner": "load",
       "showScannerProgram": "load",
       "showWinKfp": "load",
-      "showNcsProgram": "load",
       "showTool32Program": "load",
-      "showTisProgram": "load",
-      "scannerScansChassis": "load"
+      "showTisProgram": "load"
     }
+  },
+  "coding": {
+    "about": "The Coding app's screens: loaded the first time Coding is opened, or when ISTA asks whether a chassis can be coded. The coding engine under core/coding stays in the main bundle.",
+    "include": ["screens/coding/"],
+    "entries": {
+      "showNcsExpert": "load",
+      "showCodingHub": "load",
+      "chassisHasCoding": "load"
+    },
+    "optional": ["ncsLive"]
+  },
+  "ncs": {
+    "about": "The original NCS Expert on the x86 engine: it uses both the engine and the Coding app's data.",
+    "needs": ["scanner", "coding"],
+    "include": ["screens/ncs-program/"],
+    "entries": {
+      "showNcsProgram": "load"
+    }
+  },
+  "ista": {
+    "about": "The ISTA app and the test module engine: loaded the first time ISTA is opened, by its app tile or by an #ista link. Its tab and route table (screens/ista/model.js) stays in the main bundle so the router can read such a link.",
+    "include": ["screens/ista/", "core/abl/"],
+    "exclude": ["screens/ista/model.js"],
+    "entries": {
+      "showIsta": "load",
+      "istaLoadSlots": "load"
+    },
+    "optional": [
+      "istaChromeActive",
+      "istaOpening",
+      "istaChromeHide",
+      "istaSkinOn",
+      "istaState",
+      "istaBrowseShell"
+    ]
   }
 }

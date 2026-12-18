@@ -548,34 +548,7 @@ body.ista-mode .view {
   min-height: 0;
   height: 100%;
 }
-/* third tab strip: cut-corner tabs */
-.ista-repair .rp-views {
-  display: flex;
-  gap: 2px;
-  flex: 0 0 auto;
-  border-bottom: 1px solid var(--rp-sel);
-}
-.ista-repair .rp-view {
-  appearance: none;
-  border: 0;
-  cursor: pointer;
-  padding: 8px 26px 8px 12px;
-  min-width: 120px;
-  text-align: left;
-  font: inherit;
-  line-height: 1.2;
-  color: var(--rp-ink);
-  background: var(--rp-band);
-  /* clipped top-right corner */
-  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 100%, 0 100%);
-}
-.ista-repair .rp-view:hover {
-  filter: brightness(0.96);
-}
-.ista-repair .rp-view.on {
-  background: var(--rp-sel);
-  color: #fff;
-}
+
 .ista-repair .rp-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -725,16 +698,7 @@ body.ista-mode .view {
   background: var(--rp-sel);
   color: #fff;
 }
-.ista-repair .rp-num {
-  font-variant-numeric: tabular-nums;
-  opacity: 0.7;
-  margin-right: 8px;
-}
-.ista-repair .rp-flag {
-  margin-left: 5px;
-  font-weight: 700;
-  opacity: 0.7;
-}
+
 .ista-repair .rp-more,
 .ista-repair .rp-none {
   padding: 12px;

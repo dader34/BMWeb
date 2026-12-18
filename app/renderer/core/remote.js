@@ -292,6 +292,15 @@ const Remote = {
    * @returns {Promise<void>}
    */
   async _ownerOperation(msg, op, reply) {
+    // the flashing code may not be loaded yet
+    if (typeof flashOperationsLoad === 'function') {
+      try {
+        await flashOperationsLoad();
+      } catch (e) {
+        this.log(`refused (flashing did not load): ${op}`);
+        return reply(503, { error: `remote: ${e.message}` });
+      }
+    }
     const ops = typeof window !== 'undefined' && window.flashOperations;
     const handler =
       ops && Object.prototype.hasOwnProperty.call(ops, op) ? ops[op] : null;

@@ -3,10 +3,7 @@
  * IpoProtocolReport shape). Units are filed under their address group.
  */
 
-/* exported SCANNER_KLINE_BUS, scannerScansChassis, scannerGroupsByAddress, scannerUnitGroup, scannerFaultEntry, scannerUnitCodes, scannerReport, scannerGarageReport */
-
-/** The bus the scanner can reach (K-line cars). */
-const SCANNER_KLINE_BUS = 'KBUS';
+/* exported scannerGroupsByAddress, scannerUnitGroup, scannerFaultEntry, scannerUnitCodes, scannerReport, scannerGarageReport */
 
 /** Presence texts the report readers look for. */
 const SCANNER_PRESENT_TEXT = 'Fehler momentan vorhanden';
@@ -14,21 +11,6 @@ const SCANNER_STORED_TEXT = 'Fehler momentan nicht vorhanden';
 
 /** The marker for a fault present now. */
 const SCANNER_STATE_PRESENT = 2;
-
-/**
- * Whether the scanner can scan this chassis.
- * @param {string} chassis
- * @param {(chassis: string) => Promise<string[]>} [busesFor] - ecuTreeBusesFor
- * @returns {Promise<boolean>}
- */
-async function scannerScansChassis(chassis, busesFor) {
-  const ask =
-    busesFor ||
-    (typeof ecuTreeBusesFor === 'function' ? ecuTreeBusesFor : null);
-  if (!ask || !chassis) return false;
-  const buses = await ask(chassis).catch(() => []);
-  return buses.includes(SCANNER_KLINE_BUS);
-}
 
 /**
  * Each address's group in a control unit tree; the first entry wins.
@@ -184,8 +166,6 @@ async function scannerGarageReport(chassis, answered, silent, deps) {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    SCANNER_KLINE_BUS,
-    scannerScansChassis,
     scannerGroupsByAddress,
     scannerUnitGroup,
     scannerFaultEntry,

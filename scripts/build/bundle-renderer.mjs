@@ -14,6 +14,8 @@
 // the bundle and writes each as bundle-<name>.js beside it, loaded the first
 // time one of its entry functions is called: the bundle carries a stub of
 // that name which loads the part, whose own declaration then replaces it.
+// A part's "needs" are the parts loaded before it; its "exclude" files stay
+// in the bundle.
 // A stub marked "noop" just returns (the part cannot be running yet); its
 // body is not empty, or the minifier deletes the calls to it.
 //
@@ -53,10 +55,12 @@ const chunks = SPLIT
   ? JSON.parse(readFileSync(join(ROOT, 'scripts/build/chunks.json'), 'utf8'))
   : {};
 const chunkOf = (rel) =>
-  Object.keys(chunks).find((c) =>
-    chunks[c].include.some((p) =>
-      p.endsWith('/') ? rel.startsWith(p) : rel === p
-    )
+  Object.keys(chunks).find(
+    (c) =>
+      !(chunks[c].exclude || []).includes(rel) &&
+      chunks[c].include.some((p) =>
+        p.endsWith('/') ? rel.startsWith(p) : rel === p
+      )
   );
 
 /**
@@ -90,18 +94,24 @@ function loaderCode() {
   const out = [
     '\n;/* ==== chunk loader (bundle-renderer.mjs --split) ==== */',
     'var __bmwebChunks = {};',
+    `var __bmwebNeeds = ${JSON.stringify(Object.fromEntries(Object.entries(chunks).map(([c, spec]) => [c, spec.needs || []])))};`,
     'function __bmwebChunk(name) {',
     '  if (!__bmwebChunks[name])',
-    '    __bmwebChunks[name] = new Promise((resolve, reject) => {',
-    "      const s = document.createElement('script');",
-    "      s.src = 'bundle-' + name + '.js';",
-    '      s.onload = () => resolve();',
-    '      s.onerror = () => {',
+    '    __bmwebChunks[name] = Promise.all(__bmwebNeeds[name].map(__bmwebChunk))',
+    '      .then(',
+    '        () =>',
+    '          new Promise((resolve, reject) => {',
+    "            const s = document.createElement('script');",
+    "            s.src = 'bundle-' + name + '.js';",
+    '            s.onload = () => resolve();',
+    "            s.onerror = () => reject(new Error('could not load the ' + name + ' part of the app'));",
+    '            document.head.appendChild(s);',
+    '          })',
+    '      )',
+    '      .catch((e) => {',
     '        delete __bmwebChunks[name];',
-    "        reject(new Error('could not load the ' + name + ' part of the app'));",
-    '      };',
-    '      document.head.appendChild(s);',
-    '    });',
+    '        throw e;',
+    '      });',
     '  return __bmwebChunks[name];',
     '}',
   ];

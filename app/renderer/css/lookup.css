@@ -784,30 +784,7 @@ html[data-theme='inpa'] .lookup-chip {
   border-radius: 4px;
   padding: 3px 9px;
 }
-.fm-sub {
-  padding: 12px 22px 4px;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--ink-faint);
-  font-family: var(--mono);
-}
-.fm-showall {
-  cursor: pointer;
-  background: none;
-  border: none;
-  font: inherit;
-  text-transform: none;
-  letter-spacing: 0;
-  color: var(--cyan);
-  padding: 0;
-}
-.fm-showall:hover {
-  text-decoration: underline;
-}
-html[data-theme='inpa'] .fm-showall {
-  color: #000080;
-}
+
 .fm-body {
   overflow-y: auto;
   padding: 6px 22px 22px;
@@ -818,26 +795,6 @@ html[data-theme='inpa'] .fm-showall {
   text-align: center;
 }
 
-.fm-variant {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  margin-top: 12px;
-  padding: 14px 16px;
-}
-.fm-vhead {
-  display: flex;
-  gap: 12px;
-  align-items: baseline;
-  margin-bottom: 4px;
-}
-.fm-vsgbd {
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--cyan);
-  flex: none;
-  min-width: 96px;
-}
 .fm-vname {
   font-size: 14px;
   color: var(--ink);
@@ -977,9 +934,7 @@ html[data-theme='inpa'] .fm-showall {
   padding-left: 14px;
   text-indent: -14px;
 }
-html[data-theme='inpa'] .fm-vsgbd {
-  color: #000080;
-}
+
 html[data-theme='inpa'] .fm-pcode {
   background: #00a000;
   color: #fff;

@@ -1014,11 +1014,7 @@
   color: var(--ink-dim);
   cursor: pointer;
 }
-.tn-tool-sep {
-  width: 1px;
-  height: 16px;
-  background: var(--line);
-}
+
 .tn-tool-spacer {
   flex: 1;
 }
@@ -1408,19 +1404,7 @@
   display: flex;
   flex-direction: column;
 }
-.tn-insp-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--line);
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ink-dim);
-}
+
 .tn-insp-rows {
   padding: 4px 0;
 }
@@ -1618,14 +1602,6 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
 .tn-modal .tn-modal-tools .btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
-}
-/* hairline between groups */
-.tn-modal .tn-tool-sep {
-  width: 1px;
-  height: 18px;
-  margin: 0 4px;
-  background: var(--line);
-  flex: none;
 }
 .tn-modal .tn-bulk-v {
   width: 78px;
@@ -2131,7 +2107,6 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
 .tn-live-open[hidden],
 .tn-live-apps[hidden],
 .tn-live-apps-menu[hidden],
-.tn-cursor-info[hidden],
 .tn-surface-win[hidden],
 .tn-live-connecting[hidden] {
   display: none;
@@ -2237,19 +2212,6 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
     inset 0 0 0 2px #2f6fed,
     inset 0 0 0 100px rgba(255, 255, 255, calc(var(--live-w, 0.2) * 0.42)) !important;
 }
-/* live readout strip: axis values and table value, fixed-width figures */
-.tn-cursor-info {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 4px 22px;
-  padding: 6px 14px;
-  border-bottom: 1px solid var(--line);
-  background: #0b0f14;
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
 .tn-cursor-tag {
   font-size: 10px;
   font-weight: 700;
@@ -2271,10 +2233,6 @@ body.apps-section .view:has(.tn-workspace) > .tn-workspace {
 }
 .tn-cursor-note {
   font-size: 10.5px;
-  color: var(--ink-faint);
-}
-.tn-cursor-info.stale .tn-cursor-tag,
-.tn-cursor-info.stale .tn-cursor-read b {
   color: var(--ink-faint);
 }
 

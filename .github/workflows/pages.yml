@@ -213,6 +213,7 @@ jobs:
             --sw-cache "bmweb-shell-${GITHUB_SHA::8}"
           grep -q version.js dist-web/index.html
           test -s dist-web/bundle-flashing.js
+          test -s dist-web/bundle-flashcore.js
           test -s dist-web/bundle.js.map
           grep -q bundle.js dist-web/index.html
           grep -q "bmweb-shell-${GITHUB_SHA::8}" dist-web/sw.js

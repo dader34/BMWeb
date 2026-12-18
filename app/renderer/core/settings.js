@@ -3,7 +3,7 @@
  * Loads first; the rest of the core reads it.
  */
 
-/* exported API, THEMES, DEFAULT_THEME, itemLabel, testerOn, testerUnlock */
+/* exported API, THEMES, DEFAULT_THEME, lang, testerOn, testerUnlock */
 
 /**
  * Base URL of the diagnostic engine, answered in-page by the fetch shim; `?api=` overrides.
@@ -221,13 +221,6 @@ applyTheme(Settings.get('theme', DEFAULT_THEME));
  * @returns {'en'|'orig'}
  */
 const lang = () => Settings.get('lang', 'en');
-
-/**
- * Caption for a layout item: the raw job name in Original mode, else the translated caption.
- * @param {{job: string, label: string}} it - A layout item.
- * @returns {string}
- */
-const itemLabel = (it) => (lang() === 'orig' ? it.job : irLabel(it.label));
 
 // For the ES-module screens.
 globalThis.Settings = Settings;
