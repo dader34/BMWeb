@@ -38,8 +38,7 @@ body.ista-real-body {
 body.ista-mode.ista-real-body .topbar,
 body.ista-mode.ista-real-body .breadcrumbs,
 body.ista-mode.ista-real-body .fkeybar,
-body.ista-mode.ista-real-body .statusbar,
-body.ista-mode.ista-real-body .tabbar {
+body.ista-mode.ista-real-body .statusbar {
   display: none !important;
 }
 
@@ -166,10 +165,6 @@ body.ista-mode.ista-real-body .view label {
   stroke-width: 1.4;
   stroke-linecap: square;
   stroke-linejoin: miter;
-}
-.ista-real-body .irt-ico.irt-ico-fill svg {
-  fill: currentColor;
-  stroke: none;
 }
 
 /* ---- title row ---- */
@@ -544,14 +539,6 @@ body.ista-mode.ista-real-body .view label {
   font-weight: 700;
 }
 
-/* ---- pane title bars ---- */
-.ista-real-body .irpane {
-  border: 1px solid var(--ir-grey-line);
-  background: #fff;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
 .ista-real-body .irpane-head {
   background: var(--ir-head);
   color: #fff;
@@ -564,9 +551,7 @@ body.ista-mode.ista-real-body .view label {
   gap: 8px;
   flex: 0 0 auto;
 }
-.ista-real-body .irpane-head .irpane-spacer {
-  flex: 1;
-}
+
 .ista-real-body .irpane-head button {
   background: transparent;
   border: 0;
@@ -579,67 +564,6 @@ body.ista-mode.ista-real-body .view label {
   flex: 1;
   overflow: auto;
   min-height: 0;
-}
-
-/* ---- trees ---- */
-.ista-real-body .irtree {
-  font-size: 12px;
-}
-.ista-real-body .irtree-row {
-  display: flex;
-  align-items: center;
-  height: 18px;
-  gap: 6px;
-  padding: 0 6px;
-  cursor: pointer;
-  border-bottom: 1px solid #fff;
-}
-/* child rows grey, parents white */
-.ista-real-body .irtree-row.kid {
-  background: var(--ir-row-alt);
-}
-.ista-real-body .irtree-row.sel {
-  background: var(--ir-teal);
-  color: #fff;
-}
-/* expander: black square with a white + or - */
-.ista-real-body .irtree-exp {
-  width: 11px;
-  height: 11px;
-  flex: 0 0 11px;
-  border: 0;
-  background: #1a1a1a;
-  padding: 0;
-  cursor: pointer;
-  position: relative;
-}
-.ista-real-body .irtree-exp::before,
-.ista-real-body .irtree-exp::after {
-  content: '';
-  position: absolute;
-  background: #fff;
-}
-.ista-real-body .irtree-exp::before {
-  left: 2px;
-  right: 2px;
-  top: 5px;
-  height: 1px;
-}
-.ista-real-body .irtree-exp::after {
-  top: 2px;
-  bottom: 2px;
-  left: 5px;
-  width: 1px;
-}
-.ista-real-body .irtree-exp.open::after {
-  display: none;
-}
-/* leaf: "- " prefix instead of an expander */
-.ista-real-body .irtree-leaf {
-  width: 11px;
-  flex: 0 0 11px;
-  text-align: center;
-  color: #444;
 }
 
 /* ---- buttons on the app's screens ---- */
@@ -1020,11 +944,6 @@ html[data-theme] .ista-real-body .modal .irbf-sel .irbf-row.has {
 }
 
 /* ---- repair pages host ---- */
-/* empty host; Repair/maintenance styles itself under .ista-repair */
-.ista-real-body .irrepair-host {
-  height: 100%;
-  min-height: 0;
-}
 
 /* ---- Pages drawn in the tool's own style ---- */
 
@@ -1481,20 +1400,7 @@ html .ista-real-body .irabl-docl .wiring-share {
 .ista-real-body .iradmin-row {
   margin-bottom: 14px;
 }
-.ista-real-body .iradmin-row-t {
-  font-weight: 700;
-  font-size: 12px;
-  margin-bottom: 5px;
-}
-.ista-real-body .iradmin-why {
-  font-weight: 400;
-  color: #666;
-}
-.ista-real-body .iradmin-opts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 28px;
-}
+
 .ista-real-body .iradmin-opt {
   display: inline-flex;
   align-items: center;
@@ -1505,15 +1411,6 @@ html .ista-real-body .irabl-docl .wiring-share {
 .ista-real-body .iradmin-opt.off {
   color: var(--ir-off);
   cursor: default;
-}
-.ista-real-body .iradmin-gw,
-.ista-real-body .iradmin-note {
-  font-size: 12px;
-  color: #333;
-}
-.ista-real-body .iradmin-note {
-  margin-top: 12px;
-  color: #666;
 }
 
 /* ---- fault detail dialog ---- */
@@ -1687,9 +1584,6 @@ html .ista-real-body .irabl-docl .wiring-share {
 .ista-real-body .view .tree-progress > i {
   background: var(--ir-teal);
 }
-.ista-real-body .irtree-host {
-  height: 100%;
-}
 
 /* ---- bus map hover panel ----
    Lives on <body> so the map's overflow cannot clip it. */
@@ -1840,7 +1734,6 @@ html .ista-real-body .irabl-docl .wiring-share {
 
 /* ---- document browser inside the shell ----
    The status line already counts the hits, so the browser's own goes. */
-.ista-real-body .view .rp-foot,
 .ista-real-body .view .rp-hits {
   display: none !important;
 }
@@ -1933,42 +1826,6 @@ html .ista-real-body .irabl-docl .wiring-share {
 }
 .ista-real-body .irabl-tab {
   min-width: 92px;
-}
-
-/* ---- running vehicle test ---- */
-.ista-real-body .irvt {
-  padding: 12px;
-}
-.ista-real-body .irvt h3 {
-  font-size: 13px;
-  font-weight: 700;
-  margin: 0 0 8px;
-}
-.ista-real-body .irvt-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 10px;
-  font-size: 12px;
-}
-.ista-real-body .irvt-bad {
-  margin: 0 0 10px;
-  font-size: 12px;
-  color: #a11;
-}
-.ista-real-body .irvt-sum {
-  margin: 0 0 10px;
-  font-size: 12px;
-  font-weight: 700;
-}
-.ista-real-body .irvt-n {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-.ista-real-body .irvt-warn {
-  margin: 0 0 10px;
-  font-size: 12px;
-  color: #a60;
 }
 
 /* ---- pages drawn from the tool's layout templates (screens/ista/xaml.js) ---- */

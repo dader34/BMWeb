@@ -122,21 +122,7 @@ html[data-theme='inpa'] .inpa-kl-led.on {
   font-style: italic;
   color: var(--ink-dim);
 }
-/* Fault Lookup entry: right-aligned search glyph, muted italic label */
-.inpa-fn-lookup .inpa-fn-key {
-  font-size: 16px;
-  line-height: 1;
-  color: var(--amber);
-  justify-self: end;
-  text-align: right;
-}
-.inpa-fn-lookup .inpa-fn-label {
-  font-style: italic;
-  color: var(--ink-dim);
-}
-html[data-theme='inpa'] .inpa-fn-lookup .inpa-fn-key {
-  color: #000080;
-}
+
 /* Old-models popup list */
 .inpa-pop {
   min-width: 360px;
@@ -285,10 +271,6 @@ html[data-theme='inpa'] .inpa-ss-head.func:hover {
 html[data-theme='inpa'] .inpa-ss-job.func {
   color: #000080;
 }
-/* Coding row set apart from INPA's sections */
-.inpa-ss-coding {
-  margin-top: 6px;
-}
 /* what the coding screen can offer: "values" (editable read) or "map" */
 .inpa-ss-empty {
   font-family: var(--mono);
@@ -362,122 +344,22 @@ html[data-theme='inpa'] .inpa-fn-key {
 html[data-theme='inpa'] .inpa-fn:hover {
   background: #eef2ff;
 }
-/* fault view: labeled block per fault */
-.inpa-faults {
-  display: grid;
-  gap: 14px;
-}
 .inpa-fault-title {
   font-size: 20px;
   font-weight: 700;
   margin-bottom: 6px;
 }
-.inpa-noerr {
-  color: var(--ink-dim);
-  font-size: 14px;
-}
-.inpa-fault {
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 14px 18px;
-  background: var(--panel);
-}
-.inpa-fault-head {
-  display: flex;
-  align-items: baseline;
-  gap: 14px;
-  flex-wrap: wrap;
-  padding-bottom: 8px;
-  margin-bottom: 8px;
-  border-bottom: 1px solid var(--line);
-}
-.inpa-fault-idx {
-  font-family: var(--mono);
-  font-size: 12px;
-  color: var(--ink-dim);
-}
-.inpa-fault-nr {
-  font-family: var(--mono);
-  font-size: 12px;
-  color: var(--ink-faint);
-}
+
 .inpa-fault-name {
   font-size: 16px;
   font-weight: 700;
   flex: 1;
 }
-.inpa-fault-present {
-  font-family: var(--mono);
-  font-size: 10px;
-  font-weight: 700;
-  color: #fff;
-  background: var(--red);
-  padding: 2px 8px;
-  border-radius: 3px;
-  letter-spacing: 0.08em;
-}
-.inpa-fault-freq {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--ink-faint);
-  margin-left: auto;
-}
-.inpa-fault-fields {
-  display: grid;
-  gap: 5px;
-}
-.inpa-ff {
-  display: grid;
-  grid-template-columns: 130px 1fr;
-  gap: 14px;
-  font-size: 13px;
-}
-.inpa-ff-k {
-  color: var(--ink-dim);
-  font-family: var(--mono);
-  font-size: 11.5px;
-}
-.inpa-ff-v {
-  color: var(--ink);
-}
-.inpa-ff-v.mono {
-  font-family: var(--mono);
-}
-html[data-theme='inpa'] .inpa-fault {
-  background: #fff;
-}
+
 html[data-theme='inpa'] .inpa-fault-name {
   color: #000;
 }
-/* freeze frame */
-.inpa-env {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--line);
-}
-.inpa-env-head {
-  font-family: var(--mono);
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--ink-faint);
-  margin-bottom: 6px;
-}
-.inpa-uw {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 14px;
-  font-size: 12.5px;
-  padding: 2px 0;
-}
-.inpa-uw-k {
-  color: var(--ink-dim);
-}
-.inpa-uw-v {
-  font-family: var(--mono);
-  font-weight: 700;
-  color: var(--ink);
-}
+
 /* ---- Mobile: fits 390px; tap targets ~44px tall ---- */
 @media (max-width: 760px) {
   body:has(.inpa-vsel) .fkeybar {
