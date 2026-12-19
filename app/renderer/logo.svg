@@ -1,3 +1,3 @@
 <svg width="100" height="100" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="BMWeb logo">
-  <rect x="1.5" y="1.5" width="97" height="97" rx="21" fill="#11161c" stroke="#9aa6b2" stroke-width="3"/><g transform="translate(17 18.5) scale(0.126)"><path fill="#ff9e2c" d="M88 0 H400 C470 0 520 40 516 100 C512 160 480 196 432 214 C488 236 512 290 500 352 C486 440 420 490 320 490 H0 Z"/><path fill="#eef2f5" d="M318 26 L128 262 L230 262 L176 452 L384 210 L282 210 Z"/></g>
+  <rect x="1.5" y="1.5" width="97" height="97" rx="21" fill="#f3f9fd" stroke="#94b6cf" stroke-width="3"/><g transform="translate(17 18.5) scale(0.126)"><path fill="#0b84d1" d="M88 0 H400 C470 0 520 40 516 100 C512 160 480 196 432 214 C488 236 512 290 500 352 C486 440 420 490 320 490 H0 Z"/><path fill="#ffffff" d="M318 26 L128 262 L230 262 L176 452 L384 210 L282 210 Z"/></g>
 </svg>
