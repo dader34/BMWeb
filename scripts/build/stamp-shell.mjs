@@ -9,8 +9,9 @@
 //
 //   --src <dir>         read the scripts here instead of <dist>
 //   --minify, --split   passed to bundle-renderer.mjs
-//   --sw-cache <name>   rename the service worker's shell cache
-import { readFileSync, writeFileSync } from 'node:fs';
+//   --sw-cache <name>   rename the service worker's shell cache, and list in it
+//                       the files to keep for use with no network
+import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -90,6 +91,21 @@ if (swCache) {
     console.error(`stamp-shell: ${sw} declares no SHELL_CACHE to name`);
     process.exit(1);
   }
-  writeFileSync(sw, now);
+  // the built page's own scripts and styles, then every part loaded later
+  const built = readFileSync(page, 'utf8');
+  const local = [...built.matchAll(/(?:src|href)="([^":]+\.(?:js|css))"/g)].map(
+    (m) => m[1]
+  );
+  const parts = readdirSync(dist).filter((f) => /^bundle-.+\.js$/.test(f));
+  const keep = [...new Set([...local, ...parts])].map((f) => `./${f}`);
+  const listed = now.replace(
+    'const PRECACHE = [];',
+    `const PRECACHE = ${JSON.stringify(keep)};`
+  );
+  if (listed === now) {
+    console.error(`stamp-shell: ${sw} declares no PRECACHE to fill`);
+    process.exit(1);
+  }
+  writeFileSync(sw, listed);
 }
 console.log(`stamp-shell: ${dist} is ${version}`);

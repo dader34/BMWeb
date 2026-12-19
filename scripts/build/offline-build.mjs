@@ -99,6 +99,7 @@ const PROGRAM_SCREENS = [
   'scanner/scanner-assets.js',
   'webkfp/winkfp-program.js',
   'tool32-program/tool32-program.js',
+  'ncs-program/ncs-program.js',
 ];
 const programs = PROGRAM_SCREENS.flatMap((f) =>
   [
@@ -110,8 +111,8 @@ const programs = PROGRAM_SCREENS.flatMap((f) =>
 const noPrograms = programs.filter((r) => !existsSync(join(DIST, 'data', r)));
 if (noPrograms.length) {
   console.error(
-    `error: ${DIST}/data is missing program packs, so Scanner, WebKFP or ` +
-      `Tool32 would not work offline:\n  ${noPrograms.join('\n  ')}\n` +
+    `error: ${DIST}/data is missing program packs, so Scanner, WebKFP, ` +
+      `Tool32 or NCS Expert would not work offline:\n  ${noPrograms.join('\n  ')}\n` +
       `Fetch them with scripts/build/ci-fetch-hf-data.sh programs.`
   );
   process.exit(1);
