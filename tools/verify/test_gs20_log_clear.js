@@ -76,6 +76,12 @@ function fakeModule(opts = {}) {
         0xa0,
         new Array(45).fill(0).map((_, i) => (i === 7 ? opts.volts || 132 : 0))
       );
+    if (payload[0] === 0x06 && payload[1] === 0x00) {
+      const at =
+        ((payload[2] << 16) | (payload[3] << 8) | payload[4]) - 0x80000;
+      if (at < 0x5fe00) return frame(0xb0, []);
+      return frame(0xa0, Array.from(flash.subarray(at, at + payload[5])));
+    }
     if (payload[0] === 0x06 && payload[1] === 0x08) {
       const at =
         ((payload[2] << 16) | (payload[3] << 8) | payload[4]) - 0x80000;
@@ -136,6 +142,22 @@ const sentClear = (m) => m.sent.some((p) => p[0] === 0x06 && p[1] === 0x09);
     'patch adds the routine, takes the jump, corrects the checksum, and is safe to repeat'
   );
 
+  const back = L.gs20LogClear.stock(base);
+  assert.ok(P.gs20ProgramChecksum.verify(back));
+  assert.ok(!P.gs20ProgramHasReadPatch(back));
+  assert.deepStrictEqual(
+    Array.from(back.subarray(0x0c9d72 - PROGRAM, 0x0c9d74 - PROGRAM)),
+    [0x7c, 0x9e]
+  );
+  assert.throws(() => L.gs20LogClear.stock(patched), /not the built-in/);
+  const tailOf = (p) => p.subarray(0x0dfe00 - PROGRAM);
+  assert.ok(L.gs20LogClear.tailMatches(back, tailOf(back)));
+  assert.ok(!L.gs20LogClear.tailMatches(back, tailOf(base)));
+  assert.ok(!L.gs20LogClear.tailMatches(patched, tailOf(base)));
+  ok(
+    'the stock program comes back out of the read-patch program; the tail tells the three apart'
+  );
+
   const stock = new Uint8Array(P.GS20_PROGRAM_LENGTH).fill(0x11);
   assert.throws(() => L.gs20LogClear.patch(stock), /read-patch program only/);
   const busy = readPatchProgram();
@@ -154,7 +176,16 @@ const sentClear = (m) => m.sent.some((p) => p[0] === 0x06 && p[1] === 0x09);
     const built = L.gs20LogClear.patch(new Uint8Array(fs.readFileSync(real)));
     assert.ok(P.gs20ProgramChecksum.verify(built) && L.gs20LogClear.has(built));
     assert.strictEqual(P.gs20ProgramRelease(built), '90');
-    ok('the built-in read-patch program takes the routine');
+    assert.strictEqual(
+      require('crypto')
+        .createHash('sha256')
+        .update(L.gs20LogClear.stock(new Uint8Array(fs.readFileSync(real))))
+        .digest('hex'),
+      '4f55bc0aad442a0a08f7947f5f158f76b1cc13c0b483ca5725f710739dce766e'
+    );
+    ok(
+      'the built-in read-patch program takes the routine and gives back the stock program exactly'
+    );
   } else console.log('  skip  built-in read-patch program not on this machine');
 
   console.log('\nsession');
@@ -213,6 +244,32 @@ const sentClear = (m) => m.sent.some((p) => p[0] === 0x06 && p[1] === 0x09);
   };
   await assert.rejects(clear(m), /did not answer after the log clear/);
   ok('a module that stays silent afterwards is reported');
+
+  m = fakeModule({ noRoutine: true });
+  const unchanged = await clear(m).catch((e) => e.unchanged);
+  const low = await clear(fakeModule({ volts: 110 })).catch((e) => e.unchanged);
+  const refused = await clear(fakeModule({ refuse: true })).catch(
+    (e) => e.unchanged
+  );
+  const damaged = await clear(fakeModule({ damage: true })).catch(
+    (e) => e.unchanged
+  );
+  assert.deepStrictEqual(
+    [unchanged, low, refused, damaged],
+    [true, true, true, undefined]
+  );
+  ok(
+    'errors that left the module as it was say so; a changed boot sector does not'
+  );
+
+  console.log('\nprogram tail');
+  m = fakeModule({ noRoutine: true });
+  global.webBusRawExchange = m.wire;
+  const tail = await L.gs20ReadProgramTail();
+  assert.strictEqual(tail.length, 0x200);
+  assert.ok(L.gs20LogClear.tailMatches(readPatchProgram(), tail));
+  assert.ok(!L.gs20LogClear.tailMatches(L.gs20LogClear.stock(base), tail));
+  ok('the tail read off a module picks out the program it runs');
 
   console.log('\nprobe');
   global.webBusRawExchange = fakeModule().wire;

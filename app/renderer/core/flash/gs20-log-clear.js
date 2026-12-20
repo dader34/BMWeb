@@ -6,7 +6,7 @@
 //   seconds leaves it dead until it is recovered on the bench.
 // - Only with the engine off, the car standing and a steady supply.
 // - The UI confirms first.
-/* exported gs20LogClear, gs20ProbeLogClear, gs20ClearLog, GS20_LOG_ADDRESS, GS20_LOG_SECTOR_ADDRESS, GS20_LOG_SECTOR_LENGTH */
+/* exported gs20LogClear, gs20ProbeLogClear, gs20ClearLog, gs20ReadProgramTail, GS20_LOG_ADDRESS, GS20_LOG_SECTOR_ADDRESS, GS20_LOG_SECTOR_LENGTH */
 
 /** The log's 14 entries, and the room after them the routine also clears. */
 const GS20_LOG_ADDRESS = 0x08f000;
@@ -14,6 +14,14 @@ const GS20_LOG_CLEARED_END = 0x08ff00;
 /** The flash sector the log shares with boot code. */
 const GS20_LOG_SECTOR_ADDRESS = 0x088000;
 const GS20_LOG_SECTOR_LENGTH = 0x8000;
+
+/** The program's last 512 bytes, which stock firmware lets a tester read. */
+const GS20_PROGRAM_TAIL_ADDRESS = 0x0dfe00;
+const GS20_PROGRAM_TAIL_LENGTH = 0x200;
+/** What the read patch replaced in the stock 7552700 program. */
+const GS20_READ_PATCH_STUB = [0x0ad34c, 178];
+const GS20_READ_PATCH_BRANCH_AT = 0x0c9d72;
+const GS20_READ_PATCH_BRANCH_WAS = [0x7c, 0x9e];
 
 const GS20_LOG_CLEAR_AT = 0x0ad400;
 /** The read patch's jump, which the routine takes over. */
@@ -103,6 +111,46 @@ const gs20LogClear = {
     return gs20ProgramChecksum.corrected(image).image;
   },
   /**
+   * The stock 7552700 program, from the built-in read-patch program.
+   * @param {Uint8Array} program - The read-patch program without the log clear.
+   * @returns {Uint8Array}
+   * @throws {Error} When the image is not that program.
+   */
+  stock(program) {
+    const hook = GS20_LOG_CLEAR_HOOK_AT - GS20_PROGRAM_ADDRESS;
+    if (
+      !program ||
+      program.length !== GS20_PROGRAM_LENGTH ||
+      !gs20ProgramHasReadPatch(program) ||
+      gs20LogClear.has(program) ||
+      GS20_LOG_CLEAR_HOOK_WAS.some((b, i) => program[hook + i] !== b)
+    ) {
+      throw new Error('not the built-in read-patch program');
+    }
+    const image = Uint8Array.from(program);
+    const stub = GS20_READ_PATCH_STUB[0] - GS20_PROGRAM_ADDRESS;
+    image.fill(0xf8, stub, stub + GS20_READ_PATCH_STUB[1]);
+    image.fill(0xf8, hook, hook + 4);
+    image.set(
+      GS20_READ_PATCH_BRANCH_WAS,
+      GS20_READ_PATCH_BRANCH_AT - GS20_PROGRAM_ADDRESS
+    );
+    return gs20ProgramChecksum.corrected(image).image;
+  },
+  /**
+   * Whether a program image ends in the tail read from a module.
+   * @param {Uint8Array} program
+   * @param {Uint8Array} tail - From gs20ReadProgramTail.
+   * @returns {boolean}
+   */
+  tailMatches(program, tail) {
+    if (!program || program.length !== GS20_PROGRAM_LENGTH) return false;
+    const at = GS20_PROGRAM_TAIL_ADDRESS - GS20_PROGRAM_ADDRESS;
+    for (let i = 0; i < GS20_PROGRAM_TAIL_LENGTH; i++)
+      if (program[at + i] !== tail[i]) return false;
+    return true;
+  },
+  /**
    * Entries used in a copy of the log's sector.
    * @param {Uint8Array} sector - From GS20_LOG_SECTOR_ADDRESS.
    * @returns {number}
@@ -115,6 +163,13 @@ const gs20LogClear = {
     return n;
   },
 };
+
+/** An error for a clear that left the module as it was. */
+function _gs20LogClearUnchanged(message) {
+  const e = new Error(message);
+  e.unchanged = true;
+  return e;
+}
 
 /**
  * Why the module cannot clear its log, or null when it can.
@@ -146,12 +201,42 @@ function gs20ProbeLogClear(opts = {}) {
 }
 
 /**
+ * Read the program's last 512 bytes; any program answers this.
+ * @param {{onTrace?: (t: string) => void}} [opts]
+ * @returns {Promise<Uint8Array>}
+ */
+function gs20ReadProgramTail(opts = {}) {
+  return ds2WireSession(
+    async (wire) => {
+      const tail = new Uint8Array(GS20_PROGRAM_TAIL_LENGTH);
+      const step = 0x40;
+      for (let off = 0; off < tail.length; off += step) {
+        const at = GS20_PROGRAM_TAIL_ADDRESS + off;
+        const reply = await _gs20Exchange(
+          wire,
+          DS2_ADDRESS.tcu,
+          [0x06, 0x00, (at >> 16) & 0xff, (at >> 8) & 0xff, at & 0xff, step],
+          GS20_READ_TIMEOUT_MS,
+          'program tail'
+        );
+        if (reply.length < step + 4)
+          throw new Error('the transmission returned a short program tail');
+        tail.set(reply.slice(3, 3 + step), off);
+      }
+      return tail;
+    },
+    { trace: opts.onTrace }
+  );
+}
+
+/**
  * Clear the programming log in one bus lock.
  * - Refuses unless the UI confirmed.
  * - Keep the supply steady until it returns.
  * @param {{confirmed: boolean, fast?: boolean, onStage?: (t: string) => void, onProgress?: (p: number) => void, onSector?: (bytes: Uint8Array) => void, abort?: AbortSignal, onTrace?: (t: string) => void}} [opts]
  *   `onSector`: the boot sector as read before the clear, to keep.
  * @returns {Promise<{cleared: boolean, entriesBefore: number, volts: number|null}>}
+ * @throws {Error} With `unchanged` set when nothing was sent or the module refused.
  */
 function gs20ClearLog(opts = {}) {
   if (!opts.confirmed)
@@ -175,7 +260,7 @@ function gs20ClearLog(opts = {}) {
         }
       };
       const problem = await _gs20LogClearProblem(reader, opts.abort);
-      if (problem) throw new Error(problem);
+      if (problem) throw _gs20LogClearUnchanged(problem);
 
       let volts = null;
       try {
@@ -187,7 +272,7 @@ function gs20ClearLog(opts = {}) {
         stage(`battery reading unavailable: ${(e && e.message) || e}`);
       }
       if (!volts || volts < GS20_LOG_CLEAR_MIN_VOLTS) {
-        throw new Error(
+        throw _gs20LogClearUnchanged(
           (volts
             ? `supply is ${volts.toFixed(1)} V`
             : 'the supply voltage could not be read') +
@@ -212,7 +297,7 @@ function gs20ClearLog(opts = {}) {
         )
         .catch(() => null);
       if (reply) {
-        throw new Error(
+        throw _gs20LogClearUnchanged(
           'the transmission refused the log clear ' +
             `(${busTrace.hex(reply.slice(0, 4))}). It needs the engine off and the car standing, ` +
             'and a boot block of the known version. Nothing was changed.'
@@ -269,6 +354,7 @@ if (typeof window !== 'undefined') {
   window.gs20LogClear = gs20LogClear;
   window.gs20ProbeLogClear = gs20ProbeLogClear;
   window.gs20ClearLog = gs20ClearLog;
+  window.gs20ReadProgramTail = gs20ReadProgramTail;
 }
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -279,5 +365,6 @@ if (typeof module !== 'undefined' && module.exports) {
     gs20LogClear,
     gs20ProbeLogClear,
     gs20ClearLog,
+    gs20ReadProgramTail,
   };
 }

@@ -487,9 +487,14 @@ async function flashTcuLogClear(p, c) {
         ? `Programming log cleared (${r.entriesBefore} entries were used)`
         : 'The log is unchanged: the transmission did not run the clear',
       entriesBefore: r.entriesBefore,
+      unchanged: !r.cleared,
     };
   } catch (e) {
-    return { ok: false, status: (e && e.message) || String(e) };
+    return {
+      ok: false,
+      status: (e && e.message) || String(e),
+      unchanged: !!(e && e.unchanged),
+    };
   }
 }
 
