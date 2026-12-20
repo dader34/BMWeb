@@ -1,0 +1,123 @@
+name: Gateway on Windows
+
+# Runs a released Windows gateway on a clean Windows machine against the car
+# simulator: its tests, its first-time setup, a diagnostic read, the
+# programming engine, the write switch, and its own update.
+#
+#   run manually   -> tests the release named by "tag"
+#   a pull request that changes this file or the smoke test runs it too
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The gateway release to test
+        default: gateway-v0.1.5
+      before:
+        description: The older release the update is tried from
+        default: gateway-v0.1.4
+  pull_request:
+    paths:
+      - .github/workflows/gateway-windows.yml
+      - gateway/tests/release-smoke.mjs
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || 'gateway-v0.1.5' }}
+  BEFORE: ${{ inputs.before || 'gateway-v0.1.4' }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  tests:
+    name: The gateway's own tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
+        working-directory: gateway
+
+  release:
+    name: Setup, car, engine, writes
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download the release
+        run: gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p bmweb-gateway.exe -D run
+      - name: The file is the one the update manifest names
+        run: |
+          $m = (Invoke-RestMethod https://bmweb.danner.ink/gateway/latest.json).manifest | ConvertFrom-Json
+          $sha = (Get-FileHash run/bmweb-gateway.exe -Algorithm SHA256).Hash.ToLower()
+          "manifest $($m.version) $($m.files.'windows-x86_64'.sha256)"; "file     $sha"
+          if ("gateway-v$($m.version)" -eq $env:TAG -and $m.files.'windows-x86_64'.sha256 -ne $sha) { throw 'the release file differs from the manifest' }
+      - name: Start the car simulator
+        run: |
+          Start-Process node -ArgumentList 'gateway/fake-car.mjs' -RedirectStandardOutput car.log -RedirectStandardError car.err -WindowStyle Hidden
+          $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1).IPAddress
+          "CAR_LAN=$ip" >> $env:GITHUB_ENV; "this machine is also $ip"
+      - name: First-time setup, then serving
+        run: |
+          $env:BMWEB_GATEWAY_HOME = "$env:RUNNER_TEMP\gateway-home"
+          Start-Process run/bmweb-gateway.exe -ArgumentList '--headless' -RedirectStandardOutput gateway.log -RedirectStandardError gateway.err -WindowStyle Hidden
+          $up = $false
+          foreach ($i in 1..240) {
+            if (Get-NetTCPConnection -LocalPort 6802 -State Listen -ErrorAction SilentlyContinue) { $up = $true; break }
+            if (-not (Get-Process bmweb-gateway -ErrorAction SilentlyContinue)) { break }
+            Start-Sleep 5
+          }
+          Get-Content gateway.log, gateway.err -Tail 40
+          if (-not $up) { throw 'the gateway did not come up' }
+      - name: Diagnostics and programming against the simulator
+        run: node gateway/tests/release-smoke.mjs
+        env:
+          CAR: 127.0.0.1
+          WRITES: passed
+      - name: A car at another address
+        run: node gateway/tests/release-smoke.mjs
+        env:
+          CAR: ${{ env.CAR_LAN }}
+          WRITES: passed
+      - name: Writes switched off
+        run: |
+          Get-Process bmweb-gateway, java -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 3
+          $env:BMWEB_GATEWAY_HOME = "$env:RUNNER_TEMP\gateway-home"
+          $env:BMWEB_PSDZ_ALLOW_WRITES = '0'
+          Start-Process run/bmweb-gateway.exe -ArgumentList '--headless' -RedirectStandardOutput gateway2.log -RedirectStandardError gateway2.err -WindowStyle Hidden
+          foreach ($i in 1..60) { if (Get-NetTCPConnection -LocalPort 6802 -State Listen -ErrorAction SilentlyContinue) { break }; Start-Sleep 2 }
+          $env:CAR = '127.0.0.1'; $env:WRITES = 'refused'
+          node gateway/tests/release-smoke.mjs
+      - name: Logs
+        if: always()
+        run: |
+          foreach ($f in 'gateway.log','gateway.err','gateway2.log','gateway2.err','car.err') { if (Test-Path $f) { "---- $f"; Get-Content $f -Tail 60 } }
+          if (Test-Path car.log) { '---- car.log'; Get-Content car.log -Tail 30 }
+
+  update:
+    name: The older release updates itself
+    runs-on: windows-latest
+    timeout-minutes: 20
+    # the window needs a graphics driver these machines may not have
+    continue-on-error: true
+    steps:
+      - name: Download both releases
+        run: |
+          gh release download $env:BEFORE -R $env:GITHUB_REPOSITORY -p bmweb-gateway.exe -D run
+          gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p bmweb-gateway.exe -D new
+      - name: Run the older one with its window
+        run: |
+          $env:BMWEB_GATEWAY_HOME = "$env:RUNNER_TEMP\gateway-home"
+          $want = (Get-FileHash new/bmweb-gateway.exe -Algorithm SHA256).Hash
+          Start-Process run/bmweb-gateway.exe -RedirectStandardOutput gateway.log -RedirectStandardError gateway.err
+          $done = $false
+          foreach ($i in 1..60) {
+            Start-Sleep 5
+            if ((Get-FileHash run/bmweb-gateway.exe -Algorithm SHA256).Hash -eq $want) { $done = $true; break }
+            if (-not (Get-Process bmweb-gateway -ErrorAction SilentlyContinue)) { break }
+          }
+          Get-ChildItem run; Get-Content gateway.log, gateway.err -Tail 40 -ErrorAction SilentlyContinue
+          if (-not $done) { throw 'the program file was not replaced by the new release' }
