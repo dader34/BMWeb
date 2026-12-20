@@ -1,6 +1,6 @@
 [package]
 name = "bmweb-gateway"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 description = "Serves a car's Ethernet diagnostic port (ENET cable) to BMWeb in the browser."
 license = "GPL-3.0-only"
