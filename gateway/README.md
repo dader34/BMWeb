@@ -47,7 +47,8 @@ reaches it only through the `psdz` call, never directly.
 Only read and plan calls pass (`READS` in `src/psdz.rs`): reads of the car,
 connect/close, and the generate/filter/build calculations. Calls that
 execute, write, reset, unlock or handle tokens (`WRITES`) pass only on a
-connection to a car on this machine (the simulator), and not at all with
+connection to a car on this machine (the simulator) or to an address named
+in `BMWEB_PSDZ_WRITE_CARS` (comma-separated), and not at all with
 `BMWEB_PSDZ_ALLOW_WRITES=0`; anything else is always refused. Connect
 calls may only name a car's private or link-local address.
 
