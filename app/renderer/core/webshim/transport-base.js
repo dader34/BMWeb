@@ -30,6 +30,7 @@
  * @property {() => string} portLabel
  * @property {number|null} sessionConcept - Concept of the last telegram.
  * @property {number|null|undefined} lastResponseAt - Time of the last answer.
+ * @property {boolean} [moreAnswers] - The last request went to every module, so more answers may follow.
  * @property {boolean|null} inited - K-line wake done this session.
  * @property {number|null} initedAddr - Address of the ISO 9141 wake.
  */

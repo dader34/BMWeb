@@ -687,6 +687,55 @@ console.log('\nDS2 answer length without xawlen');
       );
     }
 
+    // After a request to every module, an empty telegram reads the next answer.
+    {
+      const answers = [
+        [0x83, 0xf1, 0x10, 0x62, 0xf1, 0x50],
+        [0x83, 0xf1, 0x40, 0x62, 0xf1, 0x50],
+        [0x83, 0xf1, 0x60, 0x62, 0xf1, 0x50],
+      ];
+      const fb = {
+        written: 0,
+        lastResponseAt: 0,
+        sessionConcept: null,
+        ensureConfig: async () => {},
+        portHint: () => '',
+        exchangeRaw: async (framed) => {
+          if (framed) fb.written++;
+          if (!answers.length) throw ifhError('IFH-0009', 'no answer');
+          return answers.shift();
+        },
+      };
+      const comm = { concept: 0x10f, timeout: 10 };
+      const got = [];
+      got.push(
+        await runExchange(fb, [0xc3, 0xdf, 0xf1, 0x22, 0xf1, 0x50], comm)
+      );
+      got.push(await runExchange(fb, [], comm));
+      got.push(await runExchange(fb, [], comm));
+      let end = '';
+      try {
+        await runExchange(fb, [], comm);
+      } catch (e) {
+        end = e.ifh;
+      }
+      const after = await runExchange(fb, [], comm);
+      check(
+        'each module that answers a request to all is read, and only one telegram is sent',
+        got.map((f) => f[2]).join() === '16,64,96' &&
+          end === 'IFH-0009' &&
+          fb.written === 1 &&
+          after.length === 0
+      );
+      answers.push([0x83, 0xf1, 0x10, 0x62, 0xf1, 0x50], [0x83, 0xf1, 0x40]);
+      await runExchange(fb, [0x83, 0x10, 0xf1, 0x22, 0xf1, 0x50], comm);
+      const none = await runExchange(fb, [], comm);
+      check(
+        'an empty telegram after a request to one module reads nothing',
+        none.length === 0 && answers.length === 1
+      );
+    }
+
     console.log(failures ? `\n${failures} FAILED` : '\ntransport holds');
     process.exit(failures ? 1 : 0);
   })();
