@@ -43,6 +43,8 @@ const SLOW_INIT_ACK_MS = 400;
 const ISO9141_SYNC = 0x55;
 /** Most settled reads drainBuffered consumes. */
 const DRAIN_MAX_READS = 64;
+/** How often a lost Ethernet connection to the car is tried again. */
+const ENET_RETRY_MS = 3000;
 /** How long drainBuffered waits to see if a read has settled. */
 const DRAIN_PROBE_MS = 2;
 
@@ -177,6 +179,36 @@ class WebSerialBus extends SerialTransportBase {
     this.port = this.reader = this.writer = null;
     this._resetWireState();
     this._announce(false);
+    if (port.device === 'enet') {
+      if (typeof port.hangUp === 'function') port.hangUp();
+      this._retryEnet();
+    }
+  }
+
+  /**
+   * Reopen the car's Ethernet port once it answers again, as a replugged
+   * serial cable is reopened. Ends when another cable is chosen.
+   * @returns {void}
+   */
+  _retryEnet() {
+    if (this._enetRetry) return;
+    const stop = () => {
+      clearInterval(this._enetRetry);
+      this._enetRetry = null;
+    };
+    let busy = false;
+    this._enetRetry = setInterval(async () => {
+      const url = typeof gatewaySetting === 'function' ? gatewaySetting() : '';
+      if (this.connected || !/^enet:\/\//i.test(url || '')) return stop();
+      if (busy) return;
+      busy = true;
+      try {
+        await this.reconnect();
+      } finally {
+        busy = false;
+      }
+      if (this.connected) stop();
+    }, ENET_RETRY_MS);
   }
 
   /**

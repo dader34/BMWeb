@@ -1444,6 +1444,8 @@ const BUSY_PARTS = 25,
 const busy = {
   since: 0,
   job: '',
+  // how far the job has got, 0 to 1, when it can tell
+  share: null,
   parts: 0,
   box: null,
   shown: 0,
@@ -1561,7 +1563,7 @@ function busyUpdate() {
       : ['Processing', ''];
   box.querySelector('[data-busy-what]').textContent = what;
   box.querySelector('[data-busy-detail]').textContent = detail;
-  busyBar(box.querySelector('[data-busy-bar]'), busy.job ? null : share);
+  busyBar(box.querySelector('[data-busy-bar]'), busy.job ? busy.share : share);
   // the data for the common screens, still coming in: its share is known
   const warm = box.querySelector('[data-busy-warm]');
   const coming =
@@ -1581,8 +1583,9 @@ function busyUpdate() {
  * end is not known.
  */
 function busyIsta(box) {
-  const share =
-    busy.parts && !busy.job
+  const share = busy.job
+    ? busy.share
+    : busy.parts
       ? BUSY_FULL * (1 - Math.exp(-busy.parts / BUSY_PARTS))
       : null;
   const tree = structuredClone(busy.tree);
@@ -1712,6 +1715,9 @@ globalThis.istaOut = [];
 const DATA_KEY = 'bmweb-workshop-data';
 /** The console as the page had it: the threaded program takes console.log for its own log. */
 const pageLog = console.log.bind(console);
+/** ISTA's warnings about a fault-count result these job files never give: kept out of the console. */
+const LOG_NOISE =
+  /F_ANZ could not be converted|\(resultName=F_ANZ\) - no matching result|,F_ANZ\) - no valid format/;
 const options = new URLSearchParams(location.search);
 if (!options.has('data') && localStorage.getItem(DATA_KEY))
   options.set('data', localStorage.getItem(DATA_KEY));
@@ -1890,7 +1896,7 @@ worker.onmessage = (e) => {
     globalThis.istaOut.push(m.log);
     // the page's own log box is filled only when it shows (?log)
     if (showLog) document.getElementById('out').textContent += m.log + '\n';
-    pageLog(m.log);
+    if (!LOG_NOISE.test(m.log)) pageLog(m.log);
   }
   if (m.show) globalThis.istaShow(m.show);
   if (m.done) {
@@ -2063,6 +2069,7 @@ const a32 = new Int32Array(answer),
  */
 const answerJob = (json, id) => {
   busy.job = '';
+  busy.share = null;
   const bytes = new TextEncoder().encode(json).subarray(0, a8.length - 12);
   a8.set(bytes, 12);
   Atomics.store(a32, 1, bytes.length);
@@ -2155,6 +2162,62 @@ function cableRead() {
   gatedRefresh();
 }
 
+/** The port a car's diagnostic connection is on. */
+const CAR_PORT = 6801;
+
+/**
+ * A connect request's body with the car named: the one the cable is on, or
+ * this machine, where ISTA gave no address.
+ * @param {string} body
+ * @param {?{car?: string}} port
+ * @returns {string}
+ */
+function withCarUrl(body, port) {
+  const b = JSON.parse(body || '{}');
+  if (b.url) return body;
+  b.url = `tcp://${(port && port.car) || '127.0.0.1'}:${CAR_PORT}`;
+  console.log(`PSDZ   car at ${b.url}`);
+  return JSON.stringify(b);
+}
+
+/** The engine call that reads every module's details. */
+const MODULE_DETAILS = '/ecu/requestcontextinfofromvehicle/';
+
+/**
+ * Reads the modules' details one module at a time, so the wait can say how
+ * far it is; one call for all of them where a part fails.
+ * @param {(body: string) => Promise<{status: number, body?: string}>} call
+ * @param {string} body
+ * @returns {Promise<{status: number, body?: string}>}
+ */
+async function moduleDetails(call, body) {
+  const asked = JSON.parse(body || '{}');
+  const modules = asked.installedEcus;
+  if (!Array.isArray(modules) || modules.length < 2) return call(body);
+  const found = [];
+  for (let i = 0; i < modules.length; i++) {
+    busy.share = i / modules.length;
+    busy.job = `reading module ${i + 1} of ${modules.length} (${Math.round(busy.share * 100)}%)`;
+    const part = await call(
+      JSON.stringify({ ...asked, installedEcus: [modules[i]] })
+    );
+    let data = null;
+    try {
+      const got = JSON.parse(part.body);
+      data = Array.isArray(got) ? got : got && got.data;
+    } catch {
+      /* not a list: the whole call is made below */
+    }
+    if (part.status !== 200 || !Array.isArray(data)) {
+      busy.share = null;
+      busy.job = 'reading the modules';
+      return call(body);
+    }
+    found.push(...data);
+  }
+  return { status: 200, body: JSON.stringify({ data: found }) };
+}
+
 /**
  * Passes one of ISTA's requests to the programming engine and answers with its
  * status and body.
@@ -2166,16 +2229,21 @@ async function psdzCall(req) {
   try {
     // through the gateway program when the cable is its Ethernet cable, else beside this page (development)
     const port = car && car.webBus && car.webBus.port;
-    if (port && typeof port.psdz === 'function') {
-      answer = await port.psdz(req.method, req.path, req.body);
-    } else {
+    if (req.path.startsWith('/connection/connectover'))
+      req.body = withCarUrl(req.body, port);
+    const call = async (body) => {
+      if (port && typeof port.psdz === 'function')
+        return port.psdz(req.method, req.path, body);
       const r = await fetch(`${location.origin}/psdz${req.path}`, {
         method: req.method,
-        body: req.body || undefined,
+        body: body || undefined,
         headers: { 'Content-Type': 'application/json' },
       });
-      answer = { status: r.status, body: await r.text() };
-    }
+      return { status: r.status, body: await r.text() };
+    };
+    answer = req.path.startsWith(MODULE_DETAILS)
+      ? await moduleDetails(call, req.body)
+      : await call(req.body);
   } catch (e) {
     answer = { status: 0, error: String((e && e.message) || e) };
   }
@@ -2197,7 +2265,11 @@ async function carJob(job) {
       `/api/ecu/${encodeURIComponent(job.sgbd)}/run/${encodeURIComponent(job.job)}${arg}`,
       { method: 'POST' }
     );
-    answer = { sets: (d && d.sets) || [], system: (d && d.system) || {} };
+    answer = {
+      sets: (d && d.sets) || [],
+      types: (d && d.types) || [],
+      system: (d && d.system) || {},
+    };
   } catch (e) {
     answer = { error: String((e && e.message) || e) };
   } finally {

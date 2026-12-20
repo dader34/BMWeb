@@ -37,8 +37,8 @@ const BMW_FAST = { concept: 0x10f };
 // a short telegram: 83 10 F1 22 F1 90 + sum
 const req = [0x83, 0x10, 0xf1, 0x22, 0xf1, 0x90];
 req.push(req.reduce((a, b) => a + b, 0) & 0xff);
-assert.strictEqual(hex(enetToHsfz(req)), '000000050001f41022f190');
-ok('a short BMW-FAST telegram becomes an HSFZ frame from tester F4');
+assert.strictEqual(hex(enetToHsfz(req)), '000000050001f51022f190');
+ok('a short BMW-FAST telegram becomes an HSFZ frame from tester F5');
 
 // a telegram with its length in byte 3
 const long = [0x80, 0x12, 0xf1, 70, ...Array(70).fill(0x31)];
@@ -106,7 +106,7 @@ ok('enet:// names the gateway and, optionally, the car');
         reply.writeUInt32BE(2 + data.length, 0);
         reply.writeUInt16BE(1, 4);
         reply[6] = body[1];
-        reply[7] = 0xf4;
+        reply[7] = 0xf5;
         data.copy(reply, 8);
         s.write(Buffer.concat([ack, reply]));
       }

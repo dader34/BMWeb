@@ -220,6 +220,20 @@ async function driveJobOverBus(
  */
 const jobCodeCache = new Map();
 
+/** Each SGBD's own array size, where its file declares one. */
+let arraySizes = null;
+
+/**
+ * The array size an SGBD's jobs run with, or undefined for the default.
+ * @param {string} sgbd
+ * @returns {Promise<number|undefined>}
+ */
+async function arraySizeFor(sgbd) {
+  if (!arraySizes)
+    arraySizes = webFetchJson('data/job-array-sizes.json').then((t) => t || {});
+  return (await arraySizes)[String(sgbd).toLowerCase()];
+}
+
 /**
  * An SGBD's job code and tables, cached.
  * @param {string} sgbd
@@ -271,6 +285,7 @@ async function webRunJob(sgbd, job, arg, opts = {}) {
   const { code, tables } = await jobCodeFor(sgbd);
   if (!code) throw new Error(`no job code shipped for ${sgbd}`);
   const sharedTables = await loadSharedTables();
+  const arraySize = await arraySizeFor(sgbd);
   const session = opts.shared
     ? { shared: opts.shared, inited: true, comm: opts.comm || null }
     : sessionFor(sgbd);
@@ -282,6 +297,7 @@ async function webRunJob(sgbd, job, arg, opts = {}) {
       new Best2Vm(code, {
         tables,
         extTables: sharedTables,
+        arraySize,
         args: argText,
         allowWrites: true,
         shared: session.shared,
