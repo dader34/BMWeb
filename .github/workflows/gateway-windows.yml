@@ -56,43 +56,39 @@ jobs:
           $sha = (Get-FileHash run/bmweb-gateway.exe -Algorithm SHA256).Hash.ToLower()
           "manifest $($m.version) $($m.files.'windows-x86_64'.sha256)"; "file     $sha"
           if ("gateway-v$($m.version)" -eq $env:TAG -and $m.files.'windows-x86_64'.sha256 -ne $sha) { throw 'the release file differs from the manifest' }
-      - name: Start the car simulator
+      # one step: a step's background programs end with it
+      - name: First-time setup, diagnostics, programming, writes
         run: |
-          Start-Process node -ArgumentList 'gateway/fake-car.mjs' -RedirectStandardOutput car.log -RedirectStandardError car.err -WindowStyle Hidden
-          $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1).IPAddress
-          "CAR_LAN=$ip" >> $env:GITHUB_ENV; "this machine is also $ip"
-      - name: First-time setup, then serving
-        run: |
-          $env:BMWEB_GATEWAY_HOME = "$env:RUNNER_TEMP\gateway-home"
-          Start-Process (Resolve-Path run/bmweb-gateway.exe).Path -ArgumentList '--headless' -RedirectStandardOutput gateway.log -RedirectStandardError gateway.err -WindowStyle Hidden
-          $up = $false
-          foreach ($i in 1..240) {
-            if (Get-NetTCPConnection -LocalPort 6802 -State Listen -ErrorAction SilentlyContinue) { $up = $true; break }
-            if (-not (Get-Process bmweb-gateway -ErrorAction SilentlyContinue)) { break }
-            Start-Sleep 5
+          function Smoke($car, $writes) {
+            $env:CAR = $car; $env:WRITES = $writes
+            node gateway/tests/release-smoke.mjs
+            if ($LASTEXITCODE) { throw "checks failed with the car at $car, writes $writes" }
           }
-          Get-Content gateway.log, gateway.err -Tail 40
-          if (-not $up) { throw 'the gateway did not come up' }
-      - name: Diagnostics and programming against the simulator
-        run: node gateway/tests/release-smoke.mjs
-        env:
-          CAR: 127.0.0.1
-          WRITES: passed
-      - name: A car at another address
-        run: node gateway/tests/release-smoke.mjs
-        env:
-          CAR: ${{ env.CAR_LAN }}
-          WRITES: passed
-      - name: Writes switched off
-        run: |
+          function Gateway($log) {
+            Start-Process (Resolve-Path run/bmweb-gateway.exe).Path -ArgumentList '--headless' -RedirectStandardOutput "$log.log" -RedirectStandardError "$log.err" -WindowStyle Hidden
+            foreach ($i in 1..240) {
+              if (Get-NetTCPConnection -LocalPort 6802 -State Listen -ErrorAction SilentlyContinue) { return }
+              if (-not (Get-Process bmweb-gateway -ErrorAction SilentlyContinue)) { break }
+              Start-Sleep 5
+            }
+            throw 'the gateway did not come up'
+          }
+          Start-Process node -ArgumentList 'gateway/fake-car.mjs' -RedirectStandardOutput car.log -RedirectStandardError car.err -WindowStyle Hidden
+          $lan = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1).IPAddress
+          $env:BMWEB_GATEWAY_HOME = "$env:RUNNER_TEMP\gateway-home"
+
+          '==== first-time setup, then the car on this machine'
+          Gateway gateway
+          Smoke 127.0.0.1 passed
+          "==== the car at this machine's other address, $lan"
+          Smoke $lan passed
+
+          '==== writes switched off'
           Get-Process bmweb-gateway, java -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 3
-          $env:BMWEB_GATEWAY_HOME = "$env:RUNNER_TEMP\gateway-home"
           $env:BMWEB_PSDZ_ALLOW_WRITES = '0'
-          Start-Process (Resolve-Path run/bmweb-gateway.exe).Path -ArgumentList '--headless' -RedirectStandardOutput gateway2.log -RedirectStandardError gateway2.err -WindowStyle Hidden
-          foreach ($i in 1..60) { if (Get-NetTCPConnection -LocalPort 6802 -State Listen -ErrorAction SilentlyContinue) { break }; Start-Sleep 2 }
-          $env:CAR = '127.0.0.1'; $env:WRITES = 'refused'
-          node gateway/tests/release-smoke.mjs
+          Gateway gateway2
+          Smoke 127.0.0.1 refused
       - name: Logs
         if: always()
         run: |
