@@ -3,7 +3,8 @@
 //! only through the gateway's WebSocket.
 //!
 //! - Only the read and plan calls in [`READS`] pass; calls that execute or
-//!   write ([`WRITES`]) are refused unless writes are deliberately enabled.
+//!   write ([`WRITES`]) pass only on a connection this gateway made, and not
+//!   at all with `BMWEB_PSDZ_ALLOW_WRITES=0`.
 //! - The engine may only open connections to a car's address.
 
 use std::ffi::OsString;
@@ -694,7 +695,7 @@ impl Engine {
         if let Ok(mut s) = status.lock() {
             s.psdz = first.clone();
             if allow_writes {
-                s.note("programming engine: writes to a car on this computer are enabled");
+                s.note("programming engine: writes to the car are enabled");
             }
         }
         let store = store_for(&setup);
@@ -1084,53 +1085,18 @@ impl Engine {
         }
     }
 
-    /// Writes reach only a car on this machine (the simulator) or one named
-    /// in `BMWEB_PSDZ_WRITE_CARS`: a call that executes or writes on a
-    /// connection to any other address is refused.
+    /// Writes reach only a car this gateway connected to: a call that
+    /// executes or writes on any other connection is refused.
     fn write_target_allowed(&self, path: &str) -> Result<(), String> {
         let cars = self.cars.lock().map_err(|_| "connections unknown")?;
-        for part in path.split('/') {
-            if let Some(url) = cars.get(part) {
-                let open = |ip: std::net::IpAddr| ip.is_loopback() || write_cars().contains(&ip);
-                return if host_of(url).is_some_and(open) {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "refused {path}: writes go only to a car on this machine or one named in BMWEB_PSDZ_WRITE_CARS, not {url}"
-                    ))
-                };
-            }
-        }
-        if path.split('/').any(looks_like_id) {
+        let known = path.split('/').any(|part| cars.contains_key(part));
+        if !known && path.split('/').any(looks_like_id) {
             return Err(format!(
                 "refused {path}: not a connection this gateway made"
             ));
         }
         Ok(())
     }
-}
-
-/// The IP address in a car url.
-fn host_of(url: &str) -> Option<std::net::IpAddr> {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    rest.split(['/', ':'])
-        .next()?
-        .trim_matches(['[', ']'])
-        .parse()
-        .ok()
-}
-
-/// The cars beyond this machine that may be written to: the addresses in
-/// `BMWEB_PSDZ_WRITE_CARS`, separated by commas.
-fn write_cars() -> &'static [std::net::IpAddr] {
-    static CARS: std::sync::OnceLock<Vec<std::net::IpAddr>> = std::sync::OnceLock::new();
-    CARS.get_or_init(|| {
-        std::env::var("BMWEB_PSDZ_WRITE_CARS")
-            .unwrap_or_default()
-            .split(',')
-            .filter_map(|a| a.trim().parse().ok())
-            .collect()
-    })
 }
 
 /// A path part that is a connection id (a UUID).
