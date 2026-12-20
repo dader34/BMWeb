@@ -40,8 +40,58 @@ function progressBar(el, a) {
   const moving = document.createElement('div');
   moving.style.cssText = `position:absolute;top:0;bottom:0;width:35%;opacity:.45;background:linear-gradient(90deg, transparent, ${tint} 40%, #fff 50%, ${tint} 60%, transparent);animation:ista-sweep ${SWEEP_MS}ms linear infinite;animation-delay:-${Math.round(performance.now() % SWEEP_MS)}ms`;
   el.dataset.bar_value = unknown ? 'unknown' : String(value);
+  el.dataset.bar_part = String(part);
   el.append(fill, moving);
+  shareOn(el);
   return el;
+}
+
+/** How far ISTA's running work has got (0 to 1) as the program last said, and when; null when it cannot tell. */
+let workShare = null,
+  workShareAt = 0;
+/** How long a share stays shown without a new one. */
+const SHARE_KEPT_MS = 60000;
+
+/**
+ * Shows the share of the running work on one of ISTA's progress bars: the
+ * filled part and a percentage; without one the bar is as ISTA drew it.
+ * @param {HTMLElement} bar
+ */
+function shareOn(bar) {
+  const [fill, moving] = bar.children;
+  const known =
+    workShare !== null && performance.now() - workShareAt < SHARE_KEPT_MS;
+  let label = bar.querySelector('[data-share]');
+  if (!known) {
+    label?.remove();
+    fill.style.width = `${Number(bar.dataset.bar_part) * 100}%`;
+    moving.style.display = '';
+    return;
+  }
+  if (!label) {
+    label = document.createElement('div');
+    label.dataset.share = '1';
+    label.style.cssText =
+      'position:absolute;inset:0;display:grid;place-items:center;font-size:11px;color:#000';
+    bar.append(label);
+  }
+  fill.style.width = `${workShare * 100}%`;
+  moving.style.display = 'none';
+  label.textContent = `${Math.floor(workShare * 100)}%`;
+}
+
+/**
+ * Takes a line the program wrote about how far its work has got.
+ * @param {string} line
+ * @returns {boolean} whether the line was one
+ */
+function shareSaid(line) {
+  const said = /^SHARE (\S+)$/.exec(line);
+  if (!said) return false;
+  workShare = said[1] === 'none' ? null : Number(said[1]);
+  workShareAt = performance.now();
+  document.querySelectorAll('[data-bar_value]').forEach(shareOn);
+  return true;
 }
 
 /** A WPF colour (#AARRGGBB or a name) as CSS. */
@@ -207,6 +257,12 @@ async function chooseCable(gateway, again = false) {
   }
   cableRead();
 }
+
+/** ISTA's tabs that are not shown, by tab name. */
+const TABS_NOT_SHOWN = new Set([
+  'VehicleInformation_RepairHistory',
+  'VehicleInformation_InformationByServiceCase',
+]);
 
 /** ISTA's sections that run in the gateway's programming engine, by tab name. */
 const NEEDS_GATEWAY =
@@ -850,7 +906,59 @@ function node(n, parent) {
     s.display = 'block';
     s.minHeight = '';
   }
+  if (REPORT_VIEWS[n.t]) reportDownload(el, REPORT_VIEWS[n.t]);
   return el;
+}
+
+/** The report views that get BMWeb's download button, and the ISTA button it is copied from. */
+const REPORT_VIEWS = {
+  OperationReportView: 'btnSearchInfo2',
+  InteractionOperationReportView: 'btnHistoryCommit',
+};
+
+/**
+ * Adds BMWeb's own button to an operations report: saves the report as a web page.
+ * @param {HTMLElement} view
+ * @param {string} copied the ISTA button it is copied from
+ */
+function reportDownload(view, copied) {
+  const beside = view.querySelector(`[data-name=${copied}]`);
+  if (!beside) return;
+  const button = beside.cloneNode(true);
+  delete button.dataset.id;
+  button.dataset.name = 'bmwebReportDownload';
+  // the first column of the buttons' row that no button is in
+  const row = beside.parentElement;
+  const taken = new Set(
+    [...row.children]
+      .filter((c) => c.style.gridRow === beside.style.gridRow)
+      .map((c) => parseInt(c.style.gridColumn, 10))
+  );
+  let free = 1;
+  while (taken.has(free)) free++;
+  button.style.gridColumn = String(free);
+  const widths = row.style.gridTemplateColumns.split(/\s+(?![^(]*\))/);
+  if (/fr\b/.test(widths[free - 1] || '')) {
+    // a column that takes the spare width: stay a button's width, next to the copied one
+    button.style.width = widths[parseInt(beside.style.gridColumn, 10) - 1];
+    button.style.justifySelf =
+      free > parseInt(beside.style.gridColumn, 10) ? 'start' : 'end';
+  }
+  const label = button.querySelector('[data-name=buttonText]');
+  if (label) label.textContent = 'Download report';
+  button.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const shown = view.querySelector('iframe[data-browser]');
+    if (!shown || !shown.istaHtml) return;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(
+      new Blob([shown.istaHtml], { type: 'text/html' })
+    );
+    link.download = `operations-report-${new Date().toISOString().slice(0, 10)}.html`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  });
+  beside.after(button);
 }
 
 /**
@@ -1294,7 +1402,8 @@ function tabs(el, n, kids) {
     (k) =>
       (k.a || {}).Visibility !== 'Collapsed' &&
       (k.a || {}).Visibility !== 'Hidden' &&
-      !LEFT_OUT_TABS.includes((k.a || {}).Name)
+      !LEFT_OUT_TABS.includes((k.a || {}).Name) &&
+      !TABS_NOT_SHOWN.has((k.a || {}).TabName)
   );
   const picked = items[n.sel] || shown[0];
   el.style.display = 'flex';
@@ -1885,7 +1994,7 @@ worker.onmessage = (e) => {
     filesAsked.delete(m.file.path);
   }
   if (m.keep) keep(m.keep);
-  if (m.log !== undefined) {
+  if (m.log !== undefined && !shareSaid(m.log)) {
     loading.said(m.log);
     globalThis.istaOut.push(m.log);
     // the page's own log box is filled only when it shows (?log)
