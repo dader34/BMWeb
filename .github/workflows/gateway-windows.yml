@@ -62,7 +62,7 @@ jobs:
       - name: First-time setup, then serving
         run: |
           $env:BMWEB_GATEWAY_HOME = "$env:RUNNER_TEMP\gateway-home"
-          Start-Process run/bmweb-gateway.exe -ArgumentList '--headless' -RedirectStandardOutput gateway.log -RedirectStandardError gateway.err -WindowStyle Hidden
+          Start-Process (Resolve-Path run/bmweb-gateway.exe).Path -ArgumentList '--headless' -RedirectStandardOutput gateway.log -RedirectStandardError gateway.err -WindowStyle Hidden
           $up = $false
           foreach ($i in 1..240) {
             if (Get-NetTCPConnection -LocalPort 6802 -State Listen -ErrorAction SilentlyContinue) { $up = $true; break }
@@ -87,7 +87,7 @@ jobs:
           Start-Sleep 3
           $env:BMWEB_GATEWAY_HOME = "$env:RUNNER_TEMP\gateway-home"
           $env:BMWEB_PSDZ_ALLOW_WRITES = '0'
-          Start-Process run/bmweb-gateway.exe -ArgumentList '--headless' -RedirectStandardOutput gateway2.log -RedirectStandardError gateway2.err -WindowStyle Hidden
+          Start-Process (Resolve-Path run/bmweb-gateway.exe).Path -ArgumentList '--headless' -RedirectStandardOutput gateway2.log -RedirectStandardError gateway2.err -WindowStyle Hidden
           foreach ($i in 1..60) { if (Get-NetTCPConnection -LocalPort 6802 -State Listen -ErrorAction SilentlyContinue) { break }; Start-Sleep 2 }
           $env:CAR = '127.0.0.1'; $env:WRITES = 'refused'
           node gateway/tests/release-smoke.mjs
@@ -112,7 +112,7 @@ jobs:
         run: |
           $env:BMWEB_GATEWAY_HOME = "$env:RUNNER_TEMP\gateway-home"
           $want = (Get-FileHash new/bmweb-gateway.exe -Algorithm SHA256).Hash
-          Start-Process run/bmweb-gateway.exe -RedirectStandardOutput gateway.log -RedirectStandardError gateway.err
+          Start-Process (Resolve-Path run/bmweb-gateway.exe).Path -RedirectStandardOutput gateway.log -RedirectStandardError gateway.err
           $done = $false
           foreach ($i in 1..60) {
             Start-Sleep 5
