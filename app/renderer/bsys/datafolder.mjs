@@ -107,6 +107,8 @@ export function mountSeriesData(
   const state = { waiting: 0, done: 0, total: 0, name: '' };
   const tell = () => fetching({ ...state });
   let quiet = 0;
+  /** Files already in the count before their fetch starts. */
+  const counted = new Set();
   /** A file's bytes from the mirrors, kept for the next visit. */
   const fromMirrors = (name, [, pack, offset, length]) => {
     if (!coming.has(name))
@@ -114,7 +116,7 @@ export function mountSeriesData(
         name,
         (async () => {
           clearTimeout(quiet);
-          state.total++;
+          if (!counted.delete(name)) state.total++;
           tell();
           try {
             const bytes = await fetched(index.packs[pack], offset, length);
@@ -145,11 +147,20 @@ export function mountSeriesData(
       .filter(([, e]) => Array.isArray(e) && e[0])
       .map(([name]) => `${dir}/${name}`.slice(1))
       .filter((name) => !seed.has(name));
+    // count the whole folder at once, so the total does not grow while it loads
+    const missing = [];
+    for (const name of names)
+      if (!coming.has(name) && !(await store.match(key(name))))
+        missing.push(name);
+    clearTimeout(quiet);
+    for (const name of missing) counted.add(name);
+    state.total += missing.length;
+    tell();
     let next = 0;
     const worker = async () => {
-      while (next < names.length) {
-        const name = names[next++];
-        if (coming.has(name) || (await store.match(key(name)))) continue;
+      while (next < missing.length) {
+        const name = missing[next++];
+        if (!counted.has(name)) continue;
         await fromMirrors(name, entry('/' + name)).catch(() => {});
       }
     };
