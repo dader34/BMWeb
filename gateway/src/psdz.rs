@@ -1222,19 +1222,21 @@ mod tests {
             .map(|a| a.into_string().unwrap())
             .collect();
         let jar = args.iter().position(|a| a == "-jar").unwrap();
+        // the log paths as this system joins them
+        let log = |name: &str| setup.logs.join(name).to_string_lossy().into_owned();
         assert_eq!(
             args[jar + 1..jar + 11],
             [
-                "/ws/Psdz-Webservice.jar",
-                "/data",
-                "/home/ediabas",
-                DEALER,
-                "/home/logs/webapi.log",
-                "/home/logs/psdz.log",
-                "/home/logs/tomcat.log",
-                KEYSTORE_PW,
-                "/home/logs/springboot.log",
-                "--server.ssl.enabled=false",
+                "/ws/Psdz-Webservice.jar".to_string(),
+                "/data".to_string(),
+                "/home/ediabas".to_string(),
+                DEALER.to_string(),
+                log("webapi.log"),
+                log("psdz.log"),
+                log("tomcat.log"),
+                KEYSTORE_PW.to_string(),
+                log("springboot.log"),
+                "--server.ssl.enabled=false".to_string(),
             ]
         );
         assert!(args.contains(&"--server.address=127.0.0.1".to_string()));
