@@ -11,8 +11,12 @@
  */
 /* exported EnetPort, enetToHsfz, enetFromHsfz, enetUrl */
 
-/** The tester's address on HSFZ, and the one BMW-FAST telegrams carry. */
-const ENET_TESTER = 0xf4;
+/**
+ * The tester's address on HSFZ, and the one BMW-FAST telegrams carry. Not
+ * F4: a car drops a connection when another opens with the same address,
+ * and the programming engine and B-Sys use F4.
+ */
+const ENET_TESTER = 0xf5;
 const ENET_BMWFAST_TESTER = 0xf1;
 /** HSFZ control word of diagnostic data; other frames (receipts) are dropped. */
 const HSFZ_DATA = 0x0001;
@@ -185,6 +189,17 @@ class EnetPort extends GatewayPort {
     const frame = enetToHsfz(bytes);
     super._push(new Uint8Array(bytes));
     return super._write(frame);
+  }
+
+  /** Drop the gateway socket, also after the car ended its side. */
+  hangUp() {
+    const ws = this.ws;
+    super.hangUp();
+    try {
+      if (ws) ws.close();
+    } catch {
+      /* already closed */
+    }
   }
 
   /** The car has no modem lines. */
