@@ -65,6 +65,8 @@ const MAX_BUSY_REPEATS = 30;
 const BUSY_RESEND_MS = 500;
 /** KWP TransferData: one block of a flash write. */
 const TRANSFER_DATA = 0x36;
+/** BMW-FAST format bits of a telegram to a functional address. */
+const FUNCTIONAL_FORMAT = 0xc0;
 /** The least time a flash block gets to be answered. */
 const TRANSFER_ANSWER_MS = 3000;
 /** Gap before a flash block; the loader drops requests sent within 12 ms. */
@@ -219,6 +221,19 @@ async function paceBeforeWrite(bus, comm, capMs) {
 }
 
 /**
+ * Whether a request goes to a functional address, which several modules answer.
+ * @param {ArrayLike<number>} out
+ * @param {CommParams} comm
+ * @returns {boolean}
+ */
+function isToEveryModule(out, comm) {
+  return (
+    !isDs2(conceptOf(comm)) &&
+    (out[0] & FUNCTIONAL_FORMAT) === FUNCTIONAL_FORMAT
+  );
+}
+
+/**
  * One request/answer exchange with retransmission, each telegram sent with
  * its own wire settings.
  * @param {Transport} bus
@@ -231,7 +246,23 @@ async function runExchange(bus, out, comm) {
   assertReachable(comm);
   bus.sessionConcept = conceptOf(comm);
   await bus.ensureConfig(portConfig(comm));
-  // An empty telegram only applies new wire parameters.
+  // After a request to every module, an empty telegram reads the next answer.
+  if ((!out || !out.length) && bus.moreAnswers) {
+    try {
+      const frame = await bus.exchangeRaw(
+        null,
+        (comm && comm.timeout) || DEFAULT_TIMEOUT_MS,
+        comm
+      );
+      busTrace.add('rx', frame, 'next answer');
+      bus.lastResponseAt = Date.now();
+      return frame;
+    } catch (e) {
+      bus.moreAnswers = false;
+      throw e;
+    }
+  }
+  // Otherwise an empty telegram only applies new wire parameters.
   if (!out || !out.length) {
     busTrace.add(
       'kline',
@@ -241,6 +272,7 @@ async function runExchange(bus, out, comm) {
     return [];
   }
   const framed = withChecksum(out, comm);
+  bus.moreAnswers = isToEveryModule(out, comm);
   // A background page's timers fire late, so it waits longer.
   const hidden =
     typeof document !== 'undefined' && document.visibilityState === 'hidden';
