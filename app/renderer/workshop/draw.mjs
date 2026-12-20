@@ -668,6 +668,9 @@ function node(n, parent) {
       shape.setAttribute('stroke-width', a.StrokeThickness || 1);
     }
     svg.append(shape);
+    // a shape smaller than its place sits in the middle of it, unless its markup places it
+    svg.style.justifySelf = h && h !== 'stretch' ? h : 'center';
+    svg.style.alignSelf = v && v !== 'stretch' ? v : 'center';
     return svg;
   }
   if (n.t === 'Line') {
