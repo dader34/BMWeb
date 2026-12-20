@@ -348,6 +348,8 @@ const flashHistory = {
         return 'Read TCU calibration';
       case 'tcu-full-read':
         return 'Read TCU';
+      case 'tcu-log-clear':
+        return 'Clear TCU programming log';
       default:
         return operation || '';
     }

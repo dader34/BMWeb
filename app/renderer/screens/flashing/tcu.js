@@ -17,6 +17,7 @@ function fbTcuFreshState() {
     identSw: '',
     identBmw: '',
     hasReadPatch: false,
+    hasLogClear: false,
     aif: {},
     fullBin: false,
     fast: true,
@@ -40,12 +41,13 @@ function fbTcuPanelHtml() {
       <div class="fb-mono fb-faint fb-name" id="fb-tcu-program-name" hidden></div>
       <div class="fb-pill" id="fb-tcu-program-tune" hidden><span id="fb-tcu-program-tune-text"></span><button class="fb-x" id="fb-tcu-program-tune-remove" title="Remove the calibration. If the program is of another release than the transmission, a calibration is required and Write Program will ask for one.">&#x2715;</button></div>
       <button class="btn danger fb-wide" id="fb-tcu-write-program" disabled hidden title="Erase the four program sectors (0x0A0000-0x0DFFFF) and reprogram them, then write the calibration shown above if there is one. Not recoverable over the diagnostic port if it fails.">Write Program</button>
-      <button class="btn fb-wide" id="fb-tcu-read-patch" disabled hidden title="Write the built-in 7552700 program with the full-read patch. Only for a transmission already on G2210_0090C0; the calibration is not touched.">Install Read Patch</button>
+      <button class="btn fb-wide" id="fb-tcu-read-patch" disabled hidden title="Write the built-in 7552700 program with the full-read patch and the log clear. Only for a transmission already on G2210_0090C0; the calibration is not touched.">Install Read Patch</button>
       <label class="fb-check"><input type="checkbox" id="fb-tcu-fullbin"> Full Binary</label>
       <label class="fb-check"><input type="checkbox" id="fb-tcu-fast" checked> Fast mode</label>
       <div class="fb-faint">Take a backup read first and keep the engine off with a charger on.</div>
       <hr class="fb-sep">
       <button class="btn fb-wide" id="fb-tcu-read-full" disabled title="Read the whole 512 KB module image (boot block, calibration, program). Needs the patched program; identify checks for it.">Read Full</button>
+      <button class="btn danger fb-wide" id="fb-tcu-clear-log" disabled title="Empty the transmission's programming log (AIF/UIF), so all 14 entries are free again. Needs the read patch with the log clear; identify checks for it.">Clear Programming Log</button>
     </div>`;
 }
 
@@ -68,6 +70,8 @@ function fbTcuWire() {
   fbEls['tcu-read-patch'].onclick = () =>
     fbTcuGuard('Install Read Patch', fbTcuInstallReadPatch);
   fbEls['tcu-read-full'].onclick = () => fbTcuGuard('Read Full', fbTcuReadFull);
+  fbEls['tcu-clear-log'].onclick = () =>
+    fbTcuGuard('Clear Programming Log', fbTcuClearLog);
   fbEls['tcu-fullbin'].onchange = () => {
     fbState.tcu.fullBin = fbEls['tcu-fullbin'].checked;
     fbTcuRefresh();
@@ -101,8 +105,9 @@ function fbTcuRefresh() {
   fbEls['tcu-write-program'].hidden = !full;
   fbEls['tcu-write-program'].disabled = !(gs20 && t.program);
   fbEls['tcu-read-patch'].hidden = !full;
-  fbEls['tcu-read-patch'].disabled = !(gs20 && !t.hasReadPatch);
+  fbEls['tcu-read-patch'].disabled = !(gs20 && !t.hasLogClear);
   fbEls['tcu-read-full'].disabled = !t.hasReadPatch;
+  fbEls['tcu-clear-log'].disabled = !t.hasLogClear;
   const calVersion = t.cal ? gs20Checksum.version(t.cal) : null;
   const calText = t.cal
     ? `${t.calName || 'calibration'}${calVersion ? `  ${calVersion}` : ''}`
@@ -230,10 +235,13 @@ async function fbTcuIdentify() {
   fbTcuLogAif(t.aif);
   const problem = await gs20ProbeReadPatch();
   t.hasReadPatch = problem == null;
+  t.hasLogClear = t.hasReadPatch && (await gs20ProbeLogClear()) == null;
   fbSetStatus(
-    t.hasReadPatch
-      ? 'TCU identified (gs20.prg), patched program: full read available'
-      : 'TCU identified (gs20.prg), stock program: full read unavailable'
+    t.hasLogClear
+      ? 'TCU identified (gs20.prg), patched program: full read and log clear available'
+      : t.hasReadPatch
+        ? 'TCU identified (gs20.prg), patched program: full read available'
+        : 'TCU identified (gs20.prg), stock program: full read unavailable'
   );
 }
 
@@ -399,6 +407,56 @@ async function fbTcuReadFull() {
         `The read completed, but the contents look wrong:${verdict.replace(' -- ', '\n\n')}`,
         'Read Full'
       );
+  } finally {
+    await fbSessionStop();
+  }
+}
+
+/** Clears the transmission's programming log after a confirmation. */
+async function fbTcuClearLog() {
+  const t = fbState.tcu;
+  if (!t.hasLogClear) {
+    fbSetStatus('Identify the TCU first');
+    return;
+  }
+  if (
+    !(await confirmDialog({
+      title: 'Clear Programming Log?',
+      body: fbHtml(
+        'This empties the programming log (AIF/UIF), so all 14 entries are free again.\n\n' +
+          'The log shares a flash sector with boot code. The transmission copies that sector aside, erases it and writes it back without the log, which takes a few seconds. ' +
+          'If power is lost in those seconds the transmission will not start again and has to be recovered on the bench.\n\n' +
+          'Engine off, car standing, ignition on, a charger on the battery and the cable plugged in until it has finished.'
+      ),
+      confirmLabel: 'Clear log',
+      cancelLabel: 'Cancel',
+      danger: true,
+    }))
+  ) {
+    fbSetStatus(FB_FLASH_CANCELLED);
+    return;
+  }
+  await fbSessionStart('tcu-log-clear', { module: 'GS20' });
+  try {
+    flashLog.note(
+      `TCU gs20 / programming log clear / fast mode ${t.fast ? 'on' : 'off'}`
+    );
+    const r = await fbFlashRun(
+      'tcu-log-clear',
+      { fast: !!t.fast, describe: 'TCU programming log clear' },
+      {
+        confirm: false,
+        stage: fbSetStage,
+        progress: (p) => {
+          fbProgress(p);
+          fbSetStatusInPlace(`${p}%`);
+        },
+      }
+    );
+    flashLog.note(`RESULT: ${r.status}`);
+    fbSetStatus(r.ok ? r.status : `Log not cleared: ${r.status}`);
+    if (r.ok) t.aif = { ...t.aif, AIF_ANZ_FREI: String(FB_AIF_SLOTS) };
+    else await fbMessage(r.status, 'Clear Programming Log');
   } finally {
     await fbSessionStop();
   }
@@ -759,9 +817,19 @@ async function fbTcuInstallReadPatch() {
     );
     return;
   }
+  try {
+    program = gs20LogClear.patch(program);
+  } catch (e) {
+    await fbMessage(
+      `The built-in program could not be prepared: ${e.message}`,
+      'Install Read Patch'
+    );
+    return;
+  }
   if (
     program.length !== GS20_PROGRAM_LENGTH ||
     !gs20ProgramHasReadPatch(program) ||
+    !gs20LogClear.has(program) ||
     !gs20ProgramChecksum.verify(program)
   ) {
     await fbMessage(

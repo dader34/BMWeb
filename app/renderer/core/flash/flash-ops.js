@@ -12,6 +12,7 @@ const FLASH_OPS = [
   'tcu-program',
   'tcu-cal-read',
   'tcu-full-read',
+  'tcu-log-clear',
 ];
 const FLASH_LABELS = {
   'dme-tune': 'Flash Tune (DME calibration)',
@@ -22,9 +23,16 @@ const FLASH_LABELS = {
   'tcu-program': 'Write Program (transmission)',
   'tcu-cal-read': 'Read Calibration (transmission)',
   'tcu-full-read': 'Read Full (transmission)',
+  'tcu-log-clear': 'Clear Programming Log (transmission)',
 };
 /** Operations that write to the car. */
-const FLASH_WRITES = ['dme-tune', 'dme-program', 'tcu-cal', 'tcu-program'];
+const FLASH_WRITES = [
+  'dme-tune',
+  'dme-program',
+  'tcu-cal',
+  'tcu-program',
+  'tcu-log-clear',
+];
 /**
  * Target module per operation.
  * @type {Object<string, 'DME'|'GS20'>}
@@ -38,6 +46,7 @@ const FLASH_MODULES = {
   'tcu-program': 'GS20',
   'tcu-cal-read': 'GS20',
   'tcu-full-read': 'GS20',
+  'tcu-log-clear': 'GS20',
 };
 /** Transmission region sizes. */
 const FLASH_TCU_CAL_LENGTH = 0x10000;
@@ -456,6 +465,34 @@ async function flashTcuFullRead(p, c) {
   }
 }
 
+/**
+ * Clear the transmission's programming log.
+ * @param {{fast?: boolean}} p
+ * @param {FlashCallbacks} c
+ * @returns {Promise<FlashResult>}
+ */
+async function flashTcuLogClear(p, c) {
+  try {
+    const r = await gs20ClearLog({
+      confirmed: true,
+      fast: !!p.fast,
+      onStage: c.stage,
+      onTrace: c.trace,
+      onProgress: (pct) => c.progress(pct, ''),
+      onSector: (bytes) => c.attach('tcu_boot_sector_0x088000.bin', bytes),
+    });
+    return {
+      ok: r.cleared,
+      status: r.cleared
+        ? `Programming log cleared (${r.entriesBefore} entries were used)`
+        : 'The log is unchanged: the transmission did not run the clear',
+      entriesBefore: r.entriesBefore,
+    };
+  } catch (e) {
+    return { ok: false, status: (e && e.message) || String(e) };
+  }
+}
+
 // ---- module ----
 function flashToBase64(bytes) {
   let s = '';
@@ -519,6 +556,8 @@ const flashOps = {
         return flashTcuCalRead(p, c);
       case 'tcu-full-read':
         return flashTcuFullRead(p, c);
+      case 'tcu-log-clear':
+        return flashTcuLogClear(p, c);
       default:
         return { ok: false, status: `unknown flashing operation: ${op}` };
     }
@@ -646,6 +685,7 @@ const flashOps = {
         };
       case 'tcu-cal-read':
       case 'tcu-full-read':
+      case 'tcu-log-clear':
         return { ...common, fast: !!raw.fast };
       default:
         throw new Error(`unknown flashing operation: ${op}`);
