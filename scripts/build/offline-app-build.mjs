@@ -73,6 +73,7 @@ const APPS = {
     data: [
       'api/chassis',
       'data/job-code',
+      'data/job-array-sizes.json',
       'data/groups',
       'data/tables.js',
       'data/sget.js',
@@ -91,6 +92,7 @@ const APPS = {
       /^data\/kfp\/[^/]+\.(job-code|tables)\.json\.gz$/,
       'data/groups',
       'data/job-code',
+      'data/job-array-sizes.json',
     ],
     optional: ['data/sp-daten'],
     pack: 'files',
