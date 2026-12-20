@@ -18,13 +18,17 @@
  * lists) across restarts.
  * --port N and --control-port N move the car off 6801 and 6811, to run
  * several at once.
+ * --real HOST with --pass 10,40 hands requests for those modules to the real
+ * car at HOST, writes and flashes included, and answers for the rest itself.
  * Made-up data.
  *
  *   node gateway/fake-car.mjs [--vin WBA...] [--profile car.json] [--state state.json] [--port N] [--control-port N]
+ *     [--real HOST --pass 10,40 [--nc]]
  */
 import fs, { readFileSync } from 'node:fs';
 import { createSocket } from 'node:dgram';
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 
 const vinAt = process.argv.indexOf('--vin');
@@ -36,6 +40,50 @@ const portArg = (flag, fallback) => {
 };
 const DIAG_PORT = portArg('--port', 6801);
 const CONTROL_PORT = portArg('--control-port', 6811);
+/** The real car and the modules it answers for, when set. */
+const realAt = process.argv.indexOf('--real');
+const [REAL, realPort] =
+  realAt > 0 ? process.argv[realAt + 1].split(':') : [null];
+const REAL_PORT = Number(realPort) || 6801;
+const passAt = process.argv.indexOf('--pass');
+const PASSED = new Set(
+  REAL && passAt > 0
+    ? process.argv[passAt + 1].split(',').map((a) => parseInt(a, 16))
+    : []
+);
+/** --nc: reach the real car through the system's nc, for a shell macOS keeps off the local network. */
+const VIA_NC = process.argv.includes('--nc');
+/** --via IF: the network port nc uses, so a second network with the same range cannot take the connection. */
+const viaAt = process.argv.indexOf('--via');
+const VIA_PORT = viaAt > 0 ? process.argv[viaAt + 1] : '';
+/**
+ * A connection to the real car through nc, with a socket's write, destroy and events.
+ * @returns {object}
+ */
+function throughNc() {
+  const nc = spawn('/usr/bin/nc', [
+    ...(VIA_PORT ? ['-b', VIA_PORT] : []),
+    REAL,
+    String(REAL_PORT),
+  ]);
+  const link = {
+    write: (bytes) => nc.stdin.write(bytes),
+    destroy: () => nc.kill(),
+    on: (what, then) => {
+      if (what === 'data') nc.stdout.on('data', then);
+      else if (what === 'close') nc.on('close', then);
+      else if (what === 'error') {
+        nc.on('error', then);
+        nc.stdin.on('error', then);
+        nc.stderr.on('data', (d) => then(new Error(String(d).trim())));
+      }
+      return link;
+    },
+  };
+  return link;
+}
+// the gateway's second address goes where the gateway goes
+if (PASSED.has(0x10)) PASSED.add(0xf0);
 /** HSFZ control words: diagnostic data, and the receipt for it. */
 const DATA = 0x0001;
 const ACK = 0x0002;
@@ -242,6 +290,23 @@ const FUNCTIONAL = 0xdf;
 /** The gateway, and the second address it takes routing requests at. */
 const GATEWAY = 0x10;
 const GATEWAY_ROUTING = 0xf0;
+/** The gateway routine that hands a request on to one module. */
+const HAND_ON = 0x0f0b;
+
+/**
+ * Whether a request to the real gateway is one to hand on to a module this stand-in answers for.
+ * @param {number} unit
+ * @param {number[]} req
+ * @returns {boolean}
+ */
+function handedToOurs(unit, req) {
+  return (
+    unit === GATEWAY_ROUTING &&
+    req[0] === 0x31 &&
+    ((req[2] << 8) | req[3]) === HAND_ON &&
+    !PASSED.has(req[4])
+  );
+}
 /** Bit in a sub-function asking for no positive answer. */
 const SUPPRESS = 0x80;
 
@@ -490,18 +555,50 @@ function captured(conn, way, from, to, data) {
 createServer((s) => {
   const conn = ++connections;
   let buf = Buffer.alloc(0);
+  // this connection's own connection to the real car, opened at its first request for it
+  let real = null;
+  const toReal = (bytes) => {
+    if (!real) {
+      real = VIA_NC ? throughNc() : connect(REAL_PORT, REAL);
+      let got = Buffer.alloc(0);
+      real.on('data', (d) => {
+        got = Buffer.concat([got, d]);
+        while (got.length >= 6 && got.length >= 6 + got.readUInt32BE(0)) {
+          const end = 6 + got.readUInt32BE(0);
+          // the receipt for a functional request has been sent from here
+          const twice = got.readUInt16BE(4) === ACK && got[7] === FUNCTIONAL;
+          if (!twice) s.write(got.subarray(0, end));
+          got = got.subarray(end);
+        }
+      });
+      real.on('error', (e) => console.log(`real car: ${e.message}`));
+      real.on('close', () => s.destroy());
+    }
+    real.write(bytes);
+  };
+  s.on('close', () => real && real.destroy());
   s.on('data', (d) => {
     buf = Buffer.concat([buf, d]);
     while (buf.length >= 6 && buf.length >= 6 + buf.readUInt32BE(0)) {
       const len = buf.readUInt32BE(0);
+      const control = buf.readUInt16BE(4);
       const body = buf.subarray(6, 6 + len);
       buf = buf.subarray(6 + len);
       if (body.length < 3) continue;
       const [tester, unit, ...req] = body;
       captured(conn, '->', tester, unit, req);
+      const whole = frame(control, body);
+      // the real gateway would wait on a module that is not on its bus
+      if (PASSED.has(unit) && !handedToOurs(unit, req)) {
+        toReal(whole);
+        continue;
+      }
+      // the real car gets a functional request too
+      if (unit === FUNCTIONAL && PASSED.size > 0) toReal(whole);
       // a functional request: every module answers for itself, refusals left out
-      const from =
-        unit === FUNCTIONAL ? Object.keys(MODULES).map(Number) : [unit];
+      const from = (
+        unit === FUNCTIONAL ? Object.keys(MODULES).map(Number) : [unit]
+      ).filter((u) => !PASSED.has(u) || handedToOurs(u, req));
       const replies = from
         .map((u) => [u === GATEWAY_ROUTING ? GATEWAY : u, answer(u, req)])
         .filter(([, r]) => r && (unit !== FUNCTIONAL || r[0] !== 0x7f));
