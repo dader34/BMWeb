@@ -13,7 +13,7 @@ on:
         description: The gateway release to test
         default: gateway-v0.1.5
       before:
-        description: The older release the update is tried from
+        description: The older release's tag, built here, that the update is tried from
         default: gateway-v0.1.4
   pull_request:
     paths:
@@ -47,7 +47,9 @@ jobs:
         with:
           node-version: 22
       - name: Download the release
-        run: gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p bmweb-gateway.exe -D run
+        run: |
+          gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p bmweb-gateway.exe -D run
+          if ($LASTEXITCODE) { throw 'no such release file' }
       - name: The file is the one the update manifest names
         run: |
           $m = (Invoke-RestMethod https://bmweb.danner.ink/gateway/latest.json).manifest | ConvertFrom-Json
@@ -104,20 +106,31 @@ jobs:
     # the window needs a graphics driver these machines may not have
     continue-on-error: true
     steps:
-      - name: Download both releases
+      # older releases are not kept, so the older program is built from its tag
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+      - name: Build the older release
         run: |
-          gh release download $env:BEFORE -R $env:GITHUB_REPOSITORY -p bmweb-gateway.exe -D run
+          cargo build --release
+          if ($LASTEXITCODE) { throw 'the older release did not build' }
+          New-Item -ItemType Directory run | Out-Null
+          Copy-Item target/release/bmweb-gateway.exe run/
+        working-directory: gateway
+      - name: Download the new release
+        run: |
           gh release download $env:TAG -R $env:GITHUB_REPOSITORY -p bmweb-gateway.exe -D new
+          if ($LASTEXITCODE) { throw 'no such release file' }
       - name: Run the older one with its window
         run: |
           $env:BMWEB_GATEWAY_HOME = "$env:RUNNER_TEMP\gateway-home"
           $want = (Get-FileHash new/bmweb-gateway.exe -Algorithm SHA256).Hash
-          Start-Process (Resolve-Path run/bmweb-gateway.exe).Path -RedirectStandardOutput gateway.log -RedirectStandardError gateway.err
+          Start-Process (Resolve-Path gateway/run/bmweb-gateway.exe).Path -RedirectStandardOutput gateway.log -RedirectStandardError gateway.err
           $done = $false
           foreach ($i in 1..60) {
             Start-Sleep 5
-            if ((Get-FileHash run/bmweb-gateway.exe -Algorithm SHA256).Hash -eq $want) { $done = $true; break }
+            if ((Get-FileHash gateway/run/bmweb-gateway.exe -Algorithm SHA256).Hash -eq $want) { $done = $true; break }
             if (-not (Get-Process bmweb-gateway -ErrorAction SilentlyContinue)) { break }
           }
-          Get-ChildItem run; Get-Content gateway.log, gateway.err -Tail 40 -ErrorAction SilentlyContinue
+          Get-ChildItem gateway/run; Get-Content gateway.log, gateway.err -Tail 40 -ErrorAction SilentlyContinue
           if (-not $done) { throw 'the program file was not replaced by the new release' }
