@@ -1084,18 +1084,19 @@ impl Engine {
         }
     }
 
-    /// Writes reach only a car on this machine (the simulator): a call that
-    /// executes or writes on a connection is refused unless that connection
-    /// goes to a loopback address.
+    /// Writes reach only a car on this machine (the simulator) or one named
+    /// in `BMWEB_PSDZ_WRITE_CARS`: a call that executes or writes on a
+    /// connection to any other address is refused.
     fn write_target_allowed(&self, path: &str) -> Result<(), String> {
         let cars = self.cars.lock().map_err(|_| "connections unknown")?;
         for part in path.split('/') {
             if let Some(url) = cars.get(part) {
-                return if host_of(url).is_some_and(|ip| ip.is_loopback()) {
+                let open = |ip: std::net::IpAddr| ip.is_loopback() || write_cars().contains(&ip);
+                return if host_of(url).is_some_and(open) {
                     Ok(())
                 } else {
                     Err(format!(
-                        "refused {path}: writes go only to a car on this machine, not {url}"
+                        "refused {path}: writes go only to a car on this machine or one named in BMWEB_PSDZ_WRITE_CARS, not {url}"
                     ))
                 };
             }
@@ -1117,6 +1118,19 @@ fn host_of(url: &str) -> Option<std::net::IpAddr> {
         .trim_matches(['[', ']'])
         .parse()
         .ok()
+}
+
+/// The cars beyond this machine that may be written to: the addresses in
+/// `BMWEB_PSDZ_WRITE_CARS`, separated by commas.
+fn write_cars() -> &'static [std::net::IpAddr] {
+    static CARS: std::sync::OnceLock<Vec<std::net::IpAddr>> = std::sync::OnceLock::new();
+    CARS.get_or_init(|| {
+        std::env::var("BMWEB_PSDZ_WRITE_CARS")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|a| a.trim().parse().ok())
+            .collect()
+    })
 }
 
 /// A path part that is a connection id (a UUID).
