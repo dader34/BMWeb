@@ -5,7 +5,7 @@
 
 /* exported ncsProfile, ncsSaveProfile, ncsFiles, ncsSaveFiles, ncsParamName,
    ncsParamHex, ncsTraceText, ncsParseMan, ncsManEdits, ncsDownload,
-   NCS_PROFILES, NCS_JOBS_KNOWN */
+   ncsScriptJobs, ncsReadOnlyJob, NCS_PROFILES, NCS_JOBS_KNOWN */
 
 /** Storage key for the profile. */
 const NCS_PROFILE_STORE = 'bmweb.ncs.profile';
@@ -48,6 +48,44 @@ const NCS_JOBS_KNOWN = [
   'TEILBEREICH_CODIEREN',
   'ID_LESEN',
 ];
+
+/**
+ * The jobs a coding script reports to JOB_ERMITTELN, in its order: the
+ * JOB[1]..JOB[n] it sets, n being the JOB_ANZAHL it sets.
+ * @param {{procs?: Record<string, Array<object>>}|null} script
+ * @returns {string[]|null} null when the script sets no job list
+ */
+function ncsScriptJobs(script) {
+  const procs = (script && script.procs) || {};
+  for (const toks of Object.values(procs)) {
+    if (!Array.isArray(toks)) continue;
+    const isConst = (t) => t && t.op === 'const';
+    if (!toks.some((t) => isConst(t) && t.v === 'JOB_ANZAHL')) continue;
+    const named = [];
+    let count = null;
+    for (let i = 0; i + 1 < toks.length; i++) {
+      if (!isConst(toks[i]) || !isConst(toks[i + 1])) continue;
+      const m = /^JOB\[(\d+)\]$/.exec(String(toks[i].v));
+      if (m) named[Number(m[1]) - 1] = String(toks[i + 1].v);
+      else if (toks[i].v === 'JOB_ANZAHL') count = parseInt(toks[i + 1].v, 10);
+    }
+    if (!Number.isInteger(count) || count < 1) return null;
+    const jobs = named.slice(0, count);
+    return jobs.length === count && jobs.every(Boolean) ? jobs : null;
+  }
+  return null;
+}
+
+/**
+ * Whether a script job only reads: NCS runs it and shows what it returns.
+ * @param {string} job
+ * @returns {boolean}
+ */
+function ncsReadOnlyJob(job) {
+  return /_LESEN$|^(SG_IDENT|INFO|JOB_ERMITTELN|FA_READ)$/.test(
+    String(job || '')
+  );
+}
 
 /**
  * The profile, defaults filled in.
@@ -238,3 +276,6 @@ function ncsDownload(name, text) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = { ncsScriptJobs, ncsReadOnlyJob, ncsParseMan, ncsTraceText };

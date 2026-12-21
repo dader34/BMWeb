@@ -9,7 +9,8 @@
    wkfpDialog, wkfpMessage,
    treeWriteModule, webReadCoding, webWriteCoding,
    codingNettoHex, saveCodingBackup, webCodingScript, ncsCarSlots,
-   ncsReadSlot,
+   ncsReadSlot, ncsScriptJobs, ncsReadOnlyJob, codingScriptIndex,
+   webCodingReadJob,
    loadTables, loadCvt, CodingSelect, CodingCvt */
 
 /**
@@ -102,19 +103,17 @@ function ncsBindActions2(ctx, base) {
    * @returns {Promise<string[]>}
    */
   async function scriptJobs() {
+    if (typeof webCodingScript !== 'function') return NCS_JOBS_KNOWN;
     const src = state.read && state.read.source;
-    if (!src || !src.dispatchKey || typeof webCodingScript !== 'function')
-      return NCS_JOBS_KNOWN;
+    let key = src && src.dispatchKey;
+    if (!key && state.mod && typeof codingScriptIndex === 'function') {
+      const scripts = await codingScriptIndex().catch(() => ({}));
+      key = scripts[String(state.mod.asw || '').toUpperCase()];
+    }
+    if (!key) return NCS_JOBS_KNOWN;
     try {
-      const script = await webCodingScript(src.dispatchKey);
-      const toks = (script && script.procs && script.procs.cabimain) || [];
-      const named = new Set(
-        toks
-          .filter((t) => t.op === 'const' && t.t === 's')
-          .map((t) => String(t.v))
-      );
-      const jobs = NCS_JOBS_KNOWN.filter((j) => named.has(j));
-      return jobs.length ? jobs : NCS_JOBS_KNOWN;
+      // what the script answers to JOB_ERMITTELN, in its own order
+      return ncsScriptJobs(await webCodingScript(key)) || NCS_JOBS_KNOWN;
     } catch {
       return NCS_JOBS_KNOWN;
     }
@@ -220,16 +219,72 @@ function ncsBindActions2(ctx, base) {
     if (state.job === 'SG_CODIEREN') return codeEcu();
     if (state.job === 'ZCS_SCHREIBEN' || state.job === 'ZCS_LOESCHEN')
       return zcsWrite(state.job);
-    if (
-      state.job === 'CODIERDATEN_LESEN' ||
-      state.job === 'CODIERINDEX_LESEN' ||
-      state.job === 'ID_LESEN'
-    )
-      return readEcu(true);
+    // the coding read writes FSW_PSW.TRC
+    if (state.job === 'CODIERDATEN_LESEN') return readEcu(true);
+    if (ncsReadOnlyJob(state.job)) return runReadJob(state.job);
     await ncsError(
-      `Job ${state.job} is recognised but not run here.\n` +
-        'This tool reads a module and codes it (SG_CODIEREN).'
+      `Job ${state.job} is not run here.\n` +
+        "This tool runs the coding script's read jobs, codes a module " +
+        '(SG_CODIEREN) and writes its ZCS (ZCS_SCHREIBEN, ZCS_LOESCHEN).'
     );
+  }
+
+  /**
+   * Run one of the coding script's read jobs and show what it returns.
+   * @param {string} job
+   * @returns {Promise<void>}
+   */
+  async function runReadJob(job) {
+    if (!state.mod) {
+      await ncsError('Pick a control unit first (Change ECU).');
+      return;
+    }
+    const src = state.read && state.read.source;
+    let key = src && src.dispatchKey;
+    if (!key && typeof codingScriptIndex === 'function') {
+      const scripts = await codingScriptIndex().catch(() => ({}));
+      key = scripts[String(state.mod.asw || '').toUpperCase()];
+    }
+    if (!key) {
+      await ncsError(`Its coding script ${state.mod.asw} is not shipped.`);
+      return;
+    }
+    const sgbd = String((src && src.sgbd) || state.mod.sgbd).toLowerCase();
+    state.busy = true;
+    setStatus(`${job}...`);
+    say(`JOBNAME = ${job}`);
+    try {
+      const r = await webCodingReadJob(sgbd, {
+        dispatchKey: key,
+        jobname: job,
+      });
+      const pars = Object.entries((r && r.pars) || {}).filter(
+        ([k]) => k !== 'JOBNAME'
+      );
+      const width = Math.max(16, ...pars.map(([k]) => k.length + 1));
+      const lines = pars.map(([k, v]) => `${k.padEnd(width)}: ${v}`);
+      log(
+        `${job} ${state.mod.umrsg} (${sgbd.toUpperCase()}): ${r && r.ok ? 'ok' : (r && r.info) || 'failed'}`
+      );
+      if (!r || !r.ok) {
+        say(`JOBNAME = ${job}`, `Job faulty: ${(r && r.info) || 'no answer'}`);
+        await ncsError(`${job}: ${(r && r.info) || 'the job failed'}`);
+        return;
+      }
+      say(`JOBNAME = ${job}`, 'Job ended successfully.');
+      await textDialog(
+        job,
+        lines.length ? lines.join('\r\n') : '(the job returned no values)',
+        ['Close'],
+        true
+      );
+    } catch (e) {
+      await ncsError(`${job} failed: ${e.message || e}`);
+    } finally {
+      state.busy = false;
+      setStatus('Ready');
+      paint();
+    }
   }
 
   /**
@@ -562,7 +617,7 @@ function ncsBindActions2(ctx, base) {
       const f = ncsFiles();
       f.man = text;
       ncsSaveFiles(f);
-      say(`FSW_PSW.MAN imported from ${esc(file.name)}.`);
+      say(`FSW_PSW.MAN imported from ${file.name}.`);
     };
     picker.click();
   }
@@ -590,7 +645,7 @@ function ncsBindActions2(ctx, base) {
     const lines = [
       `SGBD-name       : ${String(src.sgbd || state.mod.sgbd).toUpperCase()}`,
       `CABD-name       : ${(src.script || '').toUpperCase() || '(none)'}`,
-      `Coding file     : ${String(state.mod.sgbd).toUpperCase()}.${variants.length === 1 ? variants[0] : 'C??'}`,
+      `Coding file     : ${String(src.file || (state.mod.files && state.mod.files[0]) || state.mod.umrsg).toUpperCase()}.${r.cbd || (variants.length === 1 ? variants[0] : 'C??')}`,
       `Coding index    : ${r.ci == null ? '(none)' : r.ci}`,
       `Variants        : ${variants.join(', ') || '(unresolved)'}`,
       `Functions read  : ${(r.fns || []).length}`,

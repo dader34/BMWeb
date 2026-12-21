@@ -128,7 +128,7 @@ function ncsBindActions(ctx) {
     }
     state.chassis = ch;
     carChanged();
-    say(`CHASSIS ${ch} chosen. Process car, or Process ECU.`);
+    say(`CHASSIS ${ch} chosen. Process ECU.`);
   }
 
   // "Enter ZCS": VIN, then GM/SA/VN with optional Mod-36 check characters
@@ -267,9 +267,9 @@ function ncsBindActions(ctx) {
         if (state.chassis)
           state.saCodes = codesFromKey(state.chassis, state.zcs);
         carChanged();
-        say(`FG/ZCS/FA loaded from ${esc(file.name)}.`);
+        say(`ZCS loaded from ${file.name}.`);
       } else {
-        await ncsError(`No ZCS/FA found in ${file.name}.`);
+        await ncsError(`No ZCS (GM, SA, VN) found in ${file.name}.`);
       }
     };
     picker.click();

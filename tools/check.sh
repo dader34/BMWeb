@@ -233,6 +233,7 @@ run node tools/verify/test_ncs.js
 run node tools/verify/test_coding_labels.js
 run node tools/verify/test_ncs_factory.js
 run node tools/verify/test_ncs_slots.js
+run node tools/verify/test_ncs_jobs.js
 
 section "== ZCS_SCHREIBEN / ZCS_LOESCHEN: BMW's cluster script writes the key (and only it) =="
 run node tools/verify/test_ncs_zcs.js
