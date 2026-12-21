@@ -8,7 +8,8 @@
    ncsDownload, ncsProfile, ncsSaveProfile, NCS_PROFILES, NCS_JOBS_KNOWN,
    wkfpDialog, wkfpMessage,
    treeWriteModule, webReadCoding, webWriteCoding,
-   codingNettoHex, saveCodingBackup, webCodingScript, ncsSlots, ncsReadSlot,
+   codingNettoHex, saveCodingBackup, webCodingScript, ncsSlots, ncsCarSlots,
+   ncsReadSlot,
    loadTables, loadCvt, CodingSelect, CodingCvt */
 
 /**
@@ -69,20 +70,43 @@ function ncsBindActions2(ctx, base) {
       if (!ch) return;
       state.chassis = ch;
     }
-    // the chassis's module slots with their coding files
-    const list = await ncsSlots(state.chassis);
-    if (!list.length) {
+    // the car's module slots, as NCS Expert lists them from the ZCS/FA;
+    // every slot of the chassis when neither is loaded
+    const car = await ncsCarSlots(state.chassis, {
+      zcs: state.zcs || null,
+      fa: state.fa || null,
+    });
+    if (!car.slots.length) {
       await ncsError('No codeable control units for this chassis.');
       return;
     }
-    const pick = await choose(
+    const entry = (m) => ({
+      label: `${m.umrsg.padEnd(6)} ${m.files.join(', ') || '-'}  (${m.asw})`,
+      value: m,
+    });
+    const ALL = { showAll: true };
+    let pick = await choose(
       'Choose ECU',
-      list.map((m) => ({
-        label: `${m.umrsg.padEnd(6)} ${m.files.join(', ') || '-'}  (${m.asw})`,
-        value: m,
-      })),
-      'Control unit:'
+      car.filtered
+        ? [
+            ...car.slots.map(entry),
+            {
+              label: `Other control units (not in this car's ${car.source})...`,
+              value: ALL,
+            },
+          ]
+        : car.slots.map(entry),
+      car.filtered
+        ? `Control unit (for this car's ${car.source}):`
+        : 'Control unit:'
     );
+    if (pick === ALL) {
+      pick = await choose(
+        'Choose ECU',
+        (await ncsSlots(state.chassis)).map(entry),
+        'Control unit (every one the chassis knows, also those this car does not have):'
+      );
+    }
     if (!pick) return;
     state.mod = pick;
     state.read = null;

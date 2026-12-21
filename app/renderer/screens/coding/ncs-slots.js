@@ -4,10 +4,10 @@
  * matching names.
  */
 
-/* exported ncsSlots, ncsReadSlot, ncsDatenFile */
+/* exported ncsSlots, ncsCarSlots, ncsReadSlot, ncsDatenFile */
 /* global loadTables, loadSget, codingScriptIndex, webCodingReadJob,
    webFetchJson, moduleFunctions, codingCabdOf, codingReadImage,
-   api, flatResults */
+   api, flatResults, CodingSelect */
 
 /** @type {Map<string, Promise<object|null>>} chassis -> its coding files */
 const _ncsDaten = new Map();
@@ -66,6 +66,40 @@ async function ncsSlots(chassis) {
       ),
     ],
   }));
+}
+
+/**
+ * The slots this car has, as NCS Expert lists them once a ZCS or FA is
+ * loaded: a slot stays when one of its selection rows holds for the car's
+ * equipment, and names the coding file that row gives.
+ * - No ZCS or FA, or no equipment from them: every slot, as ncsSlots.
+ * @param {string} chassis
+ * @param {{zcs?: object|null, fa?: string|object|null}|null} car
+ * @returns {Promise<{slots: Array<object>, filtered: boolean,
+ *   source: string|null}>} source: 'FA' or 'ZCS' when filtered
+ */
+async function ncsCarSlots(chassis, car) {
+  const all = await ncsSlots(chassis);
+  const S =
+    (typeof window !== 'undefined' && window.CodingSelect) ||
+    (typeof CodingSelect !== 'undefined' ? CodingSelect : null);
+  const unfiltered = { slots: all, filtered: false, source: null };
+  if (!S || !car || (!car.zcs && !car.fa)) return unfiltered;
+  const eq = S.carEquipment(chassis, {
+    zcs: car.zcs || null,
+    fa: car.fa || null,
+  });
+  if (!eq || !eq.ids || !eq.ids.length) return unfiltered;
+  const slots = [];
+  for (const slot of all) {
+    const got = S.resolveSlot(chassis, slot.umrsg, eq.ids);
+    if (!got) continue;
+    const file = String(got.sgname || '').toUpperCase();
+    slots.push({ ...slot, files: file ? [file] : slot.files, select: got });
+  }
+  // nothing holds: the equipment was not understood, so hide nothing
+  if (!slots.length) return unfiltered;
+  return { slots, filtered: true, source: eq.source };
 }
 
 /**
@@ -189,6 +223,7 @@ async function ncsReadSlot(chassis, slot, opts = {}) {
 
 if (typeof window !== 'undefined') {
   window.ncsSlots = ncsSlots;
+  window.ncsCarSlots = ncsCarSlots;
   window.ncsReadSlot = ncsReadSlot;
   window.ncsDatenFile = ncsDatenFile;
 }
