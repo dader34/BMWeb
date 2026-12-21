@@ -8,7 +8,7 @@
    ncsDownload, ncsProfile, ncsSaveProfile, NCS_PROFILES, NCS_JOBS_KNOWN,
    wkfpDialog, wkfpMessage,
    treeWriteModule, webReadCoding, webWriteCoding,
-   codingNettoHex, saveCodingBackup, webCodingScript, ncsSlots, ncsCarSlots,
+   codingNettoHex, saveCodingBackup, webCodingScript, ncsCarSlots,
    ncsReadSlot,
    loadTables, loadCvt, CodingSelect, CodingCvt */
 
@@ -80,33 +80,14 @@ function ncsBindActions2(ctx, base) {
       await ncsError('No codeable control units for this chassis.');
       return;
     }
-    const entry = (m) => ({
-      label: `${m.umrsg.padEnd(6)} ${m.files.join(', ') || '-'}  (${m.asw})`,
-      value: m,
-    });
-    const ALL = { showAll: true };
-    let pick = await choose(
+    const pick = await choose(
       'Choose ECU',
-      car.filtered
-        ? [
-            ...car.slots.map(entry),
-            {
-              label: `Other control units (not in this car's ${car.source})...`,
-              value: ALL,
-            },
-          ]
-        : car.slots.map(entry),
-      car.filtered
-        ? `Control unit (for this car's ${car.source}):`
-        : 'Control unit:'
+      car.slots.map((m) => ({
+        label: `${m.umrsg.padEnd(6)} ${m.files.join(', ') || '-'}  (${m.asw})`,
+        value: m,
+      })),
+      'Control unit:'
     );
-    if (pick === ALL) {
-      pick = await choose(
-        'Choose ECU',
-        (await ncsSlots(state.chassis)).map(entry),
-        'Control unit (every one the chassis knows, also those this car does not have):'
-      );
-    }
     if (!pick) return;
     state.mod = pick;
     state.read = null;
