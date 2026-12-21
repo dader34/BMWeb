@@ -2280,7 +2280,7 @@ html[data-theme='inpa'] {
   margin-bottom: 10px;
 }
 .modal.danger .modal-title {
-  color: #fff;
+  color: var(--ink);
 }
 .modal-body {
   font-size: 13.5px;
