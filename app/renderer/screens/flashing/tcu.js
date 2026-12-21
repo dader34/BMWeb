@@ -47,7 +47,7 @@ function fbTcuPanelHtml() {
       <div class="fb-faint">Take a backup read first and keep the engine off with a charger on.</div>
       <hr class="fb-sep">
       <button class="btn fb-wide" id="fb-tcu-read-full" disabled title="Read the whole 512 KB module image (boot block, calibration, program). Needs the patched program; identify checks for it.">Read Full</button>
-      <button class="btn danger fb-wide" id="fb-tcu-clear-log" hidden title="Empty the transmission's programming log (AIF/UIF), so all 14 entries are free again. Shown when the program on the transmission carries the log clear.">Clear Programming Log</button>
+      <button class="btn danger fb-wide" id="fb-tcu-clear-log" hidden title="Empty the transmission's programming log (AIF/UIF), so all 14 entries are free again. Testers only, when the program on the transmission carries the log clear.">Clear Programming Log</button>
     </div>`;
 }
 
@@ -235,7 +235,9 @@ async function fbTcuIdentify() {
   fbTcuLogAif(t.aif);
   const problem = await gs20ProbeReadPatch();
   t.hasReadPatch = problem == null;
-  t.hasLogClear = t.hasReadPatch && (await gs20ProbeLogClear()) == null;
+  // Testers only.
+  t.hasLogClear =
+    testerOn() && t.hasReadPatch && (await gs20ProbeLogClear()) == null;
   fbSetStatus(
     t.hasLogClear
       ? 'TCU identified (gs20.prg), patched program: full read and log clear available'
