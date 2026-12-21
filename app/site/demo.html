@@ -369,7 +369,7 @@
               <figure>
                 <img
                   src="img/demo/vehicles-inpa.webp"
-                  alt="The vehicle list: F1 to F8 pick a chassis from E46 to E70, F9 opens other models, F10 opens the apps."
+                  alt="The vehicle list: F1 to F8 pick a chassis from E46 to E70, F9 opens other models, F10 goes back."
                   width="1440"
                   height="900"
                   loading="lazy"
@@ -456,14 +456,14 @@
               <figure>
                 <img
                   src="img/demo/faults-inpa.webp"
-                  alt="The MS45 fault list: three faults with their number, name, type, readiness, present or stored and MIL status."
+                  alt="The MS45 fault list: ten faults with their number, name, type, readiness, present or stored and MIL status."
                   width="1440"
                   height="900"
                   loading="lazy"
                   decoding="async"
                 />
                 <figcaption>
-                  <b>Fault list.</b> Three stored faults on the engine module,
+                  <b>Fault list.</b> Ten stored faults on the engine module,
                   each with its type, readiness, whether it is present now, and
                   whether it lit the warning lamp.<span class="tag"
                     >classic</span
@@ -473,7 +473,7 @@
               <figure>
                 <img
                   src="img/demo/faults-modern.webp"
-                  alt="The same three faults in the modern layout, each as a card of labelled rows."
+                  alt="The same ten faults in the modern layout, each as a card of labelled rows."
                   width="1440"
                   height="900"
                   loading="lazy"
@@ -514,7 +514,7 @@
               <figure>
                 <img
                   src="img/demo/lamps-inpa.webp"
-                  alt="Switch position lamps: terminal 15 on, engine stopped off, clutch, brake light and brake test switches off, A/C request on."
+                  alt="Switch position lamps: terminal 15 on, engine stopped on, clutch, brake light and brake test switches off, A/C request off."
                   width="1440"
                   height="900"
                   loading="lazy"
@@ -545,7 +545,7 @@
               <figure>
                 <img
                   src="img/demo/measurement-block-inpa.webp"
-                  alt="An OBD-II measurement block: coolant and intake temperatures, load, ignition timing, throttle, air mass, lambda, fuel trims, battery voltage, each as a bar."
+                  alt="An OBD-II measurement block: load, coolant and intake temperatures, lambda integrators and adaptations, fuel and manifold pressure, engine speed, road speed, ignition timing and air flow, each as a bar."
                   width="1440"
                   height="900"
                   loading="lazy"
@@ -593,7 +593,7 @@
               <figure class="wide">
                 <img
                   src="img/demo/logging-comfort.webp"
-                  alt="Data logging for an E46 MS45 in Comfort mode: plainly named readings ticked on the left, seven chart cards filling live on the right, the rate in the summary."
+                  alt="Data logging for an E46 MS45 in Comfort mode: plainly named readings ticked on the left, eight chart cards filling live on the right, the rate in the summary."
                   width="1434"
                   height="693"
                   loading="lazy"
@@ -609,7 +609,7 @@
               <figure class="wide">
                 <img
                   src="img/demo/logging-replay-map.webp"
-                  alt="A recorded run replayed in Map mode: the ignition table from the tune with the path the engine took drawn across its cells, the time spent in each cell, and the channel list with min, average and max."
+                  alt="A recorded run replayed in Map mode: the base timing table from the tune with the cell the idling engine sat in marked and the time spent there, and the channel list with min, average and max."
                   width="1434"
                   height="693"
                   loading="lazy"
@@ -643,7 +643,7 @@
                 <img
                   src="img/demo/logging-replay-split-modern.webp"
                   alt="A recorded run in the viewer's Split mode: the channels with min, average and max, one chart per group."
-                  width="1092"
+                  width="1440"
                   height="749"
                   loading="lazy"
                   decoding="async"
@@ -795,7 +795,7 @@
               <figure>
                 <img
                   src="img/demo/garage-changes.webp"
-                  alt="The What Changed page: two scans picked in dropdowns, a count of new, cleared and still present, and the one new DSC fault listed underneath."
+                  alt="The What Changed page: two scans picked in dropdowns, a count of new, cleared and still present, and the faults behind each count listed underneath."
                   width="1440"
                   height="900"
                   loading="lazy"
@@ -838,7 +838,7 @@
               <figure>
                 <img
                   src="img/demo/ista-ecuwin.webp"
-                  alt="The ECU functions window for the engine module: Identification, Diagnosis scan, Component triggering and Software information tabs, the identification rows filled from the scan."
+                  alt="The ECU functions window for the engine module: Identification, Diagnosis scan and Component triggering tabs, the identification rows filled from the scan."
                   width="1440"
                   height="828"
                   loading="lazy"
@@ -883,7 +883,7 @@
               <figure>
                 <img
                   src="img/demo/ista-faultpattern.webp"
-                  alt="The fault pattern tree: nine numbered groups from Powertrain to Voltage supply on the left, the linked documents as Type and Title on the right."
+                  alt="The fault pattern tree: nine numbered groups from Powertrain to Voltage supply, with a search box above."
                   width="1440"
                   height="828"
                   loading="lazy"
@@ -938,31 +938,15 @@
             <div class="shots">
               <figure class="wide">
                 <img
-                  src="img/demo/apps-tiles.webp"
-                  alt="The Apps hub as a grid of square tiles: diagnostic plans, job search, wiring, parts, ECU backup, Tool32, tuning, data logging and the script runner."
-                  width="1440"
-                  height="900"
-                  loading="lazy"
-                  decoding="async"
-                />
-                <figcaption>
-                  <b>Apps hub.</b> Every reference app as one tile: fault codes
-                  and service data, job search, wiring and repair documents, the
-                  parts catalogue, a read-only firmware backup, a raw job
-                  runner, a firmware editor, data logging and the script runner.
-                </figcaption>
-              </figure>
-              <figure class="wide">
-                <img
                   src="img/demo/home-modern.webp"
-                  alt="The home screen as tiles: diagnostics, workshop, fault codes, job search, wiring, parts, flashing, tuning and logging, WebKFP, coding, Web32 and the script runner."
-                  width="1092"
+                  alt="The home screen in four groups: Diagnose, Reference, Program and Expert, from diagnostics, the scanner and fault codes to the workshop manuals, wiring, parts, job search, flashing, WebKFP, coding, Web32, the workspace and the script runner."
+                  width="1440"
                   height="749"
                   loading="lazy"
                   decoding="async"
                 />
                 <figcaption>
-                  <b>Home.</b> Every tool on one screen, one tile each.<span
+                  <b>Home.</b> Every tool on one screen, in four groups.<span
                     class="tag"
                     >modern</span
                   >
@@ -971,17 +955,15 @@
               <figure class="wide">
                 <img
                   src="img/demo/home-inpa.webp"
-                  alt="The home screen as a classic window: Diagnose, Program and Expert groups, each tool a button with its number key."
+                  alt="The home screen as a classic window: Diagnose, Program and Expert groups, each tool a button with its icon."
                   width="1440"
                   height="749"
                   loading="lazy"
                   decoding="async"
                 />
                 <figcaption>
-                  <b>Home.</b> The same tools in three groups, Diagnose, Program
-                  and Expert, each on a number key.<span class="tag"
-                    >classic</span
-                  >
+                  <b>Home.</b> The same tools in a classic window, in three
+                  groups.<span class="tag">classic</span>
                 </figcaption>
               </figure>
             </div>
@@ -1040,7 +1022,7 @@
               <figure class="wide">
                 <img
                   src="img/demo/job-search.webp"
-                  alt="Job search for measurement values filtered to the E46: 47 results grouped under MS45, each with its key and the jobs behind it."
+                  alt="Job search for lambda filtered to the E46: 56 results grouped by module, each with its key and the jobs behind it."
                   width="1440"
                   height="900"
                   loading="lazy"
@@ -1073,27 +1055,29 @@
                   decoding="async"
                 />
                 <figcaption>
-                  <b>Wiring diagram.</b> With the classic skin on, the diagram
+                  <b>Wiring diagram.</b> In the classic layout the diagram
                   viewer takes on the grey frame of the original: series, print,
                   search and pane buttons where they always were.<span
                     class="tag"
-                    >classic skin</span
+                    >classic</span
                   >
                 </figcaption>
               </figure>
               <figure>
                 <img
                   src="img/demo/wiring-modern.webp"
-                  alt="The same engine management wiring diagram in the default dark skin, with a toolbar for diagrams, components, repair documents and search."
+                  alt="The same engine management wiring diagram in the modern layout, with a toolbar for diagrams, components, repair documents and search."
                   width="1440"
                   height="900"
                   loading="lazy"
                   decoding="async"
                 />
                 <figcaption>
-                  <b>Wiring diagram.</b> The same schematic in the default skin.
-                  The toolbar switches between diagrams, component information
-                  and repair instructions.<span class="tag">default skin</span>
+                  <b>Wiring diagram.</b> The same schematic in the modern
+                  layout. The toolbar switches between diagrams, component
+                  information and repair instructions.<span class="tag"
+                    >modern</span
+                  >
                 </figcaption>
               </figure>
             </div>
@@ -1151,7 +1135,7 @@
               <figure>
                 <img
                   src="img/demo/parts-lightbox.webp"
-                  alt="A short engine parts drawing opened full size with a round magnifier following the pointer over the cylinder head."
+                  alt="The cylinder head parts drawing opened full size with a round magnifier following the pointer."
                   width="1440"
                   height="900"
                   loading="lazy"
@@ -1166,7 +1150,7 @@
               <figure class="wide">
                 <img
                   src="img/demo/vin-garage.webp"
-                  alt="The VIN decoder with a Garage panel on the right holding the saved E46 325i M54 and its VIN."
+                  alt="The VIN decoder with a Garage panel on the right holding the saved E46."
                   width="1440"
                   height="900"
                   loading="lazy"
@@ -1194,7 +1178,7 @@
                 <img
                   src="img/demo/flashing-identify-modern.webp"
                   alt="Identify on an MS45: the coding data, the programming log entries left, the programming status, the fast flasher present and a live-tune program recognised."
-                  width="1092"
+                  width="1440"
                   height="749"
                   loading="lazy"
                   decoding="async"
@@ -1223,40 +1207,40 @@
               <figure class="wide">
                 <img
                   src="img/demo/flashing-options-modern.webp"
-                  alt="Custom Options: EWS delete, the fast flash bootloader section with Install and Restore stock bootloader, and Install live tune with the line saying it will upgrade live tune 6 to 7."
-                  width="1092"
-                  height="749"
-                  loading="lazy"
-                  decoding="async"
-                />
-                <figcaption>
-                  <b>Custom Options.</b> Install the fast flash bootloader or
-                  put the stock one back, and install live tune on the loaded
-                  program, each with one confirmation and a line saying whether
-                  it can run and why.<span class="tag">modern</span>
-                </figcaption>
-              </figure>
-              <figure class="wide">
-                <img
-                  src="img/demo/flashing-options-inpa.webp"
-                  alt="Custom Options: EWS delete, the fast flash bootloader section with Install and Restore stock bootloader, and Install live tune with the line saying it will upgrade live tune 6 to 7."
+                  alt="The fast flasher page: a switch to use the fast flasher, Full backup of the flash, MPC, tune, programming log and EEPROM in one zip, and Restore stock bootloader with the line saying why it cannot run on this DME."
                   width="1440"
                   height="749"
                   loading="lazy"
                   decoding="async"
                 />
                 <figcaption>
-                  <b>Custom Options.</b> Install the fast flash bootloader or
-                  put the stock one back, and install live tune on the loaded
-                  program, each with one confirmation and a line saying whether
-                  it can run and why.<span class="tag">classic</span>
+                  <b>Fast flasher.</b> Use the fast flasher for reads and
+                  writes, take a full backup in one zip, or put the stock
+                  bootloader back, each with a line saying whether it can run
+                  and why.<span class="tag">modern</span>
+                </figcaption>
+              </figure>
+              <figure class="wide">
+                <img
+                  src="img/demo/flashing-options-inpa.webp"
+                  alt="The fast flasher page: a switch to use the fast flasher, Full backup of the flash, MPC, tune, programming log and EEPROM in one zip, and Restore stock bootloader with the line saying why it cannot run on this DME."
+                  width="1440"
+                  height="749"
+                  loading="lazy"
+                  decoding="async"
+                />
+                <figcaption>
+                  <b>Fast flasher.</b> Use the fast flasher for reads and
+                  writes, take a full backup in one zip, or put the stock
+                  bootloader back, each with a line saying whether it can run
+                  and why.<span class="tag">classic</span>
                 </figcaption>
               </figure>
               <figure class="wide">
                 <img
                   src="img/demo/flashing-read-modern.webp"
                   alt="Read DME through the fast flasher, part way: the log and the progress bar."
-                  width="1092"
+                  width="1440"
                   height="749"
                   loading="lazy"
                   decoding="async"
@@ -1285,36 +1269,36 @@
               <figure class="wide">
                 <img
                   src="img/demo/flashing-read-done-modern.webp"
-                  alt="Read DME finished: the full flash and MPC saved, with the time it took in the log."
-                  width="1092"
-                  height="749"
-                  loading="lazy"
-                  decoding="async"
-                />
-                <figcaption>
-                  <b>Read finished.</b> Both images saved together, the time it
-                  took in the log.<span class="tag">modern</span>
-                </figcaption>
-              </figure>
-              <figure class="wide">
-                <img
-                  src="img/demo/flashing-read-done-inpa.webp"
-                  alt="Read DME finished: the full flash and MPC saved, with the time it took in the log."
+                  alt="Read DME finished: the tune saved, with the time it took in the log."
                   width="1440"
                   height="749"
                   loading="lazy"
                   decoding="async"
                 />
                 <figcaption>
-                  <b>Read finished.</b> Both images saved together, the time it
-                  took in the log.<span class="tag">classic</span>
+                  <b>Read finished.</b> The tune saved, the time it took in the
+                  log.<span class="tag">modern</span>
+                </figcaption>
+              </figure>
+              <figure class="wide">
+                <img
+                  src="img/demo/flashing-read-done-inpa.webp"
+                  alt="Read DME finished: the tune saved, with the time it took in the log."
+                  width="1440"
+                  height="749"
+                  loading="lazy"
+                  decoding="async"
+                />
+                <figcaption>
+                  <b>Read finished.</b> The tune saved, the time it took in the
+                  log.<span class="tag">classic</span>
                 </figcaption>
               </figure>
               <figure class="wide">
                 <img
                   src="img/demo/aif-editor-modern.webp"
                   alt="The AIF editor: the programming log with four entries and ten free slots, one entry open with its VIN, date, assembly, calibration, office, dealer, tester, mileage and program reference."
-                  width="1092"
+                  width="1440"
                   height="749"
                   loading="lazy"
                   decoding="async"
@@ -1390,7 +1374,7 @@
               <figure class="wide">
                 <img
                   src="img/demo/tuning-live.webp"
-                  alt="Live tuning on an MS45: the editor armed with LIVE ON, the Comfort tree's Always live group open on the electric fan values, and the ignition table open with the cells the engine is reading right now shaded."
+                  alt="Live tuning on an MS45: the editor armed with LIVE ON, the Comfort tree on its cooling and intake groups, and the ignition table open with the cell the engine is reading right now shaded."
                   width="1434"
                   height="693"
                   loading="lazy"
@@ -1454,23 +1438,7 @@
               <figure class="wide">
                 <img
                   src="img/demo/tuning-3d-modern.webp"
-                  alt="The base ignition map as a 3D surface in its own window over the table, with the live cursor as a dot."
-                  width="1092"
-                  height="749"
-                  loading="lazy"
-                  decoding="async"
-                />
-                <figcaption>
-                  <b>3D surface.</b> Graph opens the table as a surface in its
-                  own window, the live cursor on it.<span class="tag"
-                    >modern</span
-                  >
-                </figcaption>
-              </figure>
-              <figure class="wide">
-                <img
-                  src="img/demo/tuning-3d-inpa.webp"
-                  alt="The base ignition map as a 3D surface in its own window over the table, with the live cursor as a dot."
+                  alt="The base ignition map as a 3D surface in its own window over the table."
                   width="1440"
                   height="749"
                   loading="lazy"
@@ -1478,9 +1446,21 @@
                 />
                 <figcaption>
                   <b>3D surface.</b> Graph opens the table as a surface in its
-                  own window, the live cursor on it.<span class="tag"
-                    >classic</span
-                  >
+                  own window.<span class="tag">modern</span>
+                </figcaption>
+              </figure>
+              <figure class="wide">
+                <img
+                  src="img/demo/tuning-3d-inpa.webp"
+                  alt="The base ignition map as a 3D surface in its own window over the table."
+                  width="1440"
+                  height="749"
+                  loading="lazy"
+                  decoding="async"
+                />
+                <figcaption>
+                  <b>3D surface.</b> Graph opens the table as a surface in its
+                  own window.<span class="tag">classic</span>
                 </figcaption>
               </figure>
               <figure class="wide">
