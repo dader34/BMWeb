@@ -41,13 +41,13 @@ function fbTcuPanelHtml() {
       <div class="fb-mono fb-faint fb-name" id="fb-tcu-program-name" hidden></div>
       <div class="fb-pill" id="fb-tcu-program-tune" hidden><span id="fb-tcu-program-tune-text"></span><button class="fb-x" id="fb-tcu-program-tune-remove" title="Remove the calibration. If the program is of another release than the transmission, a calibration is required and Write Program will ask for one.">&#x2715;</button></div>
       <button class="btn danger fb-wide" id="fb-tcu-write-program" disabled hidden title="Erase the four program sectors (0x0A0000-0x0DFFFF) and reprogram them, then write the calibration shown above if there is one. Not recoverable over the diagnostic port if it fails.">Write Program</button>
-      <button class="btn fb-wide" id="fb-tcu-read-patch" disabled hidden title="Write the built-in 7552700 program with the full-read patch and the log clear. Only for a transmission already on G2210_0090C0; the calibration is not touched.">Install Read Patch</button>
+      <button class="btn fb-wide" id="fb-tcu-read-patch" disabled hidden title="Write the built-in 7552700 program with the full-read patch. Only for a transmission already on G2210_0090C0; the calibration is not touched.">Install Read Patch</button>
       <label class="fb-check"><input type="checkbox" id="fb-tcu-fullbin"> Full Binary</label>
       <label class="fb-check"><input type="checkbox" id="fb-tcu-fast" checked> Fast mode</label>
       <div class="fb-faint">Take a backup read first and keep the engine off with a charger on.</div>
       <hr class="fb-sep">
       <button class="btn fb-wide" id="fb-tcu-read-full" disabled title="Read the whole 512 KB module image (boot block, calibration, program). Needs the patched program; identify checks for it.">Read Full</button>
-      <button class="btn danger fb-wide" id="fb-tcu-clear-log" disabled title="Empty the transmission's programming log (AIF/UIF), so all 14 entries are free again. A transmission without the read patch is given it for the clear only and gets its own program back afterwards.">Clear Programming Log</button>
+      <button class="btn danger fb-wide" id="fb-tcu-clear-log" hidden title="Empty the transmission's programming log (AIF/UIF), so all 14 entries are free again. Shown when the program on the transmission carries the log clear.">Clear Programming Log</button>
     </div>`;
 }
 
@@ -105,9 +105,9 @@ function fbTcuRefresh() {
   fbEls['tcu-write-program'].hidden = !full;
   fbEls['tcu-write-program'].disabled = !(gs20 && t.program);
   fbEls['tcu-read-patch'].hidden = !full;
-  fbEls['tcu-read-patch'].disabled = !(gs20 && !t.hasLogClear);
+  fbEls['tcu-read-patch'].disabled = !(gs20 && !t.hasReadPatch);
+  fbEls['tcu-clear-log'].hidden = !(gs20 && t.hasLogClear);
   fbEls['tcu-read-full'].disabled = !t.hasReadPatch;
-  fbEls['tcu-clear-log'].disabled = !gs20;
   const calVersion = t.cal ? gs20Checksum.version(t.cal) : null;
   const calText = t.cal
     ? `${t.calName || 'calibration'}${calVersion ? `  ${calVersion}` : ''}`
@@ -412,10 +412,7 @@ async function fbTcuReadFull() {
   }
 }
 
-/**
- * Clears the transmission's programming log. A transmission without the
- * log clear gets the read-patch program first, which stays installed.
- */
+/** Clears the programming log of a transmission whose program carries the clear. */
 async function fbTcuClearLog() {
   const title = 'Clear Programming Log';
   const t = fbState.tcu;
@@ -424,29 +421,9 @@ async function fbTcuClearLog() {
     return;
   }
   if (!t.hasLogClear) {
-    if (
-      !(await confirmDialog({
-        title: 'Install the log clear?',
-        body: fbHtml(
-          'This transmission does not carry the log clear yet. It comes with the built-in 7552700 read-patch program, which replaces the program on the transmission and stays installed. The calibration is not touched and no log entry is used.\n\n' +
-            'After the write, cycle the ignition, identify again and press Clear Programming Log.\n\n' +
-            'Engine off, a charger on the battery, and do not switch off or unplug until it reports done.'
-        ),
-        confirmLabel: 'Write program',
-        cancelLabel: 'Cancel',
-        danger: true,
-      }))
-    ) {
-      fbSetStatus(FB_FLASH_CANCELLED);
-      return;
-    }
-    if (!(await fbTcuInstallReadPatch({ quiet: true }))) return;
-    // The transmission stays in its boot loader until the ignition is cycled.
-    t.hasReadPatch = t.hasLogClear = false;
-    const next =
-      'Program written. Cycle the ignition, identify again and press Clear Programming Log.';
-    fbSetStatus(next);
-    await fbMessage(next, title);
+    fbSetStatus(
+      'The program on this transmission does not carry the log clear'
+    );
     return;
   }
   if (
@@ -834,12 +811,7 @@ async function fbTcuPairCalibrationWithProgram(release) {
   }
 }
 
-/**
- * The built-in read-patch program as shipped, for a transmission it fits.
- * @param {string} title - For the message when it cannot be used.
- * @returns {Promise<Uint8Array|null>} null after telling the user why not.
- */
-async function fbTcuReadPatchProgram(title) {
+async function fbTcuInstallReadPatch() {
   const t = fbState.tcu;
   const reported = (t.identSw || '').trim().replace(/^0+(?=\d)/, '');
   const part = (t.identBmw || '').trim();
@@ -847,9 +819,9 @@ async function fbTcuReadPatchProgram(title) {
     await fbMessage(
       `The read patch is built for program 7552700, software release 90 (G2210_0090C0). This transmission reports ${fbTcuDescribeSoftware()}.\n\n` +
         "On any other release the patch's hook lands inside a different instruction and the module will not run, so it is not offered here. Update the transmission to 7552700 first.",
-      title
+      'Install Read Patch'
     );
-    return null;
+    return;
   }
   let program;
   try {
@@ -859,61 +831,39 @@ async function fbTcuReadPatchProgram(title) {
   } catch (e) {
     await fbMessage(
       `The built-in program could not be loaded: ${e.message}`,
-      title
+      'Install Read Patch'
     );
-    return null;
-  }
-  let withClear = null;
-  try {
-    withClear = gs20LogClear.patch(program);
-  } catch (e) {
-    /* reported below */
+    return;
   }
   if (
     program.length !== GS20_PROGRAM_LENGTH ||
     !gs20ProgramHasReadPatch(program) ||
-    !gs20ProgramChecksum.verify(program) ||
-    !withClear ||
-    !gs20LogClear.has(withClear) ||
-    !gs20ProgramChecksum.verify(withClear)
+    !gs20ProgramChecksum.verify(program)
   ) {
     await fbMessage(
       'The built-in program failed its own checks, so it is not being written.',
-      title
+      'Install Read Patch'
     );
-    return null;
+    return;
   }
-  return program;
-}
-
-/**
- * Writes the built-in read-patch program, with the log clear, to stay.
- * @param {{quiet?: boolean}} [opts] - quiet: the caller has asked already.
- * @returns {Promise<boolean>} Whether it was written.
- */
-async function fbTcuInstallReadPatch(opts = {}) {
-  const t = fbState.tcu;
-  const program = await fbTcuReadPatchProgram('Install Read Patch');
-  if (!program) return false;
-  t.program = gs20LogClear.patch(program);
+  t.program = program;
   t.programName = 'Built-in 7552700 read-patch program  release 90';
   fbSetStatus('Built-in 7552700 read-patch program loaded');
   fbTcuRefresh();
   // Program only; the release matches the transmission's.
-  return fbTcuWriteProgram({ programOnly: true, quiet: opts.quiet });
+  await fbTcuWriteProgram({ programOnly: true });
 }
 
 /**
  * Writes the loaded program, then the loaded calibration if any.
- * @param {{programOnly?: boolean, quiet?: boolean}} [opts] - programOnly: skip
- *   the calibration. quiet: no question first and no message on success.
- * @returns {Promise<boolean>} Whether everything was written.
+ * @param {{programOnly?: boolean}} [opts] - programOnly: skip the calibration.
+ * @returns {Promise<void>}
  */
 async function fbTcuWriteProgram(opts = {}) {
   const t = fbState.tcu;
   if (!t.program) {
     fbSetStatus('Load a program first');
-    return false;
+    return;
   }
   const release = gs20ProgramRelease(t.program);
   const reported = (t.identSw || '').trim().replace(/^0+(?=\d)/, '');
@@ -933,11 +883,10 @@ async function fbTcuWriteProgram(opts = {}) {
             : ''),
         'Program needs a matching calibration'
       );
-      return false;
+      return;
     }
   }
   if (
-    !opts.quiet &&
     !(await fbConfirm(
       'This will overwrite the program' +
         (calibrationFollows
@@ -949,7 +898,7 @@ async function fbTcuWriteProgram(opts = {}) {
       'Write Program'
     ))
   ) {
-    return false;
+    return;
   }
 
   let erased;
@@ -981,7 +930,6 @@ async function fbTcuWriteProgram(opts = {}) {
         describe: `TCU program release ${release}${gs20ProgramHasReadPatch(image) ? ' (read patch)' : ''}${calImage ? ` + calibration ${gs20Checksum.version(t.cal) || 'of unknown version'}` : ''}, 256 KB at 0x0A0000`,
       },
       {
-        confirm: !opts.quiet,
         stage: (s) => {
           if (/^erasing, \d/.test(s) || /^writing program \d+%/.test(s)) {
             flashLog.note(s);
@@ -1004,15 +952,13 @@ async function fbTcuWriteProgram(opts = {}) {
           'The calibration was written and the transmission confirmed it.\n\nCycle the ignition, then check for stored faults before driving.',
           'Write Calibration'
         );
-        return true;
+        return;
       }
       fbSetStatus('Program written. Cycle the ignition before driving.');
-      if (!opts.quiet)
-        await fbMessage(
-          'The program was written and the transmission confirmed it.\n\nCycle the ignition, then check for stored faults before driving.',
-          'Write Program'
-        );
-      return true;
+      await fbMessage(
+        'The program was written and the transmission confirmed it.\n\nCycle the ignition, then check for stored faults before driving.',
+        'Write Program'
+      );
     } else if (res.cancelled) {
       fbSetStatus(res.status);
     } else {
@@ -1024,7 +970,7 @@ async function fbTcuWriteProgram(opts = {}) {
           ? '\n\nThe transmission may be holding an incomplete calibration. Its boot block and program are untouched, so it still answers and can be written again: fix the cause, then write a known-good calibration before driving.'
           : '\n\nNothing was erased or written, so the calibration on the transmission is unchanged.';
         await fbMessage(res.status + aftermath, 'Write Calibration');
-        return false;
+        return;
       }
       fbSetStatus(`Program write failed: ${res.status}`);
       const aftermath =
@@ -1033,7 +979,6 @@ async function fbTcuWriteProgram(opts = {}) {
           : `\n\n${erased} of 4 program sectors were erased before this failed.`;
       await fbMessage(res.status + aftermath, 'Write Program');
     }
-    return false;
   } finally {
     fbFlashingBar(false);
     fbProgress(0);
