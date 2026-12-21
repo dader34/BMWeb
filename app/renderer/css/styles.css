@@ -2280,7 +2280,7 @@ html[data-theme='inpa'] {
   margin-bottom: 10px;
 }
 .modal.danger .modal-title {
-  color: #fff;
+  color: var(--ink);
 }
 .modal-body {
   font-size: 13.5px;
@@ -8049,7 +8049,8 @@ html[data-theme='inpa'] .ipo-key:hover {
 
 /* Flashing app, classic skin: a Windows palette plus period chrome. */
 .fb.fb-classic,
-body.fb-classic-on .modal-overlay {
+body.fb-classic-on .modal-overlay,
+body.fb-classic-on .tn-surface-win {
   --face: #f0f0f0;
   --hi: #ffffff;
   --sh: #a0a0a0;
@@ -8531,6 +8532,23 @@ body.fb-classic-on .modal-overlay .modal-title {
   color: #fff;
   background: linear-gradient(#5b5b5b, #3a3a3a);
 }
+/* floating tuning windows as Windows dialogs */
+body.fb-classic-on .tn-surface-win {
+  border: 1px solid var(--dk);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+body.fb-classic-on .tn-surface-head {
+  border-bottom: 0;
+  font:
+    bold 13px Tahoma,
+    'Segoe UI',
+    sans-serif;
+  color: #fff;
+  background: linear-gradient(#5b5b5b, #3a3a3a);
+}
+body.fb-classic-on .tn-surface-x {
+  color: #fff;
+}
 body.fb-classic-on .modal-overlay .fb-logview-bar {
   color: #fff;
   background: linear-gradient(#5b5b5b, #3a3a3a);
@@ -8585,8 +8603,10 @@ body.fb-classic-on .modal-overlay .fb-logview-filter .seg-btn {
    - rail: light window with a dark icon rail on the left. */
 .fb.fb-skin-tabs,
 body.fb-skin-tabs-on .modal-overlay,
+body.fb-skin-tabs-on .tn-surface-win,
 .fb.fb-skin-rail,
-body.fb-skin-rail-on .modal-overlay {
+body.fb-skin-rail-on .modal-overlay,
+body.fb-skin-rail-on .tn-surface-win {
   --bg: #f0f0f0;
   --panel: #f0f0f0;
   --panel-2: #ffffff;
@@ -8626,7 +8646,8 @@ body.fb-skin-rail-on .modal-overlay {
   accent-color: #0078d7;
 }
 .fb.fb-skin-rail,
-body.fb-skin-rail-on .modal-overlay {
+body.fb-skin-rail-on .modal-overlay,
+body.fb-skin-rail-on .tn-surface-win {
   --panel: #f3f3f3;
   --line: #cdcdcd;
   --amber: #3b6fd4;
