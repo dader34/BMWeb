@@ -54,6 +54,8 @@ page.webFetchJson = async (rel) => {
   return p ? JSON.parse(fs.readFileSync(p, 'utf8')) : null;
 };
 for (const f of [
+  'core/coding/auftrag.js',
+  'core/coding/select.js',
   'screens/coding/daten-read.js',
   'screens/coding/functions.js',
   'screens/coding/scan.js',
@@ -207,6 +209,53 @@ page.codingReadImage = async () => null;
     !onWire('c_gm5'),
     'C_GM5 reads the low byte and writes address / 20: GM5.C01 and .C02 are FREI, one 20-byte region at 0, so it is never asked'
   );
+
+  console.log("\nChoose ECU: the car's modules, as NCS Expert lists them");
+  {
+    const none = await page.ncsCarSlots('E46', null);
+    ok(
+      !none.filtered && none.slots.length === 37,
+      'no ZCS or FA: every E46 slot is offered, as before'
+    );
+    const empty = await page.ncsCarSlots('E46', { zcs: null, fa: '' });
+    ok(
+      !empty.filtered && empty.slots.length === 37,
+      'an empty ZCS/FA hides nothing'
+    );
+    // an early E46 M3 coupe (US), coded by its central key: no PU01
+    const m3 = await page.ncsCarSlots('E46', {
+      zcs: { gm: '61930000', sa: '0000000000000000', vn: '0000000000' },
+    });
+    const names = m3.slots.map((s) => s.umrsg);
+    const kmb = m3.slots.find((s) => s.umrsg === 'KMB');
+    ok(
+      m3.filtered && m3.source === 'ZCS',
+      `a coding key filters the list (${names.join(' ')})`
+    );
+    ok(
+      !names.includes('AKMB') && !names.includes('ALSZ'),
+      'a car without PU01 is not offered AKMB or ALSZ, the order-coded slots'
+    );
+    ok(
+      kmb && kmb.files.join() === 'KMBE46M3' && kmb.asw === 'A_KMB46',
+      `its M3 cluster is KMB on the M3 file KMBE46M3 (${kmb && kmb.files.join()})`
+    );
+    ok(names.includes('LSZ'), 'and its light module is LSZ');
+    // a car ordered 09/04 is coded by its vehicle order (PU01)
+    const late = await page.ncsCarSlots('E46', {
+      fa: { typ: 'AV53', date: '#0904' },
+    });
+    const lateNames = late.slots.map((s) => s.umrsg);
+    ok(
+      late.filtered &&
+        late.source === 'FA' &&
+        lateNames.includes('AKMB') &&
+        lateNames.includes('ALSZ') &&
+        !lateNames.includes('KMB') &&
+        !lateNames.includes('LSZ'),
+      `a 09/04 vehicle order is offered AKMB and ALSZ, not KMB or LSZ (${lateNames.join(' ')})`
+    );
+  }
 
   console.log(`\n${pass} ok, ${fail} failed`);
   process.exit(fail ? 1 : 0);
