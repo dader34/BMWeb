@@ -878,6 +878,7 @@ async function showIsta(tab, sub, sub3, carId) {
   } finally {
     istaOpeningSet(false);
   }
+  const mine = screenOwner();
   istaChromeShow(); // After setCrumbs, which clears the body classes.
   istaPaintChrome();
   istaRouteStamp();
@@ -924,6 +925,8 @@ async function showIsta(tab, sub, sub3, carId) {
   }
 
   const state = await istaSubReady(s);
+  // Another screen took over while the probe ran.
+  if (!mine()) return;
 
   if (!state.ok) {
     view.innerHTML = '';
