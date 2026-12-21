@@ -116,6 +116,11 @@ global.gs20ReadCalibration = async (opts) => {
   opts.onProgress(100);
   return bytes(0x10000, 12);
 };
+global.gs20ClearLog = async (opts) => {
+  calls.push(['tcu-log-clear', opts.confirmed, !!opts.fast]);
+  opts.onSector(new Uint8Array(4));
+  return { cleared: true, entriesBefore: 11, volts: 13 };
+};
 global.gs20ReadFull = async (opts) => {
   calls.push(['tcu-full-read', !!opts.fast]);
   opts.onStage('reading');
@@ -410,6 +415,22 @@ const {
   assert.strictEqual(r.image.length, 0x10000);
   r = await flashOps.run('tcu-full-read', { fast: false });
   assert.strictEqual(r.image.length, 0x80000);
+  const kept = [];
+  r = await flashOps.run(
+    'tcu-log-clear',
+    { fast: true },
+    { attach: (name, b) => kept.push([name, b.length]) }
+  );
+  assert.deepStrictEqual(
+    [r.ok, r.entriesBefore, calls[calls.length - 1], kept],
+    [
+      true,
+      11,
+      ['tcu-log-clear', true, true],
+      [['tcu_boot_sector_0x088000.bin', 4]],
+    ]
+  );
+  assert.ok(flashOps.writes('tcu-log-clear'));
   assert.ok(
     !flashOps.writes('dme-read') &&
       !flashOps.writes('tcu-full-read') &&
@@ -449,6 +470,7 @@ const {
     'tcu-program',
     'tcu-cal-read',
     'tcu-full-read',
+    'tcu-log-clear',
   ]);
   assert.strictEqual(
     flashOperations['dme-tune'].describe(text),

@@ -950,6 +950,7 @@ const FB_FLASH_OPERATION = {
   'tcu-program': 'tcu-program-write',
   'tcu-cal-read': 'tcu-cal-read',
   'tcu-full-read': 'tcu-full-read',
+  'tcu-log-clear': 'tcu-log-clear',
 };
 
 /** The status of an unconfirmed write. */
@@ -1081,6 +1082,7 @@ const FB_REMOTE_LABELS = {
   'tcu-full-read': 'Flashing: read the whole TCU',
   'tcu-cal-write': 'Flashing: write the TCU calibration',
   'tcu-program-write': 'Flashing: write the TCU program',
+  'tcu-log-clear': 'Flashing: clear the TCU programming log',
 };
 
 /**

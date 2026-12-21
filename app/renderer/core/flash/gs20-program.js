@@ -20,6 +20,8 @@ const GS20_PROGRAM_SECTORS = [
 
 // ---- program checksum ----
 // CRC-16/ARC over two ranges, stored little-endian.
+/** Commit sub-status: program and calibration IDs disagree. */
+const GS20_CALIBRATION_MISMATCH = 14;
 const GS20_PROGRAM_CRC_AT = 0x3fecc;
 const GS20_PROGRAM_CRC_RANGES = [
   [0x00000, 0x001ff],
@@ -814,7 +816,10 @@ class Gs20ProgramWriter {
       if (sub === 1) return;
       throw new Error(
         `the transmission did not confirm the program write: ${ds2DescribeSubStatus(sub)} ` +
-          `(${busTrace.hex(reply.slice(0, 12))})`
+          `(${busTrace.hex(reply.slice(0, 12))})` +
+          (sub === GS20_CALIBRATION_MISMATCH
+            ? ". The program is in place, but the calibration on the transmission is of another release: write a calibration of the program's release, then cycle the ignition."
+            : '')
       );
     }
     throw new Error('the transmission never confirmed the program write');

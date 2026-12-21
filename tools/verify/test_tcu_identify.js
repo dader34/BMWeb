@@ -21,6 +21,7 @@ global.fbDescribeError = (e) => (e && e.message) || String(e);
 global.flashLog = { note: (s) => logged.push(s), isActive: false };
 global.webDropSession = (sgbd) => dropped.push(sgbd);
 global.gs20ProbeReadPatch = async () => 'no patched read'; // a stock program
+global.testerOn = () => false;
 
 // fake car answers per SGBD and job
 const calls = [];

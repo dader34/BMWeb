@@ -17,6 +17,7 @@ function fbTcuFreshState() {
     identSw: '',
     identBmw: '',
     hasReadPatch: false,
+    hasLogClear: false,
     aif: {},
     fullBin: false,
     fast: true,
@@ -46,6 +47,7 @@ function fbTcuPanelHtml() {
       <div class="fb-faint">Take a backup read first and keep the engine off with a charger on.</div>
       <hr class="fb-sep">
       <button class="btn fb-wide" id="fb-tcu-read-full" disabled title="Read the whole 512 KB module image (boot block, calibration, program). Needs the patched program; identify checks for it.">Read Full</button>
+      <button class="btn danger fb-wide" id="fb-tcu-clear-log" hidden title="Empty the transmission's programming log (AIF/UIF), so all 14 entries are free again. Testers only, when the program on the transmission carries the log clear.">Clear Programming Log</button>
     </div>`;
 }
 
@@ -68,6 +70,8 @@ function fbTcuWire() {
   fbEls['tcu-read-patch'].onclick = () =>
     fbTcuGuard('Install Read Patch', fbTcuInstallReadPatch);
   fbEls['tcu-read-full'].onclick = () => fbTcuGuard('Read Full', fbTcuReadFull);
+  fbEls['tcu-clear-log'].onclick = () =>
+    fbTcuGuard('Clear Programming Log', fbTcuClearLog);
   fbEls['tcu-fullbin'].onchange = () => {
     fbState.tcu.fullBin = fbEls['tcu-fullbin'].checked;
     fbTcuRefresh();
@@ -102,6 +106,7 @@ function fbTcuRefresh() {
   fbEls['tcu-write-program'].disabled = !(gs20 && t.program);
   fbEls['tcu-read-patch'].hidden = !full;
   fbEls['tcu-read-patch'].disabled = !(gs20 && !t.hasReadPatch);
+  fbEls['tcu-clear-log'].hidden = !(gs20 && t.hasLogClear);
   fbEls['tcu-read-full'].disabled = !t.hasReadPatch;
   const calVersion = t.cal ? gs20Checksum.version(t.cal) : null;
   const calText = t.cal
@@ -230,10 +235,15 @@ async function fbTcuIdentify() {
   fbTcuLogAif(t.aif);
   const problem = await gs20ProbeReadPatch();
   t.hasReadPatch = problem == null;
+  // Testers only.
+  t.hasLogClear =
+    testerOn() && t.hasReadPatch && (await gs20ProbeLogClear()) == null;
   fbSetStatus(
-    t.hasReadPatch
-      ? 'TCU identified (gs20.prg), patched program: full read available'
-      : 'TCU identified (gs20.prg), stock program: full read unavailable'
+    t.hasLogClear
+      ? 'TCU identified (gs20.prg), patched program: full read and log clear available'
+      : t.hasReadPatch
+        ? 'TCU identified (gs20.prg), patched program: full read available'
+        : 'TCU identified (gs20.prg), stock program: full read unavailable'
   );
 }
 
@@ -399,6 +409,74 @@ async function fbTcuReadFull() {
         `The read completed, but the contents look wrong:${verdict.replace(' -- ', '\n\n')}`,
         'Read Full'
       );
+  } finally {
+    await fbSessionStop();
+  }
+}
+
+/** Clears the programming log of a transmission whose program carries the clear. */
+async function fbTcuClearLog() {
+  const title = 'Clear Programming Log';
+  const t = fbState.tcu;
+  if (t.sgbd !== 'gs20') {
+    fbSetStatus('Identify the TCU first');
+    return;
+  }
+  if (!t.hasLogClear) {
+    fbSetStatus(
+      'The program on this transmission does not carry the log clear'
+    );
+    return;
+  }
+  if (
+    !(await confirmDialog({
+      title: 'Clear Programming Log?',
+      body: fbHtml(
+        'This empties the programming log (AIF/UIF), so all 14 entries are free again.\n\n' +
+          'The log shares a flash sector with boot code. The transmission copies that sector aside, erases it and writes it back without the log, which takes a few seconds. ' +
+          'If power is lost in those seconds the transmission will not start again and has to be recovered on the bench.\n\n' +
+          'Engine off, car standing, ignition on, a charger on the battery and the cable plugged in until it has finished.'
+      ),
+      confirmLabel: 'Clear log',
+      cancelLabel: 'Cancel',
+      danger: true,
+    }))
+  ) {
+    fbSetStatus(FB_FLASH_CANCELLED);
+    return;
+  }
+  const r = await fbTcuRunLogClear();
+  if (r.ok) t.aif = { ...t.aif, AIF_ANZ_FREI: String(FB_AIF_SLOTS) };
+  const outcome = r.ok ? r.status : `Log not cleared: ${r.status}`;
+  fbSetStatus(outcome);
+  if (!r.ok) await fbMessage(outcome, title);
+}
+
+/**
+ * Runs the clear on a transmission that carries it, in its own session.
+ * @returns {Promise<{ok: boolean, status: string, unchanged?: boolean}>}
+ */
+async function fbTcuRunLogClear() {
+  const t = fbState.tcu;
+  await fbSessionStart('tcu-log-clear', { module: 'GS20' });
+  try {
+    flashLog.note(
+      `TCU gs20 / programming log clear / fast mode ${t.fast ? 'on' : 'off'}`
+    );
+    const r = await fbFlashRun(
+      'tcu-log-clear',
+      { fast: !!t.fast, describe: 'TCU programming log clear' },
+      {
+        confirm: false,
+        stage: fbSetStage,
+        progress: (p) => {
+          fbProgress(p);
+          fbSetStatusInPlace(`${p}%`);
+        },
+      }
+    );
+    flashLog.note(`RESULT: ${r.status}`);
+    return r;
   } finally {
     await fbSessionStop();
   }

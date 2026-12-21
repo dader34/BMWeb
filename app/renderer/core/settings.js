@@ -69,8 +69,9 @@ const TESTER_CODE_SHA256 =
   'a487227193a213ef8302a9c70a12aafb1cb87137b5767a173f24f095c941a2da';
 
 /**
- * Whether this browser entered the tester code, which shows the Workshop app
- * and opens the original NCS Expert from the Coding tile.
+ * Whether this browser entered the tester code, which shows the Workshop app,
+ * opens the original NCS Expert from the Coding tile and offers the
+ * transmission's log clear.
  * @returns {boolean}
  */
 function testerOn() {
