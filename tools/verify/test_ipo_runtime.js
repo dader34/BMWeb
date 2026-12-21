@@ -1433,6 +1433,55 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
+  // A declined screen send stays declined for the menu visit and is never sent
+  // ===========================================================================
+  {
+    const dexec = loadExec('E46', 'ms450ds0');
+    const decu = {
+      sgbd: 'ms450ds0',
+      label: 'MS45',
+      _variant: 'MS450DS0',
+      chassis: 'E46',
+    };
+    const dsent = fakeApi(() => ({
+      system: sysSet('ms450ds0'),
+      sets: [{ JOB_STATUS: 'OKAY' }],
+    }));
+    const answer = { decline: true };
+    const dui = fakeUi(answer);
+    const dp = new IpoProgram(decu, dexec, dui);
+    await dp.start();
+    await dp.openMenu('m_ev_auswahl');
+    dsent.length = 0;
+    dui.confirms.length = 0;
+    const evSent = () =>
+      dsent.filter((s) => /^STEUERN_EV_/.test(s.job)).map((s) => s.job);
+    await dp.press(1);
+    await dp.cycle(dp.gen);
+    await dp.cycle(dp.gen);
+    assert.deepStrictEqual(
+      dui.confirms.map((c) => c.job),
+      ['STEUERN_EV_1'],
+      'asked once; the refresh does not ask again'
+    );
+    assert.deepStrictEqual(evSent(), [], 'a declined send is never sent');
+    await dp.press(2);
+    assert.deepStrictEqual(
+      dui.confirms.map((c) => c.job),
+      ['STEUERN_EV_1', 'STEUERN_EV_2'],
+      'another valve still asks'
+    );
+    // Opening the menu again asks again; Send then goes out.
+    answer.decline = false;
+    await dp.openMenu('m_ev_auswahl');
+    await dp.press(1);
+    assert.strictEqual(dui.confirms.length, 3, 'a new visit asks again');
+    assert.deepStrictEqual(evSent(), ['STEUERN_EV_1'], 'a confirmed send goes');
+    dp.close();
+    ok('a declined screen send stays declined for the visit, never sent');
+  }
+
+  // ===========================================================================
   // Print screen: F9 builds a clean sheet in both modes, keys listed
   // ===========================================================================
   {
