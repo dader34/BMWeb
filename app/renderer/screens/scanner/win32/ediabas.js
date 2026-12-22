@@ -177,6 +177,15 @@ function win32Ediabas(host) {
       return v.toFixed(6);
     return String(v);
   };
+  /** A result's bytes: binary as is, text as its CP1252 bytes. */
+  const rawBytes = (v) => {
+    if (Array.isArray(v) || v instanceof Uint8Array) return Array.from(v);
+    if (typeof v !== 'string') return [];
+    return Array.from(v, (ch) => {
+      const b = charToCp1252(ch.charCodeAt(0));
+      return b >= 0 ? b : 0x3f;
+    });
+  };
   /** Getter of a fixed-size number: write(p, value). */
   const getter = (write) => [
     4,
@@ -270,13 +279,8 @@ function win32Ediabas(host) {
         const r = result(h, name, set);
         if (!r) return 0;
         // back to the ANSI bytes the job produced, so binary text (a packed FA) survives
-        const t = asText(r, str(fmt));
-        let ansi = '';
-        for (const ch of t) {
-          const b = charToCp1252(ch.charCodeAt(0));
-          ansi += String.fromCharCode(b >= 0 ? b : 0x3f);
-        }
-        host.putStr(p, ansi, 1024);
+        const ansi = rawBytes(asText(r, str(fmt)));
+        host.putStr(p, String.fromCharCode(...ansi.slice(0, 1023)), 1024);
         return 1;
       },
     ],
@@ -285,10 +289,7 @@ function win32Ediabas(host) {
       (h, p, lenp, name, set) => {
         const r = result(h, name, set);
         if (!r) return 0;
-        const b =
-          Array.isArray(r.v) || r.v instanceof Uint8Array
-            ? Array.from(r.v)
-            : [];
+        const b = rawBytes(r.v);
         const n = Math.min(b.length, 1024);
         m.write(p, Uint8Array.from(b.slice(0, n)));
         if (lenp) m.w16(lenp, n);
@@ -300,10 +301,7 @@ function win32Ediabas(host) {
       (h, p, lenp, size, name, set) => {
         const r = result(h, name, set);
         if (!r) return 0;
-        const b =
-          Array.isArray(r.v) || r.v instanceof Uint8Array
-            ? Array.from(r.v)
-            : [];
+        const b = rawBytes(r.v);
         const n = Math.min(b.length, size);
         m.write(p, Uint8Array.from(b.slice(0, n)));
         if (lenp) m.w32(lenp, n);
