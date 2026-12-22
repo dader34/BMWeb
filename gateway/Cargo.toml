@@ -33,7 +33,7 @@ objc2-foundation = { version = "0.2.2", default-features = false, features = ["s
 [target.'cfg(windows)'.dependencies]
 png = "0.18.1"
 raw-window-handle = "0.6.2"
-windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 png = "0.18.1"

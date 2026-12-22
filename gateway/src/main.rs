@@ -4,6 +4,9 @@
 //!
 //!   bmweb-gateway [--listen HOST:PORT] [--headless]
 
+// On Windows a window program: no console window opens beside it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -145,7 +148,19 @@ fn usage() -> ! {
     std::process::exit(2)
 }
 
+/// Sends messages to the terminal the program was started from, if any.
+#[cfg(windows)]
+fn use_parent_terminal() {
+    use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    // SAFETY: takes no pointers; fails harmlessly without a parent terminal.
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    use_parent_terminal();
     let mut opts = Options::default();
     let mut headless = false;
     let mut settings = load_settings();

@@ -21,6 +21,10 @@ use tokio::sync::watch;
 
 use crate::{address_allowed, note, Shared};
 
+/// Windows process flag: start a console program without a console window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// The longest the engine may take to come up, ms.
 const START_MS: u64 = 240_000;
 /// How often readiness is polled while it starts, ms.
@@ -837,7 +841,11 @@ impl Engine {
         let out =
             std::fs::File::create(&out_log).map_err(|e| format!("{}: {e}", out_log.display()))?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
-        let mut child = Command::new(&setup.java)
+        let mut java = Command::new(&setup.java);
+        // no console window for the service
+        #[cfg(windows)]
+        java.creation_flags(CREATE_NO_WINDOW);
+        let mut child = java
             .args(java_args(setup, port))
             .current_dir(&setup.logs)
             .stdin(Stdio::null())
