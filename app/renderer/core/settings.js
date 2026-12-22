@@ -3,7 +3,7 @@
  * Loads first; the rest of the core reads it.
  */
 
-/* exported API, THEMES, DEFAULT_THEME, lang, testerOn, testerUnlock */
+/* exported API, THEMES, DEFAULT_THEME, lang, testerOn, testerLocal, testerUnlock */
 
 /**
  * Base URL of the diagnostic engine, answered in-page by the fetch shim; `?api=` overrides.
@@ -75,7 +75,21 @@ const TESTER_CODE_SHA256 =
  * @returns {boolean}
  */
 function testerOn() {
-  return Settings.get('testerNcs', false) === true;
+  return testerLocal() || Settings.get('testerNcs', false) === true;
+}
+
+/**
+ * Whether this is the development build served from this computer, where
+ * tester access is always on. An offline build served locally is not.
+ * @returns {boolean}
+ */
+function testerLocal() {
+  try {
+    if (window.BMWEB_OFFLINE) return false;
+    return /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/.test(location.hostname);
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -157,7 +157,11 @@ function showSettings() {
       <div class="setting-desc">The Workshop app shows, and the original NCS
         Expert opens from the Coding tile, in this browser.</div>
     </div>
-    <button class="btn" id="set-tester-off">Turn off</button>`
+    ${
+      testerLocal()
+        ? '<div class="setting-desc">Always on in the development build on this computer.</div>'
+        : '<button class="btn" id="set-tester-off">Turn off</button>'
+    }`
     : `
     <div class="setting-text">
       <div class="setting-title">Tester access</div>
@@ -170,12 +174,12 @@ function showSettings() {
         spellcheck="false" autocomplete="off" placeholder="Code" />
       <button class="btn" id="set-tester-go">Unlock</button>
     </div>`;
-  if (tester)
+  if (tester && !testerLocal())
     testerRow.querySelector('#set-tester-off').onclick = () => {
       Settings.set('testerNcs', false);
       showSettings();
     };
-  else {
+  else if (!tester) {
     const input = testerRow.querySelector('#set-tester-code');
     const go = async () => {
       if (!input.value.trim()) return;
