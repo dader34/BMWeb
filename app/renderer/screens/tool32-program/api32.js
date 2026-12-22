@@ -248,7 +248,11 @@ function win32Api32(host, opts) {
     return row[n];
   };
   const bytesOf = (v) => {
-    if (typeof v === 'string') return Array.from(v, (c) => c.charCodeAt(0));
+    if (typeof v === 'string')
+      return Array.from(v, (c) => {
+        const b = charToCp1252(c.charCodeAt(0));
+        return b >= 0 ? b : 0x3f;
+      });
     if (v && typeof v === 'object') return Array.from(v);
     return [Number(v) & 0xff];
   };
@@ -271,9 +275,13 @@ function win32Api32(host, opts) {
     if (formatted !== null) return formatted;
     return Number.isInteger(v) ? String(v) : apiRealText(v);
   };
+  // text as the program's ANSI bytes (CP1252), so binary text survives
   const put = (buf, s, max = 1024) => {
     const n = Math.min(s.length, max - 1);
-    for (let i = 0; i < n; i++) m.w8(buf + i, s.charCodeAt(i) & 0xff);
+    for (let i = 0; i < n; i++) {
+      const b = charToCp1252(s.charCodeAt(i));
+      m.w8(buf + i, b >= 0 ? b : 0x3f);
+    }
     m.w8(buf + n, 0);
   };
   /** A numeric result call writing `size` bytes. */

@@ -34,14 +34,17 @@ const IPO_STRUCT_DEFAULT_SIZE = 1024;
  */
 
 /**
- * The low byte of each character.
+ * A string's CP1252 bytes, the encoding job results arrive in.
  * @param {string} s
  * @returns {number[]}
  */
 function ipoStringBytes(s) {
-  const out = [];
-  for (const ch of String(s || '')) out.push(ch.charCodeAt(0) & 0xff);
-  return out;
+  const text = String(s || '');
+  const codec =
+    typeof Best2Codec !== 'undefined'
+      ? Best2Codec
+      : require('../bestvm/codec.js').Best2Codec;
+  return Array.from(codec.strBytesCp1252(text));
 }
 
 /**
