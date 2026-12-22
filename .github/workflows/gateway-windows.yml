@@ -14,7 +14,7 @@ on:
     inputs:
       tag:
         description: The gateway release to test
-        default: gateway-v0.1.5
+        default: gateway-v0.1.6
   pull_request:
     paths:
       - .github/workflows/gateway-windows.yml
@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 env:
-  TAG: ${{ inputs.tag || 'gateway-v0.1.5' }}
+  TAG: ${{ inputs.tag || 'gateway-v0.1.6' }}
   GH_TOKEN: ${{ github.token }}
 
 jobs:
