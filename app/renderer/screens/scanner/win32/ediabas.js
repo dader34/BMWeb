@@ -269,7 +269,14 @@ function win32Ediabas(host) {
       (h, p, name, set, fmt) => {
         const r = result(h, name, set);
         if (!r) return 0;
-        host.putStr(p, asText(r, str(fmt)), 1024);
+        // back to the ANSI bytes the job produced, so binary text (a packed FA) survives
+        const t = asText(r, str(fmt));
+        let ansi = '';
+        for (const ch of t) {
+          const b = charToCp1252(ch.charCodeAt(0));
+          ansi += String.fromCharCode(b >= 0 ? b : 0x3f);
+        }
+        host.putStr(p, ansi, 1024);
         return 1;
       },
     ],

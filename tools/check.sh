@@ -145,6 +145,7 @@ run node tools/verify/test_scanner_faults.js
 run node tools/verify/test_scanner_scan.js
 run node tools/verify/test_recovery.js
 run node tools/verify/test_scanner_unit.js
+run node tools/verify/test_win32_ediabas_text.js
 run node tools/verify/test_scanner_eeprom.js
 run node tools/verify/test_scanner_lcm.js
 run node tools/verify/test_scanner_algorithm.js
