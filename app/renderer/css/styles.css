@@ -203,17 +203,6 @@ summary,
   display: block;
 }
 /* Logo tile in the theme's logo colours */
-.brand-logo .logo-tile {
-  fill: var(--logo-bg);
-  stroke: var(--logo-border);
-  stroke-width: 3px;
-}
-.brand-logo .logo-b {
-  fill: var(--logo-quad-2);
-}
-.brand-logo .logo-bolt {
-  fill: var(--logo-quad-1);
-}
 .brand-name {
   font-weight: 900;
   letter-spacing: 0.08em;
@@ -257,17 +246,6 @@ summary,
   animation: splash-pop 0.6s cubic-bezier(0.2, 0.9, 0.25, 1.1) both;
 }
 /* Logo tile in the theme's logo colours */
-.splash-logo .logo-tile {
-  fill: var(--logo-bg);
-  stroke: var(--logo-border);
-  stroke-width: 3px;
-}
-.splash-logo .logo-b {
-  fill: var(--logo-quad-2);
-}
-.splash-logo .logo-bolt {
-  fill: var(--logo-quad-1);
-}
 .splash-name {
   font-family: var(--display);
   font-weight: 900;

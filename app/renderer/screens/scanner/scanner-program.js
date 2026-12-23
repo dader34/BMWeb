@@ -427,17 +427,6 @@ function scannerProgramPicture(s) {
     : null;
 }
 
-/** The BMWeb logo as the program's icon: a diamond like the original's. */
-const SCANNER_PROGRAM_ICON = {
-  fill: '#11161c',
-  edge: '#9aa6b2',
-  // the logo's B and bolt, in a 516 x 490 box
-  b: 'M88 0 H400 C470 0 520 40 516 100 C512 160 480 196 432 214 C488 236 512 290 500 352 C486 440 420 490 320 490 H0 Z',
-  bColor: '#ff9e2c',
-  bolt: 'M318 26 L128 262 L230 262 L176 452 L384 210 L282 210 Z',
-  boltColor: '#eef2f5',
-};
-
 /**
  * One size of the icon.
  * @param {number} n - width and height in pixels
@@ -445,30 +434,10 @@ const SCANNER_PROGRAM_ICON = {
  */
 function scannerProgramIconAt(n) {
   if (typeof OffscreenCanvas === 'undefined') return null;
-  const I = SCANNER_PROGRAM_ICON;
   const g = new OffscreenCanvas(n, n).getContext('2d', {
     willReadFrequently: true,
   });
-  const c = n / 2;
-  const r = c - 0.5;
-  g.beginPath();
-  g.moveTo(c, c - r);
-  g.lineTo(c + r, c);
-  g.lineTo(c, c + r);
-  g.lineTo(c - r, c);
-  g.closePath();
-  g.fillStyle = I.fill;
-  g.fill();
-  g.lineWidth = 1;
-  g.strokeStyle = I.edge;
-  g.stroke();
-  const k = (n * 0.58) / 516;
-  g.translate(c - (516 * k) / 2, c - (490 * k) / 2);
-  g.scale(k, k);
-  g.fillStyle = I.bColor;
-  g.fill(new Path2D(I.b));
-  g.fillStyle = I.boltColor;
-  g.fill(new Path2D(I.bolt));
+  logoDraw(g, n);
   const px = g.getImageData(0, 0, n, n).data;
   const color = new RgbSurface(n, n);
   const mask = new MonoSurface(n, n);
