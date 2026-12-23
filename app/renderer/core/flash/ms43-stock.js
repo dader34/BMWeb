@@ -297,6 +297,34 @@ const ms43Stock = {
     });
   },
   /**
+   * Stock reads and plain requests in one session on the cable.
+   * @param {(io: {read: (at: number, n: number) => Promise<Uint8Array>,
+   *   ask: (payload: number[]) => Promise<?number[]>}) => Promise<T>} fn -
+   *   ask answers a request's data bytes, or null when the DME refuses it
+   * @param {{onTrace?: (t: string) => void}} [opts]
+   * @returns {Promise<T>}
+   * @template T
+   */
+  session(fn, opts = {}) {
+    return ds2WireSession(
+      (wire) =>
+        fn({
+          read: (at, n) => m43sRead(wire, at, n),
+          ask: async (payload) => {
+            const r = await wire.transfer(
+              DS2_ADDRESS.dme,
+              payload,
+              M43S_TIMEOUT_MS
+            );
+            return ds2Status(r) === DS2_STATUS.ok
+              ? Array.from(r.slice(3, -1))
+              : null;
+          },
+        }),
+      { trace: opts.onTrace }
+    );
+  },
+  /**
    * Write the program and calibration, or the calibration alone.
    * @param {Uint8Array} image - 512 KB with checksums set; only the chosen regions are sent
    * @param {Array<'program'|'cal'>} which

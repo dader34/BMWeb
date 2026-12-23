@@ -1,8 +1,8 @@
 // MS43 side of the DME in Flashing: found by Identify's DME sweep, then read
 // and written the stock way (as WinKFP does) or through the fast flasher
 // started in RAM, as the "Use the fast flasher" setting says. Localhost only.
-// - Writes run on the MS43 emulator only until they have been proven on a car.
-/* exported fbMs43Held, fbMs43FreshState, fbMs43PanelHtml, fbMs43Wire, fbMs43Refresh, fbMs43Sweep, fbMs43EwsBlocked, fbMs43Guard, fbMs43ReadIsn, fbMs43WriteIsn, fbMs43Virginize, fbMs43SyncEws */
+// - Rewriting the boot block's ISN sector runs on the MS43 emulator only.
+/* exported fbMs43Held, fbMs43FreshState, fbMs43PanelHtml, fbMs43Wire, fbMs43Refresh, fbMs43Sweep, fbMs43EwsBlocked, fbMs43Guard, fbMs43ReadIsn, fbMs43WriteIsn, fbMs43Virginize, fbMs43SyncEws, fbMs43BootPark, fbMs43BootRead */
 
 /** SGBD the MS43 identifies through. */
 const FB_MS43_SGBD = 'ms430ds0';
@@ -26,6 +26,8 @@ function fbMs43FreshState() {
     identified: false,
     ident: { hwRef: '', swRef: '', vin: '' },
     fullBin: false,
+    /** Whether this DME's fast flasher unlock is known here. */
+    unlocked: false,
     /** Apply the EWS delete to a Full Binary flash. */
     ews: false,
     /** The loaded file: a 64 KB tune, or the whole 512 KB flash with Full Binary. */
@@ -48,7 +50,7 @@ function fbMs43PanelHtml() {
 }
 
 function fbMs43Wire() {
-  const fast = () => fbFastFlasherWanted();
+  const fast = () => fbFastFlasherWanted() && fbState.ms43.unlocked;
   fbEls['ms43-read'].onclick = () =>
     fbMs43Guard(fbMs43ReadTitle(), () =>
       fast() ? fbMs43FastRead() : fbMs43StockRead()
@@ -109,14 +111,20 @@ function fbMs43EwsBlocked() {
   return ms43Ews.blocked(m.file);
 }
 
-/** Reads the DME's ISN over the stock read. Read only. */
+/** Reads the DME's ISN through the measurement telegram. Read only. */
 async function fbMs43ReadIsn() {
   const m = fbState.ms43;
   if (!m.identified) return;
   fbSetStatus('Reading the ISN');
-  const six = await ms43Stock.read(ms43Ews.ISN_AT, ms43Ews.ISN_LEN, {
-    onTrace: (t) => flashLog.trace(t),
-  });
+  // The telegram read shows the bytes as they are; the stock read is the fallback.
+  const six =
+    (await ms43Stock.session(
+      (io) => ms43Fast.readCells(io, ms43Ews.ISN_AT, ms43Ews.ISN_LEN),
+      { onTrace: (t) => flashLog.trace(t) }
+    )) ||
+    (await ms43Stock.read(ms43Ews.ISN_AT, ms43Ews.ISN_LEN, {
+      onTrace: (t) => flashLog.trace(t),
+    }));
   const isn = ms43Ews.isnText(six);
   fbLog(`MS43 ISN at 0x${ms43Ews.ISN_AT.toString(16)}: ${isn || 'blank'}`);
   fbSetStatus(
@@ -152,7 +160,7 @@ async function fbMs43Guard(title, fn) {
 async function fbMs43Sweep() {
   if (typeof webResolveVariant !== 'function') return false;
   const sgbd = await webResolveVariant(FB_MS43_GROUP).catch(() => null);
-  if (!sgbd || !sgbd.startsWith('ms43')) return false;
+  if (!sgbd || !sgbd.startsWith('ms43')) return fbMs43SweepBootBlock();
   const keep = fbState.ms43 || fbMs43FreshState();
   fbState.module = 'ms43';
   fbState.ms43 = {
@@ -172,11 +180,14 @@ async function fbMs43Sweep() {
     fbLog(
       `MS43 identified: hardware ${info.hwRef}, software ${info.swRef || 'not read'}`
     );
+    await fbMs43ReadUnlocked().catch((e) =>
+      fbLog(`Fast flasher not available: ${e.message}`)
+    );
     await fbMs43LogAif().catch((e) => fbLog(`Coding data: ${e.message}`));
     await fbMs43LogProgramming().catch((e) =>
       fbLog(`Programming status not read: ${e.message}`)
     );
-  } else {
+  } else if (!(await fbMs43SweepBootBlock())) {
     fbSetEcuBox('DME not identified');
     fbSetStatus(
       `The engine address answered as ${sgbd}, but its identity could not be read`
@@ -184,6 +195,68 @@ async function fbMs43Sweep() {
   }
   fbRefreshAll();
   return true;
+}
+
+/** The first bytes of every MS43 boot block: its reset jump. */
+const FB_MS43_RESET_JUMP = [0xfa, 0x00, 0x06, 0x2d];
+
+/**
+ * Finds an MS43 that answers from its boot block because its program is
+ * incomplete, and offers it for Flash Program by the stock route.
+ * @returns {Promise<boolean>} Whether one answered.
+ */
+async function fbMs43SweepBootBlock() {
+  let serial;
+  try {
+    serial = await ms43Stock.session(async (io) => {
+      if (!(await io.ask([0x00]))) return null;
+      const jump = await io.read(0, FB_MS43_RESET_JUMP.length);
+      if (!FB_MS43_RESET_JUMP.every((b, i) => jump[i] === b)) return null;
+      return io.read(ms43Fast.SERIAL_AT, ms43Fast.SERIAL_LEN);
+    });
+  } catch {
+    return false;
+  }
+  if (!serial) return false;
+  const keep = fbState.ms43 || fbMs43FreshState();
+  fbState.module = 'ms43';
+  fbState.ms43 = {
+    ...fbMs43FreshState(),
+    fullBin: true,
+    file: keep.file,
+    fileName: keep.fileName,
+    identified: true,
+    unlocked: !!ms43Fast.unlockKnown(serial),
+    ident: { hwRef: 'MS43', swRef: '', vin: '' },
+  };
+  fbSetEcuBox('MS43  ·  boot block only');
+  fbSetStatus('Identified an MS43 answering from its boot block');
+  fbLog(`DME serial ${String.fromCharCode(...serial)}`);
+  fbLog(
+    'Its program is not complete. Load a full binary and use Flash Program to restore it.'
+  );
+  fbRefreshAll();
+  return true;
+}
+
+/** Finds this DME's fast flasher unlock, reading and keeping it when new. Reads only. */
+async function fbMs43ReadUnlocked() {
+  const m = fbState.ms43;
+  if (fbMs43Held()) return;
+  const serial = await ms43Stock.read(ms43Fast.SERIAL_AT, ms43Fast.SERIAL_LEN);
+  m.unlocked = ms43Fast.unlockKnown(serial);
+  if (!m.unlocked) {
+    const pair = await ms43Stock.session((io) =>
+      ms43Fast.readUnlock(io, fbSetStatusInPlace)
+    );
+    if (pair) ms43Fast.saveUnlock(pair);
+    m.unlocked = !!pair;
+  }
+  fbLog(
+    m.unlocked
+      ? 'Fast flasher: ready for this DME'
+      : 'Fast flasher: this DME did not give its unlock, so the stock route is used'
+  );
 }
 
 /** Logs the MS43's programming record (AIF) like the MS45's. */
@@ -244,15 +317,13 @@ async function fbMs43IdentifyAgain() {
 }
 
 /**
- * Why a write may not run here, or null.
- * @param {boolean} fast
+ * Why a rewrite of the boot block's ISN sector may not run here, or null.
+ * @returns {?string}
  */
-function fbMs43WriteBlocked(fast) {
+function fbMs43IsnWriteBlocked() {
   const device = webBus && webBus.port && webBus.port.device;
   if (device === 'ms43-emu') return null;
-  return fast
-    ? 'Writing through the MS43 fast flasher is only enabled on the MS43 emulator. The fast flasher still needs its real-hardware limits (flash timeout and watchdog) before it writes a car.'
-    : 'Writing an MS43 is only enabled on the MS43 emulator until the stock write has been proven on a car.';
+  return "Rewriting the DME's immobilizer data erases part of its boot block, so it is only enabled on the MS43 emulator.";
 }
 
 /** Session-log line naming the car and the file. */
@@ -404,7 +475,7 @@ async function fbMs43IsnRewrite(title, operation, change) {
 
 /** Write ISN: asks for the car's ISN, then writes it into the DME. */
 async function fbMs43WriteIsn() {
-  const blocked = fbMs43WriteBlocked(true);
+  const blocked = fbMs43IsnWriteBlocked();
   if (blocked) return fbMessage(blocked, 'Write ISN');
   const isn = await fbIsnPrompt({
     title: 'Write ISN',
@@ -429,7 +500,7 @@ async function fbMs43WriteIsn() {
 
 /** Virginize: blanks the DME's immobilizer data. */
 async function fbMs43Virginize() {
-  const blocked = fbMs43WriteBlocked(true);
+  const blocked = fbMs43IsnWriteBlocked();
   if (blocked) return fbMessage(blocked, 'Virginize');
   const ok = await fbConfirm(
     "Wipes the DME's ISN and the rest of its immobilizer data through the fast flasher. The program and tune are kept.\n\nThe car will not start until the DME is paired with the EWS again, unless it is EWS-deleted.\n\nKeep the ignition on, a charger connected and the cable plugged in until it finishes.\n\nVirginize the DME?",
@@ -545,9 +616,6 @@ async function fbMs43StockRead() {
  */
 async function fbMs43StockFlash(full) {
   const m = fbState.ms43;
-  const title = full ? 'Flash Program' : 'Flash Tune';
-  const blocked = fbMs43WriteBlocked(false);
-  if (blocked) return fbMessage(blocked, title);
   if (!m.identified || !m.file) return;
   const ok = await fbMs43ConfirmFlash(
     full ? 'Flash Program (DME)' : 'Flash Tune (DME calibration)',
@@ -633,6 +701,7 @@ async function fbMs43FastSession(title, operation, push, writes) {
     link = ms43Fast.link(webBus, {
       onStep: (s) => ui.stage(s),
       onEnter: (share) => ui.entry(1 + 4 * Math.min(1, share)),
+      onTrace: (t) => flashLog.trace(t),
     });
     await link.enter(ms43FastBlob);
     ui.entry(5);
@@ -712,8 +781,6 @@ async function fbMs43FastRead() {
 async function fbMs43FastFlash(full) {
   const m = fbState.ms43;
   const title = full ? 'Fast Flash Program' : 'Fast Flash Tune';
-  const blocked = fbMs43WriteBlocked(true);
-  if (blocked) return fbMessage(blocked, title);
   if (!m.identified || !m.file) return;
   const lead = full
     ? 'Fast Flash Program restarts the DME into the fast flasher and rewrites the program and the calibration. The boot block is not touched.\n\n'
@@ -745,12 +812,21 @@ async function fbMs43FastFlash(full) {
       const image = fbMs43Image(full, ref);
       const start = full ? ms43Fast.PROGRAM : FB_MS43_CAL;
       const total = FB_MS43_FULL - start;
-      for (let at = start; at < FB_MS43_FULL; at += ms43Fast.SECTOR) {
+      let done = 0;
+      for (const step of ms43Fast.writeOrder(start)) {
+        const at = step.at;
+        if (!step.write) {
+          ui.stage(`Erasing sector 0x${at.toString(16)}`);
+          await link.erase(at);
+          continue;
+        }
         ui.stage(`Writing sector 0x${at.toString(16)}`);
+        const base = done;
         await link.write(at, image.subarray(at, at + ms43Fast.SECTOR), {
-          eraseFirst: true,
-          onBytes: (n) => ui.push(Math.floor((90 * (at - start + n)) / total)),
+          eraseFirst: step.erase,
+          onBytes: (n) => ui.push(Math.floor((90 * (base + n)) / total)),
         });
+        done += ms43Fast.SECTOR;
       }
       ui.stage('Verifying');
       await link.verify(start, image.subarray(start));
@@ -759,4 +835,78 @@ async function fbMs43FastFlash(full) {
     },
     true
   );
+}
+
+/** Stops a boot-mode MS43's program from starting, by one word in its end mark. */
+async function fbMs43BootPark() {
+  if (fbState.running) return;
+  const title = 'Park in Boot Block';
+  const yes = await fbConfirm(
+    "This programs one word in the DME's flash: the first word of the program's end mark becomes zero. The DME then stays in its boot block at power-up until Flash Program has rewritten the program.\n\nGo on?",
+    title
+  );
+  if (!yes || !(await fbEnsureCable())) return;
+  const hex = ms43BootMode.hex;
+  let claim = null;
+  fbBusy(true);
+  try {
+    claim = await webClaimBus(title);
+    const r = await ms43BootMode.park(
+      webBus,
+      ms43BootModeBlob,
+      (text) => fbSetStatus(`${title}: ${text}`),
+      () =>
+        fbMessage(
+          'The cable is ready.\n\n1. Switch the DME off.\n2. Hold the boot pin low.\n3. Switch the DME on and wait 5 seconds.\n4. Let go of the boot pin.\n\nThen close this message.',
+          title
+        )
+    );
+    fbLog(`End mark was ${hex(r.was)}, now ${hex(r.now)}`);
+    fbSetStatus(
+      r.changed
+        ? `${title}: done. Switch the DME off and on without the boot pin, then Identify.`
+        : `${title}: the end mark was already zeroed, nothing was written`
+    );
+  } catch (e) {
+    fbSetStatus(`${title} failed: ${fbDescribeError(e)}`);
+  } finally {
+    if (claim) claim.release();
+    fbBusy(false);
+  }
+}
+
+/** Reads a boot-mode MS43's whole flash chip into a file. Read only. */
+async function fbMs43BootRead() {
+  if (fbState.running || !(await fbEnsureCable())) return;
+  const title = 'Boot Mode Read';
+  let claim = null;
+  fbBusy(true);
+  try {
+    claim = await webClaimBus(title);
+    const data = await ms43BootMode.readAll(
+      webBus,
+      ms43BootModeBlob,
+      (text) => fbSetStatus(`${title}: ${text}`),
+      () =>
+        fbMessage(
+          'The cable is ready.\n\n1. Switch the DME off.\n2. Hold the boot pin low.\n3. Switch the DME on and wait 5 seconds.\n4. Let go of the boot pin.\n\nThen close this message.',
+          title
+        ),
+      (done, total) => {
+        fbProgress((100 * done) / total);
+        if (done % 0x8000 === 0)
+          fbSetStatusInPlace(
+            `${title}: reading ${Math.floor((100 * done) / total)}%`
+          );
+      }
+    );
+    fbSaveBytes('ms43-boot-mode-read.bin', data);
+    fbSetStatus(`${title}: saved ms43-boot-mode-read.bin, nothing was written`);
+  } catch (e) {
+    fbSetStatus(`${title} failed: ${fbDescribeError(e)}`);
+  } finally {
+    if (claim) claim.release();
+    fbBusy(false);
+    fbProgress(0);
+  }
 }
