@@ -285,6 +285,13 @@ function fbMount(host, returning) {
           <div class="fb-dim">Once Flash Tune, Flash Program or a transmission write has finished and the module answers again, both modules' stored faults are cleared: a programming session leaves faults in the module written, and the other one logs losing it on the bus meanwhile. A transmission not identified is tried by variant. Nothing is cleared after a read or after a write that failed.</div>
         </div>
         <div class="fb-section">
+          <div class="fb-code">MS43 BOOT MODE</div>
+          <button class="btn" id="fb-set-ms43-boot-read">Boot Mode Read</button>
+          <div class="fb-dim">For an MS43 on the bench that no longer answers. Press this with the DME switched off and follow the steps: the boot pin is held low while the power comes on. Reads the whole 512 KB flash chip and saves it as a file, about three minutes. Nothing is erased or written.</div>
+          <button class="btn danger" id="fb-set-ms43-boot-park">Park in Boot Block</button>
+          <div class="fb-dim">For an MS43 whose program no longer starts. In boot mode, programs one word of the program's end mark to zero. At the next normal power-up the DME then stays in its boot block and answers Identify, and Flash Program rewrites the program. Have the full backup file ready first.</div>
+        </div>
+        <div class="fb-section">
           <div class="fb-code">DEVELOPMENT</div>
           <label class="fb-check"><input type="checkbox" id="fb-set-dev"> Allow loading files and Custom Options without an identified module</label>
           <div class="fb-dim">For building and checking files on the bench. Also shows the AIF and ISN/EWS rail pages at all times. Every write still needs the car identified.</div>
@@ -358,6 +365,8 @@ function fbMount(host, returning) {
   fbEls['set-clearfaults'].checked = fbFaultsClearAfterFlashWanted();
   fbEls['set-clearfaults'].onchange = () =>
     Settings.set('flashClearFaults', fbEls['set-clearfaults'].checked);
+  fbEls['set-ms43-boot-park'].onclick = () => fbMs43BootPark();
+  fbEls['set-ms43-boot-read'].onclick = () => fbMs43BootRead();
   fbEls['set-dev'].onchange = () => {
     Settings.set('flashDevUi', fbEls['set-dev'].checked);
     fbRefreshAll();

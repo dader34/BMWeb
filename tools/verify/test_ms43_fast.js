@@ -150,4 +150,110 @@ ok(
   'an ISN sector rewrite refuses changes outside the immobilizer data and a bad read'
 );
 
-console.log(`\ntest_ms43_fast: ${n} checks passed`);
+// which unlock a session sends
+(async () => {
+  const xor = (b) => b.reduce((x, c) => x ^ c, 0);
+  // a DME that hides its unlock and answers the service request
+  const dme = (reply, flash, telegram = false) => {
+    let cells = [];
+    const sent = [];
+    let pending = [];
+    const bus = {
+      reopen: async () => {},
+      writer: {
+        write: async (f) => {
+          const p = Array.from(f.slice(2, -1));
+          sent.push(p);
+          let body;
+          if (p[0] === 0x06) {
+            const at = (p[2] << 16) | (p[3] << 8) | p[4];
+            body = [0xa0, ...flash.slice(at, at + p[5])];
+          } else if (p[0] === 0x0b && telegram) {
+            if (p[1] === 0x01) cells = p.slice(3);
+            body = [0xa0];
+            if (p[1] === 0x00)
+              for (let i = 0; i < cells.length; i += 5)
+                body.push(flash[(cells[i + 3] << 8) | cells[i + 4]]);
+          } else if (p[0] === 0x90 && p[1] === 0xfc && p.length === 5)
+            body = [0xa0, ...reply];
+          else body = [0xb0];
+          const r = [0x12, body.length + 3, ...body];
+          pending = [...f, ...r, xor(r)];
+        },
+      },
+      readSome: async () => {
+        const value = pending;
+        pending = [];
+        return { value, done: false };
+      },
+    };
+    return { bus, sent };
+  };
+  const hidden = new Array(0x4000).fill(0xff);
+  const unlockSent = (sent) =>
+    sent.filter((p) => p[0] === 0x90 && !(p[1] === 0xfc && p.length === 5));
+
+  let d = dme([0x87, 0xd5, 0x8f, 0xd3], hidden);
+  await assert.rejects(
+    () => ms43Fast.link(d.bus, { unlocks: () => [] }).enter(ms43FastBlob),
+    (e) => e instanceof ms43Fast.NoUnlock && /87 d5 8f d3/.test(e.message)
+  );
+  assert.strictEqual(unlockSent(d.sent).length, 0);
+  ok('a DME whose unlock is not known gets no unlock bytes');
+
+  d = dme([0x87, 0xd5, 0x8f, 0xd3], hidden);
+  const saved = [{ reply: [0x87, 0xd5, 0x8f, 0xd3], unlock: [1, 2, 3, 4] }];
+  await assert.rejects(() =>
+    ms43Fast.link(d.bus, { unlocks: () => saved }).enter(ms43FastBlob)
+  );
+  assert.deepStrictEqual(unlockSent(d.sent), [[0x90, 1, 2, 3, 4]]);
+  const fcAt = d.sent.findIndex((p) => p[0] === 0x90 && p[1] === 0xfc);
+  assert.deepStrictEqual(d.sent[fcAt + 1], [0x90, 1, 2, 3, 4]);
+  ok('a saved unlock is sent straight after the service request');
+
+  // a DME that gives its unlock, on a boot code that is not the known one
+  const shown = hidden.slice();
+  shown.splice(0x3f5c, 8, 0x87, 0xd5, 0x8f, 0xd3, 9, 8, 7, 6);
+  d = dme([0x87, 0xd5, 0x8f, 0xd3], shown, true);
+  const kept = [];
+  await assert.rejects(
+    () =>
+      ms43Fast
+        .link(d.bus, { unlocks: () => [], onUnlock: (u) => kept.push(u) })
+        .enter(ms43FastBlob),
+    /boot code is not the one/
+  );
+  assert.strictEqual(kept.length, 0);
+  assert.ok(!d.sent.some((p) => p[0] === 0x90));
+  const tele = d.sent.filter((p) => p[0] === 0x0b);
+  assert.deepStrictEqual(
+    tele.map((p) => p[1]),
+    [0x01, 0x00, 0xff]
+  );
+  assert.deepStrictEqual(tele[0].slice(2, 8), [8, 0, 0, 0, 0x3f, 0x5c]);
+  ok('an unlock read from a DME with another boot code is not used');
+
+  const order = ms43Fast.writeOrder(0x10000);
+  assert.deepStrictEqual(order[0], { at: 0x60000, erase: true, write: false });
+  assert.deepStrictEqual(order[order.length - 1], {
+    at: 0x60000,
+    erase: false,
+    write: true,
+  });
+  assert.deepStrictEqual(
+    order
+      .filter((o) => o.write)
+      .map((o) => o.at)
+      .sort((a, b) => a - b),
+    [0x10000, 0x20000, 0x30000, 0x40000, 0x50000, 0x60000, 0x70000]
+  );
+  assert.deepStrictEqual(ms43Fast.writeOrder(0x70000), [
+    { at: 0x70000, erase: true, write: true },
+  ]);
+  ok('a program write erases the end-mark sector first and writes it last');
+
+  console.log(`\ntest_ms43_fast: ${n} checks passed`);
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
