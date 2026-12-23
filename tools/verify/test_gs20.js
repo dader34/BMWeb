@@ -139,6 +139,7 @@ function makeTcu() {
     silentOnce: null, // command byte to ignore once
     log: [],
     writes: 0,
+    lastSub: 1, // result of the last flash command
   };
   const reply = (status, data = []) => {
     const body = [0x32, data.length + 4, status, ...data];
@@ -266,6 +267,8 @@ function makeTcu() {
           assert.ok(t.erased, 'written after the erase');
           const n = p[5];
           const data = p.slice(6);
+          // no bytes: only reports the last result
+          if (n === 0) return flashReply(addr, 0, t.lastSub);
           assert.strictEqual(
             data.length,
             n,
@@ -274,10 +277,14 @@ function makeTcu() {
           assert.ok(n <= 118, 'write chunk cap');
           const off = addr - G.GS20_CAL_ADDRESS;
           for (let i = 0; i < n; i++) {
-            if (t.flash[off + i] !== 0xff) return flashReply(addr, 0, 3);
+            if (t.flash[off + i] !== 0xff) {
+              t.lastSub = 3;
+              return flashReply(addr, 0, 3);
+            }
             t.flash[off + i] = data[i];
           }
           t.writes++;
+          t.lastSub = 1;
           return flashReply(addr + n, n, 1);
         }
         return reply(0xb0);
@@ -490,6 +497,29 @@ const GS20VOLT = 10;
     /write rejected at 0x09[0-9A-F]{4}: flash fault 2 \(write rejected\)/
   );
   ok('a rejected write names its address and the flash fault');
+
+  // the answer to one programmed chunk never arrives
+  tcu = makeTcu();
+  {
+    const inner = tcu.exchange;
+    let lost = false;
+    wire = new W.Ds2Wire(async (out, comm) => {
+      const r = await inner(out, comm);
+      if (!lost && out[2] === 0x07 && out[3] === 0x02 && tcu.writes === 10) {
+        lost = true;
+        throw new Error('IFH-0009: no answer from ECU (timeout)');
+      }
+      return r;
+    });
+    const notes = [];
+    await new G.Gs20CalWriter(wire, { note: (t) => notes.push(t) }).write(
+      fixed
+    );
+    assert.ok(lost);
+    assert.deepStrictEqual(Array.from(tcu.flash), Array.from(fixed));
+    assert.ok(notes.some((t) => /was already programmed/.test(t)));
+  }
+  ok('a lost answer to a programmed chunk does not stop the write');
 
   // replace one answer of the mock (null keeps it)
   const withAnswer = (t, answer) => async (out, comm) => {

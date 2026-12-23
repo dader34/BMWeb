@@ -130,6 +130,11 @@ const GS20_WRITE_COUNT_OFFSET = 7;
 /** Checksum-check answer byte: 0 when the checksum holds. */
 const GS20_CHECKSUM_RESULT_OFFSET = 3;
 
+/** Write sub-status: the chunk failed to program. */
+const GS20_WRITE_FAILED = 2;
+/** Write sub-status: the flash at the chunk is not blank. */
+const GS20_NOT_BLANK = 3;
+
 /**
  * Whether an erase or write sub-status means success (1 or top bit set).
  * @param {number|null} sub
@@ -181,7 +186,8 @@ function _gs20Check(abort) {
  * @param {number[]} payload
  * @param {number} timeoutMs
  * @param {string} what - The step, for the error.
- * @param {{abort?: AbortSignal, allowBusy?: boolean, allowRefused?: boolean}} [opts]
+ * @param {{abort?: AbortSignal, allowBusy?: boolean, allowRefused?: boolean, beforeRetry?: () => Promise<void>}} [opts] -
+ *   beforeRetry: runs before the request is sent again; throwing stops the retries.
  * @returns {Promise<number[]>} The answer frame.
  * @throws {Error} After the last attempt.
  */
@@ -210,12 +216,36 @@ async function _gs20Exchange(
     } catch (e) {
       if (e && e.message === 'cancelled') throw e;
       last = e;
-      if (attempt + 1 < GS20_RETRIES) await bmwSleep(GS20_RETRY_DELAY_MS);
+      if (attempt + 1 < GS20_RETRIES) {
+        await bmwSleep(GS20_RETRY_DELAY_MS);
+        if (opts.beforeRetry) await opts.beforeRetry();
+      }
     }
   }
   throw new Error(
     `the ${what} request failed after ${GS20_RETRIES} attempts: ${last && last.message}`
   );
+}
+
+/**
+ * The sub-status of the last flash command, without changing anything.
+ * @param {Ds2Wire} wire
+ * @param {number} ds2Address
+ * @param {number} address - Any flash address of the region being written.
+ * @returns {Promise<number|null>} null when the transmission did not say.
+ */
+async function _gs20LastFlashResult(wire, ds2Address, address) {
+  try {
+    // A write of no bytes only reports.
+    const reply = await wire.transfer(
+      ds2Address,
+      _gs20AddressCommand(0x02, address),
+      GS20_NORMAL_TIMEOUT_MS
+    );
+    return ds2Status(reply) === DS2_STATUS.ok ? ds2SubStatus(reply) : null;
+  } catch (e) {
+    return null;
+  }
 }
 
 /**
@@ -576,15 +606,37 @@ class Gs20CalWriter {
         length,
         ...image.subarray(offset, offset + length),
       ];
+      // Whether the transmission reported a good last write after a lost reply.
+      let programmed = false;
       const reply = await this._exchange(
         payload,
         GS20_NORMAL_TIMEOUT_MS,
         'write',
         {
           abort: opts.abort,
+          beforeRetry: async () => {
+            const last = await _gs20LastFlashResult(
+              this._wire,
+              this._address,
+              address
+            );
+            if (last === GS20_WRITE_FAILED)
+              throw new Error(
+                `write rejected at ${_gs20Hex(address)}: ${ds2DescribeSubStatus(last)}`
+              );
+            if (last === 1) programmed = true;
+          },
         }
       );
       const sub = ds2SubStatus(reply);
+      if (sub === GS20_NOT_BLANK && programmed) {
+        // The write whose reply was lost had programmed it.
+        this._note(`chunk at ${_gs20Hex(address)} was already programmed`);
+        offset += length;
+        opts.onProgress &&
+          opts.onProgress(Math.round((offset * 100) / image.length));
+        continue;
+      }
       if (!_gs20FlashOk(sub)) {
         throw new Error(
           `write rejected at ${_gs20Hex(address)}: ${ds2DescribeSubStatus(sub)}`
@@ -867,6 +919,9 @@ if (typeof module !== 'undefined' && module.exports) {
     Gs20CalReader,
     Gs20CalWriter,
     _gs20Exchange,
+    _gs20LastFlashResult,
+    GS20_WRITE_FAILED,
+    GS20_NOT_BLANK,
     _gs20AddressCommand,
     _gs20Hex,
     _gs20Check,
