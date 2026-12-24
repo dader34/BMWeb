@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * @file Package a built dist-web into offline .zip builds: the default,
- * -no-wiring, -complete (with parts catalogue) and an -spdaten add-on for
- * the builds without SP-Daten (the default and complete builds hold them).
+ * -no-wiring and -complete (with parts catalogue). The default and complete
+ * builds hold WebKFP's SP-Daten; -no-wiring does not.
  *
  * - Refuses without the fault lookup data in dist-web/data.
  * - Repacks data with pack_offline.py unless --no-pack.
@@ -176,11 +176,9 @@ function spdatenLines(inside) {
       : '');
   return inside
     ? `  - WebKFP's SP-Daten: ${what}\n`
-    : `  - NO SP-Daten in this zip: they are the separate download\n` +
-        `    bmweb-${VER}-offline-spdaten.zip, to unzip INTO this folder\n` +
-        `    (${what}).\n` +
-        `    Without it WebKFP fetches the files it flashes when there is\n` +
-        `    internet.\n`;
+    : `  - NO SP-Daten in this zip: the bmweb-${VER}-offline and\n` +
+        `    bmweb-${VER}-webkfp builds hold them. Here WebKFP fetches the\n` +
+        `    files it flashes when there is internet.\n`;
 }
 
 /**
@@ -344,7 +342,7 @@ for (const v of VARIANTS) {
     writeFresh(join(stage, 'index.html'), html);
   }
 
-  // the small variant leaves SP-Daten to their own zip
+  // the small variant holds no SP-Daten
   const spdInside = !!SPDATEN && v.spdaten;
   if (SPDATEN && !spdInside)
     rmSync(join(stage, 'data', 'sp-daten'), { recursive: true, force: true });
@@ -425,74 +423,6 @@ for (const v of VARIANTS) {
     process.exit(1);
   }
   results.push({ name: v.name, zip: basename(zipPath), size: zsize });
-}
-
-// the SP-Daten add-on, rooted to unzip into a build without them
-if (SPDATEN && VARIANTS.some((v) => v.dropParts)) {
-  const stageName = `bmweb-${VER}-offline-spdaten`;
-  const stage = join(OUT, stageName);
-  console.log(`\n==> building ${stageName}`);
-  rmSync(stage, { recursive: true, force: true });
-  mkdirSync(join(stage, 'data'), { recursive: true });
-  try {
-    execFileSync(
-      'cp',
-      ['-al', join(DIST, 'data', 'sp-daten'), join(stage, 'data', 'sp-daten')],
-      { stdio: 'pipe' }
-    );
-  } catch {
-    cpSync(join(DIST, 'data', 'sp-daten'), join(stage, 'data', 'sp-daten'), {
-      recursive: true,
-    });
-  }
-  writeFileSync(
-    join(stage, 'SP-DATEN-README.txt'),
-    `BMWeb ${VER} -- SP-Daten for the offline web build\n` +
-      `${'='.repeat(48)}\n\n` +
-      `BMW's program and data files, which WebKFP flashes a module from:\n` +
-      `${SPDATEN.families} module families for ${SPDATEN.chassis.join(', ')}.\n\n` +
-      `HOW TO ADD IT\n` +
-      `  Unzip this INTO the folder of an offline build that has none (the\n` +
-      `  folder holding index.html), so that its data folder gains\n` +
-      `  data/sp-daten: the no-wiring build, or the files folder of the\n` +
-      `  WebKFP build. WebKFP then flashes with no internet. The\n` +
-      `  bmweb-${VER}-offline build already holds them.\n\n` +
-      `The files are packed (data/sp-daten/packs/*.spk): 40 GB of BMW's\n` +
-      `files in a fraction of that. WebKFP unpacks the one it needs and checks\n` +
-      `it against the original's length and checksum before using it.\n` +
-      (SPDATEN.leftOut.length
-        ? `\nNOT INCLUDED: ${SPDATEN.leftOut.join(', ')}. These are head-unit,\n` +
-          `navigation and telephone images, already compressed, several GB\n` +
-          `between them. WebKFP fetches them when there is internet.\n`
-        : '')
-  );
-  const zipPath = join(OUT, `${stageName}.zip`);
-  rmSync(zipPath, { force: true });
-  execFileSync(
-    'zip',
-    [
-      '-r',
-      '-q',
-      '-1',
-      '-n',
-      STORED_SUFFIXES,
-      join('..', basename(zipPath)),
-      '.',
-    ],
-    { cwd: stage, stdio: 'inherit' }
-  );
-  rmSync(stage, { recursive: true, force: true });
-  const zsize = statSync(zipPath).size;
-  console.log(`    -> ${basename(zipPath)} (${humanSize(zsize)})`);
-  if (zsize > GITHUB_ASSET_MAX) {
-    console.error(
-      `error: ${basename(zipPath)} is ${humanSize(zsize)}, over the 2 GB a ` +
-        `GitHub release asset may hold. Fetch fewer SP-Daten ` +
-        `(fetch_spdaten.py --max-module-mb).`
-    );
-    process.exit(1);
-  }
-  results.push({ name: '-spdaten', zip: basename(zipPath), size: zsize });
 }
 
 if (PACKED) rmSync(PACKED, { recursive: true, force: true });
