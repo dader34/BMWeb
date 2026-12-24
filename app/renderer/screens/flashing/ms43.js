@@ -154,13 +154,17 @@ async function fbMs43Guard(title, fn) {
 }
 
 /**
- * Asks the engine address which DME answers; an MS43 opens its tools.
- * @returns {Promise<boolean>} Whether an MS43 answered.
+ * Asks the engine address which DME answers; an MS43 or MS42 opens its tools.
+ * @returns {Promise<boolean>} Whether one answered.
  */
 async function fbMs43Sweep() {
   if (typeof webResolveVariant !== 'function') return false;
   const sgbd = await webResolveVariant(FB_MS43_GROUP).catch(() => null);
-  if (!sgbd || !sgbd.startsWith('ms43')) return fbMs43SweepBootBlock();
+  // Without tester access an MS42 is left to the rest of Identify.
+  const ms42 = !fbMs42Held();
+  if (ms42 && sgbd && sgbd.startsWith('ms42')) return fbMs42Found(sgbd);
+  if (!sgbd || !sgbd.startsWith('ms43'))
+    return (await fbMs43SweepBootBlock()) || (ms42 && fbMs42SweepBootBlock());
   const keep = fbState.ms43 || fbMs43FreshState();
   fbState.module = 'ms43';
   fbState.ms43 = {

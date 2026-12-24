@@ -79,6 +79,10 @@ function fbFaultsSgbd() {
     return fbState.ms43 && fbState.ms43.identified && !fbMs43Held()
       ? FB_MS43_SGBD
       : '';
+  if (fbState.module === 'ms42')
+    return fbState.ms42 && fbState.ms42.identified && !fbMs42Held()
+      ? FB_MS42_SGBD
+      : '';
   return '';
 }
 

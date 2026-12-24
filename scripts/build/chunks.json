@@ -8,6 +8,7 @@
       "core/generated/livetune-blob.js",
       "core/generated/fast-flasher-blob.js",
       "core/generated/ms43-fast-blob.js",
+      "core/generated/ms42-fast-blob.js",
       "core/generated/ms43-boot-mode-blob.js"
     ],
     "entries": {
