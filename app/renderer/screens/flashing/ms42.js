@@ -407,16 +407,6 @@ function fbMs42ConfirmFlash(label, lead, note) {
   });
 }
 
-/**
- * Why a rewrite of the boot block's ISN sector may not run here, or null.
- * @returns {?string}
- */
-function fbMs42IsnWriteBlocked() {
-  const device = webBus && webBus.port && webBus.port.device;
-  if (device === 'ms42-emu') return null;
-  return "Rewriting the DME's immobilizer data erases part of its boot block, so it is only enabled on the MS42 emulator.";
-}
-
 // ---- ISN ----
 /** @returns {?string} The ISN in a full read or a boot block dump, as 4 hex digits. */
 function fbMs42IsnFromDump(bytes) {
@@ -479,8 +469,6 @@ async function fbMs42IsnRewrite(title, operation, change) {
 
 /** Write ISN: asks for the car's ISN, then writes it into the DME. */
 async function fbMs42WriteIsn() {
-  const blocked = fbMs42IsnWriteBlocked();
-  if (blocked) return fbMessage(blocked, 'Write ISN');
   const isn = await fbIsnPrompt({
     title: 'Write ISN',
     action: 'Write',
@@ -504,8 +492,6 @@ async function fbMs42WriteIsn() {
 
 /** Virginize: blanks the DME's ISN. */
 async function fbMs42Virginize() {
-  const blocked = fbMs42IsnWriteBlocked();
-  if (blocked) return fbMessage(blocked, 'Virginize');
   const ok = await fbConfirm(
     "Wipes the DME's ISN through the fast flasher. The program and tune are kept.\n\nThe car will not start until the DME is paired with the EWS again, unless it is EWS-deleted.\n\nKeep the ignition on, a charger connected and the cable plugged in until it finishes.\n\nVirginize the DME?",
     'Virginize'
