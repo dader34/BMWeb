@@ -2,16 +2,10 @@
  * @file The `search` command: the app's job search over the site's index,
  * cached and refreshed daily or on --refresh.
  */
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { CliError } from './args.ts';
-import { CACHE_MAX_AGE_MS, cacheDir, indexCachePath } from './cache.ts';
+import { CACHE_MAX_AGE_MS, indexCachePath, writeCached } from './cache.ts';
 import { formatTable } from './table.ts';
 import {
   loadRuntime,
@@ -73,7 +67,13 @@ export async function loadIndex(
   const warn = opts.warn || ((line: string) => console.error(line));
   const have = existsSync(file);
   const fresh = have && Date.now() - statSync(file).mtimeMs < INDEX_MAX_AGE_MS;
-  if (have && fresh && !opts.refresh) return parseIndex(readFileSync(file));
+  if (have && fresh && !opts.refresh) {
+    try {
+      return parseIndex(readFileSync(file));
+    } catch {
+      /* damaged or another format: fetch it again */
+    }
+  }
   const doFetch = opts.fetchImpl || fetch;
   let bytes: Uint8Array | null = null;
   let why = '';
@@ -86,8 +86,7 @@ export async function loadIndex(
   }
   if (bytes) {
     const index = parseIndex(bytes);
-    mkdirSync(cacheDir(env), { recursive: true });
-    writeFileSync(file, bytes);
+    writeCached(file, bytes);
     return index;
   }
   if (have) {

@@ -19,6 +19,36 @@ assert.strictEqual(scrubVin('short EB16266 stays'), 'short EB16266 stays');
 assert.strictEqual(scrubVin(null), '');
 ok('scrubVin: masks the serial half of a 17-char VIN, leaves the rest');
 
+assert.strictEqual(
+  scrubVin('my car is wbaet37495nj87379'),
+  'my car is wbaet37495XXXXXXX',
+  'a VIN typed in lower case must be masked'
+);
+assert.strictEqual(
+  scrubVin('E46_WBAET37495NJ87379_full.bin'),
+  'E46_WBAET37495XXXXXXX_full.bin',
+  'a VIN between underscores must be masked'
+);
+// the parts and wiring routes carry the VIN as base64url after a tilde
+const vinCode = Buffer.from('WBAET37495NJ87379').toString('base64url');
+assert.strictEqual(
+  scrubVin(`#apps/parts/E46/11/11_2345/~${vinCode}`),
+  '#apps/parts/E46/11/11_2345/~WBAET37495XXXXXXX',
+  'the VIN in a route must be masked'
+);
+assert.strictEqual(
+  scrubVin(`#apps/wiring/E46/~${Buffer.from('NJ87379').toString('base64url')}`),
+  '#apps/wiring/E46/~XXXXXXX',
+  'a production number in a route must be masked'
+);
+assert.strictEqual(scrubVin('#apps/x/~notavincode'), '#apps/x/~notavincode');
+global.location = { hash: `#apps/wiring/E46/~${vinCode}` };
+const routed = Journal.buildReport('x');
+delete global.location;
+assert.ok(!JSON.stringify(routed).includes(vinCode), 'report carries the VIN');
+assert.strictEqual(routed.route, '#apps/wiring/E46/~WBAET37495XXXXXXX');
+ok('scrubVin: lower case, underscores and the route code are masked too');
+
 Journal.rows.length = 0;
 for (let i = 0; i < 700; i++) Journal.log('nav', `#${i}`);
 assert.strictEqual(Journal.rows.length, 500, 'ring must stay bounded');

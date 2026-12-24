@@ -1,8 +1,26 @@
 // DME writes through the stock loader over KWP: Flash Tune and Flash
 // Program. Shares scope with dme.js.
-/* exported fbDmeFlashTune, fbDmePrepareTuneCal, fbDmeFlashProgram, fbDmeProgramMatchPrompts, fbDmeApplyProgramEdits, fbDmeChipImage */
+/* exported fbDmeFlashTune, fbDmeMapSwitchTuneOk, fbDmePrepareTuneCal, fbDmeFlashProgram, fbDmeProgramMatchPrompts, fbDmeApplyProgramEdits, fbDmeChipImage */
 
 // ---- Flash Tune ----
+/**
+ * Asks before a tune write on a car with the map switch: a new map 1 changes the other maps too.
+ * @param {string} title
+ * @returns {Promise<boolean>} True to go on; true at once without a map switch.
+ */
+async function fbDmeMapSwitchTuneOk(title) {
+  const d = fbState.dme;
+  if (
+    !(d.carMapLayout === 'blocks' || d.carMapLayout === 'chunks') ||
+    !(d.carMapCount > 1)
+  )
+    return true;
+  return fbConfirm(
+    'This car has the map switch. Writing a new tune changes maps 2 and up as well. To keep them, rebuild the map switch with this tune as map 1.\n\nWrite the tune anyway?',
+    title
+  );
+}
+
 async function fbDmeFlashTune() {
   const d = fbState.dme;
   if (!d.identified || !d.flash) return;
@@ -16,15 +34,7 @@ async function fbDmeFlashTune() {
     flashLog.note(
       `DME ${d.ident.hwRef} / prog ${d.ident.progRef} / diag ${d.ident.diagProtocol}${d.flashName ? ` / file ${d.flashName}` : ''}`
     );
-    // With a block map switch, a new map 1 changes the other maps too.
-    if (
-      d.carMapLayout === 'blocks' &&
-      d.carMapCount > 1 &&
-      !(await fbConfirm(
-        'This car has the map switch. Writing a new tune changes maps 2 and up as well. To keep them, rebuild the map switch with this tune as map 1.\n\nWrite the tune anyway?',
-        'Flash Tune'
-      ))
-    ) {
+    if (!(await fbDmeMapSwitchTuneOk('Flash Tune'))) {
       fbSetStatus(FB_FLASH_CANCELLED);
       flashLog.outcome('cancelled');
       return;

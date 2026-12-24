@@ -76,14 +76,14 @@ function tnTableRefresh(m) {
   for (const th of m.gridWrap.querySelectorAll('th[data-axis="x"]')) {
     const i = +th.dataset.i;
     const inp = th.querySelector('.tn-axis-cell');
-    if (inp && inp !== document.activeElement)
-      inp.value = m.xLabels[i] != null ? m.xLabels[i] : i;
+    if (inp && (inp !== document.activeElement || tnUntouched(inp)))
+      tnShowValue(inp, m.xLabels[i] != null ? m.xLabels[i] : i);
   }
   for (const th of m.gridWrap.querySelectorAll('th[data-axis="y"]')) {
     const i = +th.dataset.i;
     const inp = th.querySelector('.tn-axis-cell');
-    if (inp && inp !== document.activeElement)
-      inp.value = m.yLabels[i] != null ? m.yLabels[i] : i;
+    if (inp && (inp !== document.activeElement || tnUntouched(inp)))
+      tnShowValue(inp, m.yLabels[i] != null ? m.yLabels[i] : i);
   }
   tnTablePaint(m);
 }
@@ -169,8 +169,9 @@ function tnTablePaint(m) {
     const r = +inp.dataset.r,
       c = +inp.dataset.c;
     const v = t.cells[r][c];
-    // Never overwrite the cell being typed in.
-    if (inp !== focused) inp.value = v == null ? '' : fmtNum(v, m.dp);
+    // Never overwrite what is being typed.
+    if (inp !== focused || inp.value === inp.dataset.shown)
+      tnShowValue(inp, fmtNum(v, m.dp));
     inp.classList.toggle('sel', m.sel.has(tnCellKey(r, c)));
     const b0 = cmp ? m.baseTable.cells[r] && m.baseTable.cells[r][c] : null;
     tnPaintCellColour(m, inp, v, b0, mode);
@@ -221,15 +222,9 @@ function tnTablePaint(m) {
 function tnTableCommitAxis(m, axis, index, input, isX) {
   const v = Number(input.value);
   const labels = isX ? m.xLabels : m.yLabels;
-  if (!Number.isFinite(v)) {
-    input.value = labels[index] != null ? labels[index] : index;
-    return;
-  }
-  // Unchanged: no write, no undo step.
-  const adp = axis.decimalpl != null ? axis.decimalpl : 0;
-  const cur = window.XDF.decodeAxisPoint(axis, tuningState.bin, m.h, index);
-  if (cur != null && fmtNum(v, adp) === fmtNum(cur, adp)) {
-    input.value = fmtNum(cur, adp);
+  // Nothing typed: no write, no undo step.
+  if (tnUntouched(input) || tnTableHeld(m)) {
+    tnShowValue(input, labels[index] != null ? labels[index] : index);
     return;
   }
   const enc = window.XDF.encodeAxisPoint(axis, m.h, index, v);
@@ -238,11 +233,16 @@ function tnTableCommitAxis(m, axis, index, input, isX) {
     return;
   }
   m.history.begin();
-  m.history.write(enc.address, enc.bytes);
+  const ok = m.history.write(enc.address, enc.bytes);
   m.history.end('axis edit');
   tnTableRefresh(m);
   const back = window.XDF.decodeAxisPoint(axis, tuningState.bin, m.h, index);
-  input.value = back == null ? '' : fmtNum(back, adp);
+  tnShowValue(input, fmtNum(back, tnAxisDigits(axis, m.h)));
+  if (!ok) {
+    shake(input);
+    tnTableFlashInfo(m, m.ed.els.status.textContent);
+    return;
+  }
   input.classList.add('tn-cell-edited');
 }
 
@@ -266,7 +266,7 @@ function tnAxisHeaderCell(m, axis, i, isX, editable) {
     const ai = document.createElement('input');
     ai.type = 'text';
     ai.className = 'tn-axis-cell';
-    ai.value = label;
+    tnShowValue(ai, label);
     ai.onkeydown = (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();

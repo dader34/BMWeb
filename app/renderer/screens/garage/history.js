@@ -77,6 +77,7 @@ async function showGarageCar(carId) {
 
   // A scan run from here is saved to this car.
   const run = await garageRunBox(car);
+  if (!_mine()) return;
   if (run) view.appendChild(run);
 
   if (!scans.length) {
@@ -101,7 +102,6 @@ async function showGarageCar(carId) {
     )}</div><div class="quick-bar-btns"></div></div>` +
     `<div class="quick-rows"></div>`;
   const rowsEl = wrap.querySelector('.quick-rows');
-  if (!_mine()) return;
   view.appendChild(wrap);
 
   // Compare the latest two scans of the same kind.

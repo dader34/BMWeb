@@ -6,12 +6,15 @@
 //!   write ([`WRITES`]) pass only on a connection this gateway made, and not
 //!   at all with `BMWEB_PSDZ_ALLOW_WRITES=0`.
 //! - The engine may only open connections to a car's address.
+//! - The engine is not restarted while a write or a plan execution is under
+//!   way; a call that needs the restart is refused until it has ended.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -45,6 +48,18 @@ const HEAP: &str = "-Xmx2g";
 const DEALER: &str = "1234";
 /// Password argument for a keystore the gateway does not use.
 const KEYSTORE_PW: &str = "unused";
+/// Calls that start an execution which goes on after they have answered.
+const EXECUTES: [&str; 2] = [
+    "/programming/executeasync/",
+    "/programming/executehddupdate/",
+];
+/// The call that tells how an execution stands.
+const EXECUTION_STATUS: &str = "/programming/requestexecutionstatus";
+/// The longest the engine may take to tell how an execution stands, ms.
+const SETTLE_MS: u64 = 10_000;
+/// The file the first-time setup writes last into its folder; the folder is
+/// not used without it.
+pub const SETUP_DONE: &str = "setup-complete";
 
 /// Read and plan calls: these never change the car or BMW's data.
 pub const READS: &[(&str, &str)] = &[
@@ -502,9 +517,14 @@ fn bundles() -> Vec<PathBuf> {
         dirs.push(exe_dir.join("psdz"));
         dirs.push(exe_dir.join("../Resources/psdz"));
     }
-    // where the first-time setup puts it
-    dirs.push(installed());
+    // what the first-time setup made, once it has finished
+    dirs.extend(finished_setup(&installed()));
     dirs
+}
+
+/// A first-time setup's folder, if the setup ran to its end.
+pub fn finished_setup(root: &Path) -> Option<PathBuf> {
+    root.join(SETUP_DONE).is_file().then(|| root.to_path_buf())
 }
 
 /// Where the gateway keeps its own files: logs and the engine's work folders.
@@ -638,6 +658,67 @@ struct Running {
     port: u16,
 }
 
+/// Writes and plan executions under way: the engine is not restarted while
+/// there is any.
+#[derive(Default)]
+struct Flight {
+    /// write calls being relayed now
+    writes: usize,
+    /// executions started and not yet seen to end, by execution id
+    executions: HashSet<String>,
+}
+
+/// Counts one write call as under way until it is dropped.
+struct InWrite<'a>(&'a std::sync::Mutex<Flight>);
+
+impl<'a> InWrite<'a> {
+    fn new(flight: &'a std::sync::Mutex<Flight>) -> InWrite<'a> {
+        flight.lock().unwrap_or_else(|e| e.into_inner()).writes += 1;
+        InWrite(flight)
+    }
+}
+
+impl Drop for InWrite<'_> {
+    fn drop(&mut self) {
+        let mut flight = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        flight.writes = flight.writes.saturating_sub(1);
+    }
+}
+
+/// The id of the execution a start call's answer names.
+fn execution_started(reply: &Value) -> Option<&str> {
+    reply.get("data").unwrap_or(reply).as_str()
+}
+
+/// Whether a status answer says its execution has ended.
+fn execution_ended(status: &Value) -> bool {
+    status
+        .get("data")
+        .unwrap_or(status)
+        .get("talExecutionState")
+        .and_then(Value::as_str)
+        .is_some_and(|state| {
+            !["running", "executable"].contains(&state.to_ascii_lowercase().as_str())
+        })
+}
+
+/// The value of a query parameter in a call's path.
+fn query_value<'a>(path: &'a str, name: &str) -> Option<&'a str> {
+    let (_, query) = path.split_once('?')?;
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find_map(|(k, v)| (k == name).then_some(v))
+}
+
+/// What a call hears when the engine cannot restart for it.
+fn restart_refused(method: &str, path: &str) -> String {
+    format!(
+        "refused {method} {path}: programming is running, and the engine must restart to \
+         load this series; try again when it has ended"
+    )
+}
+
 /// The programming engine: starts the service on demand, relays calls to it,
 /// and stops it with the gateway.
 pub struct Engine {
@@ -654,6 +735,12 @@ pub struct Engine {
     cars: std::sync::Mutex<std::collections::HashMap<String, String>>,
     /// calls being relayed now
     calls: AtomicUsize,
+    /// writes and executions under way
+    flight: std::sync::Mutex<Flight>,
+    /// new planning data is in place that the engine reads only at its start
+    restart_due: AtomicBool,
+    /// set while the gateway is closing: an engine that is starting gives up
+    halt: AtomicBool,
 }
 
 /// Counts one call as running until it is dropped.
@@ -713,6 +800,9 @@ impl Engine {
             store: std::sync::RwLock::new(store),
             cars: std::sync::Mutex::new(std::collections::HashMap::new()),
             calls: AtomicUsize::new(0),
+            flight: std::sync::Mutex::new(Flight::default()),
+            restart_due: AtomicBool::new(false),
+            halt: AtomicBool::new(false),
         })
     }
 
@@ -756,9 +846,73 @@ impl Engine {
         self.setup().ok().map(|s| s.data)
     }
 
-    /// Whether the engine is starting, relaying a call or fetching data.
+    fn flight(&self) -> std::sync::MutexGuard<'_, Flight> {
+        self.flight.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether a write call or a plan execution is under way.
+    pub fn writing(&self) -> bool {
+        let flight = self.flight();
+        flight.writes > 0 || !flight.executions.is_empty()
+    }
+
+    /// Asks the engine how each execution stands and forgets the ended ones.
+    async fn settle_executions(&self, port: u16) {
+        let ids: Vec<String> = self.flight().executions.iter().cloned().collect();
+        for id in ids {
+            // one that was started without an id stays until the engine stops
+            let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+            if id.is_empty() || !id.chars().all(plain) {
+                continue;
+            }
+            let url = format!("http://127.0.0.1:{port}{EXECUTION_STATUS}?executionId={id}");
+            let asked = self
+                .http
+                .get(url)
+                .timeout(Duration::from_millis(SETTLE_MS))
+                .send()
+                .await;
+            let Ok(resp) = asked else { continue };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(bytes) = resp.bytes().await else {
+                continue;
+            };
+            if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| execution_ended(&v)) {
+                self.flight().executions.remove(&id);
+            }
+        }
+    }
+
+    /// Stops the service when new planning data waits for a restart, unless
+    /// a write or an execution is under way: then it is left running.
+    async fn stop_for_restart(&self) -> Result<(), String> {
+        let mut run = self.run.lock().await;
+        if !self.restart_due.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if let Some(r) = run.as_ref() {
+            self.settle_executions(r.port).await;
+        }
+        if self.writing() {
+            return Err("programming is running".into());
+        }
+        self.restart_due.store(false, Ordering::SeqCst);
+        if let Some(mut r) = run.take() {
+            let _ = r.child.kill().await;
+            note(
+                &self.status,
+                "programming engine stopped to load new planning data",
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether the engine is starting, relaying a call, writing or fetching data.
     pub fn busy(&self) -> bool {
         self.calls.load(Ordering::SeqCst) > 0
+            || self.writing()
             || self.state() == State::Starting
             || self
                 .store()
@@ -799,6 +953,7 @@ impl Engine {
                         "programming engine had stopped: restarting it",
                     );
                     *run = None;
+                    self.flight().executions.clear();
                 }
             }
         }
@@ -858,6 +1013,10 @@ impl Engine {
         let end = tokio::time::Instant::now() + Duration::from_millis(START_MS);
         while tokio::time::Instant::now() < end {
             tokio::time::sleep(Duration::from_millis(POLL_MS)).await;
+            if self.halt.load(Ordering::SeqCst) {
+                let _ = child.kill().await;
+                return Err("the gateway is closing".into());
+            }
             if let Ok(Some(code)) = child.try_wait() {
                 return Err(format!(
                     "it exited ({code}) before it was ready; see {}",
@@ -891,6 +1050,7 @@ impl Engine {
             let Some(r) = run.as_mut() else { return };
             if let Ok(Some(code)) = r.child.try_wait() {
                 *run = None;
+                self.flight().executions.clear();
                 note(&self.status, format!("programming engine stopped ({code})"));
                 self.set(State::Failed(format!(
                     "it stopped ({code}); the next call restarts it"
@@ -940,12 +1100,17 @@ impl Engine {
         }
     }
 
-    /// Stops the service if it runs.
+    /// Stops the service if it runs or is starting, whatever it is doing:
+    /// for when the gateway closes.
     pub async fn stop(&self) {
-        if let Some(mut r) = self.run.lock().await.take() {
+        self.halt.store(true, Ordering::SeqCst);
+        let running = self.run.lock().await.take();
+        self.halt.store(false, Ordering::SeqCst);
+        if let Some(mut r) = running {
             let _ = r.child.kill().await;
             note(&self.status, "programming engine stopped");
         }
+        self.flight().executions.clear();
         if self.setup().is_ok() {
             self.set(State::Idle);
         }
@@ -991,9 +1156,10 @@ impl Engine {
     ) -> Result<Reply, String> {
         let _running = InCall::new(&self.calls);
         let method = method.to_ascii_uppercase();
-        match classify(&method, path) {
+        let access = classify(&method, path);
+        match access {
             Access::Read => {}
-            Access::Write if self.allow_writes => self.write_target_allowed(path)?,
+            Access::Write if self.allow_writes => self.write_target_allowed(&method, path)?,
             Access::Write => {
                 return Err(format!(
                     "refused {method} {path}: it executes or writes, and writes are off"
@@ -1012,11 +1178,34 @@ impl Engine {
         // engine finds it only at its start, so it is started again
         if let Some(store) = self.store() {
             let say = |line: String| note(&self.status, line);
-            if store.ensure_series(path, body, &say).await? {
-                self.stop().await;
-                port = self.ready().await?;
+            let missing = store.series_missing(path, body, &say).await?;
+            if missing {
+                // never restart under a write: refused before anything is fetched
+                self.settle_executions(port).await;
+                if self.writing() {
+                    return Err(restart_refused(&method, path));
+                }
+                if store.ensure_series(path, body, &say).await? {
+                    self.restart_due.store(true, Ordering::SeqCst);
+                }
+            }
+            if self.restart_due.load(Ordering::SeqCst) {
+                match self.stop_for_restart().await {
+                    Ok(()) => port = self.ready().await?,
+                    Err(_) if missing => return Err(restart_refused(&method, path)),
+                    // another series' restart waits until the write has ended
+                    Err(_) => {}
+                }
             }
         }
+        // counted before the port is asked for again: a restart either sees
+        // this write and waits, or is over before the write goes out
+        let writing = (access == Access::Write).then(|| InWrite::new(&self.flight));
+        if writing.is_some() {
+            port = self.ready().await?;
+        }
+        let route = path.split('?').next().unwrap_or(path);
+        let executes = EXECUTES.iter().any(|start| route.starts_with(start));
         // what an execution or a software check needs is fetched first
         if let Some(b) = body {
             if path.starts_with("/macros/checkswes") {
@@ -1039,9 +1228,21 @@ impl Engine {
                 .header("Content-Type", "application/json")
                 .body(b.to_string());
         }
-        let resp = req.send().await.map_err(|e| e.to_string())?;
-        let status = resp.status().as_u16();
-        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        let answered = async {
+            let resp = req.send().await.map_err(|e| e.to_string())?;
+            let status = resp.status().as_u16();
+            Ok::<_, String>((status, resp.bytes().await.map_err(|e| e.to_string())?))
+        };
+        let (status, bytes) = match answered.await {
+            Ok(got) => got,
+            Err(e) => {
+                // unanswered, it may have started all the same
+                if executes {
+                    self.flight().executions.insert(route.to_string());
+                }
+                return Err(e);
+            }
+        };
         let body = if bytes.is_empty() {
             Value::Null
         } else {
@@ -1049,6 +1250,15 @@ impl Engine {
                 .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
         };
         if (200..300).contains(&status) {
+            if executes {
+                let id = execution_started(&body).unwrap_or(route);
+                self.flight().executions.insert(id.to_string());
+            }
+            if route == EXECUTION_STATUS && execution_ended(&body) {
+                if let Some(id) = query_value(path, "executionId") {
+                    self.flight().executions.remove(id);
+                }
+            }
             if path.starts_with("/connection/connectover") {
                 self.remember_car(&body, car_url);
             }
@@ -1095,21 +1305,32 @@ impl Engine {
 
     /// Writes reach only a car this gateway connected to: a call that
     /// executes or writes on any other connection is refused.
-    fn write_target_allowed(&self, path: &str) -> Result<(), String> {
+    fn write_target_allowed(&self, method: &str, path: &str) -> Result<(), String> {
+        let Some(id) = write_connection(method, path) else {
+            return Ok(());
+        };
         let cars = self.cars.lock().map_err(|_| "connections unknown")?;
-        let known = path.split('/').any(|part| cars.contains_key(part));
-        if !known && path.split('/').any(looks_like_id) {
-            return Err(format!(
-                "refused {path}: not a connection this gateway made"
-            ));
+        if cars.contains_key(id) {
+            return Ok(());
         }
-        Ok(())
+        Err(format!(
+            "refused {path}: not a connection this gateway made"
+        ))
     }
 }
 
-/// A path part that is a connection id (a UUID).
-fn looks_like_id(part: &str) -> bool {
-    part.len() == 36 && part.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+/// The connection a write call names, as written in its path; `None` for a
+/// write that names no connection.
+pub fn write_connection<'a>(method: &str, path: &'a str) -> Option<&'a str> {
+    let route = path.split('?').next().unwrap_or("");
+    let template = WRITES
+        .iter()
+        .find(|(m, t)| m.eq_ignore_ascii_case(method) && fits(t, route))?
+        .1;
+    let at = template
+        .split('/')
+        .position(|part| part == "{connectionId}")?;
+    route.split('/').nth(at)
 }
 
 /// A free port on this machine.
@@ -1172,6 +1393,215 @@ mod tests {
         ] {
             assert_eq!(classify(m, p), Access::Write, "{m} {p}");
         }
+    }
+
+    /// A write passes only on a connection id this gateway was given, as written.
+    #[test]
+    fn writes_reach_only_connections_made_here() {
+        let status: Shared = Arc::new(std::sync::Mutex::new(crate::Status::default()));
+        let engine = Engine::new(Err("not here".into()), true, status);
+        let id = "0c7e1f5a-8f2b-4d6e-9a3c-5b1d2e3f4a5b";
+        let made = json!({ "data": { "id": id } });
+        engine.remember_car(&made, Some("tcp://169.254.1.2:6801".into()));
+        let passes = |path: &str| engine.write_target_allowed("POST", path).is_ok();
+        assert!(passes(&format!("/vcm/writefa/{id}")));
+        assert!(passes(&format!("/macros/executetal/{id}?x=1")));
+        // a write that names no connection
+        assert!(passes("/programming/cancel"));
+        for other in [
+            "abc",
+            "c1",
+            "0c7e1f5a%2D8f2b-4d6e-9a3c-5b1d2e3f4a5b",
+            "0C7E1F5A-8F2B-4D6E-9A3C-5B1D2E3F4A5B",
+            "1c7e1f5a-8f2b-4d6e-9a3c-5b1d2e3f4a5b",
+        ] {
+            assert!(!passes(&format!("/vcm/writefa/{other}")), "{other}");
+            assert!(
+                !passes(&format!("/programming/executeasync/{other}")),
+                "{other}"
+            );
+        }
+        assert_eq!(write_connection("POST", "/vcm/writefa/abc"), Some("abc"));
+        assert_eq!(write_connection("POST", "/programming/cancel"), None);
+        assert_eq!(write_connection("GET", "/vcm/requestfa/abc"), None);
+    }
+
+    /// An engine whose service is a stand-in: a server that answers as the
+    /// service does, and a process to be the service's. The data folder
+    /// knows the series F010, an empty file, and has none of it yet.
+    #[cfg(unix)]
+    async fn stood_in(name: &str, execution: Arc<AtomicBool>) -> (Arc<Engine>, PathBuf) {
+        use crate::testhttp::{serve, Answer};
+        let home = std::env::temp_dir().join(format!("bmweb-psdz-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let data = home.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let manifest = json!({ "files": { "psdzdata/kiswb/F010/plan.bin": [empty, 0] } });
+        let kept = format!("manifest-{}.json", crate::psdzdata::VERSION);
+        std::fs::write(data.join(kept), manifest.to_string()).unwrap();
+        let setup = Setup {
+            java: "/nonexistent/java".into(),
+            jar: "/nonexistent/Psdz-Webservice.jar".into(),
+            data: data.clone(),
+            ediabas: home.join("ediabas"),
+            logs: home.join("logs"),
+        };
+        let status: Shared = Arc::new(std::sync::Mutex::new(crate::Status::default()));
+        let engine = Engine::new(Ok(setup), true, status);
+        // nothing is fetched from anywhere
+        let offline = crate::psdzdata::Store::with_mirrors(data, Vec::new());
+        *engine.store.write().unwrap() = Some(Arc::new(offline));
+        let service = serve(move |r| {
+            let route = r.path.split('?').next().unwrap_or("");
+            let state = if execution.load(Ordering::SeqCst) {
+                "Running"
+            } else {
+                "Finished"
+            };
+            match (r.method.as_str(), route) {
+                ("POST", "/connection/connectoverethernet") => {
+                    Answer::new(200, r#"{"data":{"id":"c1"}}"#)
+                }
+                ("POST", "/programming/executeasync/c1") => Answer::new(200, r#"{"data":"run-1"}"#),
+                ("GET", EXECUTION_STATUS) => Answer::new(
+                    200,
+                    json!({ "data": { "talExecutionState": state } }).to_string(),
+                ),
+                ("POST", "/vcm/writefa/c1") => Answer {
+                    wait: Duration::from_millis(1500),
+                    ..Answer::new(200, "{}")
+                },
+                _ => Answer::new(200, r#"{"data":"ok"}"#),
+            }
+        })
+        .await;
+        let port = service.trim_end_matches('/').rsplit(':').next().unwrap();
+        let child = Command::new("sleep")
+            .arg("600")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        *engine.run.lock().await = Some(Running {
+            child,
+            port: port.parse().unwrap(),
+        });
+        let car = json!({ "url": "tcp://127.0.0.1:6801" });
+        let connect = "/connection/connectoverethernet";
+        engine.call("POST", connect, Some(&car)).await.unwrap();
+        (engine, home)
+    }
+
+    /// Whether the stand-in service's process still runs.
+    #[cfg(unix)]
+    async fn service_runs(engine: &Engine) -> bool {
+        match engine.run.lock().await.as_mut() {
+            Some(r) => matches!(r.child.try_wait(), Ok(None)),
+            None => false,
+        }
+    }
+
+    /// A call that names a series not yet fetched; the engine restarts for it.
+    #[cfg(unix)]
+    const NEW_SERIES: &str = "/configuration/requestbaureihenverbund/F010";
+
+    /// While a plan executes the engine is not restarted for another series;
+    /// once the execution has ended it is.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_engine_is_not_restarted_while_a_plan_executes() {
+        let executing = Arc::new(AtomicBool::new(true));
+        let (engine, home) = stood_in("exec", executing.clone()).await;
+        let plan = home.join("data/psdzdata/kiswb/F010/plan.bin");
+        let started = engine
+            .call("POST", "/programming/executeasync/c1", Some(&json!({})))
+            .await
+            .unwrap();
+        assert_eq!(started.status, 200);
+        assert!(engine.writing() && engine.busy());
+
+        let refused = engine.call("GET", NEW_SERIES, None).await.unwrap_err();
+        assert!(refused.starts_with("refused"), "{refused}");
+        assert!(refused.contains("programming is running"), "{refused}");
+        assert!(service_runs(&engine).await, "the engine was stopped");
+        assert!(!plan.exists(), "nothing is fetched for a refused call");
+        // other calls go on
+        let version = engine.call("GET", "/configuration/getpsdzversion", None);
+        assert_eq!(version.await.unwrap().status, 200);
+        assert!(service_runs(&engine).await);
+
+        // the execution ends: the restart goes ahead (and finds no java here)
+        executing.store(false, Ordering::SeqCst);
+        let restarted = engine.call("GET", NEW_SERIES, None).await.unwrap_err();
+        assert!(restarted.contains("/nonexistent/java"), "{restarted}");
+        assert!(!engine.writing());
+        assert!(engine.run.lock().await.is_none());
+        assert!(plan.exists());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// While a write call is being relayed the engine is not restarted.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_engine_is_not_restarted_under_a_write_call() {
+        let (engine, home) = stood_in("write", Arc::new(AtomicBool::new(false))).await;
+        let write = tokio::spawn({
+            let engine = engine.clone();
+            async move {
+                let fa = json!({});
+                engine.call("POST", "/vcm/writefa/c1", Some(&fa)).await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(engine.writing());
+        let refused = engine.call("GET", NEW_SERIES, None).await.unwrap_err();
+        assert!(refused.contains("programming is running"), "{refused}");
+        assert!(service_runs(&engine).await, "the engine was stopped");
+        // the write is answered by the engine it was sent to
+        assert_eq!(write.await.unwrap().unwrap().status, 200);
+        assert!(!engine.writing());
+        engine.stop().await;
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// An execution counts as ended only when its status says so.
+    #[test]
+    fn an_execution_ends_when_its_status_says_so() {
+        for state in ["Running", "RUNNING", "Executable", "EXECUTABLE"] {
+            assert!(!execution_ended(
+                &json!({ "data": { "talExecutionState": state } })
+            ));
+        }
+        assert!(execution_ended(
+            &json!({ "data": { "talExecutionState": "Finished" } })
+        ));
+        assert!(execution_ended(
+            &json!({ "talExecutionState": "AbortedByError" })
+        ));
+        assert!(!execution_ended(&json!({ "data": null })));
+        assert!(!execution_ended(&json!({})));
+        assert_eq!(
+            execution_started(&json!({ "data": "run-1" })),
+            Some("run-1")
+        );
+        assert_eq!(execution_started(&json!({ "data": { "id": 1 } })), None);
+        let path = "/programming/requestexecutionstatus?a=1&executionId=run-1";
+        assert_eq!(query_value(path, "executionId"), Some("run-1"));
+        assert_eq!(
+            query_value("/programming/requestexecutionstatus", "executionId"),
+            None
+        );
+    }
+
+    /// A setup folder is used only once its setup has finished.
+    #[test]
+    fn an_unfinished_setup_is_not_used() {
+        let root = std::env::temp_dir().join(format!("bmweb-psdz-done-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("data/psdzdata")).unwrap();
+        assert_eq!(finished_setup(&root), None);
+        std::fs::write(root.join(SETUP_DONE), "").unwrap();
+        assert_eq!(finished_setup(&root), Some(root.clone()));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

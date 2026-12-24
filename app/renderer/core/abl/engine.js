@@ -12,20 +12,24 @@ const ABL_JOB_TIMEOUT_MS = 60000;
  * @param {Promise<*>} p
  * @param {number} ms
  * @param {string} what - for the message
+ * @param {() => boolean} [held] - true while the clock must not run out
  * @returns {Promise<*>}
  */
-function ablWithTimeout(p, ms, what) {
+function ablWithTimeout(p, ms, what, held) {
   let timer = null;
   return Promise.race([
     Promise.resolve(p).finally(() => {
       if (timer) clearTimeout(timer);
     }),
     new Promise((_, rej) => {
-      timer = setTimeout(
-        () =>
-          rej(new Error(`${what} timed out after ${Math.round(ms / 1000)}s`)),
-        ms
-      );
+      const expire = () => {
+        if (held && held()) {
+          timer = setTimeout(expire, ms);
+          return;
+        }
+        rej(new Error(`${what} timed out after ${Math.round(ms / 1000)}s`));
+      };
+      timer = setTimeout(expire, ms);
     }),
   ]);
 }
@@ -1254,17 +1258,21 @@ class AblEngine {
         `this build has no way to run ${spec.job || 'a job'} on the car`,
         { step: stepName, node: node.id }
       );
-    // A failed or timed-out job counts as no answer.
+    // A failed or timed-out job counts as no answer. The host sets `asking`
+    // while a confirm is open, and must not send once `expired` is set.
     let answer;
     try {
       answer = await ablWithTimeout(
         this.host.job(spec),
         Number(this.host.jobTimeoutMs) || ABL_JOB_TIMEOUT_MS,
-        `${spec.job || 'a job'} on ${spec.sgbd || spec.group || 'the car'}`
+        `${spec.job || 'a job'} on ${spec.sgbd || spec.group || 'the car'}`,
+        () => !!spec.asking
       );
     } catch (e) {
+      if (e instanceof AblHalt) throw e;
       answer = null;
       shown.timedOut = /timed out/.test(String((e && e.message) || ''));
+      spec.expired = shown.timedOut;
       if (shown.timedOut) console.warn(`[abl] ${e.message}`);
     }
     // {error} or {refused} counts as no answer; `notify` errors are shown.

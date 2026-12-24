@@ -4,8 +4,10 @@
  */
 
 /**
- * A job's merged results, optionally with the sets (0 = system set).
- * @typedef {Map<string, string> & {sets?: Array<Record<string, string>>}} IpoFeed
+ * A job's merged results, optionally with the sets (0 = system set) and each
+ * set's result types (APIFORMAT_*).
+ * @typedef {Map<string, string> & {sets?: Array<Record<string, string>>,
+ *   types?: Array<Record<string, number>>}} IpoFeed
  */
 
 /**
@@ -78,6 +80,11 @@ class FeedHost {
      * @type {Array<Record<string, string>>|null}
      */
     this.sets = null;
+    /**
+     * Each set's result types (APIFORMAT_*) when fed.
+     * @type {Array<Record<string, number>>|null}
+     */
+    this.types = null;
   }
 
   /**
@@ -88,6 +95,7 @@ class FeedHost {
   feed(m) {
     this.map = m instanceof Map ? m : new Map(Object.entries(m || {}));
     this.sets = m && Array.isArray(m.sets) ? m.sets : null;
+    this.types = m && Array.isArray(m.types) ? m.types : null;
   }
 
   /**
@@ -111,14 +119,29 @@ class FeedHost {
   }
 
   /**
-   * The numbered set a read names, when the feed carries it.
+   * The numbered set a read names, when the feed carries sets; a number past
+   * the last set is an empty set.
    * @param {number|undefined} si
-   * @returns {Record<string, string>|null}
+   * @returns {Record<string, string>|null} null: read the merged map
    */
   _set(si) {
-    if (this.sets && si != null && si >= 0 && si < this.sets.length)
-      return this.sets[si] || {};
-    return null;
+    if (!this.sets || si == null) return null;
+    return (si >= 0 && si < this.sets.length && this.sets[si]) || {};
+  }
+
+  /**
+   * A result's EDIABAS type (APIFORMAT_*), when the feed carries types.
+   * @param {string} key
+   * @param {{set?: number}} [opts]
+   * @returns {number|undefined}
+   */
+  type(key, opts = {}) {
+    if (!this.types) return undefined;
+    const sets = opts.set != null ? [this.types[opts.set]] : this.types;
+    for (const t of sets) {
+      if (t && Object.prototype.hasOwnProperty.call(t, key)) return t[key];
+    }
+    return undefined;
   }
 
   /**

@@ -19,7 +19,8 @@ const TECHDATA_ROW_CAP = 500;
 /**
  * Tab state.
  * @type {{section: string, group: string|null, cls: string|null,
- *   query: string, hits: object[], all: boolean, open: object|null}}
+ *   query: string, hits: object[], from: 'search'|'browse'|null, all: boolean,
+ *   open: object|null}} `from` is what filled `hits`
  */
 const techDataState = {
   section: 'browse',
@@ -27,12 +28,15 @@ const techDataState = {
   cls: null,
   query: '',
   hits: [],
+  from: null,
   all: false,
   open: null,
 };
 
 /** Documents in scope. @type {object[]} */
 let techDataScope = [];
+/** Counts rescopes; only the latest one is kept. */
+let techDataScopeRun = 0;
 /** Collapsed group ids. @type {Set<string>} */
 const techDataCollapsed = new Set();
 
@@ -43,15 +47,17 @@ const techDataCollapsed = new Set();
  * @returns {Promise<{exact: boolean, typeKey: string|null, total: number}>}
  */
 async function techDataRescope(car, chassis) {
+  const run = ++techDataScopeRun;
   const idx = await techDataIndex();
   const docs = (idx && idx.docs) || [];
   if (techDataState.all) {
-    techDataScope = docs.slice();
+    if (run === techDataScopeRun) techDataScope = docs.slice();
     return { exact: false, typeKey: null, total: docs.length };
   }
   const keys = await techDataCarKeys(car, chassis);
   const facts = await techDataVehicleFacts(car, chassis);
-  techDataScope = techDataFilter(docs, keys.ids, facts);
+  if (run === techDataScopeRun)
+    techDataScope = techDataFilter(docs, keys.ids, facts);
   return { exact: keys.exact, typeKey: keys.typeKey, total: docs.length };
 }
 
@@ -62,6 +68,14 @@ async function techDataRescope(car, chassis) {
 function techDataRows() {
   if (techDataState.section === 'search' || techDataState.section === 'hits')
     return techDataState.hits;
+  return techDataCategoryRows();
+}
+
+/**
+ * The scope's documents in the picked category.
+ * @returns {object[]}
+ */
+function techDataCategoryRows() {
   let rows = techDataScope;
   if (techDataState.group != null)
     rows = rows.filter(
@@ -69,6 +83,18 @@ function techDataRows() {
     );
   if (techDataState.cls) rows = rows.filter((d) => d.cls === techDataState.cls);
   return rows;
+}
+
+/**
+ * Rebuild the hit list for the current scope, and close a document that is
+ * not in it.
+ * @returns {void}
+ */
+function techDataRefreshHits() {
+  const st = techDataState;
+  if (st.from === 'search') st.hits = techDataSearch(techDataScope, st.query);
+  else st.hits = st.from === 'browse' ? techDataCategoryRows() : [];
+  if (st.open && !techDataScope.includes(st.open)) st.open = null;
 }
 
 /**
@@ -192,6 +218,7 @@ async function showTechData(host, car, chassis) {
   }
   const scope = await techDataRescope(car, chassis);
   if (!host.isConnected) return;
+  techDataRefreshHits();
 
   host.innerHTML =
     `<div class="td-wrap">` +
@@ -252,6 +279,7 @@ async function showTechData(host, car, chassis) {
       q.oninput = () => {
         techDataState.query = q.value;
         techDataState.hits = techDataSearch(techDataScope, q.value);
+        techDataState.from = 'search';
         body.querySelector('.td-results').innerHTML = techDataState.query
           ? techDataTableHtml(techDataState.hits)
           : '<div class="td-none">Type to search the documents in scope.</div>';
@@ -288,6 +316,7 @@ async function showTechData(host, car, chassis) {
         techDataState.group = g;
         techDataState.cls = null;
         techDataState.hits = techDataRows();
+        techDataState.from = 'browse';
         paint();
       };
     });
@@ -296,6 +325,7 @@ async function showTechData(host, car, chassis) {
         techDataState.group = b.dataset.group;
         techDataState.cls = b.dataset.cls || null;
         techDataState.hits = techDataRows();
+        techDataState.from = 'browse';
         paint();
       };
     });
@@ -339,7 +369,7 @@ async function showTechData(host, car, chassis) {
     const next = await techDataRescope(car, chassis);
     scope.exact = next.exact;
     scope.typeKey = next.typeKey;
-    techDataState.hits = techDataRows();
+    techDataRefreshHits();
     paint();
   };
 
@@ -355,6 +385,8 @@ if (typeof module !== 'undefined' && module.exports) {
     TECHDATA_SECTIONS,
     TECHDATA_ROW_CAP,
     techDataState,
+    techDataRescope,
+    techDataRefreshHits,
     techDataTableHtml,
     techDataTreeHtml,
     showTechData,

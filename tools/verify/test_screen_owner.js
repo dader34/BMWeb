@@ -87,4 +87,69 @@ const newScreen = () => (_screenGen += 1); // what setCrumbs() does
   ok('the screens that load asynchronously carry the guard');
 }
 
-console.log(`screen-owner: ${passed} checks passed`);
+// the module list: a chassis that loads after the user left starts nothing
+(async () => {
+  const vm = require('vm');
+  const el = () => ({
+    innerHTML: '',
+    className: '',
+    children: [],
+    classList: { toggle() {} },
+    appendChild() {},
+    querySelector: () => el(),
+  });
+  let gen = 0;
+  let loaded;
+  const did = [];
+  const ctx = {
+    document: { createElement: el },
+    view: el(),
+    sbLeft: { textContent: '' },
+    sbRight: { textContent: '' },
+    cancelSweep() {},
+    setCrumbs: () => (gen += 1),
+    screenOwner: () => {
+      const mine = gen;
+      return () => mine === gen;
+    },
+    setStateSgbd: (ch) => ch && did.push('state'),
+    autoScan: async () => did.push('scan'),
+    setActions: () => did.push('actions'),
+    tryApi: () => new Promise((r) => (loaded = r)),
+    fetch: async () => ({ ok: false }),
+    dispChassis: (id) => id,
+    head: () => '',
+    skeletonList: () => '',
+    stagger() {},
+    esc: (t) => String(t),
+  };
+  vm.runInNewContext(
+    fs.readFileSync(R('core/nav.js'), 'utf8') +
+      '\nthis.showSections = showSections;',
+    ctx
+  );
+  const config = {
+    description: 'E46 modules',
+    sections: [{ name: 'Engine', key: 'ROOT_MOTOR', ecus: [] }],
+  };
+
+  const left = ctx.showSections('E46');
+  ctx.setCrumbs(); // the user opened another screen
+  ctx.sbLeft.textContent = 'other screen';
+  loaded(config);
+  await left;
+  assert.deepStrictEqual(did, [], 'a screen that was left started work');
+  assert.strictEqual(ctx.sbLeft.textContent, 'other screen');
+
+  const stayed = ctx.showSections('E46');
+  loaded(config);
+  await stayed;
+  assert.deepStrictEqual(did, ['state', 'scan', 'actions']);
+  assert.strictEqual(ctx.sbLeft.textContent, 'E46 modules');
+  ok('a module list left mid-load scans nothing and leaves the status line');
+
+  console.log(`screen-owner: ${passed} checks passed`);
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

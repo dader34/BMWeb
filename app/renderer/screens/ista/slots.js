@@ -126,7 +126,6 @@ function istaSlots(config, faults, ident, tree) {
       }) || (byGroup ? slot.candidates[0] || null : null);
     if (hit) {
       slot.ecu = hit;
-      slot.sgbd = hit.sgbd || '';
       // The read is filed under the variant, else the group.
       const own = String(hit.sgbd || '').toLowerCase();
       const key =
@@ -144,9 +143,8 @@ function istaSlots(config, faults, ident, tree) {
       }
       slot.abbr = hit.code || hit.sgbd || slot.id;
       slot.name = hit.label || hit.sgbd || slot.id;
-      // The car's answered variant beats the config's.
-      const said = variantBy.get(key);
-      if (said) slot.sgbd = said;
+      // Only what the car answered as; a silent unit stays unidentified.
+      slot.sgbd = variantBy.get(key) || '';
     } else {
       // Unidentified: use the family name, never guess a candidate.
       slot.abbr = istaSlotFamilyAbbr(slot);

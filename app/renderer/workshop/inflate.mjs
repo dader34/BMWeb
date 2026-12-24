@@ -59,6 +59,8 @@ const FIXED_DIST = table(Array(30).fill(5));
  * Inflates src into a new array of the given size.
  * @param {Uint8Array} src raw deflate data
  * @param {number} size bytes it inflates to
+ * @returns {Uint8Array}
+ * @throws {Error} when src is cut short or holds more than size bytes
  */
 export function inflate(src, size) {
   const out = new Uint8Array(size);
@@ -97,6 +99,8 @@ export function inflate(src, size) {
       buf = 0;
       const len = src[ip] | (src[ip + 1] << 8);
       ip += 4;
+      if (ip + len > src.length || op + len > size)
+        throw new Error('inflate: data does not match its size');
       out.set(src.subarray(ip, ip + len), op);
       op += len;
       ip += len;
@@ -141,5 +145,8 @@ export function inflate(src, size) {
       while (len--) out[op++] = out[from++];
     }
   }
+  // bits taken past the end of src
+  if (ip - (bit >> 3) > src.length)
+    throw new Error('inflate: data does not match its size');
   return out;
 }

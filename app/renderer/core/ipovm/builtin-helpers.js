@@ -1,6 +1,7 @@
 /**
  * @file Helpers every builtin shares: picking arguments off the call stack
- * by type, and writing the answer through the out-parameter.
+ * (by position in a live run, by type offline) and writing the answer through
+ * the out-parameter.
  */
 
 /**
@@ -17,8 +18,6 @@ const IPO_BUILTIN_CANON = {
   builtin_08: 'returnstatemachine',
   builtin_0b: 'setjobstatus',
   builtin_1b: 'delay',
-  builtin_39: 'inputnum',
-  builtin_3a: 'inputtext',
   builtin_4f: 'ftextclear',
   builtin_50: 'clearrect',
   builtin_92: 'SPSInit',
@@ -122,7 +121,7 @@ function allStrs(stack) {
  * @returns {number[]}
  */
 function allInts(stack) {
-  return stack.filter((x) => isPlainInt(x) && typeof x !== 'boolean');
+  return stack.filter(isPlainInt);
 }
 
 /**
@@ -144,6 +143,42 @@ function firstNumberArg(stack) {
   if (n != null) return num(n);
   const parsed = parseFloat(asStr(firstText(stack)));
   return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/**
+ * An argument as a number: true is 1, an unset variable or other text is 0.
+ * @param {IpoValue} x
+ * @returns {number}
+ */
+function argNum(x) {
+  if (typeof x === 'boolean') return x ? 1 : 0;
+  return num(x);
+}
+
+/**
+ * The integer argument at a position of a live call.
+ * @param {IpoVm} vm
+ * @param {IpoValue[]} stack
+ * @param {number} pos
+ * @returns {number|null} null offline, or when the call has no value there
+ */
+function liveInt(vm, stack, pos) {
+  if (!vm.wireJobs || pos >= stack.length || isRef(stack[pos])) return null;
+  return Math.trunc(argNum(stack[pos]));
+}
+
+/**
+ * The integer arguments at the given positions: by position in a live call,
+ * else the plain integers in order.
+ * @param {IpoVm} vm
+ * @param {IpoValue[]} stack
+ * @param {number[]} positions
+ * @returns {number[]} fewer than asked when the call has fewer
+ */
+function intArgs(vm, stack, positions) {
+  const live = positions.map((pos) => liveInt(vm, stack, pos));
+  if (live.every((n) => n != null)) return live;
+  return allInts(stack).slice(0, positions.length);
 }
 
 /**
@@ -171,6 +206,9 @@ if (typeof module !== 'undefined' && module.exports) {
     allInts,
     firstText,
     firstNumberArg,
+    argNum,
+    liveInt,
+    intArgs,
     baseKey,
   };
 }

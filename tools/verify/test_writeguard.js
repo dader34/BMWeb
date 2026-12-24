@@ -35,6 +35,36 @@ for (const [name, want] of [
   check(`${want ? 'write' : 'read '} ${name}`, isWriteJob(name) === want);
 }
 
+// ---- every shipped job whose description names a write service is a write ----
+{
+  const zlib = require('zlib');
+  const dir = path.join(ROOT, 'data/ecu-src');
+  const metas = fs.existsSync(dir)
+    ? fs.readdirSync(dir).filter((f) => f.endsWith('.meta.json.gz'))
+    : [];
+  // WriteDataByLocalIdentifier, WriteDataByIdentifier, WriteMemoryByAddress
+  const WRITE_SERVICE = /\$(2E|3B|3D)\b[^$]{0,40}Write(Data|Memory)/i;
+  const writers = new Set();
+  for (const f of metas) {
+    const meta = JSON.parse(
+      zlib.gunzipSync(fs.readFileSync(path.join(dir, f)))
+    );
+    for (const [name, job] of Object.entries(meta.jobs || {})) {
+      if (WRITE_SERVICE.test((job.comments || []).join(' '))) writers.add(name);
+    }
+  }
+  check(
+    'shipped job descriptions present (data/ecu-src/*.meta.json.gz)',
+    writers.size > 100
+  );
+  const reads = [...writers].filter((n) => !isWriteJob(n));
+  check(
+    `all ${writers.size} jobs that name a write service are writes` +
+      (reads.length ? `; read: ${reads.join(' ')}` : ''),
+    reads.length === 0
+  );
+}
+
 // ---- unrecognised job runs but sends nothing; a named write is refused ----
 {
   // FA.PRG is not in a car's tree, so read it from data/ecu-src

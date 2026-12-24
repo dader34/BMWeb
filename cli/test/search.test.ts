@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
   utimesSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -215,4 +216,21 @@ test('loadIndex: a stale cache is refreshed, and kept when the site is unreachab
     loadIndex({ env, fetchImpl: gone }),
     (e: unknown) => e instanceof CliError && /HTTP 404/.test(e.message)
   );
+});
+
+test('loadIndex: a cached index that cannot be read is fetched again', async () => {
+  const env = { XDG_CACHE_HOME: dir };
+  const fetchImpl = (async () =>
+    new Response(gzipSync(JSON.stringify(INDEX)), {
+      status: 200,
+    })) as unknown as typeof fetch;
+  await loadIndex({ env, fetchImpl });
+  for (const bad of [
+    Buffer.from('cut short'),
+    gzipSync(JSON.stringify({ ...INDEX, v: 0 })),
+  ]) {
+    writeFileSync(indexCachePath(env), bad);
+    const index = await loadIndex({ env, fetchImpl });
+    assert.equal(index.modules.length, 2);
+  }
 });

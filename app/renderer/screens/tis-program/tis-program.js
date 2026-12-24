@@ -211,7 +211,7 @@ class TisSql {
   }
 
   close() {
-    this.worker.terminate();
+    if (this.worker) this.worker.terminate();
   }
 }
 
@@ -259,11 +259,17 @@ class TisDisc {
           bytes
             ? null
             : disc.fetch(rel).then((b) => {
-                bytes = b;
+                // a failed fetch is tried again at the next open
+                if (b.length || !size) bytes = b;
               }),
       };
       Object.defineProperty(node, 'data', {
-        get: () => bytes || (bytes = disc.read(rel)),
+        get: () => {
+          if (bytes) return bytes;
+          const b = disc.read(rel);
+          if (b.length || !size) bytes = b;
+          return b;
+        },
         set: (v) => {
           bytes = v;
         },

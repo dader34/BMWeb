@@ -4,6 +4,9 @@
 //! length; each file is zstd-packed on its own. A file is fetched with one
 //! range request, unpacked, checked against its SHA-256 and written into the
 //! engine's data folder.
+//!
+//! - A manifest fetched from a mirror must match [`MANIFEST_SHA256`].
+//! - Only files in the data folder's list of downloads are ever deleted.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,6 +20,9 @@ use tokio::sync::{watch, Mutex};
 
 /// The data version the manifest describes.
 pub const VERSION: &str = "4.63.22";
+/// SHA-256 of that version's manifest on the mirrors; set with [`VERSION`].
+pub const MANIFEST_SHA256: &str =
+    "ac280917c555ad2de22ca20878fa19adf1078fede2cb2f4a639baa8704bd10fa";
 
 /// Mirrors holding the packs, tried in order.
 pub const MIRRORS: [&str; 3] = [
@@ -47,8 +53,8 @@ const BASE: [&str; 6] = [
 /// Files this close together in a pack are fetched with one request, bytes.
 const JOIN_GAP: u64 = 64 << 10;
 
-/// How long one download may take.
-const FETCH_MS: u64 = 300_000;
+/// The longest a download may go without receiving anything, ms.
+pub(crate) const STALL_MS: u64 = 60_000;
 
 /// Where one file sits in a pack.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -300,6 +306,8 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 pub struct Store {
     data: PathBuf,
     http: reqwest::Client,
+    /// where files are fetched from, tried in order
+    mirrors: Vec<String>,
     manifest: Mutex<Option<Arc<HashMap<String, Entry>>>>,
     /// the series the data has planning data for
     series: tokio::sync::OnceCell<HashSet<String>>,
@@ -361,44 +369,120 @@ impl Drop for Batch<'_> {
     }
 }
 
-/// Bytes of a mirror path, a range of them (start, length) when given, from
-/// the first mirror that answers; `count` hears of the bytes as they arrive.
-pub async fn mirror_get(
+/// Reads a response's body whole. Fails when nothing arrives for `stall`
+/// or more than `most` bytes come; `count` hears of the bytes as they arrive.
+pub(crate) async fn read_body(
+    resp: &mut reqwest::Response,
+    most: Option<u64>,
+    stall: Duration,
+    count: &(dyn Fn(u64) + Sync),
+) -> Result<Vec<u8>, String> {
+    let mut got = Vec::with_capacity(most.unwrap_or(0) as usize);
+    loop {
+        let chunk = tokio::time::timeout(stall, resp.chunk())
+            .await
+            .map_err(|_| format!("nothing received for {} s", stall.as_secs()))?
+            .map_err(|e| e.to_string())?;
+        let Some(chunk) = chunk else {
+            return Ok(got);
+        };
+        if most.is_some_and(|m| (got.len() + chunk.len()) as u64 > m) {
+            return Err("more was sent than asked for".into());
+        }
+        got.extend_from_slice(&chunk);
+        count(chunk.len() as u64);
+    }
+}
+
+/// Bytes of a URL, a range of them (start, length) when given. A range must
+/// come as exactly that range.
+async fn get_one(
+    http: &reqwest::Client,
+    url: &str,
+    range: Option<(u64, u64)>,
+    stall: Duration,
+    count: &(dyn Fn(u64) + Sync),
+) -> Result<Vec<u8>, String> {
+    let mut req = http.get(url);
+    if let Some((from, len)) = range {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        req = req.header("Range", format!("bytes={from}-{}", from + len - 1));
+    }
+    let mut resp = tokio::time::timeout(stall, req.send())
+        .await
+        .map_err(|_| format!("no answer in {} s", stall.as_secs()))?
+        .map_err(|e| e.to_string())?;
+    // a whole file stands for a range only when the range starts the file
+    let fits = match (resp.status().as_u16(), range) {
+        (206, Some(_)) | (200, None) => true,
+        (200, Some((from, _))) => from == 0,
+        _ => false,
+    };
+    if !fits {
+        return Err(format!("answered {}", resp.status()));
+    }
+    let body = read_body(&mut resp, range.map(|(_, len)| len), stall, count).await?;
+    if range.is_some_and(|(_, len)| body.len() as u64 != len) {
+        return Err("less was sent than asked for".into());
+    }
+    Ok(body)
+}
+
+/// Fetches a path from the first of `bases` whose answer `accept` takes;
+/// a base that stalls, answers oddly or sends what `accept` refuses is passed over.
+pub(crate) async fn get_from<T>(
+    http: &reqwest::Client,
+    bases: &[String],
+    path: &str,
+    range: Option<(u64, u64)>,
+    stall: Duration,
+    count: &(dyn Fn(u64) + Sync),
+    accept: &(dyn Fn(Vec<u8>) -> Result<T, String> + Sync),
+) -> Result<T, String> {
+    let mut last = String::from("no mirror to ask");
+    for base in bases {
+        let got = get_one(http, &format!("{base}{path}"), range, stall, count).await;
+        match got.and_then(accept) {
+            Ok(v) => return Ok(v),
+            Err(e) => last = format!("{e} (from {base})"),
+        }
+    }
+    Err(format!("{path}: {last}"))
+}
+
+/// Fetches a mirror path, a range of it (start, length) when given, from the
+/// first mirror whose answer `accept` takes: `accept` checks the bytes and
+/// gives what is kept of them. `count` hears of the bytes as they arrive.
+pub async fn mirror_get<T>(
     http: &reqwest::Client,
     path: &str,
     range: Option<(u64, u64)>,
     count: &(dyn Fn(u64) + Sync),
-) -> Result<Vec<u8>, String> {
-    let mut last = String::new();
-    for base in mirrors() {
-        let mut req = http
-            .get(format!("{base}{path}"))
-            .timeout(Duration::from_millis(FETCH_MS));
-        if let Some((from, len)) = range {
-            req = req.header("Range", format!("bytes={from}-{}", from + len - 1));
-        }
-        match req.send().await {
-            Ok(mut r) if r.status().is_success() => {
-                let mut got = Vec::with_capacity(range.map_or(0, |(_, len)| len as usize));
-                loop {
-                    match r.chunk().await {
-                        Ok(Some(c)) => {
-                            got.extend_from_slice(&c);
-                            count(c.len() as u64);
-                        }
-                        Ok(None) => return Ok(got),
-                        Err(e) => {
-                            last = e.to_string();
-                            break;
-                        }
-                    }
-                }
-            }
-            Ok(r) => last = format!("{} from {base}", r.status()),
-            Err(e) => last = e.to_string(),
-        }
+    accept: &(dyn Fn(Vec<u8>) -> Result<T, String> + Sync),
+) -> Result<T, String> {
+    let stall = Duration::from_millis(STALL_MS);
+    get_from(http, &mirrors(), path, range, stall, count, accept).await
+}
+
+/// A packed file unpacked, if it matches its manifest entry's checksum.
+fn checked(rel: &str, entry: &Entry, packed: &[u8]) -> Result<Vec<u8>, String> {
+    let file = unpack(packed).map_err(|e| format!("{rel}: {e}"))?;
+    if sha256_hex(&file) != entry.sha256 {
+        return Err(format!(
+            "{rel}: the fetched file does not match its checksum"
+        ));
     }
-    Err(format!("{path}: {last}"))
+    Ok(file)
+}
+
+/// The data manifest as fetched, if it is the one this gateway was built for.
+fn manifest_checked(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    if sha256_hex(&bytes) != MANIFEST_SHA256 {
+        return Err("the data manifest does not match its checksum".into());
+    }
+    Ok(bytes)
 }
 
 /// Files of one pack that sit close together: where the run starts, its
@@ -473,9 +557,15 @@ pub fn web_client() -> reqwest::Client {
 
 impl Store {
     pub fn new(data: PathBuf) -> Store {
+        Store::with_mirrors(data, mirrors())
+    }
+
+    /// A store that fetches from the given mirrors.
+    pub(crate) fn with_mirrors(data: PathBuf, mirrors: Vec<String>) -> Store {
         Store {
             data,
             http: web_client(),
+            mirrors,
             manifest: Mutex::new(None),
             series: tokio::sync::OnceCell::new(),
             progress: watch::channel(Download::default()).0,
@@ -496,14 +586,13 @@ impl Store {
         if let Some(m) = held.as_ref() {
             return Ok(m.clone());
         }
-        let kept = self.data.join(format!("manifest-{VERSION}.json"));
+        let kept = self.data.join(manifest_name());
         let bytes = match tokio::fs::read(&kept).await {
             Ok(b) => b,
             Err(_) => {
                 let started = Instant::now();
-                let b = self
-                    .get(&format!("psdz/manifests/{VERSION}.json"), None, None)
-                    .await?;
+                let path = format!("psdz/manifests/{VERSION}.json");
+                let b = self.get(&path, None, None, &manifest_checked).await?;
                 write_whole(&kept, &b).await?;
                 say(format!(
                     "programming data: manifest {VERSION} fetched ({} KB, {:.1} s)",
@@ -519,19 +608,40 @@ impl Store {
         Ok(m)
     }
 
-    /// Bytes of a mirror path, counted into `batch` as they arrive.
-    async fn get(
+    /// Fetches a mirror path as [`mirror_get`] does, counted into `batch`.
+    async fn get<T>(
         &self,
         path: &str,
         range: Option<(u64, u64)>,
         batch: Option<&Batch<'_>>,
-    ) -> Result<Vec<u8>, String> {
+        accept: &(dyn Fn(Vec<u8>) -> Result<T, String> + Sync),
+    ) -> Result<T, String> {
         let count = |n: u64| {
             if let Some(b) = batch {
                 b.add(n);
             }
         };
-        mirror_get(&self.http, path, range, &count).await
+        let stall = Duration::from_millis(STALL_MS);
+        get_from(
+            &self.http,
+            &self.mirrors,
+            path,
+            range,
+            stall,
+            &count,
+            accept,
+        )
+        .await
+    }
+
+    /// Whether a manifest file is in the data folder at its full size.
+    async fn here(&self, rel: &str, entry: &Entry) -> bool {
+        match local_path(&self.data, rel) {
+            Some(at) => tokio::fs::metadata(&at)
+                .await
+                .is_ok_and(|m| m.len() == entry.size),
+            None => false,
+        }
     }
 
     /// Makes sure the data the engine needs before any car is known is in
@@ -566,21 +676,33 @@ impl Store {
         let total: u64 = runs.iter().map(|r| r.length).sum();
         let done = AtomicU64::new(0);
         let count = |n: u64| progress(done.fetch_add(n, Ordering::Relaxed) + n, total);
+        let stall = Duration::from_millis(STALL_MS);
         for run in &runs {
-            let bytes =
-                mirror_get(&self.http, &run.pack, Some((run.start, run.length)), &count).await?;
-            for rel in &run.files {
-                let entry = &manifest[rel];
-                let from = (entry.offset - run.start) as usize;
-                let packed = bytes
-                    .get(from..from + entry.length as usize)
-                    .ok_or_else(|| format!("{rel}: the mirror sent too little"))?;
-                let file = unpack(packed)?;
-                if sha256_hex(&file) != entry.sha256 {
-                    return Err(format!(
-                        "{rel}: the fetched file does not match its checksum"
-                    ));
+            // every file of the run, unpacked and checked
+            let split = |bytes: Vec<u8>| {
+                let mut files = Vec::with_capacity(run.files.len());
+                for rel in &run.files {
+                    let entry = &manifest[rel];
+                    let from = (entry.offset - run.start) as usize;
+                    let packed = bytes
+                        .get(from..from + entry.length as usize)
+                        .ok_or_else(|| format!("{rel}: the mirror sent too little"))?;
+                    files.push((rel, checked(rel, entry, packed)?));
                 }
+                Ok(files)
+            };
+            let range = Some((run.start, run.length));
+            let files = get_from(
+                &self.http,
+                &self.mirrors,
+                &run.pack,
+                range,
+                stall,
+                &count,
+                &split,
+            )
+            .await?;
+            for (rel, file) in files {
                 let dest =
                     local_path(&self.data, rel).ok_or_else(|| format!("{rel}: not a data path"))?;
                 write_whole(&dest, &file).await?;
@@ -596,14 +718,13 @@ impl Store {
         Ok(())
     }
 
-    /// Makes sure the planning data of each series a call names is in the
-    /// data folder; whether any of it was fetched.
-    pub async fn ensure_series(
+    /// The planning data files of each series a call names, as manifest paths.
+    async fn series_files(
         &self,
         path: &str,
         body: Option<&Value>,
         say: &(dyn Fn(String) + Sync),
-    ) -> Result<bool, String> {
+    ) -> Result<Vec<String>, String> {
         let manifest = self.manifest(say).await?;
         let series = self
             .series
@@ -616,17 +737,42 @@ impl Store {
                     .collect()
             })
             .await;
-        let mut fetched = false;
+        let mut files = Vec::new();
         for name in series_named(path, body, series) {
             let start = format!("psdzdata/kiswb/{name}/");
-            let files: Vec<String> = manifest
-                .keys()
-                .filter(|k| k.starts_with(&start))
-                .cloned()
-                .collect();
-            fetched |= self.ensure(&files, say).await?;
+            files.extend(manifest.keys().filter(|k| k.starts_with(&start)).cloned());
         }
-        Ok(fetched)
+        Ok(files)
+    }
+
+    /// Whether a call names a series whose planning data is not all in the
+    /// data folder.
+    pub async fn series_missing(
+        &self,
+        path: &str,
+        body: Option<&Value>,
+        say: &(dyn Fn(String) + Sync),
+    ) -> Result<bool, String> {
+        let files = self.series_files(path, body, say).await?;
+        let manifest = self.manifest(say).await?;
+        for rel in &files {
+            if !self.here(rel, &manifest[rel]).await {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Makes sure the planning data of each series a call names is in the
+    /// data folder; whether any of it was fetched.
+    pub async fn ensure_series(
+        &self,
+        path: &str,
+        body: Option<&Value>,
+        say: &(dyn Fn(String) + Sync),
+    ) -> Result<bool, String> {
+        let files = self.series_files(path, body, say).await?;
+        self.ensure(&files, say).await
     }
 
     /// Makes sure the files are in the data folder, fetching the missing
@@ -668,25 +814,19 @@ impl Store {
         for (rel, entry, dest) in missing {
             let started = Instant::now();
             let bytes = if entry.pack.is_empty() || entry.length == 0 {
+                if sha256_hex(&[]) != entry.sha256 {
+                    return Err(format!("{rel}: an empty file does not match its checksum"));
+                }
                 Vec::new()
             } else {
-                unpack(
-                    &self
-                        .get(
-                            &entry.pack,
-                            Some((entry.offset, entry.length)),
-                            Some(&batch),
-                        )
-                        .await?,
-                )?
+                let range = Some((entry.offset, entry.length));
+                let unpacked = |packed: Vec<u8>| checked(rel, entry, &packed);
+                self.get(&entry.pack, range, Some(&batch), &unpacked)
+                    .await?
             };
-            if sha256_hex(&bytes) != entry.sha256 {
-                return Err(format!(
-                    "{rel}: the fetched file does not match its checksum"
-                ));
-            }
-            write_whole(&dest, &bytes).await?;
+            // listed before it is written: a file the gateway made is always listed
             note_downloaded(&self.data, rel);
+            write_whole(&dest, &bytes).await?;
             say(format!(
                 "programming data: fetched {} ({} bytes, {} packed, {} ms)",
                 rel.rsplit('/').next().unwrap_or(rel),
@@ -741,9 +881,12 @@ impl Store {
         Ok(())
     }
 
-    /// Removes the planning data of a series that is not all there, and the
-    /// planning folder when nothing is left in it. The engine does not start
-    /// with a planning folder it finds no series in.
+    /// Removes the planning data the gateway fetched for a series that is not
+    /// all there, and the folders that leaves empty. The engine does not
+    /// start with a planning folder it finds no series in.
+    ///
+    /// Deletes only files in the list of downloads: never a series the
+    /// manifest does not know, never a file the gateway did not fetch.
     async fn prune_planning(&self, say: &(dyn Fn(String) + Sync)) -> Result<(), String> {
         const PLANNING: &str = "psdzdata/kiswb";
         let Some(root) = local_path(&self.data, PLANNING) else {
@@ -753,21 +896,30 @@ impl Store {
             return Ok(());
         };
         let manifest = self.manifest(say).await?;
+        let fetched = listed(&self.data);
         while let Ok(Some(dir)) = series.next_entry().await {
-            let start = format!("{PLANNING}/{}/", dir.file_name().to_string_lossy());
-            let mut files = manifest.iter().filter(|(rel, _)| rel.starts_with(&start));
-            let mut whole = files.clone().next().is_some();
-            for (rel, entry) in &mut files {
-                let there = match local_path(&self.data, rel) {
-                    Some(at) => tokio::fs::metadata(&at)
-                        .await
-                        .is_ok_and(|m| m.len() == entry.size),
-                    None => false,
-                };
-                whole &= there;
+            let name = dir.file_name().to_string_lossy().into_owned();
+            let start = format!("{PLANNING}/{name}/");
+            let (mut known, mut whole) = (false, true);
+            for (rel, entry) in manifest.iter().filter(|(rel, _)| rel.starts_with(&start)) {
+                known = true;
+                whole &= self.here(rel, entry).await;
             }
-            if !whole {
-                let _ = tokio::fs::remove_dir_all(dir.path()).await;
+            if !known || whole {
+                continue;
+            }
+            for rel in fetched.iter().filter(|rel| rel.starts_with(&start)) {
+                if let Some(at) = local_path(&self.data, rel) {
+                    let _ = tokio::fs::remove_file(side_of(&at)).await;
+                    let _ = tokio::fs::remove_file(&at).await;
+                }
+            }
+            remove_empty_dirs(&dir.path());
+            if dir.path().exists() {
+                say(format!(
+                    "programming data: the {name} planning data is not all there and was not \
+                     fetched by the gateway: left as it is"
+                ));
             }
         }
         // goes only when it is empty
@@ -805,40 +957,97 @@ fn note_downloaded(data: &Path, rel: &str) {
     }
 }
 
-/// The downloaded files still in a data folder, with their sizes.
-fn downloaded(data: &Path) -> Vec<(PathBuf, u64)> {
-    let Ok(text) = std::fs::read_to_string(data.join(DOWNLOADED)) else {
-        return Vec::new();
-    };
-    let listed: HashSet<&str> = text
+/// The manifest paths in a data folder's list of downloads.
+fn listed(data: &Path) -> HashSet<String> {
+    std::fs::read_to_string(data.join(DOWNLOADED))
+        .unwrap_or_default()
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .collect();
-    listed
+        .map(str::to_string)
+        .collect()
+}
+
+/// The downloaded files still in a data folder: manifest path, file and size.
+fn downloaded(data: &Path) -> Vec<(String, PathBuf, u64)> {
+    listed(data)
         .into_iter()
-        .filter_map(|rel| local_path(data, rel))
-        .filter_map(|at| std::fs::metadata(&at).ok().map(|m| (at, m.len())))
+        .filter_map(|rel| local_path(data, &rel).map(|at| (rel, at)))
+        .filter_map(|(rel, at)| std::fs::metadata(&at).ok().map(|m| (rel, at, m.len())))
         .collect()
 }
 
 /// How many downloaded files a data folder holds, and their bytes together.
 pub fn downloaded_size(data: &Path) -> (usize, u64) {
     let files = downloaded(data);
-    (files.len(), files.iter().map(|(_, n)| n).sum())
+    (files.len(), files.iter().map(|(_, _, n)| n).sum())
 }
 
 /// Deletes the downloaded files of a data folder, and nothing else in it;
-/// answers how many went and their bytes together.
+/// answers how many went and their bytes together. A file that could not be
+/// deleted stays in the list.
 pub fn remove_downloaded(data: &Path) -> (usize, u64) {
     let mut gone = (0, 0);
-    for (at, size) in downloaded(data) {
+    let mut left = String::new();
+    for (rel, at, size) in downloaded(data) {
         if std::fs::remove_file(&at).is_ok() {
             gone = (gone.0 + 1, gone.1 + size);
+        } else {
+            left.push_str(&rel);
+            left.push('\n');
         }
     }
-    let _ = std::fs::remove_file(data.join(DOWNLOADED));
+    let list = data.join(DOWNLOADED);
+    if left.is_empty() {
+        let _ = std::fs::remove_file(list);
+    } else {
+        let _ = std::fs::write(list, left);
+    }
     gone
+}
+
+/// Removes a folder and the folders in it, each only if it holds nothing.
+fn remove_empty_dirs(dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                remove_empty_dirs(&entry.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
+}
+
+/// The name of the manifest copy kept in a data folder.
+fn manifest_name() -> String {
+    format!("manifest-{VERSION}.json")
+}
+
+/// Whether the data the engine starts from is all in a data folder, by the
+/// manifest kept there.
+pub fn base_complete(data: &Path) -> bool {
+    let files = std::fs::read(data.join(manifest_name()))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|json| parse_manifest(&json).ok())
+        .unwrap_or_default();
+    let mut base = files
+        .iter()
+        .filter(|(rel, _)| BASE.iter().any(|b| rel.starts_with(b)))
+        .peekable();
+    base.peek().is_some()
+        && base.all(|(rel, entry)| {
+            local_path(data, rel)
+                .and_then(|at| std::fs::metadata(at).ok())
+                .is_some_and(|m| m.len() == entry.size)
+        })
+}
+
+/// The side file a file is written to before it is put in place.
+fn side_of(dest: &Path) -> PathBuf {
+    let mut name = dest.file_name().unwrap_or_default().to_os_string();
+    name.push(".part");
+    dest.with_file_name(name)
 }
 
 /// Writes a file whole: to a side file first, then into place.
@@ -848,9 +1057,7 @@ async fn write_whole(dest: &Path, bytes: &[u8]) -> Result<(), String> {
             .await
             .map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let mut side_name = dest.file_name().unwrap_or_default().to_os_string();
-    side_name.push(".part");
-    let side = dest.with_file_name(side_name);
+    let side = side_of(dest);
     tokio::fs::write(&side, bytes)
         .await
         .map_err(|e| format!("{}: {e}", side.display()))?;
@@ -1057,6 +1264,264 @@ mod tests {
             sha256_hex(&bytes),
             "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         );
+    }
+
+    /// SHA-256 of no bytes.
+    const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    /// "hello" packed by zstd, and the SHA-256 of "hello".
+    const HELLO_PACKED: [u8; 14] = [
+        0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x05, 0x29, 0x00, 0x00, b'h', b'e', b'l', b'l', b'o',
+    ];
+    const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+    /// A new, empty folder for one test.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bmweb-gw-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Puts a manifest with these files in a data folder, as the kept copy.
+    fn keep_manifest(data: &Path, files: Value) {
+        std::fs::create_dir_all(data).unwrap();
+        let text = json!({ "files": files }).to_string();
+        std::fs::write(data.join(manifest_name()), text).unwrap();
+    }
+
+    fn put(data: &Path, rel: &str, bytes: &[u8]) {
+        let at = local_path(data, rel).unwrap();
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    }
+
+    fn quiet(_: String) {}
+
+    /// A download may take as long as it likes while bytes keep coming; one
+    /// that stands still is given up and the next mirror asked.
+    #[tokio::test]
+    async fn a_download_is_limited_by_standing_still_not_by_its_length() {
+        use crate::testhttp::{serve, Answer};
+        let body = vec![7u8; 1000];
+        let stalled = serve(|_| Answer {
+            stall_after: Some(500),
+            ..Answer::new(200, vec![7u8; 1000])
+        })
+        .await;
+        // ten pieces 80 ms apart: longer in all than the stall time, never still for it
+        let slow = serve(|_| Answer {
+            pace: Some((100, Duration::from_millis(80))),
+            ..Answer::new(200, vec![7u8; 1000])
+        })
+        .await;
+        let http = web_client();
+        let stall = Duration::from_millis(400);
+        let whole = |b: Vec<u8>| Ok(b);
+        let count = |_: u64| {};
+        let started = Instant::now();
+        let got = get_from(
+            &http,
+            std::slice::from_ref(&slow),
+            "x",
+            None,
+            stall,
+            &count,
+            &whole,
+        )
+        .await;
+        assert_eq!(got.unwrap(), body);
+        assert!(
+            started.elapsed() > stall,
+            "the slow download outlasted the stall time"
+        );
+
+        let alone = get_from(
+            &http,
+            std::slice::from_ref(&stalled),
+            "x",
+            None,
+            stall,
+            &count,
+            &whole,
+        )
+        .await;
+        assert!(alone.unwrap_err().contains("nothing received"));
+        let both = get_from(&http, &[stalled, slow], "x", None, stall, &count, &whole).await;
+        assert_eq!(both.unwrap(), body);
+    }
+
+    /// A mirror's answer is taken only if it is the range asked for and
+    /// passes the check; otherwise the next mirror is asked.
+    #[tokio::test]
+    async fn a_mirror_answer_is_checked_before_it_is_taken() {
+        use crate::testhttp::{serve, Answer};
+        let pack: Vec<u8> = (0..=255).collect();
+        let good = pack[100..110].to_vec();
+        // ignores the range and sends the whole pack
+        let whole_file = serve({
+            let pack = pack.clone();
+            move |_| Answer::new(200, pack.clone())
+        })
+        .await;
+        let too_short = serve(|_| Answer::new(206, vec![1u8; 4])).await;
+        let other_bytes = serve(|_| Answer::new(206, vec![1u8; 10])).await;
+        let missing = serve(|_| Answer::new(404, "no")).await;
+        let right = serve({
+            let good = good.clone();
+            move |r| {
+                assert_eq!(r.range.as_deref(), Some("bytes=100-109"));
+                Answer::new(206, good.clone())
+            }
+        })
+        .await;
+        let http = web_client();
+        let stall = Duration::from_secs(5);
+        let count = |_: u64| {};
+        let expect = good.clone();
+        let check = move |b: Vec<u8>| {
+            if b == expect {
+                Ok(b)
+            } else {
+                Err("does not match its checksum".to_string())
+            }
+        };
+        let bad = [whole_file, too_short, other_bytes, missing];
+        let range = Some((100, 10));
+        let none = get_from(&http, &bad, "p", range, stall, &count, &check).await;
+        assert!(none.is_err(), "{none:?}");
+        let mut all = bad.to_vec();
+        all.push(right);
+        let got = get_from(&http, &all, "p", range, stall, &count, &check).await;
+        assert_eq!(got.unwrap(), good);
+    }
+
+    /// A fetched manifest that is not the one built in is refused and not kept.
+    #[tokio::test]
+    async fn a_manifest_from_a_mirror_must_match_its_checksum() {
+        use crate::testhttp::{serve, Answer};
+        let data = scratch("manifest");
+        let forged = serve(|_| Answer::new(200, r#"{"files":{}}"#)).await;
+        let store = Store::with_mirrors(data.clone(), vec![forged]);
+        let err = store.manifest(&quiet).await.unwrap_err();
+        assert!(err.contains("does not match its checksum"), "{err}");
+        assert!(!data.join(manifest_name()).exists());
+        assert!(manifest_checked(b"{}".to_vec()).is_err());
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// A file is fetched from the mirror that sends it right, written and listed.
+    #[tokio::test]
+    async fn a_file_is_fetched_from_the_mirror_that_sends_it_right() {
+        use crate::testhttp::{serve, Answer};
+        let data = scratch("fetch");
+        let rel = "psdzdata/swe/swfl/hello.bin";
+        keep_manifest(&data, json!({ rel: [HELLO, 5, "packs/p", 3, 14] }));
+        // the right length, but not the file
+        let wrong = serve(|_| Answer::new(206, vec![0u8; 14])).await;
+        let right = serve(|r| {
+            assert_eq!(r.path, "/packs/p");
+            Answer::new(206, HELLO_PACKED)
+        })
+        .await;
+        let store = Store::with_mirrors(data.clone(), vec![wrong.clone(), right]);
+        assert!(store.ensure(&[rel.to_string()], &quiet).await.unwrap());
+        assert_eq!(
+            std::fs::read(local_path(&data, rel).unwrap()).unwrap(),
+            b"hello"
+        );
+        assert_eq!(downloaded_size(&data), (1, 5));
+
+        // only the wrong mirror: nothing is written
+        let other = scratch("fetch-wrong");
+        keep_manifest(&other, json!({ rel: [HELLO, 5, "packs/p", 3, 14] }));
+        let store = Store::with_mirrors(other.clone(), vec![wrong]);
+        assert!(store.ensure(&[rel.to_string()], &quiet).await.is_err());
+        assert!(!local_path(&other, rel).unwrap().exists());
+        for dir in [data, other] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// Tidying the planning data deletes only what the gateway fetched.
+    #[tokio::test]
+    async fn planning_data_the_gateway_did_not_fetch_is_left_alone() {
+        let data = scratch("prune");
+        let k = "psdzdata/kiswb";
+        keep_manifest(
+            &data,
+            json!({
+                format!("{k}/OURS/a.bin"): [EMPTY, 3],
+                format!("{k}/OURS/sub/b.bin"): [EMPTY, 3],
+                format!("{k}/THEIRS/a.bin"): [EMPTY, 3],
+                format!("{k}/THEIRS/b.bin"): [EMPTY, 3],
+                format!("{k}/WHOLE/a.bin"): [EMPTY, 3],
+            }),
+        );
+        // fetched by the gateway and not all there
+        put(&data, &format!("{k}/OURS/a.bin"), b"123");
+        note_downloaded(&data, &format!("{k}/OURS/a.bin"));
+        note_downloaded(&data, &format!("{k}/OURS/sub/b.bin"));
+        put(&data, &format!("{k}/OURS/sub/b.bin.part"), b"1");
+        // put there by the user and not all there
+        put(&data, &format!("{k}/THEIRS/a.bin"), b"123");
+        // a series the manifest does not know
+        put(&data, &format!("{k}/MINE/plan.bin"), b"mine");
+        put(&data, &format!("{k}/WHOLE/a.bin"), b"123");
+        note_downloaded(&data, &format!("{k}/WHOLE/a.bin"));
+
+        let said = std::sync::Mutex::new(Vec::new());
+        let say = |line: String| said.lock().unwrap().push(line);
+        Store::with_mirrors(data.clone(), Vec::new())
+            .prune_planning(&say)
+            .await
+            .unwrap();
+        let at = |rel: &str| local_path(&data, &format!("{k}/{rel}")).unwrap();
+        assert!(!at("OURS").exists(), "what the gateway fetched goes");
+        assert_eq!(std::fs::read(at("MINE/plan.bin")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(at("THEIRS/a.bin")).unwrap(), b"123");
+        assert!(at("WHOLE/a.bin").exists());
+        let said = said.lock().unwrap().join("\n");
+        assert!(said.contains("THEIRS") && !said.contains("MINE"), "{said}");
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// A file that cannot be deleted stays in the list of downloads.
+    #[test]
+    fn a_download_that_stays_is_still_listed() {
+        let data = scratch("stays");
+        // a folder where a file is listed: it cannot be deleted as a file
+        std::fs::create_dir_all(data.join("psdzdata/held")).unwrap();
+        put(&data, "psdzdata/gone.bin", b"12");
+        note_downloaded(&data, "psdzdata/held");
+        note_downloaded(&data, "psdzdata/gone.bin");
+        assert_eq!(remove_downloaded(&data).0, 1);
+        assert_eq!(
+            listed(&data).into_iter().collect::<Vec<_>>(),
+            ["psdzdata/held"]
+        );
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// The base data counts as there only when every file of it is, at its size.
+    #[test]
+    fn base_data_is_complete_only_with_every_file() {
+        let data = scratch("base");
+        assert!(!base_complete(&data), "no manifest kept");
+        keep_manifest(
+            &data,
+            json!({
+                "psdzdata/mainseries/a.xml": [EMPTY, 3],
+                "psdzdata/mapping/b.xml": [EMPTY, 2],
+                "psdzdata/swe/cafd/later.caf": [EMPTY, 9],
+            }),
+        );
+        put(&data, "psdzdata/mainseries/a.xml", b"123");
+        assert!(!base_complete(&data), "one base file is missing");
+        put(&data, "psdzdata/mapping/b.xml", b"1");
+        assert!(!base_complete(&data), "one base file is cut short");
+        put(&data, "psdzdata/mapping/b.xml", b"12");
+        assert!(base_complete(&data));
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]

@@ -19,6 +19,7 @@
 #
 # Needs: curl, and 7z (brew install sevenzip) only for --vendor and --wds.
 set -euo pipefail
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$0")/../.."
 
 HF=https://huggingface.co/datasets/CraigFf/bmw-files/resolve/main
@@ -43,10 +44,11 @@ get() {
     return 0
   fi
   say "$label"
-  curl -fL --progress-bar -C - -o "$dest.part" "$url" || {
-    rm -f "$dest.part"
-    die "download failed: $label"
-  }
+  local rc=0
+  curl -fL --progress-bar -C - -o "$dest.part" "$url" || rc=$?
+  # the server refused the request or the resume: start over next time
+  case $rc in 22|33|36) rm -f "$dest.part" ;; esac
+  [ $rc -eq 0 ] || die "download failed: $label (run again to go on)"
   mv "$dest.part" "$dest"
 }
 
@@ -94,7 +96,8 @@ do_vendor() {
 
   say "unpacking (needs ~4 GB free)"
   local tmp; tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' RETURN
+  UNPACKED="$tmp"
+  trap 'rm -rf "$UNPACKED"' EXIT
   "$SEVEN" x -y -o"$tmp" "$zip" >/dev/null
 
   # case and nesting vary, so search
@@ -108,6 +111,7 @@ do_vendor() {
   rm -rf vendor/EDIABAS/Ecu vendor/EC-APPS/INPA
   cp -R "$ECU"  vendor/EDIABAS/Ecu
   cp -R "$INPA" vendor/EC-APPS/INPA
+  rm -rf "$tmp"
   say "vendor/EDIABAS/Ecu and vendor/EC-APPS/INPA in place"
 }
 
@@ -169,6 +173,14 @@ do_wds() {
   say "  tools/wds_import.py --wds /Volumes/<mounted>"
 }
 
+# ---- everything ----
+do_all() {
+  do_vendor
+  do_coding
+  do_wiring
+  do_wds
+}
+
 # ---- menu ----
 interactive() {
   echo "What do you need?"
@@ -191,7 +203,7 @@ interactive() {
     2) do_vendor ;;
     3) do_coding ;;
     4) do_wds ;;
-    5) do_vendor; do_coding; do_wiring ;;
+    5) do_all ;;
     0) do_list ;;
     *) die "unknown choice: $choice" ;;
   esac
@@ -210,7 +222,7 @@ case "$1" in
   --coding) do_coding ;;
   --wds)    do_wds ;;
   --wiring) shift; do_wiring "$@" ;;
-  --all)    do_vendor; do_coding; do_wiring ;;
-  -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//' ;;
+  --all)    do_all ;;
+  -h|--help) sed -n '2,/^set /p' "$SELF" | sed -e '/^set /d' -e 's/^# \{0,1\}//' ;;
   *) die "unknown option: $1 (try --help)" ;;
 esac

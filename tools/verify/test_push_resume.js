@@ -288,6 +288,24 @@ const converged = (dme, want) => dme.chip.every((b, i) => b === want[i]);
     check('I: marks null by default', dme2.marks.length === 0);
   }
 
+  // ---- J. same last chunk, another chunk before it differs ----
+  {
+    const dme = mockDme((chip) => {
+      chip.set(target);
+      chip[CHUNK + 3] ^= 0x55;
+    });
+    const r = await pushResume.push(
+      dme.client,
+      { base: BASE, data: target, marks: 0, chunk: CHUNK },
+      cb()
+    );
+    check('J: converged', converged(dme, target));
+    check(
+      'J: a matching last chunk alone is not "complete": erased and pushed',
+      r.erased && r.sent === N && dme.marks.length === 1
+    );
+  }
+
   console.log(
     failures
       ? `\n${failures} FAIL`

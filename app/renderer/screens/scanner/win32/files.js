@@ -1,5 +1,5 @@
 /**
- * @file The scanner program's disk: an in-memory tree of files and folders
+ * @file The program's disk: an in-memory tree of files and folders
  * under Windows paths, with INI file reading and writing on top.
  */
 
@@ -165,22 +165,35 @@ class Win32Files {
 
   /** Nodes matching a pattern such as C:\X\*.ini (? and * wildcards). */
   find(pattern) {
-    const full = this.full(pattern);
-    const i = full.lastIndexOf('\\');
-    const folder = i <= 2 ? full.slice(0, 3) : full.slice(0, i);
-    const mask = full.slice(i + 1) === '*.*' ? '*' : full.slice(i + 1);
+    const raw = String(pattern).replace(/\//g, '\\');
+    const cut = raw.lastIndexOf('\\');
+    let mask = raw.slice(cut + 1);
     if (!/[*?]/.test(mask)) {
-      const n = this.nodes.get(full.toUpperCase());
+      const n = this.nodes.get(this.full(raw).toUpperCase());
       return n ? [n] : [];
     }
+    // the folder part alone is normalised; the mask keeps its dots
+    const folder = this.full(
+      cut < 0
+        ? '.'
+        : /^[A-Za-z]:$/.test(raw.slice(0, cut))
+          ? raw.slice(0, cut + 1)
+          : raw.slice(0, cut) || '\\'
+    );
+    // a mask ending in a dot takes names without one; ".*" also takes names with no extension
+    const bare = mask.endsWith('.');
+    if (bare) mask = mask.slice(0, -1);
+    const anyExt = !bare && mask.endsWith('.*');
+    if (anyExt) mask = mask.slice(0, -2);
     const src = mask
       .replace(/[.+^${}()|[\]\\]/g, '\\$&')
       .replace(/\*/g, '.*')
       .replace(/\?/g, '.');
-    const re = new RegExp(`^${src}$`, 'i');
-    return this.list(folder).filter((n) =>
-      re.test(n.name.slice(n.name.lastIndexOf('\\') + 1))
-    );
+    const re = new RegExp(`^${src}${anyExt ? '(\\..*)?' : ''}$`, 'i');
+    return this.list(folder).filter((n) => {
+      const name = n.name.slice(n.name.lastIndexOf('\\') + 1);
+      return re.test(name) && !(bare && name.includes('.'));
+    });
   }
 
   /** @private */
@@ -195,8 +208,11 @@ class Win32Files {
     const data = this.readFile(p);
     const out = [];
     if (!data) return out;
+    let text = '';
+    for (let i = 0; i < data.length; i += 0x8000)
+      text += String.fromCharCode(...data.subarray(i, i + 0x8000));
     let cur = null;
-    for (const raw of String.fromCharCode(...data).split(/\r?\n/)) {
+    for (const raw of text.split(/\r?\n/)) {
       const line = raw.trim();
       if (!line || line.startsWith(';')) continue;
       const m = /^\[(.*)\]$/.exec(line);
@@ -213,14 +229,21 @@ class Win32Files {
     return out;
   }
 
+  /** @private The file's lines, without their ends. */
+  iniLines(p) {
+    const data = this.readFile(p);
+    if (!data || !data.length) return [];
+    let text = '';
+    for (let i = 0; i < data.length; i += 0x8000)
+      text += String.fromCharCode(...data.subarray(i, i + 0x8000));
+    const lines = text.split(/\r?\n/);
+    if (lines[lines.length - 1] === '') lines.pop();
+    return lines;
+  }
+
   /** @private */
-  iniWrite(p, secs) {
-    let s = '';
-    for (const sec of secs) {
-      s += `[${sec.name}]\r\n`;
-      for (const [k, v] of sec.keys) s += `${k}=${v}\r\n`;
-      s += '\r\n';
-    }
+  iniWrite(p, lines) {
+    const s = lines.map((line) => `${line}\r\n`).join('');
     return this.writeFile(
       p,
       Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff)
@@ -241,30 +264,57 @@ class Win32Files {
     if (key === null) return sec ? sec.keys.map((k) => k[0]) : [];
     if (!sec) return null;
     const kv = sec.keys.find((k) => k[0].toUpperCase() === key.toUpperCase());
-    return kv ? kv[1] : null;
+    if (!kv) return null;
+    // a value in matching quotes is given without them
+    const q = /^(["'])(.*)\1$/.exec(kv[1]);
+    return q ? q[2] : kv[1];
   }
 
-  /** Set a value; a null value deletes the key, a null key the section. */
+  /**
+   * Set a value; a null value deletes the key, a null key the section.
+   * Every other line of the file stays as it is.
+   */
   iniSet(p, section, key, value) {
-    const secs = this.iniRead(p);
-    let sec = secs.find((s) => s.name.toUpperCase() === section.toUpperCase());
+    const lines = this.iniLines(p);
+    const header = (line) => /^\s*\[(.*)\]\s*$/.exec(line);
+    const want = section.toUpperCase();
+    const start = lines.findIndex((line) => {
+      const h = header(line);
+      return h && h[1].trim().toUpperCase() === want;
+    });
+    if (start < 0) {
+      if (key === null || value === null) return true;
+      lines.push(`[${section}]`, `${key}=${value}`);
+      return this.iniWrite(p, lines);
+    }
+    let end = start + 1;
+    while (end < lines.length && !header(lines[end])) end++;
     if (key === null) {
-      if (sec) secs.splice(secs.indexOf(sec), 1);
-      return this.iniWrite(p, secs);
+      lines.splice(start, end - start);
+      return this.iniWrite(p, lines);
     }
-    if (!sec) {
-      if (value === null) return true;
-      sec = { name: section, keys: [] };
-      secs.push(sec);
+    const name = (line) => {
+      const t = line.trim();
+      if (!t || t.startsWith(';')) return null;
+      const eq = t.indexOf('=');
+      return (eq < 0 ? t : t.slice(0, eq)).trim();
+    };
+    let at = -1;
+    for (let i = start + 1; i < end && at < 0; i++) {
+      const n = name(lines[i]);
+      if (n !== null && n.toUpperCase() === key.toUpperCase()) at = i;
     }
-    const i = sec.keys.findIndex(
-      (k) => k[0].toUpperCase() === key.toUpperCase()
-    );
     if (value === null) {
-      if (i >= 0) sec.keys.splice(i, 1);
-    } else if (i >= 0) sec.keys[i][1] = value;
-    else sec.keys.push([key, value]);
-    return this.iniWrite(p, secs);
+      if (at < 0) return true;
+      lines.splice(at, 1);
+    } else if (at >= 0) lines[at] = `${name(lines[at])}=${value}`;
+    else {
+      // after the section's last line, before the blank lines that close it
+      let last = end;
+      while (last > start + 1 && !lines[last - 1].trim()) last--;
+      lines.splice(last, 0, `${key}=${value}`);
+    }
+    return this.iniWrite(p, lines);
   }
 }
 

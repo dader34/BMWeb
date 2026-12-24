@@ -364,6 +364,9 @@ function viIdentityCached(chassisId) {
   );
   const rec = { all, any };
   _viIdentCache.set(id, rec);
+  // Nothing found may be a failed load: probe again next time.
+  const forget = () => _viIdentCache.delete(id);
+  all.then((list) => list.length || forget(), forget);
   return rec;
 }
 

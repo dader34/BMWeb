@@ -18,6 +18,60 @@ function tnTuneClock(seconds) {
 }
 
 /**
+ * Read the calibration with the edits running on the ECU laid over it. Run it
+ * through tnLiveWhileBusy, so nothing else goes out at the raised baud rate.
+ * @param {(text: string) => void} say - progress text
+ * @param {AbortSignal} signal
+ * @returns {Promise<{cal: Uint8Array, live: number}>} the bytes, and how many edits are in them
+ */
+async function tnReadTune(say, signal) {
+  let baud = 9600;
+  let cal;
+  // Always restore the baud rate.
+  try {
+    if (typeof ms45RaiseBaud === 'function') baud = await ms45RaiseBaud();
+    const started = Date.now();
+    cal = await ms45ReadMemory(
+      TN_CAL_START,
+      TN_CAL_START + TN_TUNE_LENGTH - 1,
+      'ROMX',
+      {
+        abort: signal,
+        onProgress: (pct) => {
+          const spent = (Date.now() - started) / 1000;
+          const left = pct > 0 ? (spent * (100 - pct)) / pct : 0;
+          say(
+            `reading the tune… ${pct}% · about ${tnTuneClock(left)} left` +
+              (baud !== 9600 ? ` · ${baud} baud` : '')
+          );
+        },
+      }
+    );
+  } finally {
+    if (baud !== 9600 && typeof ms45DefaultBaud === 'function')
+      await ms45DefaultBaud();
+  }
+  if (!cal.length)
+    throw new Error(
+      'the DME did not answer the read. Check the cable and that the ignition is on.'
+    );
+  if (cal.length !== TN_TUNE_LENGTH)
+    throw new Error(
+      `the read stopped at ${Math.round((cal.length * 100) / TN_TUNE_LENGTH)}%. Nothing was loaded.`
+    );
+  cal = Uint8Array.from(cal);
+  let live = 0;
+  if (tnLive.armed && tnLive.lt) {
+    say('reading the live edits…');
+    // After a restart the ECU holds no edits, and their old RAM is random.
+    if (!(await tnLive.lt.inSync())) await tnLiveRestarted();
+    const lt = tnLive.lt;
+    if (lt) live = await tnLiveLayEdits(lt, 0, cal, await lt.readPool());
+  }
+  return { cal, live };
+}
+
+/**
  * Ask, read the calibration, and open it in the editor.
  * @param {TuningEditor} ed
  * @param {() => void} [onRead] - called after the tune opens
@@ -61,59 +115,11 @@ async function tnOpenReadTune(ed, onRead) {
       if (typeof ms45ReadMemory !== 'function')
         throw new Error('the MS45 engine is not loaded');
       say('reaching the DME…');
-      // Raise the baud rate for the read and always restore it; hold live
-      // traffic meanwhile so nothing goes out at the wrong rate.
-      const liveWasBusy = tnLive.busy;
-      tnLive.busy = true;
-      let baud = 9600;
-      let cal;
-      try {
-        if (typeof ms45RaiseBaud === 'function') baud = await ms45RaiseBaud();
-        const started = Date.now();
-        cal = await ms45ReadMemory(
-          TN_CAL_START,
-          TN_CAL_START + TN_TUNE_LENGTH - 1,
-          'ROMX',
-          {
-            abort: abort.signal,
-            onProgress: (pct) => {
-              const spent = (Date.now() - started) / 1000;
-              const left = pct > 0 ? (spent * (100 - pct)) / pct : 0;
-              say(
-                `reading the tune… ${pct}% · about ${tnTuneClock(left)} left` +
-                  (baud !== 9600 ? ` · ${baud} baud` : '')
-              );
-            },
-          }
-        );
-      } finally {
-        if (baud !== 9600 && typeof ms45DefaultBaud === 'function')
-          await ms45DefaultBaud();
-        tnLive.busy = liveWasBusy;
-      }
-      if (!cal.length)
-        throw new Error(
-          'the DME did not answer the read. Check the cable and that the ignition is on.'
-        );
-      if (cal.length !== TN_TUNE_LENGTH)
-        throw new Error(
-          `the read stopped at ${Math.round((cal.length * 100) / TN_TUNE_LENGTH)}%. Nothing was loaded.`
-        );
-
+      const { cal, live } = await tnLiveWhileBusy('reading the tune…', () =>
+        tnReadTune(say, abort.signal)
+      );
       const image = new Uint8Array(TN_CAL_START + TN_TUNE_LENGTH);
       image.set(cal, TN_CAL_START);
-      // Lay live-mode tables over the read.
-      let live = 0;
-      if (tnLive.armed && tnLive.lt) {
-        for (const t of tnLive.lt.tables) {
-          say('reading the open live tables…');
-          image.set(
-            await tnLive.lt.readTable(t, 0, t.length),
-            TN_CAL_START + t.offset
-          );
-          live++;
-        }
-      }
 
       if (!tuningState.def && typeof tnDownloadDefinition === 'function') {
         say('loading the MS45 definition…');
@@ -124,7 +130,7 @@ async function tnOpenReadTune(ed, onRead) {
       }
 
       tnAdoptImage(image, 'ms45-tune (from ecu).bin');
-      tnLive.wholeRead = true;
+      tnLiveWholeRead();
       tnShowLoadedImage(ed);
       els.clear.disabled = false;
       tnBuildCoverage();
@@ -134,7 +140,7 @@ async function tnOpenReadTune(ed, onRead) {
       tnUpdateStatus(ed);
       els.status.textContent =
         `read the tune from the ECU · ${fmtBytes(TN_TUNE_LENGTH)}` +
-        (live ? ` · ${live} live table${live === 1 ? '' : 's'} included` : '');
+        (live ? ` · ${live} live edit${live === 1 ? '' : 's'} included` : '');
       close();
       if (typeof onRead === 'function') onRead();
     } catch (e) {

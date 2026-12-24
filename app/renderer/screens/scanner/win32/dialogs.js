@@ -98,19 +98,109 @@ function win32Dialogs(host) {
     builtin: true,
   });
 
+  const live = (c) => wm.visible(c) && !(c.style & WS.disabled);
+  /** Controls of a dialog in creation order, those of its control parents included. */
+  const controls = (d) =>
+    d.children.flatMap((c) =>
+      c.ex & 0x10000 && c.children.length ? controls(c) : [c]
+    );
+  /** The control a window is, or is part of. */
+  const controlOf = (all, w) => {
+    let c = w;
+    while (c && !all.includes(c)) c = c.parent;
+    return c || null;
+  };
   /** Tab stops of a dialog, in creation order. */
   const tabStops = (d) =>
-    [...d.children]
-      .reverse()
-      .filter(
-        (c) => c.style & WS.tabStop && wm.visible(c) && !(c.style & WS.disabled)
-      );
-  const isButton = (c) => c.cls.name.toLowerCase() === 'button';
-
+    controls(d).filter((c) => c.style & WS.tabStop && live(c));
+  /** First control passing a test, going round from the one at `i`; the one at `i` if none does. */
+  const around = (list, i, back, test) => {
+    const n = list.length;
+    for (let k = 1; k < n; k++) {
+      const c = list[(i + (back ? n - k : k)) % n];
+      if (test(c)) return c;
+    }
+    return list[i];
+  };
   /**
-   * Run a dialog modally with the dialog manager's keys until `end` is set.
-   * Yields; returns the result.
+   * The tab stop after (or before) a control, as GetNextDlgTabItem finds it.
+   * @param {Win32Window} d - the dialog
+   * @param {Win32Window|null} w - a control or a part of one; null for the
+   *   first (or last) tab stop
+   * @param {boolean} back
+   * @returns {Win32Window|null}
    */
+  host.nextDialogTab = (d, w, back) => {
+    const all = controls(d);
+    const c = controlOf(all, w);
+    if (!c) return tabStops(d).at(back ? -1 : 0) || null;
+    return around(
+      all,
+      all.indexOf(c),
+      back,
+      (x) => x.style & WS.tabStop && live(x)
+    );
+  };
+  /**
+   * The next (or previous) control of a control's WS_GROUP run, as
+   * GetNextDlgGroupItem finds it. Without a control the search starts at the
+   * last (or first) one.
+   * @returns {Win32Window|null}
+   */
+  host.nextDialogGroup = (d, w, back) => {
+    const all = controls(d);
+    if (!all.length) return null;
+    const c = controlOf(all, w) || all.at(back ? 0 : -1);
+    let a = all.indexOf(c);
+    let b = a + 1;
+    while (a > 0 && !(all[a].style & WS.group)) a--;
+    while (b < all.length && !(all[b].style & WS.group)) b++;
+    const group = all.slice(a, b);
+    return around(group, group.indexOf(c), back, live);
+  };
+  const isButton = (c) => c.cls.name.toLowerCase() === 'button';
+  const child = (h, id) => {
+    const d = wm.win(h);
+    return d ? d.children.find((c) => c.id === (id | 0)) : null;
+  };
+  host.define('user32.dll', {
+    GetNextDlgTabItem: [
+      3,
+      (h, c, back) => {
+        const d = wm.win(h);
+        const next = d && c ? host.nextDialogTab(d, wm.win(c), !!back) : null;
+        return next ? next.hwnd : 0;
+      },
+    ],
+    GetNextDlgGroupItem: [
+      3,
+      (h, c, back) => {
+        const d = wm.win(h);
+        const next = d ? host.nextDialogGroup(d, wm.win(c), !!back) : null;
+        return next ? next.hwnd : 0;
+      },
+    ],
+    CheckDlgButton: [
+      3,
+      function* (h, id, v) {
+        const c = child(h, id);
+        if (c) yield* wm.send(c, 0xf1, v, 0);
+        return c ? 1 : 0;
+      },
+    ],
+    CheckRadioButton: [
+      4,
+      function* (h, first, last, id) {
+        if (!wm.win(h)) return 0;
+        for (let i = first; i <= last; i++) {
+          const c = child(h, i);
+          if (c) yield* wm.send(c, 0xf1, i === id ? 1 : 0, 0);
+        }
+        return 1;
+      },
+    ],
+  });
+
   /** Give the input back to the windows a modal dialog disabled. */
   const enableOwners = function* (d) {
     for (const o of d.dlg.owners || []) {
@@ -120,6 +210,10 @@ function win32Dialogs(host) {
     }
   };
   host.enableDialogOwners = enableOwners;
+  /**
+   * Run a dialog modally with the dialog manager's keys until `end` is set.
+   * Yields; returns the result.
+   */
   const runModal = function* (d, owners) {
     d.dlg.owners = owners;
     for (const o of owners) {
@@ -134,21 +228,20 @@ function win32Dialogs(host) {
       const target = wm.win(msg.hwnd);
       const inDialog = target && (target === d || wm.isAncestor(d, target));
       if (msg.msg === WM.KEYDOWN && inDialog) {
-        const stops = tabStops(d);
-        const i = stops.indexOf(wm.focus);
-        const moveTo = function* (k) {
-          const c = stops[(k + stops.length) % stops.length];
+        const moveTo = function* (c) {
           if (!c) return;
           wm.focusCues = true;
           yield* wm.setFocus(c);
           if (isButton(c)) setDefault(d, c);
         };
         if (msg.wp === 9) {
-          yield* moveTo(i + (wm.keys[0x10] & 0x80 ? -1 : 1));
+          yield* moveTo(
+            host.nextDialogTab(d, wm.focus, !!(wm.keys[0x10] & 0x80))
+          );
           return true;
         }
         if (msg.wp >= 0x25 && msg.wp <= 0x28) {
-          yield* moveTo(i + (msg.wp === 0x25 || msg.wp === 0x26 ? -1 : 1));
+          yield* moveTo(host.nextDialogGroup(d, wm.focus, msg.wp < 0x27));
           return true;
         }
         if (msg.wp === 0x0d) {
@@ -166,11 +259,7 @@ function win32Dialogs(host) {
           host.clipboard.data.clear();
           host.clipboard.data.set(
             1,
-            Uint8Array.from(
-              [...text]
-                .map((c) => charToCp1252(c.charCodeAt(0)) & 0xff)
-                .concat(0)
-            )
+            Uint8Array.from(text + '\0', (c) => winCharByte(c.charCodeAt(0)))
           );
           host.clipboard.seq++;
           if (host.onClipboard) host.onClipboard(host.clipboard);
@@ -233,7 +322,7 @@ function win32Dialogs(host) {
   host.define('user32.dll', {
     MessageBoxA: [
       4,
-      function* (owner, textP, capP, type) {
+      function* (owner, textP, capP, type, told) {
         const text = textP ? host.str(textP, 0x10000) : '';
         const caption = capP ? host.str(capP) : 'Error';
         const buttons = MB_BUTTONS[type & 0xf] || MB_BUTTONS[0];
@@ -398,7 +487,8 @@ function win32Dialogs(host) {
             (t) => t !== d && wm.visible(t) && !(t.style & WS.disabled)
           );
         if (iconId && wm.onBeep) wm.onBeep(type & 0xf0);
-        if (host.onMessageBox) host.onMessageBox({ caption, text, type });
+        // told: the caller has passed the box to the hook already
+        if (host.onMessageBox && !told) host.onMessageBox(text, caption, type);
         return yield* runModal(d, owners);
       },
     ],

@@ -34,17 +34,22 @@ const IPO_STRUCT_DEFAULT_SIZE = 1024;
  */
 
 /**
+ * The CP1252 codec job results are decoded with.
+ * @returns {typeof import('../bestvm/codec.js').Best2Codec}
+ */
+function ipoCodec() {
+  return typeof Best2Codec !== 'undefined'
+    ? Best2Codec
+    : require('../bestvm/codec.js').Best2Codec;
+}
+
+/**
  * A string's CP1252 bytes, the encoding job results arrive in.
  * @param {string} s
  * @returns {number[]}
  */
 function ipoStringBytes(s) {
-  const text = String(s || '');
-  const codec =
-    typeof Best2Codec !== 'undefined'
-      ? Best2Codec
-      : require('../bestvm/codec.js').Best2Codec;
-  return Array.from(codec.strBytesCp1252(text));
+  return Array.from(ipoCodec().strBytesCp1252(String(s || '')));
 }
 
 /**
@@ -71,7 +76,9 @@ function ipoRefValue(vm, r) {
 }
 
 /**
- * Run a structure builtin: a byte buffer behind a nonzero handle.
+ * Run a structure builtin: a byte buffer behind a nonzero handle. Arguments
+ * are taken by position: (handle, offset, value) or, for StructureString,
+ * (handle, offset, length, value).
  * @param {IpoVm} vm
  * @param {string} name - one of IPO_STRUCT_FNS
  * @param {IpoValue[]} stack
@@ -79,65 +86,54 @@ function ipoRefValue(vm, r) {
  */
 function ipoStructureCall(vm, name, stack) {
   if (!vm.structs) vm.structs = new Map();
-  const refs = stack.filter(isRef);
-  const nums = stack
-    .map((x) => (isPlainInt(x) ? x : isFloat(x) ? x.v : null))
-    .filter((x) => x != null);
+  // an argument's value, read through a reference
+  const arg = (pos) => {
+    const x = pos < stack.length ? stack[pos] : null;
+    return isRef(x) ? ipoRefValue(vm, x) : x;
+  };
+  const int = (pos) => Math.trunc(structNum(arg(pos)));
   if (name === 'CreateStructure') {
-    const size = nums.length ? Math.max(1, nums[0]) : IPO_STRUCT_DEFAULT_SIZE;
+    const size =
+      stack.length > 1 ? Math.max(1, int(1)) : IPO_STRUCT_DEFAULT_SIZE;
     const h = vm.structs.size + 1;
     vm.structs.set(h, { buf: new Uint8Array(size), mode: IPO_STRUCT_WRITE });
     storeOut(vm, stack, h);
     return;
   }
   if (name === 'SetStructureMode') {
-    vm._structMode = nums.length ? nums[0] : IPO_STRUCT_WRITE;
+    vm._structMode = stack.length ? int(0) : IPO_STRUCT_WRITE;
     return;
   }
-  const handle = structNum(
-    stack.find((x) => !isRef(x) && (isPlainInt(x) || isBound(x)))
-  );
-  const st = vm.structs.get(handle);
+  const st = vm.structs.get(int(0));
   if (!st) return;
-  const off = nums.length > 1 ? nums[1] : nums.length ? nums[0] : 0;
+  const off = int(1);
   const width = IPO_STRUCT_WIDTH[name] || 0;
   const mode = vm._structMode || IPO_STRUCT_WRITE;
+  const valueAt = width ? 2 : 3;
+  const dest = valueAt < stack.length && isRef(stack[valueAt]);
   if (width) {
     if (mode === IPO_STRUCT_WRITE) {
-      // the value comes by value or by reference
-      const vals = valueArgs(stack);
-      const v = structNum(
-        refs.length
-          ? ipoRefValue(vm, refs[refs.length - 1])
-          : vals[vals.length - 1]
-      );
+      const v = structNum(arg(valueAt));
       for (let i = 0; i < width; i++) {
         if (off + i < st.buf.length) st.buf[off + i] = (v >>> (8 * i)) & 0xff;
       }
-    } else {
+    } else if (dest) {
       let v = 0;
       for (let i = width - 1; i >= 0; i--) v = v * 256 + (st.buf[off + i] || 0);
-      storeOut(vm, refs.slice(-1), v);
+      storeOut(vm, [stack[valueAt]], v);
     }
     return;
   }
-  // StructureString(handle, offset, length, value | &text): length 0 = to NUL
-  const len = nums.length > 2 && nums[2] > 0 ? nums[2] : st.buf.length - off;
+  // length 0 = to NUL
+  const len = int(2) > 0 ? int(2) : st.buf.length - off;
   if (mode === IPO_STRUCT_WRITE) {
-    let sv = stack.find((x) => isPlainStr(x) || (isBound(x) && !isRef(x)));
-    if (sv == null && refs.length) sv = ipoRefValue(vm, refs[refs.length - 1]);
-    const bytes = ipoStringBytes(asStr(sv == null ? '' : sv));
+    const bytes = ipoStringBytes(asStr(arg(valueAt)));
     for (let i = 0; i < Math.min(len, bytes.length); i++) {
       if (off + i < st.buf.length) st.buf[off + i] = bytes[i];
     }
-  } else {
-    let out = '';
-    for (let i = 0; i < len && off + i < st.buf.length; i++) {
-      const b = st.buf[off + i];
-      if (b === 0) break;
-      out += String.fromCharCode(b);
-    }
-    storeOut(vm, refs.slice(-1), out);
+  } else if (dest) {
+    const end = Math.min(off + len, st.buf.length);
+    storeOut(vm, [stack[valueAt]], ipoCodec().cstr(st.buf.subarray(off, end)));
   }
 }
 
@@ -173,8 +169,10 @@ function ipoDllCall(vm, stack) {
     else if (m[4] === 'X') body = (value >>> 0).toString(16).toUpperCase();
     else if (m[4] === 'u') body = String(value >>> 0);
     else body = String(value);
-    const pad = m[1] === '0' ? '0' : ' ';
-    while (body.length < width) body = pad + body;
+    if (m[1] !== '0') body = body.padStart(width, ' ');
+    else if (body[0] === '-')
+      body = '-' + body.slice(1).padStart(width - 1, '0');
+    else body = body.padStart(width, '0');
     text = fmt.replace(m[0], body);
   }
   storeOut(vm, [refs[0]], text);

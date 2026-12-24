@@ -309,11 +309,15 @@ const F = loadClassic('core/ipofile/');
     for (const n of names)
       assert.ok(again.procs[n], `the proc "${n}" survives the round trip`);
     // constants keep their values (an int may come back as a long)
+    // the last proc reads on into the global types, so count only its own tokens
     const consts = (procs) =>
       Object.keys(procs)
         .sort()
         .flatMap((n) =>
-          procs[n].filter((t) => t.op === 'const').map((t) => String(t.v))
+          procs[n]
+            .slice(0, r.exec.procs[n].length)
+            .filter((t) => t.op === 'const')
+            .map((t) => String(t.v))
         );
     assert.deepStrictEqual(
       consts(again.procs),

@@ -6,10 +6,15 @@ const SHELL_CACHE = 'bmweb-shell-dev';
 // Bump only to force every cached payload to be fetched again.
 const DATA_CACHE = 'bmweb-data-v2';
 
-// Program packs fetched from the mirrors, and the Workshop program's files; kept across releases.
-const PACK_CACHE = 'bmweb-program-packs-v1';
+// The Workshop program's files, which the page stores.
 const WORKSHOP_CACHE = 'bmweb-workshop-program-v1';
-const KEPT_CACHES = [DATA_CACHE, PACK_CACHE, WORKSHOP_CACHE];
+
+// A shell or data cache this worker made under an earlier name. Caches the
+// pages keep themselves (program packs, pictures, fetched files) are not.
+function isOwnOldCache(name) {
+  if (name === SHELL_CACHE || name === DATA_CACHE) return false;
+  return /^bmweb-(?:shell-|data-v|v\d)/.test(name);
+}
 
 const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest'];
 // The page's scripts and styles, and the code parts loaded later; stamped at deploy.
@@ -50,11 +55,7 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(
-          keys
-            .filter((k) => k !== SHELL_CACHE && !KEPT_CACHES.includes(k))
-            .map((k) => caches.delete(k))
-        )
+        Promise.all(keys.filter(isOwnOldCache).map((k) => caches.delete(k)))
       )
       .then(() => self.clients.claim())
       .then(() => precache())
@@ -107,7 +108,7 @@ async function networkFirst(request) {
     return fresh;
   } catch (e) {
     const cached = await caches.match(request);
-    if (cached) return cached;
+    if (cached) return ranged(request, cached);
     if (request.mode === 'navigate') {
       const shell =
         (await caches.match('./index.html')) || (await caches.match('./'));
@@ -136,11 +137,41 @@ async function revalidate(request, cached) {
   }
 }
 
+// The part of a kept whole file that a Range request asks for.
+async function ranged(request, res) {
+  const want = request.headers && request.headers.get('range');
+  if (!want || !res || res.status !== 200) return res;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(want.trim());
+  if (!m || (!m[1] && !m[2])) return res;
+  const blob = await res.blob();
+  const size = blob.size;
+  const from = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
+  const to = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+  const headers = new Headers(res.headers);
+  headers.set('Accept-Ranges', 'bytes');
+  if (from > to || from >= size) {
+    headers.set('Content-Range', `bytes */${size}`);
+    headers.delete('Content-Length');
+    return new Response(null, {
+      status: 416,
+      statusText: 'Range Not Satisfiable',
+      headers,
+    });
+  }
+  headers.set('Content-Range', `bytes ${from}-${to}/${size}`);
+  headers.set('Content-Length', String(to - from + 1));
+  return new Response(blob.slice(from, to + 1), {
+    status: 206,
+    statusText: 'Partial Content',
+    headers,
+  });
+}
+
 async function cacheFirst(request) {
   const cached = await caches.match(request, { cacheName: DATA_CACHE });
   if (cached) {
     revalidate(request, cached);
-    return cached;
+    return ranged(request, cached);
   }
   const fresh = await fetch(request);
   if (cacheable(fresh)) {
@@ -173,7 +204,7 @@ async function workshopFile(request, url) {
   const kept = await caches.match(url.origin + url.pathname, {
     cacheName: WORKSHOP_CACHE,
   });
-  if (kept) return isolated(kept);
+  if (kept) return isolated(await ranged(request, kept));
   if (request.method === 'GET' && isShellRequest(request, url))
     return isolated(await networkFirst(request));
   return isolated(await fetch(request));

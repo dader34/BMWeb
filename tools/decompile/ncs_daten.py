@@ -332,17 +332,17 @@ def speicherorg(data):
     return {"wortBreite": 1, "byteFolge": 0}
 
 
-def _masks(masks, width):
-    """A row's MASKE list -> (first-byte mask, per-byte list or None if all 0xFF).
+def _masks(masks):
+    """A row's MASKE list -> (first-byte mask, the list or None if one mask or all 0xFF).
 
-    Never OR the per-byte masks into one: a write would overwrite neighbouring bits.
+    The list is one mask of that many bytes, repeated along the row. Keep it
+    as read: padding or merging it makes a write overwrite neighbouring bits.
     """
     masks = list(masks or [])
     if not masks:
         return 0, None
     if len(masks) > 1 and any(m != 0xFF for m in masks):
-        per = (masks + [0xFF] * width)[:max(width, len(masks))]
-        return masks[0], per
+        return masks[0], masks
     return masks[0], None
 
 
@@ -459,7 +459,7 @@ def rows(data, kw=None, chassis=None):
                     parse_payload(fsw_sig, payload)
             except (ValueError, IndexError):
                 continue
-            mask, per_byte = _masks(masks, byte)
+            mask, per_byte = _masks(masks)
             cur = {'block': blk or 0, 'word': wort, 'byte': byte,
                    'mask': mask, 'masks': per_byte, 'fsw': fsw, 'index': idx,
                    'unit': _unit(ein), 'ops': [], 'name': None, 'psw': [],
@@ -472,7 +472,7 @@ def rows(data, kw=None, chassis=None):
                     parse_payload(dir_sig, payload)
             except (ValueError, IndexError):
                 continue
-            mask, per_byte = _masks(masks, byte)
+            mask, per_byte = _masks(masks)
             ops = oplists[0] if oplists else []
             dir_out.append({'block': blk or 0, 'word': wort, 'byte': byte,
                             'mask': mask, 'masks': per_byte, 'fsw': fsw,

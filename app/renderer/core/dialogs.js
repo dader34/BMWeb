@@ -8,6 +8,9 @@
 const MODAL_FADE_MS = 160;
 const INPUT_SHAKE_MS = 350;
 
+/** Open modals, oldest first; only the last one gets the keys. */
+const modalStack = [];
+
 /**
  * @typedef {Object} ModalHandle
  * @property {HTMLElement} overlay
@@ -32,21 +35,38 @@ function openModal(html, { onKey, onClose, backdropValue } = {}) {
   const close = (val) => {
     overlay.classList.remove('show');
     window.removeEventListener('keydown', handler, true);
+    const at = modalStack.indexOf(overlay);
+    if (at >= 0) modalStack.splice(at, 1);
     setTimeout(() => overlay.remove(), MODAL_FADE_MS);
     if (onClose) onClose(val);
   };
   const handler = (e) => {
+    // Forget modals taken off the page without closing.
+    while (modalStack.length && !modalStack[modalStack.length - 1].isConnected)
+      modalStack.pop();
+    if (modalStack[modalStack.length - 1] !== overlay) return;
     if (onKey) return onKey(e, close);
     if (e.key === 'Escape') {
       e.preventDefault();
       close();
     }
   };
+  modalStack.push(overlay);
   window.addEventListener('keydown', handler, true);
   overlay.onclick = (e) => {
     if (e.target === overlay) close(backdropValue);
   };
   return { overlay, close };
+}
+
+/**
+ * Whether the keyboard focus is on a modal's Cancel button.
+ * @param {HTMLElement} overlay
+ * @returns {boolean}
+ */
+function onCancelButton(overlay) {
+  const cancel = overlay.querySelector('.modal-cancel');
+  return !!cancel && document.activeElement === cancel;
 }
 
 /**
@@ -90,7 +110,8 @@ function confirmDialog({
           } else if (e.key === 'Enter') {
             e.preventDefault();
             e.stopPropagation();
-            close(true);
+            // Enter on the focused Cancel button cancels.
+            close(!onCancelButton(overlay));
           }
         },
       }
@@ -235,7 +256,8 @@ function inputDialog({
           } else if (e.key === 'Enter') {
             e.preventDefault();
             e.stopPropagation();
-            submit();
+            if (onCancelButton(overlay)) close(null);
+            else submit();
           }
         },
       }

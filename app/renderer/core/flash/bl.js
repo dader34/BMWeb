@@ -931,6 +931,7 @@ const bl = {
   toSwapRing: blToSwapRing,
   overwriteBoot: blOverwriteBoot,
   STAMP_AT: blData.ring.stampAt,
+  HW_AT: BL_HW_AT,
   INSTALLER_FLAG: BL_INSTALLER_FLAG,
   BODY_VERSION: BL_BODY_VERSION,
   isCurrent: blIsCurrent,

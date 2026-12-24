@@ -3,10 +3,12 @@
  * DME with the live-tune build; Save keeps the open tables.
  *
  * - Every edit goes through tnWriteBytes, which is where live mode hooks in.
+ * - Never send a byte that was neither read from the car nor typed by the user.
  * - Writes outside the calibration are program code and wait for a reflash.
  */
 /* exported tnLiveBeat, tnLiveOpenItems, tnLiveBaselineKnown, tnLiveApplyStaged, tnLiveDropStaged, tnLiveItemBadge */
-/* exported tnLive, tnLiveInit, tnLiveToolbarHtml, tnLivePaint, tnLiveOnWrite, tnLiveDisarm, tnLiveFillTable */
+/* exported tnLive, tnLiveInit, tnLiveToolbarHtml, tnLivePaint, tnLiveOnWrite, tnLiveDisarm, tnLiveFillTable, tnLiveImageReplaced */
+/* exported TN_LIVE_UNREAD, tnLiveUnread, tnLiveReadFirst, tnLiveReset, tnLiveWholeRead, tnLiveLayEdits, tnLiveWhileBusy, tnLiveRestarted */
 
 /** Calibration start as an image offset. */
 const TN_CAL_START = 0x40000;
@@ -116,7 +118,7 @@ const tnLive = {
   ed: null,
   els: null,
   cell: 1,
-  suppressWrite: false, // set while folding in an ECU read-back
+  suppressWrite: false, // set while a write only repeats what the ECU holds
   note: '', // what the last edit could not do live
   progress: '', // current slow step on the ECU
   painted: false, // armed state the list's live dots were drawn for
@@ -124,11 +126,15 @@ const tnLive = {
   poked: new Set(), // cal offsets of pooled values edited in place
   staged: new Map(), // cal offset -> range held until Apply
   pumping: false,
-  readOffsets: null, // "start:end" cal ranges already read on demand
   saveAsked: false, // the DME will save open tables at key-off
   wholeRead: false, // image is a whole tune read off the ECU
   editedAt: 0,
   baseKnown: new Uint8Array(TN_CAL_LENGTH), // 1 per cal byte whose original has been read
+  seen: new Uint8Array(TN_CAL_LENGTH), // 1 per cal byte read from the ECU since arming
+  car: new Uint8Array(TN_CAL_LENGTH), // the seen bytes as the ECU holds them
+  due: new Uint8Array(TN_CAL_LENGTH), // the same once the queued edits are sent
+  turn: Promise.resolve(), // the running wire step; the next one waits for it
+  steps: 0, // wire steps running or waiting
   link: 'up', // 'lost' while the DME is out of reach
   why: 'silent', // 'ignition', 'cable' or 'silent'
   probe: null, // the outstanding state read
@@ -300,24 +306,147 @@ function tnLiveConnectingModal(title) {
 }
 
 /**
- * Run a step that holds the wire, shown as busy; the step sets any error.
+ * Run a step that holds the wire, after any running one; the step sets any error.
+ * Never start one from inside another and wait for it.
  * @template T
  * @param {string} progress - status text ('' for "syncing…")
  * @param {() => Promise<T>} fn
+ * @param {boolean} [keepError] - leave the shown error up
  * @returns {Promise<T>}
  */
-async function tnLiveWhileBusy(progress, fn) {
+async function tnLiveWhileBusy(progress, fn, keepError = false) {
+  const before = tnLive.turn;
+  let end;
+  tnLive.turn = new Promise((resolve) => {
+    end = resolve;
+  });
+  tnLive.steps++;
   tnLive.busy = true;
-  tnLive.error = null;
+  tnLivePaint();
+  await before;
+  if (!keepError) tnLive.error = null;
   tnLive.progress = progress;
   tnLivePaint();
   try {
     return await fn();
   } finally {
-    tnLive.busy = false;
+    tnLive.steps--;
+    tnLive.busy = tnLive.steps > 0;
     tnLive.progress = '';
+    end();
     tnLivePaint();
   }
+}
+
+/** Shown when an edit is refused because its values were never read. */
+const TN_LIVE_UNREAD =
+  'not changed: these values have not been read from the ECU yet. Enter the edit again once they show.';
+
+/**
+ * Take calibration bytes as what the ECU holds, with nothing queued.
+ * @param {number} offset - calibration offset
+ * @param {Uint8Array} bytes
+ * @returns {void}
+ */
+function tnLiveHold(offset, bytes) {
+  tnLive.car.set(bytes, offset);
+  tnLive.due.set(bytes, offset);
+  tnLive.seen.fill(1, offset, offset + bytes.length);
+}
+
+/**
+ * Whether every byte of a calibration range has been read from the ECU.
+ * @param {number} offset
+ * @param {number} length
+ * @returns {boolean}
+ */
+function tnLiveSeen(offset, length) {
+  for (let i = offset; i < offset + length; i++)
+    if (!tnLive.seen[i]) return false;
+  return true;
+}
+
+/**
+ * Put bytes read from the ECU into the image, keeping edits not sent yet.
+ * @param {number} offset - calibration offset
+ * @param {Uint8Array} bytes
+ * @returns {boolean} whether image bytes changed
+ */
+function tnLiveTake(offset, bytes) {
+  const { seen, car, due } = tnLive;
+  const bin = tuningState.bin;
+  let changed = false;
+  for (let i = 0; i < bytes.length; i++) {
+    const at = offset + i;
+    const shown = TN_CAL_START + at;
+    const queued = seen[at] && due[at] !== car[at];
+    const edited = seen[at] && bin[shown] !== due[at];
+    car[at] = bytes[i];
+    seen[at] = 1;
+    if (queued) continue;
+    due[at] = bytes[i];
+    if (edited || bin[shown] === bytes[i]) continue;
+    bin[shown] = bytes[i];
+    changed = true;
+  }
+  return changed;
+}
+
+/**
+ * Put a range back to bytes read from the ECU, edits included.
+ * @param {number} offset - calibration offset
+ * @param {Uint8Array} bytes
+ * @returns {void}
+ */
+function tnLiveReset(offset, bytes) {
+  tnLive.seen.fill(0, offset, offset + bytes.length);
+  tnLiveTake(offset, bytes);
+}
+
+/**
+ * Mark the image as a whole tune read from the ECU, live edits included.
+ * @returns {void}
+ */
+function tnLiveWholeRead() {
+  tnLive.wholeRead = true;
+  tnLiveHold(0, tuningState.bin.slice(TN_CAL_START, TN_CAL_END));
+}
+
+/**
+ * Lay the edits running on the ECU over bytes read from its calibration.
+ * @param {LiveTune} lt
+ * @param {number} offset - calibration offset of the bytes
+ * @param {Uint8Array} bytes - changed in place
+ * @param {Map<number, Uint8Array>} pool - values with RAM of their own
+ * @returns {Promise<number>} how many tables and values were laid over
+ */
+async function tnLiveLayEdits(lt, offset, bytes, pool) {
+  const end = offset + bytes.length;
+  let laid = 0;
+  const lay = (at, part) => {
+    let differs = false;
+    for (let i = 0; i < part.length; i++) {
+      const to = at + i - offset;
+      if (to < 0 || to >= bytes.length || bytes[to] === part[i]) continue;
+      bytes[to] = part[i];
+      differs = true;
+    }
+    return differs;
+  };
+  for (const [at, value] of pool)
+    if (at < end && offset < at + value.length && lay(at, value)) {
+      tnLive.poked.add(at);
+      laid++;
+    }
+  // The ECU reads the first slot covering a range, so that one goes on last.
+  const open = lt.tables
+    .filter((t) => t.offset < end && offset < t.offset + t.length)
+    .sort((a, b) => b.slot - a.slot);
+  for (const t of open) {
+    lay(t.offset, await lt.readTable(t, 0, t.length));
+    laid++;
+  }
+  return laid;
 }
 
 /**
@@ -379,8 +508,6 @@ async function tnLiveConnect(rejoin) {
       const image = new Uint8Array(TN_CAL_END);
       image.fill(0xff, TN_CAL_START); // unread = erased flash
       tnAdoptImage(image, TN_LIVE_IMAGE);
-      tnLive.readOffsets = new Set();
-      tnLive.wholeRead = false;
       if (tnLive.ed) {
         tnShowLoadedImage(tnLive.ed);
         tnBuildCoverage();
@@ -399,8 +526,20 @@ async function tnLiveConnect(rejoin) {
     await lt.adopt(); // tables the DME already has open
     tnLive.saveAsked = await lt.saveAsked();
     // The calibration may have been saved over: forget earlier reads.
-    if (tnLive.readOffsets) tnLive.readOffsets = new Set();
     tnLive.baseKnown.fill(0);
+    tnLive.seen.fill(0);
+    if (tnLive.wholeRead) {
+      const stored = tuningState.orig.slice(TN_CAL_START, TN_CAL_END);
+      tnLiveHold(0, stored);
+      for (const t of lt.tables)
+        tnLive.seen.fill(0, t.offset, t.offset + t.length);
+      for (const [at, value] of lt.pokes)
+        if (value.some((v, i) => v !== stored[at + i]))
+          tnLive.seen.fill(0, at, at + value.length);
+    }
+    tnLive.pending.clear();
+    tnLive.staged.clear();
+    tnLive.poked.clear();
     tnLive.lt = lt;
     tnLive.note = '';
     tnLive.armed = true;
@@ -410,6 +549,7 @@ async function tnLiveConnect(rejoin) {
     clearTimeout(tnLive.beatTimer);
     tnLive.beatTimer = setTimeout(tnLiveBeat, TN_LIVE_BEAT_MS);
     tnLiveRemember(true);
+    tnLiveReloadOpen();
   } catch (e) {
     // Cancel or no live-tune build: stop rejoining. Other errors retry next load.
     if (
@@ -430,14 +570,32 @@ async function tnLiveConnect(rejoin) {
 }
 
 /**
- * Disarm: close the DME's open tables (best effort) and drop the link.
+ * Forget what was read into, or queued from, an image that is being replaced.
+ * @returns {void}
+ */
+function tnLiveImageReplaced() {
+  tnLive.wholeRead = false;
+  tnLive.seen.fill(0);
+  tnLive.staged.clear();
+  tnLive.pending.clear();
+}
+
+/** Shown when the edits on the ECU could not be taken off at disarm. */
+const TN_LIVE_LEFT_ON =
+  'LIVE is off, but the ECU did not answer: edits already sent stay on it until the ignition is switched off';
+
+/**
+ * Disarm: take every edit off the ECU and drop the link.
  * @returns {Promise<void>}
  */
 async function tnLiveDisarm() {
   const lt = tnLive.lt;
   const lost = tnLive.link === 'lost';
+  const had = !!lt && lt.tables.length + tnLive.poked.size > 0;
   tnLiveRemember(false);
   tnLive.staged.clear();
+  tnLive.pending.clear();
+  tnLive.poked.clear();
   tnLive.armed = false;
   tnLive.lt = null;
   tnLive.error = null;
@@ -445,13 +603,20 @@ async function tnLiveDisarm() {
   clearTimeout(tnLive.beatTimer);
   if (tuningState.liveOnly) tnLiveShowOpenOnly(false);
   tnLivePaint();
-  if (lt && lt.tables.length && !lost) {
+  // Values edited in place hold no table, so ask even with none open.
+  if (!lt || !(had || lt.canSpan())) return;
+  if (lost) {
+    if (had) tnLive.error = TN_LIVE_LEFT_ON;
+    tnLivePaint();
+    return;
+  }
+  await tnLiveWhileBusy('', async () => {
     try {
       await lt.closeAll();
     } catch (e) {
-      /* wire may be gone */
+      if (had) tnLive.error = TN_LIVE_LEFT_ON;
     }
-  }
+  });
 }
 
 /**
@@ -498,6 +663,76 @@ function tnLiveCellWidth(item) {
 }
 
 /**
+ * The calibration ranges of the items owning a span of the image.
+ * @param {number} address - image offset
+ * @param {number} length
+ * @returns {Array<{offset:number, length:number, cell:1|2, table:boolean}>}
+ */
+function tnLiveRanges(address, length) {
+  const ranges = new Map();
+  const cells = new Map();
+  const end = Math.min(TN_CAL_END, address + length);
+  for (let a = Math.max(TN_CAL_START, address); a < end; a++) {
+    const r = tnLiveRangeAt(a, cells);
+    if (r) ranges.set(r.offset, r);
+  }
+  return [...ranges.values()];
+}
+
+/**
+ * Whether an edit would send values never read from the ECU.
+ * @param {number} address - image offset
+ * @param {number} length
+ * @returns {boolean}
+ */
+function tnLiveUnread(address, length) {
+  if (!tnLive.armed || !tnLive.lt || tnLive.suppressWrite) return false;
+  return tnLiveRanges(address, length).some(
+    (r) => !tnLiveSeen(r.offset, r.length)
+  );
+}
+
+/**
+ * Read the items owning a span from the ECU, then repaint.
+ * @param {number} address - image offset
+ * @param {number} length
+ * @returns {Promise<void>}
+ */
+async function tnLiveReadFirst(address, length) {
+  if (tnLive.link === 'lost') return;
+  let filled = false;
+  for (const r of tnLiveRanges(address, length)) {
+    const start = TN_CAL_START + r.offset;
+    if (tnLiveSeen(r.offset, r.length)) continue;
+    if (await tnLiveFillRange({ start, end: start + r.length })) filled = true;
+  }
+  if (!filled || !tnLive.ed) return;
+  tnTableRefreshOpen();
+  tnRenderDefs(tnLive.ed);
+}
+
+/**
+ * Read the open table from the ECU again and repaint it.
+ * @returns {Promise<void>}
+ */
+async function tnLiveReloadOpen() {
+  if (typeof tnOpenTable === 'undefined' || !tnOpenTable) return;
+  await tnLiveFillTable(tnOpenTable.item);
+  tnTableRefreshOpen();
+}
+
+/**
+ * Queue a range for sending, as the image holds it now.
+ * @param {{offset:number,length:number,cell:1|2}} r
+ * @returns {void}
+ */
+function tnLiveQueue(r) {
+  const start = TN_CAL_START + r.offset;
+  tnLive.due.set(tuningState.bin.slice(start, start + r.length), r.offset);
+  tnLive.pending.set(r.offset, r);
+}
+
+/**
  * Queue an image write for sending to the DME (fire and forget).
  * @param {number} address - image offset
  * @param {number} length
@@ -505,16 +740,11 @@ function tnLiveCellWidth(item) {
  */
 function tnLiveOnWrite(address, length) {
   if (!tnLive.armed || !tnLive.lt) return;
-  if (tnLive.suppressWrite) return; // a read-back, not an edit
+  if (tnLive.suppressWrite) return; // the ECU holds this already
   tnLive.editedAt = Date.now();
   // A bulk write may span several tables.
-  const ranges = new Map();
-  const cells = new Map();
-  for (let a = address; a < address + length; a++) {
-    const r = tnLiveRangeAt(a, cells);
-    if (r) ranges.set(r.offset, r);
-  }
-  if (!ranges.size) {
+  const ranges = tnLiveRanges(address, length);
+  if (!ranges.length) {
     if (address < TN_CAL_END && address + length > TN_CAL_START) {
       tnLive.error = 'edit outside any defined table is not sent live';
       tnLivePaint();
@@ -522,7 +752,7 @@ function tnLiveOnWrite(address, length) {
     return;
   }
   let locked = false;
-  for (const r of ranges.values()) {
+  for (const r of ranges) {
     if (
       TN_LIVE_LOCKED.some(
         ([lo, hi]) => r.offset < hi && r.offset + r.length > lo
@@ -536,7 +766,7 @@ function tnLiveOnWrite(address, length) {
       tnTableStages(TN_CAL_START + r.offset, r.length)
     )
       tnLive.staged.set(r.offset, r); // sent on Apply
-    else tnLive.pending.set(r.offset, r);
+    else tnLiveQueue(r);
   }
   if (locked) {
     tnLive.error =
@@ -551,7 +781,7 @@ function tnLiveOnWrite(address, length) {
  * @returns {void}
  */
 function tnLiveApplyStaged() {
-  for (const [offset, r] of tnLive.staged) tnLive.pending.set(offset, r);
+  for (const r of tnLive.staged.values()) tnLiveQueue(r);
   tnLive.staged.clear();
   tnLivePump();
 }
@@ -607,14 +837,34 @@ async function tnLiveSync(ranges) {
  * @returns {Promise<void>}
  */
 async function tnLiveSend(ranges) {
+  const lt = tnLive.lt;
+  if (!lt) return; // disarmed while waiting
+  // No update reload while edits go to the ECU.
+  const release = typeof navHoldReload === 'function' ? navHoldReload() : null;
   try {
-    const lt = tnLive.lt;
+    return await tnLiveSendHeld(lt, ranges);
+  } finally {
+    if (release) release();
+  }
+}
+
+/**
+ * Send the ranges; see tnLiveSend.
+ * @param {object} lt - the live link the send started on
+ * @param {Array<{offset: number, length: number}>} ranges
+ * @returns {Promise<void>}
+ */
+async function tnLiveSendHeld(lt, ranges) {
+  let unread = false;
+  try {
     let moved = false;
     for (const r of ranges) {
-      const want = tuningState.bin.slice(
-        TN_CAL_START + r.offset,
-        TN_CAL_START + r.offset + r.length
-      );
+      if (tnLive.lt !== lt) return;
+      if (!tnLiveSeen(r.offset, r.length)) {
+        unread = true;
+        continue;
+      }
+      const want = tnLive.due.slice(r.offset, r.offset + r.length);
       // A pooled value is written in place, taking no slot.
       if (
         lt.canSpan() &&
@@ -623,10 +873,19 @@ async function tnLiveSend(ranges) {
         !lt.tables.some((t) => t.offset === r.offset && t.length === r.length)
       ) {
         if (await lt.poke(r.offset, want)) tnLive.poked.add(r.offset);
+        tnLive.car.set(want, r.offset);
         continue;
       }
       const table = await lt.open(r.offset, r.length);
-      await lt.sync(table, want, r.cell);
+      try {
+        await lt.sync(table, want, r.cell);
+        tnLive.car.set(want, r.offset);
+      } catch (e) {
+        // Part of it may have been written.
+        if (table.shadow && table.shadow.length === r.length)
+          tnLive.car.set(table.shadow, r.offset);
+        throw e;
+      }
       await tnLiveReadBack(table);
       if (lt.canSpan()) {
         // Back to the stored values: free the slot.
@@ -642,10 +901,15 @@ async function tnLiveSend(ranges) {
         if (was && was.offset !== r.offset) moved = true;
       }
     }
+    if (tnLive.lt !== lt) return;
     tnLive.note = lt.canSpan()
       ? await tnLiveRewatch()
       : tnLiveOldNote(ranges, moved);
+    if (unread)
+      tnLive.error =
+        'not sent: the rest of this table has not been read from the ECU';
   } catch (e) {
+    if (tnLive.lt !== lt) return; // disarmed meanwhile: nothing to keep
     tnLive.error = (e && e.message) || String(e) || 'the live sync failed';
     if (e instanceof LtError && e.code === 'lost') {
       await tnLiveRestarted();
@@ -911,12 +1175,17 @@ async function tnLiveDiscard() {
   const lt = tnLive.lt;
   if (!lt || tnLive.busy || !(lt.tables.length || tnLive.poked.size)) return;
   const own = (off) => lt.singles && lt.singles.pool.get(off);
-  const open = [
-    ...lt.tables.map((t) => ({ offset: t.offset, length: t.length })),
+  const ranges = new Map();
+  for (const r of [
+    ...lt.tables,
     ...[...tnLive.poked]
       .filter(own)
       .map((offset) => ({ offset, length: own(offset).length })),
-  ];
+    ...tnLive.pending.values(),
+    ...tnLive.staged.values(),
+  ])
+    ranges.set(`${r.offset}:${r.length}`, r);
+  const open = [...ranges.values()];
   const ok = await confirmDialog({
     title: 'Discard the live edits?',
     body: `<p>${open.length} edit${open.length === 1 ? '' : 's'} on the ECU will go back to the values its calibration holds. This cannot be undone.</p>`,
@@ -929,20 +1198,20 @@ async function tnLiveDiscard() {
       tnLive.pending.clear();
       tnLive.staged.clear();
       tnLive.poked.clear();
+      // Closing refills every value with RAM of its own: read them again.
+      const pool = lt.singles ? lt.singles.pool : [];
       await lt.closeAll();
+      for (const [at, value] of pool)
+        tnLive.seen.fill(0, at, at + value.length);
       if (tnLive.saveAsked) {
         await lt.askSave(false);
         tnLive.saveAsked = false;
       }
-      tnLive.suppressWrite = true;
-      try {
-        for (const r of open) {
-          const stock = await lt.readCal(r.offset, r.length);
-          tuningState.bin.set(stock, TN_CAL_START + r.offset);
-          tnLiveBaseline(TN_CAL_START + r.offset, stock);
-        }
-      } finally {
-        tnLive.suppressWrite = false;
+      for (const r of open) tnLive.seen.fill(0, r.offset, r.offset + r.length);
+      for (const r of open) {
+        const stock = await lt.readCal(r.offset, r.length);
+        tnLiveReset(r.offset, stock);
+        tnLiveBaseline(TN_CAL_START + r.offset, stock);
       }
       tnLive.note = '';
     } catch (e) {
@@ -1054,15 +1323,25 @@ async function tnLiveLine() {
  */
 async function tnLiveRestarted() {
   if (!tnLive.lt) return;
+  const had =
+    tnLive.lt.tables.length +
+    tnLive.poked.size +
+    tnLive.pending.size +
+    tnLive.staged.size;
   try {
     await tnLive.lt.resync();
     tnLive.poked.clear();
     tnLive.saveAsked = false;
-    tnLive.readOffsets = new Set();
+    tnLive.seen.fill(0);
     tnLive.baseKnown.fill(0);
     tnLive.wholeRead = false;
     tnLive.pending.clear();
+    tnLive.staged.clear();
     tnLive.error = null;
+    if (had)
+      tnLive.note =
+        ' · the ECU restarted: edits it had not saved are gone, and values are read again when opened';
+    tnLiveReloadOpen();
   } catch (e2) {
     tnLive.armed = false;
     tnLive.lt = null;
@@ -1082,7 +1361,6 @@ async function tnLiveFillTable(item) {
     typeof tnItemByteRange !== 'function'
   )
     return false;
-  if (!tnLive.readOffsets) tnLive.readOffsets = new Set();
   const ranges = [];
   try {
     ranges.push(tnItemByteRange(item));
@@ -1116,97 +1394,121 @@ async function tnLiveFillTable(item) {
 }
 
 /**
+ * The open table holding a whole calibration range, if any.
+ * @param {LiveTune} lt
+ * @param {number} offset
+ * @param {number} length
+ * @returns {object|undefined}
+ */
+function tnLiveOpenOver(lt, offset, length) {
+  return lt.tables.find(
+    (t) => t.offset <= offset && offset + length <= t.offset + t.length
+  );
+}
+
+/**
  * Read one calibration span from the DME into the image, unless already read.
  * @param {{start:number, end:number}} range - image offsets
  * @returns {Promise<boolean>} whether image bytes changed
  */
 async function tnLiveFillRange(range) {
   if (!tnLive.armed || !tnLive.lt) return false;
-  const start = Math.max(TN_CAL_START, range.start);
-  const end = Math.min(TN_CAL_END, range.end);
-  if (end <= start) return false;
-  const key = `${start}:${end}`;
+  const offset = Math.max(TN_CAL_START, range.start) - TN_CAL_START;
+  const length = Math.min(TN_CAL_END, range.end) - TN_CAL_START - offset;
+  if (length <= 0) return false;
+  if (!tnLiveOpenOver(tnLive.lt, offset, length) && tnLiveSeen(offset, length))
+    return false;
+  return tnLiveWhileBusy('', () => tnLiveFillRead(offset, length), true);
+}
+
+/**
+ * Read for `tnLiveFillRange`.
+ * @param {number} offset - calibration offset
+ * @param {number} length
+ * @returns {Promise<boolean>} whether image bytes changed
+ */
+async function tnLiveFillRead(offset, length) {
+  const lt = tnLive.lt;
+  if (!lt) return false;
+  const start = TN_CAL_START + offset;
   // An open range's live value is in its RAM mirror, not the calibration.
-  let open = tnLive.lt.tables.find(
-    (t) =>
-      TN_CAL_START + t.offset <= start &&
-      end <= TN_CAL_START + t.offset + t.length
-  );
+  let open = tnLiveOpenOver(lt, offset, length);
   // Read a mirror only if the DME still holds the table; after a key cycle it is random RAM.
   if (open) {
     let held;
     try {
-      held = await tnLive.lt.inSync();
+      held = await lt.inSync();
     } catch (e) {
       held = false;
     }
     if (!held) {
       await tnLiveRestarted();
-      tnLivePaint();
       if (!tnLive.lt) return false;
       open = undefined;
     }
   }
-  if (!open && (tnLive.wholeRead || tnLive.readOffsets.has(key))) return false;
-  // Keep the status line's error across a read.
-  const error = tnLive.error;
-  return tnLiveWhileBusy('', () =>
-    tnLiveFillRead(open, start, end, key, error)
-  );
-}
-
-/**
- * Read for `tnLiveFillRange`.
- * @param {object|undefined} open - open table holding the span
- * @param {number} start - image offset
- * @param {number} end
- * @param {string} key - entry in `readOffsets`
- * @param {string|null} error - status error to keep
- * @returns {Promise<boolean>} whether image bytes changed
- */
-async function tnLiveFillRead(open, start, end, key, error) {
-  tnLive.error = error;
-  let filled = false;
+  if (!open && tnLiveSeen(offset, length)) return false;
+  const stored = async () => {
+    // ROMX address equals the image offset here.
+    const bytes = await ms45ReadMemory(start, start + length - 1, 'ROMX');
+    if (!bytes || bytes.length !== length)
+      throw new Error('the read stopped early');
+    return Uint8Array.from(bytes);
+  };
   try {
     let bytes;
+    let base = null;
     if (open) {
-      const rel = start - (TN_CAL_START + open.offset);
-      bytes = await tnLive.lt.readTable(open, rel, end - start);
+      bytes = await lt.readTable(open, offset - open.offset, length);
       // On the blank image, also read the stored original.
-      if (tnLiveBlankImage() && !tnLive.baseKnown[start - TN_CAL_START])
-        tnLiveBaseline(start, await ms45ReadMemory(start, end - 1, 'ROMX'));
+      if (tnLiveBlankImage() && !tnLive.baseKnown[offset])
+        base = await stored();
     } else {
-      // ROMX address equals the image offset here.
-      bytes = await ms45ReadMemory(start, end - 1, 'ROMX');
+      base = await stored();
+      bytes = base.slice();
+      await tnLiveLayEdits(lt, offset, bytes, lt.pokes || new Map());
     }
-    if (bytes && bytes.length) {
-      tnLive.suppressWrite = true;
-      try {
-        for (let i = 0; i < bytes.length; i++) {
-          // Only on a real change, or the caller's re-render would loop.
-          if (tuningState.bin[start + i] !== bytes[i]) filled = true;
-          tuningState.bin[start + i] = bytes[i];
-        }
-      } finally {
-        tnLive.suppressWrite = false;
-      }
-      if (!open) {
-        tnLive.readOffsets.add(key); // cache flash reads; mirrors re-read
-        tnLiveBaseline(start, bytes);
-      }
-      if (tnLive.ed) {
-        if (typeof tnRecountChanges === 'function') tnRecountChanges();
-        tnLive.ed.hex.refresh();
-      }
+    if (tnLive.lt !== lt) return false;
+    const replaced =
+      ' · edits that were not on the ECU were replaced by the values it holds';
+    if (tnLiveReplaces(offset, bytes) && !tnLive.note.includes(replaced))
+      tnLive.note += replaced;
+    if (base) tnLiveBaseline(start, base);
+    const filled = tnLiveTake(offset, bytes);
+    if (tnLive.ed) {
+      if (typeof tnRecountChanges === 'function') tnRecountChanges();
+      tnLive.ed.hex.refresh();
     }
+    return filled;
   } catch (e) {
     tnLive.error = `could not read the map from the ECU: ${(e && e.message) || e}`;
+    return false;
   }
-  return filled;
 }
 
 /**
- * Copy an open table's mirror from the DME into the image, without a live write.
+ * Whether reading a range for the first time replaces edits in the image.
+ * @param {number} offset - calibration offset
+ * @param {Uint8Array} bytes - as the ECU holds them
+ * @returns {boolean}
+ */
+function tnLiveReplaces(offset, bytes) {
+  const { bin, orig } = tuningState;
+  if (!orig) return false;
+  for (let i = 0; i < bytes.length; i++) {
+    const at = TN_CAL_START + offset + i;
+    if (
+      !tnLive.seen[offset + i] &&
+      bin[at] !== orig[at] &&
+      bin[at] !== bytes[i]
+    )
+      return true;
+  }
+  return false;
+}
+
+/**
+ * Copy an open table's mirror from the DME into the image, keeping newer edits.
  * @param {{slot:number,offset:number,length:number}} table
  * @returns {Promise<void>}
  */
@@ -1214,15 +1516,13 @@ async function tnLiveReadBack(table) {
   if (!tnLive.lt || !tuningState.bin) return;
   const mirror = tnLive.lt.tables.find((t) => t.slot === table.slot);
   if (!mirror) return;
-  const bytes = await tnLive.lt.readTable(mirror, 0, table.length);
-  tnLive.suppressWrite = true;
-  try {
-    for (let i = 0; i < bytes.length; i++)
-      tuningState.bin[TN_CAL_START + table.offset + i] = bytes[i];
-  } finally {
-    tnLive.suppressWrite = false;
-  }
+  const lt = tnLive.lt;
+  const bytes = await lt.readTable(mirror, 0, table.length);
+  if (tnLive.lt !== lt) return;
+  const changed = tnLiveTake(table.offset, bytes);
   if (tnLive.ed) {
+    if (changed && typeof tnTableRefreshOpen === 'function')
+      tnTableRefreshOpen();
     if (typeof tnRecountChanges === 'function') tnRecountChanges();
     tnLive.ed.hex.refresh();
     if (tuningState.openTable && typeof tnRenderDefs === 'function')
@@ -1291,6 +1591,7 @@ function tnLiveInit(ed) {
   tnLive.busy = false;
   tnLive.error = null;
   tnLive.pending.clear();
+  tnLive.staged.clear();
   tnLive.poked.clear();
   tnLive.link = 'up';
   clearTimeout(tnLive.beatTimer);

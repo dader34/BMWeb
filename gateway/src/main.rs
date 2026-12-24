@@ -1,6 +1,8 @@
 //! The BMWeb gateway program: serves the car's Ethernet port to BMWeb in a
 //! small window that shows it is running, and hosts the programming engine.
-//! Closing the window stops both.
+//! Closing the window stops both, as does quitting or a signal to end.
+//!
+//! - One gateway runs per folder ([`home`]); a second one closes at once.
 //!
 //!   bmweb-gateway [--listen HOST:PORT] [--headless]
 
@@ -12,11 +14,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bmweb_gateway::psdz::{home, Engine, State};
+use bmweb_gateway::psdz::{home, installed, Engine, State};
 use bmweb_gateway::psdzdata::{downloaded_size, remove_downloaded};
-use bmweb_gateway::setup::{Installer, Step, DOWNLOAD_MB};
+use bmweb_gateway::setup::{adopt, Installer, Step, DOWNLOAD_MB};
 use bmweb_gateway::update::{Phase, Updater, VERSION};
-use bmweb_gateway::{run, Options, Shared, Status, DEFAULT_LISTEN};
+use bmweb_gateway::{instance_lock, run, Options, Shared, Status, DEFAULT_LISTEN};
 use eframe::egui;
 
 mod appicon;
@@ -122,6 +124,78 @@ fn tidy(data: Option<&Path>, keep: bool) {
     }
 }
 
+/// What ends with the gateway: the engine, and downloads not to be kept.
+struct Closing {
+    engine: Arc<Engine>,
+    keep: Arc<AtomicBool>,
+    /// whether this gateway holds its folder's lock, so the files are its own
+    owner: bool,
+    done: tokio::sync::Mutex<bool>,
+}
+
+impl Closing {
+    /// Stops the engine and tidies up, once; a second caller waits for the first.
+    async fn close(&self) {
+        let mut done = self.done.lock().await;
+        if *done {
+            return;
+        }
+        self.engine.stop().await;
+        if self.owner {
+            tidy(
+                self.engine.data_dir().as_deref(),
+                self.keep.load(Ordering::Relaxed),
+            );
+        }
+        *done = true;
+    }
+}
+
+/// Waits until the system asks the program to end.
+async fn asked_to_end() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let kinds = [
+            SignalKind::terminate(),
+            SignalKind::interrupt(),
+            SignalKind::hangup(),
+        ];
+        let mut signals: Vec<_> = kinds.into_iter().filter_map(|k| signal(k).ok()).collect();
+        if signals.is_empty() {
+            return std::future::pending().await;
+        }
+        let any = signals.iter_mut().map(|s| Box::pin(s.recv()));
+        futures_util::future::select_all(any).await;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Tells the user another gateway already runs, then exits.
+fn already_running() -> ! {
+    let text = "BMWeb gateway is already running. This second one closes.";
+    eprintln!("{text}");
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (text, title) = (wide(text), wide("BMWeb gateway"));
+        // SAFETY: both strings end in a zero and outlive the call; no owner window.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONINFORMATION,
+            );
+        }
+    }
+    std::process::exit(1)
+}
+
 /// Starts the installed program with this run's arguments, then exits.
 fn start_again(program: Option<&Path>) -> ! {
     if let Some(program) = program {
@@ -180,10 +254,23 @@ fn main() {
             _ => usage(),
         }
     }
+    // one gateway per folder: a second one would clear away the first one's files
+    let lock = match instance_lock(&home()) {
+        Ok(Some(lock)) => Some(lock),
+        Ok(None) => already_running(),
+        Err(e) => {
+            eprintln!("the gateway's folder cannot be locked ({e}): nothing in it is tidied up");
+            None
+        }
+    };
     let status: Shared = Arc::new(Mutex::new(Status {
         echo: headless,
         ..Status::default()
     }));
+    if lock.is_some() {
+        // a setup an earlier version finished, found whole
+        adopt(&installed());
+    }
     let engine = Engine::from_env(status.clone());
     opts.psdz = Some(engine.clone());
     let installer = Installer::new(status.clone(), engine.clone());
@@ -194,8 +281,16 @@ fn main() {
         settings.port = None;
     }
     let keep = Arc::new(AtomicBool::new(settings.keep));
-    // files left by a run that could not tidy up
-    tidy(engine.data_dir().as_deref(), keep.load(Ordering::Relaxed));
+    let closing = Arc::new(Closing {
+        engine: engine.clone(),
+        keep: keep.clone(),
+        owner: lock.is_some(),
+        done: tokio::sync::Mutex::new(false),
+    });
+    if closing.owner {
+        // files left by a run that could not tidy up
+        tidy(engine.data_dir().as_deref(), keep.load(Ordering::Relaxed));
+    }
     let runtime = tokio::runtime::Runtime::new().expect("the async runtime starts");
     if headless {
         runtime.block_on(async {
@@ -209,13 +304,21 @@ fn main() {
             }
             tokio::select! {
                 _ = run(opts, status.clone()) => {}
-                _ = tokio::signal::ctrl_c() => {}
+                _ = asked_to_end() => {}
             }
-            engine.stop().await;
+            closing.close().await;
         });
-        tidy(engine.data_dir().as_deref(), keep.load(Ordering::Relaxed));
         std::process::exit(1);
     }
+    // a signal to end closes the gateway as the window does
+    runtime.spawn({
+        let closing = closing.clone();
+        async move {
+            asked_to_end().await;
+            closing.close().await;
+            std::process::exit(1);
+        }
+    });
     let serving = runtime.spawn(run(opts.clone(), status.clone()));
     let updater = Updater::new(status.clone(), Some(engine.clone()), settings.auto_update);
     runtime.spawn(updater.clone().run());
@@ -238,6 +341,7 @@ fn main() {
         Box::new({
             let (engine, keep) = (engine.clone(), keep.clone());
             let (updater, restart) = (updater.clone(), restart.clone());
+            let closing = closing.clone();
             let tasks = runtime.handle().clone();
             move |made| {
                 theme::apply(&made.egui_ctx);
@@ -256,6 +360,7 @@ fn main() {
                     engine,
                     installer,
                     keep,
+                    closing,
                     updater,
                     restart,
                     icon: None,
@@ -264,11 +369,12 @@ fn main() {
             }
         }),
     );
-    runtime.block_on(engine.stop());
-    tidy(engine.data_dir().as_deref(), keep.load(Ordering::Relaxed));
+    runtime.block_on(closing.close());
     if restart.load(Ordering::SeqCst) {
         // the port must be free before the new program binds it
         runtime.shutdown_timeout(Duration::from_secs(5));
+        // and the folder free before it looks for another gateway
+        drop(lock);
         start_again(updater.program());
     }
     if let Err(e) = shown {
@@ -315,6 +421,8 @@ struct Window {
     installer: Arc<Installer>,
     /// keep downloaded files after closing
     keep: Arc<AtomicBool>,
+    /// what ends with the window
+    closing: Arc<Closing>,
     /// downloaded files there now, and their bytes
     stored: (usize, u64),
     counted: Instant,
@@ -626,5 +734,11 @@ impl eframe::App for Window {
         if let Some(port) = move_to {
             self.serve_on(port);
         }
+    }
+
+    /// Runs when the window ends. On macOS, quitting the app ends the
+    /// program here, without returning from the window.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.tasks.block_on(self.closing.close());
     }
 }

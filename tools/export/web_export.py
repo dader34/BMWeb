@@ -382,7 +382,8 @@ def main():
         orphan_zips[sgbd] = make_zip(ecu_contents, compress=True)
         n_orphan += 1
 
-    # 2c. scripts with no SGBD of their name, and whole-vehicle scripts
+    # 2c. scripts with no SGBD of their name, and whole-vehicle scripts, which
+    # ship beside the job code of an SGBD that shares their name
     n_script = 0
     for d in sorted(glob.glob(os.path.join(T.TREE, "other", "*"))
                     + glob.glob(os.path.join(T.TREE, "vehicle", "*"))):
@@ -391,15 +392,21 @@ def main():
                 stem = (json.load(f).get("sgbd") or "").lower()
         except (OSError, ValueError):
             continue
-        if not stem or stem in ecu_zips or stem in orphan_zips:
+        vehicle = os.path.basename(os.path.dirname(d)) == "vehicle"
+        if not stem or stem in ecu_zips:
+            continue
+        if stem in orphan_zips and not vehicle:
             continue
         if not os.path.exists(os.path.join(d, "ipoexec.json.gz")):
             continue
-        if os.path.exists(os.path.join(d, "job-code.json.gz")):
+        if os.path.exists(os.path.join(d, "job-code.json.gz")) and not vehicle:
             continue  # a real SGBD: handled in step 2b
 
-        def dir_read(name, _d=d):
-            """`name` from this script's own tree folder, decompressed."""
+        def dir_read(name, _d=d, _stem=stem):
+            """`name` from data/ecu-src, else this script's folder, decompressed."""
+            src = _ecu_src_read(_stem, name)
+            if src is not None:
+                return src
             q = os.path.join(_d, name)
             if not os.path.exists(q):
                 return None
@@ -409,8 +416,9 @@ def main():
         ecu_contents, _counts = build_ecu_contents(stem, dir_read)
         if "ipoexec.json" not in ecu_contents:
             continue
+        if stem not in orphan_zips:
+            n_script += 1
         orphan_zips[stem] = make_zip(ecu_contents, compress=True)
-        n_script += 1
     ecu_zips.update(orphan_zips)
 
     # 2d. a row's own script under the row's code (see row_script_stems)

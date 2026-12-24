@@ -248,6 +248,22 @@ function logTracerMatch(d, log) {
 }
 
 /**
+ * Reads a series along rising times.
+ * @param {{t: number[], v: number[]}} s
+ * @returns {(t: number, prev: number) => number|null} the latest value at `t`;
+ *   null when not sampled yet, or neither lately nor since `prev`
+ */
+function logTracerReader(s) {
+  let k = -1;
+  return (t, prev) => {
+    while (k + 1 < s.t.length && s.t[k + 1] <= t) k++;
+    if (k < 0) return null;
+    const held = t - s.t[k] <= LOG_TRACER_STEP_MAX_MS || s.t[k] > prev;
+    return held ? s.v[k] : null;
+  };
+}
+
+/**
  * The run binned over the table: time per cell, a reading's mean, and the path.
  * @param {{series: Array<{t: number[], v: number[]}>}} log
  * @param {{rows: number, cols: number, x: {points: number[]}|null, y: {points: number[]}|null}} d
@@ -272,9 +288,11 @@ function logTracerBins(log, d, xi, yi, zi, from, to) {
   const zs = zi >= 0 ? log.series[zi] : null;
   const path = [];
   let total = 0;
-  const place = (axis, series, t, k, count) => {
+  const readX = xs && logTracerReader(xs);
+  const readY = ys && logTracerReader(ys);
+  const readZ = zs && logTracerReader(zs);
+  const place = (axis, v, count) => {
     if (count <= 1 || !axis) return 0;
-    const v = series === lead ? series.v[k] : logReplayValueAt(series, t);
     const p = ltAxisPosition(v, axis.points);
     return p ? Math.min(count - 1, Math.max(0, p.index)) : null;
   };
@@ -283,15 +301,16 @@ function logTracerBins(log, d, xi, yi, zi, from, to) {
     if (t < from || t > to) continue;
     const next = k + 1 < lead.t.length ? lead.t[k + 1] : t;
     const dt = Math.min(LOG_TRACER_STEP_MAX_MS, Math.max(0, next - t)) / 1000;
-    const col = xs ? place(d.x, xs, t, k, d.cols) : 0;
-    const row = ys ? place(d.y, ys, t, k, d.rows) : 0;
+    const prev = k ? lead.t[k - 1] : -Infinity;
+    const col = xs ? place(d.x, readX(t, prev), d.cols) : 0;
+    const row = ys ? place(d.y, readY(t, prev), d.rows) : 0;
     if (col == null || row == null) continue;
     path.push({ col, row, t });
     const cell = Math.round(row) * d.cols + Math.round(col);
     dwell[cell] += dt;
     total += dt;
     if (zs) {
-      const z = logReplayValueAt(zs, t);
+      const z = readZ(t, prev);
       if (z != null && Number.isFinite(z)) {
         sum[cell] += z * dt;
         weight[cell] += dt;

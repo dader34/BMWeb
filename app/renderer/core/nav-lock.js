@@ -1,14 +1,15 @@
 /**
  * @file Locks navigation while a control unit is being written, so the user
- * stays on the screen showing the write. The Flashing app sets the lock.
+ * stays on the screen showing the write. Shorter writes only hold off the
+ * reload for an app update.
  */
 
-/* exported navLocked, navSetLocked, navRefuse */
+/* exported navLocked, navSetLocked, navRefuse, navHoldReload, navReloadBlocked */
 
 const NAV_LOCK_NOTICE_MS = 4000;
 
 const NAV_LOCK_TEXT =
-  'A flash is running. Stay on this page until it has finished.';
+  'A write is running. Stay on this page until it has finished.';
 
 let _navLocked = false;
 
@@ -26,6 +27,29 @@ function navLocked() {
  */
 function navSetLocked(locked) {
   _navLocked = !!locked;
+}
+
+let _navReloadHolds = 0;
+
+/**
+ * Hold off the update reload while a write runs.
+ * @returns {() => void} call once when the write has ended
+ */
+function navHoldReload() {
+  _navReloadHolds++;
+  let held = true;
+  return () => {
+    if (held) _navReloadHolds--;
+    held = false;
+  };
+}
+
+/**
+ * Whether the page must not reload yet.
+ * @returns {boolean}
+ */
+function navReloadBlocked() {
+  return _navLocked || _navReloadHolds > 0;
 }
 
 /** @type {number|null} */
@@ -62,14 +86,15 @@ function navRefuse() {
 }
 
 if (typeof document !== 'undefined')
-  // Block top bar clicks, except the cable chip.
+  // Block top bar and phone tab bar clicks, except the cable chip.
   document.addEventListener(
     'click',
     (e) => {
       if (!navLocked()) return;
       const t = e.target;
       if (!t || typeof t.closest !== 'function') return;
-      if (!t.closest('.topbar') || t.closest('#link-status')) return;
+      if (!t.closest('.topbar, .mobile-tabbar') || t.closest('#link-status'))
+        return;
       e.preventDefault();
       e.stopImmediatePropagation();
       navLockNotice();
@@ -78,4 +103,10 @@ if (typeof document !== 'undefined')
   );
 
 if (typeof module !== 'undefined' && module.exports)
-  module.exports = { navLocked, navSetLocked, navRefuse };
+  module.exports = {
+    navLocked,
+    navSetLocked,
+    navRefuse,
+    navHoldReload,
+    navReloadBlocked,
+  };

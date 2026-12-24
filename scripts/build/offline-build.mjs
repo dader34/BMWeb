@@ -68,6 +68,10 @@ const ALL_VARIANTS = [
   { name: '-complete', dropWiring: false, dropParts: false, spdaten: true },
 ];
 const WANT = arg('variant', 'github'); // github = the two release-asset zips
+if (!['github', 'complete', 'all'].includes(WANT)) {
+  console.error(`error: no variant ${WANT}; choose from github, complete, all`);
+  process.exit(1);
+}
 const VARIANTS =
   WANT === 'complete'
     ? ALL_VARIANTS.filter((v) => !v.dropParts)

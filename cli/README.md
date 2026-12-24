@@ -378,7 +378,7 @@ set 1
 
 $ bmweb job ms450ds0 FS_LOESCHEN --gateway 192.168.1.9:6801
 FS_LOESCHEN on ms450ds0 is a write (it changes the module or drives something). Send it? [y/N] n
-FS_LOESCHEN on ms450ds0: not sent (a write needs --yes or a y answer)
+bmweb: FS_LOESCHEN on ms450ds0: not sent (a write needs --yes or a y answer)
 ```
 
 The question is asked here, on the driving machine, and a `n` means the
@@ -459,13 +459,14 @@ set 1
 
 $ bmweb job ms450ds0 FS_LOESCHEN
 FS_LOESCHEN on ms450ds0 is a write (it changes the module or drives something). Send it? [y/N] n
-FS_LOESCHEN on ms450ds0: not sent (a write needs --yes or a y answer)
+bmweb: FS_LOESCHEN on ms450ds0: not sent (a write needs --yes or a y answer)
 ```
 
 The write gate is the app's classifier (`isWriteJob`): a read token in the
 name wins, a write token makes a write, and an unknown name is a write.
 A write goes out only with `--yes` or a `y` on the terminal; without a
-terminal the answer is no. A write is never sent silently.
+terminal the answer is no. A write is never sent silently, and one that was
+not sent exits 1 with the reason on stderr.
 
 `--results` names the results to print, comma-separated and without regard
 to case. The job still runs whole -- the flag narrows what is shown, not

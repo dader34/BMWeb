@@ -519,6 +519,8 @@ export function etkAttributeSelector(opts, onResolve) {
       idOpen.hidden = true;
       return;
     }
+    // Only an introduction year picked as such dates the car to a month.
+    const prod = yearSel && yearSel === year && month ? v[2] : yearSel;
     picked = {
       chassis: state.chassis,
       mospid: v[3],
@@ -526,7 +528,8 @@ export function etkAttributeSelector(opts, onResolve) {
       body: state.body,
       steer: v[0],
       gear: v[1],
-      prod: v[2],
+      intro: v[2],
+      prod: prod || '',
     };
     idHint.textContent =
       `${dispChassis(picked.chassis)} · ${picked.model} · ` +
@@ -559,7 +562,16 @@ export function etkAttributeSelector(opts, onResolve) {
       loadVinIndex()
         .then((idx) => {
           prodEnds = etkProdEndYears(idx);
-          if (state.model && !selGear.disabled) selGear.onchange();
+          if (!state.model || selGear.disabled) return;
+          // Keep the year and month already picked.
+          const picks = [selYear, selMonth].map((s) => [s, etkSelValue(s)]);
+          selGear.onchange();
+          for (const [sel, val] of picks) {
+            const at = val && sel._vals ? sel._vals.indexOf(val) : -1;
+            if (at < 0) continue;
+            sel.selectedIndex = at + 1;
+            sel.onchange();
+          }
         })
         .catch(() => {});
     } catch (e) {

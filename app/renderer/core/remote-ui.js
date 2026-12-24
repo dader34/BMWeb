@@ -358,7 +358,7 @@ function showOwnerConsole(code, opts = {}) {
             : ''
         }
         <p>This writes to or activates hardware on the car. Allowing it covers
-        everything this one key press sends; the next key asks again.</p>`,
+        this job with this argument; anything else asks again.</p>`,
         actions: [
           { label: 'Allow', cls: 'primary', fn: () => resolve(true) },
           { label: 'Deny', cls: 'danger', fn: () => resolve(false) },

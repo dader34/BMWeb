@@ -104,7 +104,7 @@ async function quickIdentSweep(chassisId) {
     `Identifying every module on the ${dispChassis(id)}…`
   );
   const ch = await tryApi(`/api/chassis/${id}`, null, out);
-  if (!ch) return;
+  if (!ch || !alive()) return;
   const targets = sweepPlan(ch);
   const resolve = variantResolver();
 
@@ -129,6 +129,7 @@ async function quickIdentSweep(chassisId) {
     const row = addSweepRow(rows, targetLabel(t));
     const status = row.querySelector('.quick-status');
     const r = await resolveTargetSafe(t, resolve);
+    if (!alive()) return;
 
     if (r.state === 'absent') {
       absent++;
@@ -170,6 +171,7 @@ async function quickIdentSweep(chassisId) {
     let build = null;
     try {
       const job = await identJobFor(r.sgbd);
+      if (!alive()) return;
       if (job) {
         const d = await api(`/api/ecu/${r.sgbd}/run/${job}`, {
           method: 'POST',
@@ -207,6 +209,8 @@ async function quickIdentSweep(chassisId) {
     });
     progress();
   }
+  // left during the last module: leave the next screen alone
+  if (!alive()) return;
 
   const printBtn = out.querySelector('#quick-print');
   if (printBtn) {

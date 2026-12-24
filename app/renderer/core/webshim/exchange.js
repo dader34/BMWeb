@@ -72,6 +72,35 @@ const TRANSFER_ANSWER_MS = 3000;
 /** Gap before a flash block; the loader drops requests sent within 12 ms. */
 const TRANSFER_GAP_MS = 14;
 
+/** Format bit of a BMW-FAST or KWP2000* header that carries addresses. */
+const ADDRESSED_FORMAT = 0x80;
+
+/**
+ * Whether a frame answers the request: sent to the tester by the unit asked.
+ * Checked only where the header carries addresses; a request to every module
+ * is answered by any of them.
+ * @param {number[]} sent - The request as written.
+ * @param {number[]} frame - The checksum-verified frame.
+ * @param {CommParams} comm
+ * @returns {boolean}
+ */
+function answersRequest(sent, frame, comm) {
+  const c = conceptOf(comm);
+  if (c === 6) {
+    // The standard DS2 frame (length in byte 1) starts with the unit's address.
+    const al = comm && comm.answerLen;
+    const standard = !al || !al.length || al[0] === -1;
+    return !standard || frame[0] === sent[0];
+  }
+  if (c === 0x10d || isBmwFast(c)) {
+    if (!(sent[0] & ADDRESSED_FORMAT) || !(frame[0] & ADDRESSED_FORMAT))
+      return true;
+    if (frame[1] !== sent[2]) return false;
+    return isToEveryModule(sent, comm) || frame[2] === sent[1];
+  }
+  return true;
+}
+
 /**
  * Pull whatever the port has right now.
  * @callback PumpFn
@@ -84,11 +113,12 @@ const TRANSFER_GAP_MS = 14;
  * @param {number} timeoutMs - How long the ECU may take to start answering.
  * @param {PumpFn} pump
  * @param {CommParams} comm
- * @returns {Promise<number[]>} The checksum-verified answer frame.
+ * @param {(rest: number[]) => void} [keepRest] - Given the bytes read past the frame.
+ * @returns {Promise<number[]>} The checksum-verified answer frame from the unit asked.
  * @throws {Error} IFH-0003 when the echo never matches, IFH-0019 on a
  *   truncated or bad frame, IFH-0009 on silence.
  */
-async function readFrame(sent, timeoutMs, pump, comm) {
+async function readFrame(sent, timeoutMs, pump, comm, keepRest) {
   const buf = [];
   const echoLen = sent ? sent.length : 0;
   const deadline = Date.now() + timeoutMs;
@@ -117,6 +147,8 @@ async function readFrame(sent, timeoutMs, pump, comm) {
     if (got && got.length) buf.push(...got);
     else await bmwSleep(RX_POLL_MS);
   }
+  // The last read may have completed the echo.
+  if (echoLen && at < 0) at = findEcho();
   if (echoLen && at < 0) {
     // Report what came back instead.
     if (buf.length)
@@ -137,11 +169,25 @@ async function readFrame(sent, timeoutMs, pump, comm) {
   let frameDeadline = deadline;
   let started = buf.length > 0;
   if (started) frameDeadline = completionBudget();
+  // Frames from other units are skipped, but only for so long.
+  const lastChance = completionBudget() + timeoutMs;
   while (Date.now() < frameDeadline) {
     const total = frameTotal(buf, comm);
     if (total !== null && buf.length >= total) {
       const frame = buf.slice(0, total);
       verifyChecksum(frame, comm);
+      if (sent && !answersRequest(sent, frame, comm)) {
+        busTrace.add('rx', frame, 'from another unit, ignored');
+        buf.splice(0, total);
+        started = buf.length > 0;
+        frameDeadline = Math.min(
+          started ? completionBudget() : Date.now() + timeoutMs,
+          lastChance
+        );
+        continue;
+      }
+      // The start of the next frame may have come in the same read.
+      if (keepRest && buf.length > total) keepRest(buf.slice(total));
       return frame;
     }
     const got = await pump();
@@ -163,16 +209,23 @@ async function readFrame(sent, timeoutMs, pump, comm) {
  * The payload of a frame, past its concept's header.
  * @param {number[]} frame
  * @param {CommParams} comm
- * @returns {boolean}
+ * @returns {number[]}
  */
 function negativeBody(frame, comm) {
   const c = conceptOf(comm);
   if (isDs2(c)) return frame.slice(2);
   if (c === 0x10d) return frame.slice(4);
-  if (frame[0] === 0xb8) return frame.slice(4);
-  return frame[0] & 0x3f ? frame.slice(3) : frame.slice(4);
+  // Length in the format byte, else in byte 3, else in bytes 4-5.
+  if (frame[0] & 0x3f) return frame.slice(3);
+  return frame.slice(frame[3] === 0 ? 6 : 4);
 }
 
+/**
+ * Whether the ECU answered "still working, wait" (7F xx 78).
+ * @param {number[]} frame
+ * @param {CommParams} comm
+ * @returns {boolean}
+ */
 function isResponsePending(frame, comm) {
   const body = negativeBody(frame, comm);
   return body[0] === NEGATIVE_RESPONSE && body[2] === RESPONSE_PENDING;
@@ -231,6 +284,31 @@ function isToEveryModule(out, comm) {
     !isDs2(conceptOf(comm)) &&
     (out[0] & FUNCTIONAL_FORMAT) === FUNCTIONAL_FORMAT
   );
+}
+
+/**
+ * Keep reading while the ECU says "still working".
+ * @param {Transport} bus
+ * @param {number[]} frame - The answer so far.
+ * @param {CommParams} comm
+ * @param {number} timeoutMs
+ * @returns {Promise<number[]>} The first answer that is not "still working".
+ * @throws {Error} IFH-0009 when the ECU never gets past "still working".
+ */
+async function readPastPending(bus, frame, comm, timeoutMs) {
+  for (
+    let polls = 0;
+    polls < MAX_PENDING_POLLS && isResponsePending(frame, comm);
+    polls++
+  )
+    frame = await bus.exchangeRaw(
+      null,
+      (comm && comm.timeoutNr78) || Math.max(timeoutMs, NR78_MIN_MS),
+      comm
+    );
+  if (isResponsePending(frame, comm))
+    throw ifhError('IFH-0009', 'ECU stayed "still working" (no answer)');
+  return frame;
 }
 
 /**
@@ -313,18 +391,7 @@ async function runExchange(bus, out, comm) {
         console.warn(
           `[kline] ${(out[0] | 0).toString(16).padStart(2, '0')} answered after ${Date.now() - askedAt} ms (budget ${timeoutMs} ms, attempt ${attempt + 1}/${attempts}, page ${typeof document !== 'undefined' ? document.visibilityState : '?'})`
         );
-      // Keep reading while the ECU says "still working".
-      for (
-        let pending = 0;
-        pending < MAX_PENDING_POLLS && isResponsePending(frame, comm);
-        pending++
-      ) {
-        frame = await bus.exchangeRaw(
-          null,
-          (comm && comm.timeoutNr78) || Math.max(timeoutMs, NR78_MIN_MS),
-          comm
-        );
-      }
+      frame = await readPastPending(bus, frame, comm, timeoutMs);
       // "Busy, ask again": re-send while it answers busy or stays silent.
       for (
         let busy = 0;
@@ -334,22 +401,13 @@ async function runExchange(bus, out, comm) {
         await paceBeforeWrite(bus, comm);
         busTrace.add('tx', framed, `busy, re-sending (${busy + 1})`);
         try {
-          frame = await bus.exchangeRaw(
+          const again = await bus.exchangeRaw(
             framed,
             Math.min(timeoutMs, BUSY_RESEND_MS),
             comm
           );
-          for (
-            let pending = 0;
-            pending < MAX_PENDING_POLLS && isResponsePending(frame, comm);
-            pending++
-          ) {
-            frame = await bus.exchangeRaw(
-              null,
-              (comm && comm.timeoutNr78) || Math.max(timeoutMs, NR78_MIN_MS),
-              comm
-            );
-          }
+          // Kept only once past "still working", so silence there re-sends.
+          frame = await readPastPending(bus, again, comm, timeoutMs);
         } catch (e) {
           // Silence while busy is not a failure; other errors are.
           if (!e || e.ifh !== 'IFH-0009') throw e;
@@ -370,7 +428,12 @@ async function runExchange(bus, out, comm) {
         `[kline] ${(out[0] | 0).toString(16).padStart(2, '0')} ${e && e.ifh ? e.ifh : 'failed'} after ${Date.now() - sentAt} ms (budget ${timeoutMs} ms, attempt ${attempt + 1}/${attempts}, page ${typeof document !== 'undefined' ? document.visibilityState : '?'}): ${e && e.message}`
       );
       // A cable fault (IFH-0003) is final; silence is retried only as the SGBD asks.
-      if (!e || e.ifh === 'IFH-0003') throw e;
+      if (e.ifh === 'IFH-0003') {
+        // A port that is not a diagnostic cable never echoes: say so.
+        if (/no echo/.test(e.message) && typeof bus.portHint === 'function')
+          e.message += bus.portHint();
+        throw e;
+      }
       const garbled = e.ifh === 'IFH-0019';
       // Counted so a long job can see a marginal line.
       if (garbled && bus) bus.garbles = (bus.garbles || 0) + 1;
@@ -379,17 +442,6 @@ async function runExchange(bus, out, comm) {
       if (unheard && !garbled) throw e;
       if (garbled ? spent >= attempts : spent > repeats) throw e;
     }
-  }
-  // A port that is not a diagnostic cable never echoes: add the port's hint.
-  if (
-    lastErr &&
-    lastErr.ifh === 'IFH-0003' &&
-    /no echo/.test(lastErr.message) &&
-    bus &&
-    typeof bus.portHint === 'function'
-  ) {
-    const hint = bus.portHint();
-    if (hint && !lastErr.message.includes(hint)) lastErr.message += hint;
   }
   throw lastErr;
 }

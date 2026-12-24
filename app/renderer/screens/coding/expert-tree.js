@@ -41,8 +41,7 @@ async function expertTree(chassisId, mods, cont, back, scan, reScan) {
     const fns = await moduleFunctions(
       chassisId,
       m.sgbd,
-      codingIndexFromScan(scan, m.sgbd),
-      saCodes
+      codingIndexFromScan(scan, m.sgbd)
     );
     if (fns.length)
       built.push({
@@ -202,7 +201,11 @@ async function expertTree(chassisId, mods, cont, back, scan, reScan) {
         key: '2',
         keyLabel: 'F2',
         label: `Review (${n})`,
-        fn: () => treeReview(built, state, label),
+        fn: () =>
+          treeReview(built, state, label, (results) => {
+            treeKeepWritten(scan, results);
+            draw();
+          }),
       });
       acts.push({
         key: '3',

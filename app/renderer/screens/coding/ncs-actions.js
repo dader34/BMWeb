@@ -5,7 +5,7 @@
 
 /* exported ncsBindActions */
 /* global wkfpDialog, wkfpMessage, ncsReadKeyFromCar, VehicleIdentity,
-   VehicleIdentity, ncsBindActions2 */
+   VehicleIdentity, ncsBindActions2, ncsKeyProblem */
 
 /**
  * Bind NCS's actions to a render.
@@ -149,14 +149,31 @@ function ncsBindActions(ctx) {
     if (b !== 'OK') return;
     const g = (c) => body.querySelector(c).value.trim().toUpperCase();
     const cks = body.querySelector('.ncs-cks').checked;
-    state.fg = g('.ncs-fg');
+    const fg = g('.ncs-fg');
     const zcs = { gm: g('.ncs-gm'), sa: g('.ncs-sa'), vn: g('.ncs-vn') };
+    // A part that is typed must be whole; nothing is taken from a bad entry.
+    for (const [label, text] of [
+      ['GM', zcs.gm],
+      ['SA', zcs.sa],
+      ['VN', zcs.vn],
+    ]) {
+      if (!text) continue;
+      const problem = ncsKeyProblem(label, text, cks);
+      if (problem) {
+        await ncsError(problem);
+        return;
+      }
+    }
+    // Another VIN or key is another car: its vehicle order is not this one's.
+    const was = state.zcs || { gm: '', sa: '', vn: '' };
+    const keyChanged =
+      (zcs.gm || zcs.sa || zcs.vn) &&
+      (zcs.gm !== was.gm || zcs.sa !== was.sa || zcs.vn !== was.vn);
+    if ((state.fg && fg && fg !== state.fg) || keyChanged) state.fa = '';
+    state.fg = fg;
     if (cks && typeof window.CodingEncode !== 'undefined') {
       const E = window.CodingEncode;
-      const body8 = (s, n) =>
-        String(s)
-          .replace(/[^0-9A-Fa-f]/g, '')
-          .slice(0, n);
+      const body8 = (s, n) => String(s).slice(0, n);
       if (zcs.gm) zcs.gm = body8(zcs.gm, 8) + E.mod36('C1', body8(zcs.gm, 8));
       if (zcs.sa) zcs.sa = body8(zcs.sa, 16) + E.mod36('C2', body8(zcs.sa, 16));
       if (zcs.vn) zcs.vn = body8(zcs.vn, 10) + E.mod36('C3', body8(zcs.vn, 10));
@@ -264,6 +281,9 @@ function ncsBindActions(ctx) {
           sa: (sa && sa[1]) || '',
           vn: (vn && vn[1]) || '',
         };
+        // The file's key replaces the car: drop the order and VIN held before.
+        state.fa = '';
+        state.fg = '';
         if (state.chassis)
           state.saCodes = codesFromKey(state.chassis, state.zcs);
         carChanged();

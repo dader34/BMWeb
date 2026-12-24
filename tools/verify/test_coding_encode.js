@@ -77,7 +77,6 @@ function roundTrip(rule) {
   const width = rule.byte || 1;
   const at = rule.word || 0;
   const bufLen = at + width + 2; // + a neighbour byte to prove non-destruction
-  const m0 = rule.mask === undefined ? 0xff : rule.mask & 0xff;
 
   // (1) encode(decode(image)) == image; decoded values become probes
   const probes = new Set();
@@ -89,7 +88,7 @@ function roundTrip(rule) {
     const out = new Uint8Array(img);
     CE.encodeField(rule, val, out);
     for (let i = 0; i < width; i++) {
-      const mask = i === 0 ? m0 : 0xff;
+      const mask = CE.maskAt(rule, i);
       if ((out[at + i] & mask) !== (img[at + i] & mask))
         return `encode(decode) changed owned byte ${i} of ${rule.name} seed=0x${seed.toString(16)} (${JSON.stringify(rule.ops)}/${rule.unit})`;
     }
@@ -130,7 +129,8 @@ for (const [, f] of walkFields()) {
   if (!shapes.opInvert && opc === '!') shapes.opInvert = f;
   if (!shapes.opMinus && (f.ops || []).some((o) => o[0] === '-' && o[1] === 48))
     shapes.opMinus = f;
-  if (!shapes.multi && (f.byte || 1) > 1) shapes.multi = f;
+  if (!shapes.multi && (f.byte || 1) > 1 && !CE.fieldProblem(f))
+    shapes.multi = f;
 }
 
 let covered = 0;
@@ -157,6 +157,8 @@ let swept = 0,
   sweepFail = 0;
 let idx = 0;
 for (const [, f] of walkFields()) {
+  // a field the codec refuses has no round trip
+  if (CE.fieldProblem(f)) continue;
   const special = (f.ops && f.ops.length) || (f.unit && f.unit !== 'h');
   if (special || idx++ % 400 === 0) {
     const err = roundTrip(f);

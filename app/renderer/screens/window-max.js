@@ -2,6 +2,25 @@
 // Maximise button for classic Windows-style windows: fullscreen, or fill the
 // page where fullscreen is unavailable.
 
+/** @type {WeakRef<HTMLElement>[]} windows whose button follows fullscreen */
+let winMaxWatched = [];
+
+/**
+ * Repaint the buttons of the windows still on the page, and stop listening
+ * once none is left.
+ * @returns {void}
+ */
+function winMaxFollow() {
+  winMaxWatched = winMaxWatched.filter((ref) => {
+    const win = ref.deref();
+    if (!win || !win.isConnected) return false;
+    win._winMaxPaint();
+    return true;
+  });
+  if (!winMaxWatched.length)
+    document.removeEventListener('fullscreenchange', winMaxFollow);
+}
+
 /**
  * Add a maximise button; double-clicking the title bar also toggles.
  * @param {HTMLElement} win .t32-win or .wkfp-win
@@ -30,15 +49,13 @@ function winMaximizable(win) {
   btn.onclick = toggle;
   const bar = win.querySelector('.t32-titlebar, .wkfp-titlebar');
   if (bar) bar.ondblclick = toggle;
-  // follow Esc exits
-  if (native) {
-    const onChange = () => {
-      if (!win.isConnected)
-        document.removeEventListener('fullscreenchange', onChange);
-      else paint();
-    };
-    document.addEventListener('fullscreenchange', onChange);
-  }
   paint();
   win.appendChild(btn);
+  // follow Esc exits; one listener serves every window
+  if (native) {
+    win._winMaxPaint = paint;
+    if (!winMaxWatched.length)
+      document.addEventListener('fullscreenchange', winMaxFollow);
+    winMaxWatched.push(new WeakRef(win));
+  }
 }

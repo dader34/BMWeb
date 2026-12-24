@@ -4,8 +4,10 @@
 //!
 //! - The window fetches nothing until the user starts it.
 //! - Every download is checked against a SHA-256 built in here or, for the
-//!   data, in the data manifest.
+//!   data, in the data manifest, itself checked against one built in.
 //! - Unpacking happens in this program: no shell, tar or unzip is run.
+//! - The folder counts as installed only once every step has succeeded
+//!   ([`SETUP_DONE`] is written last); until then the setup is offered again.
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -13,9 +15,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::psdz::{installed, jar_at, java_at, Engine, State};
+use crate::psdz::{installed, jar_at, java_at, Engine, State, SETUP_DONE};
 use crate::psdzdata::{
-    local_path, mirror_get, parse_manifest, sha256_hex, unpack, web_client, Store,
+    base_complete, local_path, mirror_get, parse_manifest, read_body, sha256_hex, unpack,
+    web_client, Store, STALL_MS, VERSION,
 };
 use crate::{note, Shared};
 
@@ -27,9 +30,6 @@ pub const ENGINE_MANIFEST_SHA256: &str =
 
 /// About how much the setup downloads, MB, for the window.
 pub const DOWNLOAD_MB: u64 = 160;
-
-/// How long the runtime's download may take.
-const RUNTIME_TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// A Java runtime download: Eclipse Temurin, from Adoptium's releases.
 struct Runtime {
@@ -171,8 +171,10 @@ impl Installer {
         }
     }
 
-    /// Fetches what `root` lacks: `runtime`, `webservice`, then `data`.
+    /// Fetches what `root` lacks: `runtime`, `webservice`, then `data`, and
+    /// marks the folder complete when all of it is there.
     async fn install(&self, root: &Path) -> Result<(), String> {
+        let _ = std::fs::remove_file(root.join(SETUP_DONE));
         let http = web_client();
         let runtime = root.join("runtime");
         if java_at(&runtime).is_none() {
@@ -202,10 +204,13 @@ impl Installer {
         if jar_at(&webservice).is_none() {
             let nothing = |_: u64| {};
             let path = format!("psdz/engine/{ENGINE_VERSION}.json");
-            let manifest = mirror_get(&http, &path, None, &nothing).await?;
-            if sha256_hex(&manifest) != ENGINE_MANIFEST_SHA256 {
-                return Err("the engine's manifest does not match its checksum".into());
-            }
+            let known = |manifest: Vec<u8>| {
+                if sha256_hex(&manifest) != ENGINE_MANIFEST_SHA256 {
+                    return Err("the engine's manifest does not match its checksum".to_string());
+                }
+                Ok(manifest)
+            };
+            let manifest = mirror_get(&http, &path, None, &nothing, &known).await?;
             let json = serde_json::from_slice(&manifest).map_err(|e| format!("manifest: {e}"))?;
             let files = parse_manifest(&json)?;
             let pack = files
@@ -219,26 +224,34 @@ impl Installer {
                 .max()
                 .unwrap_or(0);
             let count = self.begin("Programming engine", total);
-            let bytes = mirror_get(&http, &pack, Some((0, total)), &count).await?;
+            // every file of the pack, unpacked and checked
+            let split = |bytes: Vec<u8>| {
+                let mut unpacked = Vec::with_capacity(files.len());
+                for (rel, entry) in &files {
+                    let (from, to) = (
+                        entry.offset as usize,
+                        (entry.offset + entry.length) as usize,
+                    );
+                    let packed = bytes
+                        .get(from..to)
+                        .filter(|_| entry.pack == pack)
+                        .ok_or_else(|| format!("{rel}: not in the pack"))?;
+                    let file = unpack(packed)?;
+                    if sha256_hex(&file) != entry.sha256 {
+                        return Err(format!("{rel}: does not match its checksum"));
+                    }
+                    unpacked.push((rel.clone(), file));
+                }
+                Ok(unpacked)
+            };
+            let unpacked = mirror_get(&http, &pack, Some((0, total)), &count, &split).await?;
             let into = webservice.clone();
             tokio::task::spawn_blocking(move || {
                 place(&into, |dir| {
-                    for (rel, entry) in &files {
-                        let (from, to) = (
-                            entry.offset as usize,
-                            (entry.offset + entry.length) as usize,
-                        );
-                        let packed = bytes
-                            .get(from..to)
-                            .filter(|_| entry.pack == pack)
-                            .ok_or_else(|| format!("{rel}: not in the pack"))?;
-                        let file = unpack(packed)?;
-                        if sha256_hex(&file) != entry.sha256 {
-                            return Err(format!("{rel}: does not match its checksum"));
-                        }
+                    for (rel, file) in &unpacked {
                         let dest =
                             local_path(dir, rel).ok_or_else(|| format!("{rel}: not a path"))?;
-                        write(&dest, &file)?;
+                        write(&dest, file)?;
                     }
                     Ok(())
                 })
@@ -264,8 +277,32 @@ impl Installer {
                 total,
             })
         };
-        Store::new(data).ensure_base(&say, &progress).await
+        Store::new(data).ensure_base(&say, &progress).await?;
+        mark_done(root)
     }
+}
+
+/// Marks a setup folder complete: the mark is written beside, then put in place.
+fn mark_done(root: &Path) -> Result<(), String> {
+    let mark = root.join(SETUP_DONE);
+    let side = root.join(format!("{SETUP_DONE}.part"));
+    let said = |e: std::io::Error| format!("{}: {e}", mark.display());
+    let text = format!("engine {ENGINE_VERSION}, data {VERSION}\n");
+    std::fs::write(&side, text).map_err(said)?;
+    let _ = std::fs::remove_file(&mark);
+    std::fs::rename(&side, &mark).map_err(said)
+}
+
+/// Marks a folder set up before the mark existed, if nothing in it is
+/// missing; fetches nothing. Whether the folder is marked complete.
+pub fn adopt(root: &Path) -> bool {
+    if root.join(SETUP_DONE).is_file() {
+        return true;
+    }
+    java_at(&root.join("runtime")).is_some()
+        && jar_at(&root.join("webservice")).is_some()
+        && base_complete(&root.join("data"))
+        && mark_done(root).is_ok()
 }
 
 /// Downloads a runtime archive whole and checks it.
@@ -275,11 +312,11 @@ async fn fetch_runtime(
     count: &(dyn Fn(u64) + Sync),
 ) -> Result<Vec<u8>, String> {
     let url = format!("{RUNTIME_BASE}{}", pick.file);
-    let mut resp = http
-        .get(&url)
-        .timeout(RUNTIME_TIMEOUT)
-        .send()
+    // no limit on the whole download, only on how long it may stand still
+    let stall = Duration::from_millis(STALL_MS);
+    let mut resp = tokio::time::timeout(stall, http.get(&url).send())
         .await
+        .map_err(|_| "Java runtime: the download did not answer".to_string())?
         .map_err(|e| format!("Java runtime: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!(
@@ -287,18 +324,9 @@ async fn fetch_runtime(
             resp.status()
         ));
     }
-    let mut got = Vec::with_capacity(pick.size as usize);
-    while let Some(chunk) = resp
-        .chunk()
+    let got = read_body(&mut resp, Some(pick.size), stall, count)
         .await
-        .map_err(|e| format!("Java runtime: {e}"))?
-    {
-        if got.len() + chunk.len() > pick.size as usize {
-            return Err("Java runtime: the download is larger than expected".into());
-        }
-        got.extend_from_slice(&chunk);
-        count(chunk.len() as u64);
-    }
+        .map_err(|e| format!("Java runtime: {e}"))?;
     if sha256_hex(&got) != pick.sha256 {
         return Err("Java runtime: the download does not match its checksum".into());
     }
@@ -403,6 +431,82 @@ mod tests {
         assert_eq!(inside(dir, Path::new("jdk-21-jre")), None);
         assert_eq!(inside(dir, Path::new("jdk-21-jre/../../etc/passwd")), None);
         assert_eq!(inside(dir, Path::new("/etc/passwd")), None);
+    }
+
+    /// SHA-256 of no bytes.
+    const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    /// A setup folder with a runtime and the engine in place, and base data
+    /// by `files` (a manifest's table) still to come.
+    fn half_set_up(name: &str, files: serde_json::Value) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("bmweb-setup-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["runtime/bin", "webservice", "data"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let java = if cfg!(windows) { "java.exe" } else { "java" };
+        std::fs::write(root.join("runtime/bin").join(java), "").unwrap();
+        std::fs::write(root.join("webservice/Psdz-Webservice-1.jar"), "").unwrap();
+        let manifest = serde_json::json!({ "files": files }).to_string();
+        std::fs::write(root.join(format!("data/manifest-{VERSION}.json")), manifest).unwrap();
+        root
+    }
+
+    fn installer() -> Arc<Installer> {
+        let status: Shared = Arc::new(Mutex::new(crate::Status::default()));
+        let engine = Engine::new(Err("not here".into()), false, status.clone());
+        Installer::new(status, engine)
+    }
+
+    /// A setup that stops partway leaves the folder unmarked; one that
+    /// finishes marks it.
+    #[tokio::test]
+    async fn only_a_finished_setup_is_marked_complete() {
+        use crate::psdz::finished_setup;
+        // base data that cannot be put in place: the setup fails at its last step
+        let root = half_set_up(
+            "stops",
+            serde_json::json!({ "psdzdata/mainseries/../x": [EMPTY, 0] }),
+        );
+        assert!(installer().install(&root).await.is_err());
+        assert!(
+            root.join("data/psdzdata").is_dir(),
+            "the data folder is begun"
+        );
+        assert_eq!(finished_setup(&root), None);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let root = half_set_up(
+            "ends",
+            serde_json::json!({ "psdzdata/mainseries/a.xml": [EMPTY, 0] }),
+        );
+        installer().install(&root).await.unwrap();
+        assert!(root.join("data/psdzdata/mainseries/a.xml").is_file());
+        assert_eq!(finished_setup(&root), Some(root.clone()));
+
+        // a setup run again starts unmarked
+        let again = serde_json::json!({ "files": { "psdzdata/mainseries/../x": [EMPTY, 0] } });
+        let kept = root.join(format!("data/manifest-{VERSION}.json"));
+        std::fs::write(kept, again.to_string()).unwrap();
+        assert!(installer().install(&root).await.is_err());
+        assert_eq!(finished_setup(&root), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A folder set up before the mark existed is marked only if it is whole.
+    #[test]
+    fn an_older_setup_is_marked_only_when_whole() {
+        let root = half_set_up(
+            "older",
+            serde_json::json!({ "psdzdata/mainseries/a.xml": [EMPTY, 3] }),
+        );
+        assert!(!adopt(&root), "the base data is missing");
+        assert!(!root.join(SETUP_DONE).exists());
+        std::fs::create_dir_all(root.join("data/psdzdata/mainseries")).unwrap();
+        std::fs::write(root.join("data/psdzdata/mainseries/a.xml"), b"123").unwrap();
+        assert!(adopt(&root));
+        assert!(root.join(SETUP_DONE).is_file());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// Both archive kinds unpack, keeping a program runnable.

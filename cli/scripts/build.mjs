@@ -31,7 +31,8 @@ const tests = readdirSync(join(CLI, 'test'))
   .map((f) => join(CLI, 'test', f));
 await build({
   ...common,
-  entryPoints: tests,
+  // offline.js is loaded before each test file
+  entryPoints: [...tests, join(CLI, 'test', 'offline.ts')],
   outdir: join(CLI, 'dist-test'),
 });
 console.log(

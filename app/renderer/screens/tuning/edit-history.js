@@ -3,7 +3,7 @@
  * history per image, kept on tuningState and saved with the session.
  */
 
-/* exported tnCreateEditHistory */
+/* exported tnCreateEditHistory, tnRecordEdit */
 
 /**
  * @typedef {Object} EditHistoryHooks
@@ -21,6 +21,26 @@
  * @property {() => boolean} undo
  * @property {() => boolean} redo
  */
+
+/**
+ * Whether the image still holds what one side of an undo step wrote.
+ * @param {HistoryEntry} entry
+ * @param {'before'|'after'} side
+ * @returns {boolean}
+ */
+function tnEntryStands(entry, side) {
+  const want = new Map();
+  for (const w of entry.writes) {
+    if (!w[side]) continue;
+    for (let i = 0; i < w[side].length; i++) {
+      const at = w.address + i;
+      // Writes may overlap: the first "before" and the last "after" count.
+      if (side === 'after' || !want.has(at)) want.set(at, w[side][i]);
+    }
+  }
+  for (const [at, v] of want) if (tuningState.bin[at] !== v) return false;
+  return true;
+}
 
 /**
  * Build the history controller for one dialog.
@@ -52,15 +72,47 @@ function tnCreateEditHistory(ed, hooks) {
 
   function write(address, bytes) {
     const before = tuningState.bin.slice(address, address + bytes.length);
+    if (
+      before.length === bytes.length &&
+      before.every((v, i) => v === bytes[i])
+    )
+      return true; // nothing to change
     const ok = tnWriteBytes(ed, address, bytes);
     if (ok && batch)
       batch.push({ address, before, after: Uint8Array.from(bytes) });
     return ok;
   }
 
+  /**
+   * Take the next step off a stack; null when it cannot be replayed, said why.
+   * @param {HistoryEntry[]} stack
+   * @param {'before'|'after'} side - what the image must hold now
+   * @returns {HistoryEntry|null}
+   */
+  function take(stack, side) {
+    const entry = stack[stack.length - 1];
+    if (typeof tnLiveUnread === 'function') {
+      const unread = entry.writes.filter((w) =>
+        tnLiveUnread(w.address, w.before.length)
+      );
+      for (const w of unread) tnLiveReadFirst(w.address, w.before.length);
+      if (unread.length) {
+        hooks.onInfo(TN_LIVE_UNREAD);
+        return null;
+      }
+    }
+    stack.pop();
+    if (tnEntryStands(entry, side)) return entry;
+    tnSaveSoon();
+    hooks.onStateChange();
+    hooks.onInfo(`${entry.label} skipped: its values have changed since`);
+    return null;
+  }
+
   function undo() {
-    const entry = tuningState.history.pop();
-    if (!entry) return false;
+    if (!tuningState.history.length) return false;
+    const entry = take(tuningState.history, 'after');
+    if (!entry) return true;
     // Backwards, as writes may overlap.
     for (let i = entry.writes.length - 1; i >= 0; i--) {
       const w = entry.writes[i];
@@ -75,8 +127,9 @@ function tnCreateEditHistory(ed, hooks) {
   }
 
   function redo() {
-    const entry = tuningState.redo.pop();
-    if (!entry) return false;
+    if (!tuningState.redo.length) return false;
+    const entry = take(tuningState.redo, 'before');
+    if (!entry) return true;
     for (const w of entry.writes) {
       if (w.after) tnWriteBytes(ed, w.address, w.after);
     }
@@ -89,4 +142,29 @@ function tnCreateEditHistory(ed, hooks) {
   }
 
   return { begin, end, write, undo, redo };
+}
+
+/**
+ * Make one edit outside the table dialog as an undo step.
+ * @param {TuningEditor} ed
+ * @param {string} label
+ * @param {number} address
+ * @param {Uint8Array} bytes
+ * @returns {boolean} false when it was refused
+ */
+function tnRecordEdit(ed, label, address, bytes) {
+  const history = tnCreateEditHistory(ed, {
+    onReplay() {},
+    onStateChange: () => {
+      if (!tnOpenTable) return;
+      tnTableRefresh(tnOpenTable);
+      tnTableUpdateOpState(tnOpenTable);
+      if (tnOpenTable.labelDone) tnOpenTable.labelDone();
+    },
+    onInfo() {},
+  });
+  history.begin();
+  const ok = history.write(address, bytes);
+  history.end(label);
+  return ok;
 }

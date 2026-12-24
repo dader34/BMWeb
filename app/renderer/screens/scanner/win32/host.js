@@ -1,6 +1,6 @@
 /**
- * @file Windows for the scanner program: binds its imports to JavaScript
- * stand-ins, calls back into its code and dispatches its exceptions.
+ * @file Windows for a program: binds its imports to JavaScript stand-ins,
+ * calls back into its code and dispatches its exceptions.
  *
  * - A stand-in may be a generator: `yield host.callback(fn, args)` runs
  *   program code and resumes with its eax; `yield promise` waits.
@@ -529,7 +529,8 @@ class Win32Host {
   putStr(p, s, size) {
     if (!p || size <= 0) return 0;
     const n = Math.min(s.length, size - 1);
-    for (let i = 0; i < n; i++) this.mem.w8(p + i, s.charCodeAt(i) & 0xff);
+    for (let i = 0; i < n; i++)
+      this.mem.w8(p + i, winCharByte(s.charCodeAt(i)));
     this.mem.w8(p + n, 0);
     return n;
   }

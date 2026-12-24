@@ -21,7 +21,7 @@ import {
   sgbdTableCommand,
   sgbdTablesCommand,
 } from './sgbd.ts';
-import { configureSite } from './site.ts';
+import { configureSite, staleNotice } from './site.ts';
 import { tuiCommand } from './tui.ts';
 
 /** Set at build time from package.json. */
@@ -276,12 +276,18 @@ const COMMANDS: Record<string, Command> = {
       }
       const { R } = await connectBus(liveOptions(flags));
       try {
-        return await jobCommand(sgbd, job, {
+        let refused = false;
+        const lines = await jobCommand(sgbd, job, {
           arg,
           yes: !!flags.yes,
           json: !!flags.json,
           results: splitList(flags.results as string | undefined),
+          onRefused: () => {
+            refused = true;
+          },
         });
+        if (refused) throw new CliError(lines.join('\n'));
+        return lines;
       } finally {
         await disconnectBus(R);
       }
@@ -506,7 +512,7 @@ export function resolveCommand(
 ): { name: string; rest: string[] } | null {
   for (const n of [2, 1]) {
     const name = argv.slice(0, n).join(' ');
-    if (COMMANDS[name]) return { name, rest: argv.slice(n) };
+    if (Object.hasOwn(COMMANDS, name)) return { name, rest: argv.slice(n) };
   }
   return null;
 }
@@ -552,13 +558,18 @@ export async function main(
         `unknown command "${argv.join(' ')}" (try bmweb --help)`
       );
     }
-    if (picked.rest.includes('--help') || picked.rest.includes('-h')) {
+    // after "--" everything is an argument
+    const end = picked.rest.indexOf('--');
+    const options = end < 0 ? picked.rest : picked.rest.slice(0, end);
+    if (options.includes('--help') || options.includes('-h')) {
       commandHelp(picked.name).forEach(out);
       return 0;
     }
     const c = COMMANDS[picked.name] as Command;
     const parsed = parseArgs(picked.rest, c.flags);
     const lines = await c.run(parsed.positional, parsed.flags);
+    const stale = staleNotice();
+    if (stale) err(stale);
     lines.forEach(out);
     return 0;
   } catch (e) {
@@ -577,6 +588,12 @@ if (
   process.argv[1] &&
   /bmweb(\.js)?$/.test(process.argv[1])
 ) {
+  // a reader that left early (| head) is not a failure
+  process.stdout.on('error', (e: NodeJS.ErrnoException) => {
+    if (e.code === 'EPIPE' || e.code === 'EIO') return;
+    process.stderr.write(`bmweb: cannot write the output: ${e.message}\n`);
+    process.exit(1);
+  });
   main(process.argv.slice(2)).then((code) => {
     // exit once stdout drains; open sockets would keep the process alive
     process.exitCode = code;

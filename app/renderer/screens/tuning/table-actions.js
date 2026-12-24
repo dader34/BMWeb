@@ -63,6 +63,20 @@ function tnStorageRefusalText(m, v) {
 }
 
 /**
+ * Whether the open table still has to be read from the ECU; reads it and says so.
+ * @param {TableModal} m
+ * @returns {boolean} true when it must not be edited yet
+ */
+function tnTableHeld(m) {
+  if (typeof tnLiveUnread !== 'function') return false;
+  const r = tnItemByteRange(m.item);
+  if (!r || !tnLiveUnread(r.start, r.end - r.start)) return false;
+  tnLiveReadFirst(r.start, r.end - r.start);
+  tnTableFlashInfo(m, TN_LIVE_UNREAD);
+  return true;
+}
+
+/**
  * Commit a typed cell value on Enter or blur.
  * @param {TableModal} m
  * @param {HTMLInputElement} input
@@ -74,13 +88,9 @@ function tnTableCommitCell(m, input) {
   const v = Number(input.value);
   const dp = m.dp;
   const cur = m.t.cells[r][c];
-  if (!Number.isFinite(v)) {
-    input.value = fmtNum(cur, dp);
-    return;
-  }
-  // Unchanged: no undo step.
-  if (cur != null && fmtNum(v, dp) === fmtNum(cur, dp)) {
-    input.value = fmtNum(cur, dp);
+  // Nothing typed, or emptied: show what is stored now.
+  if (tnUntouched(input) || tnTableHeld(m)) {
+    tnShowValue(input, fmtNum(cur, dp));
     return;
   }
   m.history.begin();
@@ -89,7 +99,7 @@ function tnTableCommitCell(m, input) {
   if (!res.ok) {
     shake(input);
     if (res.unrepresentable) {
-      input.value = fmtNum(cur, dp);
+      tnShowValue(input, fmtNum(cur, dp));
       tnTableFlashInfo(m, tnStorageRefusalText(m, v));
     }
     return;
@@ -98,7 +108,7 @@ function tnTableCommitCell(m, input) {
   tnTablePaint(m);
   // Paint skips the focused cell: show the stored (quantised) value by hand.
   const back = m.t.cells[r][c];
-  input.value = back == null ? '' : fmtNum(back, dp);
+  tnShowValue(input, fmtNum(back, dp));
   input.classList.add('tn-cell-edited');
   // Say when quantising changed the typed value.
   if (
@@ -125,6 +135,7 @@ function tnTableApplyMany(m, values, label, opts) {
   let n = 0,
     clamped = 0,
     refused = 0;
+  if (tnTableHeld(m)) return { n, clamped, refused };
   m.history.begin();
   for (const [r, c, v] of values) {
     const res = tnTableApplyCell(m, r, c, v, opts);
@@ -162,7 +173,7 @@ function tnTableWireTools(m) {
   m.box.querySelectorAll('.tn-bulk').forEach((b) => {
     b.onclick = () => {
       const raw = Number(m.bulkVal.value);
-      if (!Number.isFinite(raw)) {
+      if (m.bulkVal.value.trim() === '' || !Number.isFinite(raw)) {
         shake(m.bulkVal);
         return;
       }
@@ -264,6 +275,7 @@ function tnTableRunOp(m, op) {
     tnTableFlashInfo(m, 'select some cells first');
     return;
   }
+  if (tnTableHeld(m)) return;
   if (op === 'revert') {
     tnTableRevert(m, b);
     return;
@@ -344,12 +356,14 @@ function tnTablePasteTsv(m, text) {
   }
   const grid = tnParseTsvGrid(text);
   if (!grid.length || !grid[0].length) return;
+  if (tnTableHeld(m)) return;
 
   let wrote = 0,
     refused = 0,
     clipped = 0;
   let maxR = b.r0,
     maxC = b.c0;
+  m.history.begin();
   for (let i = 0; i < grid.length; i++) {
     const r = b.r0 + i;
     for (let j = 0; j < grid[i].length; j++) {
@@ -365,13 +379,17 @@ function tnTablePasteTsv(m, text) {
         clipped++;
         continue;
       }
-      if (tnTableApplyCell(m, r, c, v).ok) {
+      // A cell pasted with the value it shows keeps its finer stored bytes.
+      const shown = fmtNum(m.t.cells[r][c], m.dp);
+      const same = shown !== '' && v === Number(shown);
+      if (same || tnTableApplyCell(m, r, c, v).ok) {
         wrote++;
         if (r > maxR) maxR = r;
         if (c > maxC) maxC = c;
       } else refused++;
     }
   }
+  m.history.end('paste');
   if (!wrote && !refused) {
     tnTableFlashInfo(m, 'nothing to paste');
     return;
@@ -495,6 +513,8 @@ function tnTableStepKey(m, key) {
  * @returns {void}
  */
 function tnTableOnKey(m, e) {
+  // Not shown (another page is up): its shortcuts must not edit the image.
+  if (!m.back.getClientRects().length) return;
   if (e.key === 'Escape') {
     m.close();
     return;

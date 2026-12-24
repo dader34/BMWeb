@@ -7,6 +7,9 @@
 /** The loaded script, or null. */
 let _scriptRunnerLoaded = null;
 
+/** Name the user's script is cached under; no shipped script uses it. */
+const SR_EXEC_NAME = 'bmweb_user_script';
+
 /** sessionStorage key keeping the user's files for this tab. */
 const SR_KEEP = 'bmweb.scriptRunner';
 
@@ -425,9 +428,10 @@ async function scriptRunnerRun(loaded) {
     if (run) run.innerHTML = errorBlock('the live script runtime did not load');
     return;
   }
-  irSeedExec(sgbd, loaded.built.exec);
+  irSeedExec(SR_EXEC_NAME, loaded.built.exec);
   const ecu = {
     sgbd,
+    _irFrom: SR_EXEC_NAME,
     code: loaded.stem.toUpperCase(),
     label: `${loaded.name} (supplied script)`,
     _variant: sgbd.toUpperCase(),

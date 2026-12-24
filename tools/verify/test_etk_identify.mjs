@@ -125,6 +125,135 @@ assert.strictEqual(
 assert.strictEqual(ctx.etkMatchVariant([], hit), -1);
 ok('without a type key the model tiers and the nearest introduction decide');
 
+// gearbox and introduction from the attribute picker or a Garage car
+{
+  const v = (key, steer, gear, date) => ({
+    key,
+    model: '325i',
+    body: 'Lim',
+    motor: 'M50',
+    steer,
+    gear,
+    date,
+  });
+  const split = [
+    v('HB31', 'L', 'M', 19900901),
+    v('HB41', 'L', 'A', 19900901),
+    v('HB42', 'R', 'A', 19900901),
+    v('HB43', 'L', 'A', 19930901),
+  ];
+  const by = (more) =>
+    split[
+      etkMatchVariant(split, {
+        model: '325i',
+        body: 'Lim',
+        steer: 'L',
+        ...more,
+      })
+    ].key;
+  assert.strictEqual(by({ gear: 'A', intro: '19900901' }), 'HB41');
+  assert.strictEqual(by({ gear: 'M' }), 'HB31');
+  assert.strictEqual(by({ gear: 'N' }), 'HB31', 'an unsplit gear is ignored');
+  assert.strictEqual(by({ gear: 'A', steer: 'R' }), 'HB42');
+  assert.strictEqual(
+    by({ gear: 'A', prod: '1995', intro: '19930901' }),
+    'HB43',
+    'a year alone leaves the pick to the introduction'
+  );
+  ok('gearbox, steering and introduction pick the variant');
+}
+
+// ---- VIN ranges ----
+{
+  const { decodeVin } = await import(
+    path.join(ROOT, 'screens', 'etk', 'vin.mjs')
+  );
+  const car = (ch) => [ch, '1', '1', 'Lim', 'M1', 'L'];
+  const idx = {
+    variants: [car('E28'), car('E30')],
+    ranges: [
+      ['1048612', '1049000', 0, 19830900],
+      ['1048830', '1048839', 1, 19830100],
+      ['1048840', '1048849', 1, 19840100],
+      ['2000000', '2000010', 1, 19850100],
+    ],
+  };
+  const at = (pn) => (decodeVin(idx, pn) || {}).chassis;
+  assert.strictEqual(at('1048835'), 'E30');
+  assert.strictEqual(at('1048900'), 'E28', 'past the ranges nested in it');
+  assert.strictEqual(at('1048700'), 'E28');
+  assert.strictEqual(at('1049001'), undefined);
+  assert.strictEqual(at('0000001'), undefined);
+  ok('a number in a range that encloses others is found');
+
+  // a number two chassis use
+  const E46 = ['E46', '2', '320d', 'Lim', 'M47', 'L'];
+  const G16 = ['G16', '3', 'M850iX', 'GC', 'N63B', 'R'];
+  const E30 = ['E30', '4', '318i', '2-T', 'M10', 'R'];
+  const twice = {
+    variants: [E46, G16, E30, car('E28')],
+    ranges: [
+      ['1048612', '1049000', 3, 19830900],
+      ['104883Z', '104883Z', 2, 19830100],
+      ['CD28200', 'CD28202', 0, 20010700],
+      ['CD28202', 'CD28202', 1, 20191000],
+    ],
+  };
+  const both = decodeVin(twice, 'WBAAL71040CD28202');
+  assert.strictEqual(both.chassis, 'G16', 'the narrowest range leads');
+  assert.deepStrictEqual(
+    both.others.map((h) => [h.chassis, h.model, h.prod]),
+    [['E46', '320d', 20010700]],
+    'the other chassis was dropped without a word'
+  );
+  const known = decodeVin(twice, 'CD28202', 'e46');
+  assert.strictEqual(known.chassis, 'E46');
+  assert.strictEqual(known.others, undefined);
+  assert.strictEqual(decodeVin(twice, 'CD28202', 'E39').chassis, 'G16');
+  assert.strictEqual(decodeVin(twice, 'CD28202', 'E39').others.length, 1);
+  const one = decodeVin(twice, 'CD28201');
+  assert.strictEqual(one.chassis, 'E46');
+  assert.strictEqual(one.others, undefined, 'one chassis is not a choice');
+  ok('a number two chassis use names both, unless the chassis is known');
+
+  // digits and letters sit where the range has them
+  assert.strictEqual(decodeVin(twice, '104883Z').chassis, 'E30');
+  assert.strictEqual(decodeVin(twice, '104883Z').others, undefined);
+  assert.strictEqual(decodeVin(twice, '1048840').chassis, 'E28');
+  assert.strictEqual(decodeVin(twice, '104884Z'), null);
+  ok('a number with a letter is not counted into an all-digit range');
+}
+
+// ---- series ----
+{
+  const { groupBySeries } = await import(
+    path.join(ROOT, 'screens', 'etk', 'series.mjs')
+  );
+  const veh = (o) =>
+    Object.fromEntries(
+      Object.entries(o).map(([c, m]) => [c, { Lim: { [m]: [] } }])
+    );
+  const { groups } = groupBySeries(
+    veh({
+      R60: 'Cooper',
+      F04: 'Hybrid 7',
+      F52: '118i',
+      F56: 'Cooper',
+      K21: 'R nineT (0A06, 0A16)',
+      K42: 'HP4 (0D01, 0D11)',
+      K46: 'S 1000 RR 10 (0507,0517)',
+      K17: 'C evolution (0C03)',
+      G30: '520i',
+    })
+  );
+  assert.deepStrictEqual(groups.MINI, ['F56', 'R60']);
+  assert.deepStrictEqual(groups["7'"], ['F04']);
+  assert.deepStrictEqual(groups["1'"], ['F52']);
+  assert.deepStrictEqual(groups.Moto, ['K17', 'K21', 'K42', 'K46']);
+  assert.strictEqual(groups.Other, undefined);
+  ok('Minis, hybrids and motorcycles land in their series');
+}
+
 assert.strictEqual(
   ctx.etkVariantLabel(variants[2]),
   '325i M54 · Lim · M54 · LHD · 10/2001'

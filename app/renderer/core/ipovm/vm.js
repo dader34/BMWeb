@@ -119,6 +119,8 @@ class IpoVm {
     this._pendingBinary = null;
     /** @type {number|null} */
     this._pendingBinarySet = null;
+    /** @type {Map<string, Set<number>>} by-reference parameters per function */
+    this._refParamsMemo = new Map();
 
     // the highest global slot used, so runItem can preset presence flags
     this._maxglobal = 0;
@@ -202,7 +204,7 @@ class IpoVm {
     const frame = new Map();
     if (args) args.forEach((v, i) => frame.set(i, v));
     try {
-      this._exec(toks, frame);
+      this._exec(toks, this._initLocals(toks, frame));
     } catch (e) {
       if (!(e instanceof Halt)) throw e;
     }
@@ -234,7 +236,7 @@ class IpoVm {
     }
     this._itemTarget = item;
     try {
-      this._exec(menuToks, new Map(), start, end);
+      this._exec(menuToks, this._initLocals(menuToks, new Map()), start, end);
     } catch (e) {
       if (!(e instanceof Halt)) throw e;
     } finally {
@@ -380,19 +382,54 @@ class IpoVm {
   }
 
   /**
-   * A `var` token's value; live, a reference passed to a structure builtin
-   * stays a reference.
+   * A `var` token's value; a by-reference parameter handed on, or (live)
+   * passed to a structure builtin, stays a reference.
    * @param {IpoRun} run
    * @param {IpoToken} t
    * @returns {IpoValue}
    */
   _readVar(run, t) {
     let val = this._read(t, run.frame);
-    if (this.wireJobs && ipoStructReadArgs(run.toks).has(run.i)) {
+    if (
+      this._forwardedRefArgs(run.toks).has(run.i) ||
+      (this.wireJobs && ipoStructReadArgs(run.toks).has(run.i))
+    ) {
       const raw = this._rawSlot(t, run.frame);
       if (isRef(raw)) val = raw;
     }
     return val == null ? mkSlot(ipoScope(t), t.n) : val;
+  }
+
+  /**
+   * The `var` tokens of a proc that pass a by-reference parameter on.
+   * @param {IpoToken[]} toks
+   * @returns {Set<number>} token indices
+   */
+  _forwardedRefArgs(toks) {
+    return ipoForwardedRefArgs(toks, (id) => this._refParams(id));
+  }
+
+  /**
+   * The parameters a user function takes by reference: those it reads or
+   * writes through, or passes on by reference.
+   * @param {number} id - the function's `byid` id
+   * @returns {Set<number>|null} parameter positions; null for an unknown function
+   */
+  _refParams(id) {
+    const name = this.byid('func', id);
+    const toks = name ? this.procs[name] : null;
+    if (!toks) return null;
+    if (this._refParamsMemo.has(name)) return this._refParamsMemo.get(name);
+    const params = new Set();
+    for (const t of toks) {
+      if ((t.op === 'var' || t.op === 'store') && t.ref) {
+        if (ipoScope(t) !== GLOBAL) params.add(t.n);
+      }
+    }
+    // set before the scan below, which may come back here
+    this._refParamsMemo.set(name, params);
+    for (const i of this._forwardedRefArgs(toks)) params.add(toks[i].n);
+    return params;
   }
 
   /**
@@ -425,8 +462,9 @@ class IpoVm {
    * @returns {IpoValue}
    */
   _binop(run, t, stack) {
+    const unary = t.name === 'neg' || t.name === 'not';
     let b = stack.length ? stack.pop() : null;
-    let a = t.name === 'neg' ? null : stack.length ? stack.pop() : null;
+    let a = unary ? null : stack.length ? stack.pop() : null;
     if (IPO_COMPARE_OPS.has(t.name)) {
       if (run.offline) {
         for (const x of [a, b]) {
@@ -470,13 +508,31 @@ class IpoVm {
   }
 
   /**
+   * Give a new frame the start values of the proc's locals.
+   * @param {IpoToken[]} toks - the proc
+   * @param {Map<number, IpoValue>} frame - holding the arguments only
+   * @returns {Map<number, IpoValue>} the frame
+   */
+  _initLocals(toks, frame) {
+    const first = frame.size;
+    for (const { at, t } of ipoInitLocals(toks))
+      frame.set(first + at, t.t === 'd' ? mkFloat(t.v) : t.v);
+    return frame;
+  }
+
+  /**
    * A call's frame, the result key its arguments carry, and its out-refs.
    * @param {IpoValue[]} stack
    * @returns {{inKey: string|null, outs: IpoRef[], frame: Map<number, IpoValue>}}
    */
   _callArgs(stack) {
-    const inKey = keyed(stack);
     const outs = stack.filter(isRef);
+    // an in-out argument's own key counts as carried in
+    const held = outs.map((ref) => {
+      const { n, map } = this._refTarget(ref, this.frame);
+      return map.get(n);
+    });
+    const inKey = keyed(stack) || keyed(held);
     const frame = new Map();
     stack.forEach((v, i) => frame.set(i, v));
     return { inKey, outs, frame };
@@ -512,7 +568,7 @@ class IpoVm {
     const name = this.byid('func', t.n);
     if (!name || !this.procs[name]) return;
     const { inKey, outs, frame } = this._callArgs(stack);
-    this._exec(this.procs[name], frame);
+    this._exec(this.procs[name], this._initLocals(this.procs[name], frame));
     this._carryKeyToOuts(inKey, outs);
   }
 
@@ -588,7 +644,7 @@ class IpoVm {
   _beginRange(toks, i0, end) {
     this._susp = {
       toks,
-      frame: new Map(),
+      frame: this._initLocals(toks, new Map()),
       i: i0,
       stack: [],
       callers: [],
@@ -835,7 +891,7 @@ class IpoVm {
     s.end = ipoProcEnd(toks);
     s.index = ipoByteIndex(toks);
     s.remap = ipoSegRemap(toks);
-    s.frame = frame;
+    s.frame = this._initLocals(toks, frame);
     return true;
   }
 
@@ -912,10 +968,7 @@ class IpoVm {
    * @returns {IpoValue|null}
    */
   _read(t, frame) {
-    let v;
-    if (ipoScope(t) === GLOBAL)
-      v = this.globals.has(t.n) ? this.globals.get(t.n) : null;
-    else v = frame.has(t.n) ? frame.get(t.n) : null;
+    let v = this._rawSlot(t, frame);
     if (isRef(v)) {
       const tg = this._refTarget(v, frame);
       v = tg.map.has(tg.n) ? tg.map.get(tg.n) : null;

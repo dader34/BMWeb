@@ -13,6 +13,7 @@ const MAX_JOB_PASSES = 256;
  * @param {ArrayLike<number>} out - Request without checksum.
  * @param {CommParams} comm
  * @returns {number[]}
+ * @throws {Error} The telegram's interface error, or the unwind.
  */
 
 /**
@@ -76,6 +77,7 @@ function sessionFor(sgbd) {
 /**
  * End a session, running its ENDE job; the answer is ignored.
  * @param {string} sgbd
+ * @param {ExchangeFn} [exchange] - Wire for ENDE.
  */
 async function endSession(sgbd, exchange) {
   const key = String(sgbd).toLowerCase();
@@ -153,8 +155,8 @@ function needAnswerError() {
 }
 
 /**
- * Silence or a bad echo, which the job sees as an empty answer; damaged
- * frames still throw.
+ * Silence or a bad echo, which is handed to the job as its interface error;
+ * damaged frames end the job at once.
  * @param {any} err
  * @returns {boolean} True for IFH-0009 / IFH-0003.
  */
@@ -164,6 +166,8 @@ function isNoUsableAnswer(err) {
 
 /**
  * Run a VM job over the async bus by replaying it, one new answer per pass.
+ * An unanswered telegram reaches the job as its interface error: a job that
+ * masked it goes on, any other job ends with that error.
  * @param {(send: SendFn, now: Date) => Best2Vm} buildVm - Fresh VM per pass.
  * @param {string} job
  * @param {string} arg
@@ -182,16 +186,21 @@ async function driveJobOverBus(
   maxPasses = MAX_JOB_PASSES
 ) {
   const wire = exchange || ((out, comm) => webBus.exchange(out, comm));
-  const answers = new Map();
+  // What each telegram came to: its answer or its interface error.
+  const outcomes = new Map();
   const jobNow = new Date();
   for (let attempt = 0; attempt < maxPasses; attempt++) {
     let missing = null;
     let sendSeq = 0;
     const send = (out, comm) => {
       const key = `${sendSeq++}:${Array.from(out)}`;
-      if (answers.has(key)) return answers.get(key);
-      missing = { key, out: Array.from(out), comm };
-      throw needAnswerError();
+      const known = outcomes.get(key);
+      if (!known) {
+        missing = { key, out: Array.from(out), comm };
+        throw needAnswerError();
+      }
+      if (known.error) throw known.error;
+      return known.answer;
     };
     const vm = buildVm(send, jobNow);
     try {
@@ -199,16 +208,20 @@ async function driveJobOverBus(
       return { sets, vm };
     } catch (e) {
       if (!missing || !e.needAnswer) throw e;
-      let answer;
+      const outcome = {};
       try {
-        answer = await wire(missing.out, missing.comm);
+        outcome.answer = Array.from(
+          (await wire(missing.out, missing.comm)) || []
+        );
       } catch (err) {
         if (!isNoUsableAnswer(err)) throw err;
-        answer = [];
+        outcome.error = err;
         tally.empty++;
       }
-      if (answer && answer.length) tally.real++;
-      answers.set(missing.key, answer);
+      if (outcome.answer && outcome.answer.length) tally.real++;
+      // When it came in, so every replay reads the same clock.
+      (outcome.answer || outcome.error).elapsedMs = Date.now() - jobNow;
+      outcomes.set(missing.key, outcome);
     }
   }
   throw new Error(`job did not settle after ${maxPasses} telegram exchanges`);
@@ -229,8 +242,11 @@ let arraySizes = null;
  * @returns {Promise<number|undefined>}
  */
 async function arraySizeFor(sgbd) {
-  if (!arraySizes)
+  if (!arraySizes) {
     arraySizes = webFetchJson('data/job-array-sizes.json').then((t) => t || {});
+    // Retry a failed fetch next time.
+    arraySizes.catch(() => (arraySizes = null));
+  }
   return (await arraySizes)[String(sgbd).toLowerCase()];
 }
 
@@ -252,7 +268,10 @@ function jobCodeFor(sgbd) {
     })();
     jobCodeCache.set(key, p);
     // Retry a failed fetch next time.
-    p.catch(() => jobCodeCache.delete(key));
+    const forget = () => {
+      if (jobCodeCache.get(key) === p) jobCodeCache.delete(key);
+    };
+    p.then((r) => r.code || forget(), forget);
   }
   return p;
 }
@@ -291,28 +310,33 @@ async function webRunJob(sgbd, job, arg, opts = {}) {
     : sessionFor(sgbd);
   const argText = arg == null ? '' : String(arg);
   const tally = newTally();
+  // Each replay starts from the session's shared data; the last one is kept.
+  let passShared = session.shared;
 
   const { sets, vm } = await driveJobOverBus(
-    (send, now) =>
-      new Best2Vm(code, {
+    (send, now) => {
+      passShared = new Map(session.shared);
+      return new Best2Vm(code, {
         tables,
         extTables: sharedTables,
         arraySize,
         args: argText,
         allowWrites: true,
-        shared: session.shared,
+        shared: passShared,
         inited: session.inited,
         comm: session.comm,
         interfaceType: opts.interfaceType,
         now,
         send,
-      }),
+      });
+    },
     job,
     argText,
     tally,
     opts.exchange,
     opts.maxPasses
   );
+  for (const [key, value] of passShared) session.shared.set(key, value);
   session.inited = true;
   session.comm = vm.comm || session.comm;
   // No answer at all is an error, not an empty result.

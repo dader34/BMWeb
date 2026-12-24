@@ -956,6 +956,65 @@ function faultReport(sgbd, codes, silent) {
   );
 }
 
+// ---- steering and gearbox stay with the car ----
+{
+  resetStore();
+  const hit = {
+    vin: 'FU55555',
+    chassis: 'E46',
+    model: '325i',
+    steer: 'R',
+    gear: 'A',
+  };
+  const car = G.garageAddCar(G.garageCarFromHit(hit));
+  assert.strictEqual(car.steer, 'R');
+  assert.strictEqual(car.gear, 'A');
+  const again = G.garageAddCar({ vin: 'FU55555', chassis: 'E46', gear: 'M' });
+  assert.strictEqual(again.steer, 'R');
+  assert.strictEqual(again.gear, 'M');
+  ok('a decoded car keeps its steering and gearbox');
+}
+
+// ---- a scan older than the others files in date order ----
+{
+  resetStore();
+  const car = G.garageAddCar({ vin: 'FU12345', chassis: 'E46' });
+  const add = (at) =>
+    G.garageAddScan(car.id, { report: faultReport('ms450ds0', []) }, { at });
+  add('2026-03-01T00:00:00.000Z');
+  add('2026-05-01T00:00:00.000Z');
+  add('2026-04-01T00:00:00.000Z');
+  add('2026-01-01T00:00:00.000Z');
+  const months = G.garageScans(car.id).map((s) => s.at.slice(5, 7));
+  assert.deepStrictEqual(months, ['05', '04', '03', '01']);
+  ok('a saved shared report files by its own date');
+}
+
+// ---- two entries of one fault in the older scan ----
+{
+  const code = { F_ORT_NR: 31, F_HEX_CODE: '27-C3' };
+  const d = G.garageDiffScans(
+    { report: faultReport('ms450ds0', [code, { ...code }]) },
+    { report: faultReport('ms450ds0', [code]) }
+  );
+  assert.strictEqual(d.modules[0].cleared.length, 0);
+  assert.strictEqual(d.modules[0].same.length, 1);
+  ok('a fault still stored is not called cleared');
+}
+
+// ---- placeholders are not a VIN ----
+{
+  const from = (...nrs) =>
+    G.garageVinFromView({
+      report: { modules: nrs.map((n) => ({ ident: { FG_NR: n } })) },
+    });
+  for (const bad of ['UNBEKANNT', '0000000', 'FFFFFFF', '-------'])
+    assert.strictEqual(from(bad), '', bad);
+  assert.strictEqual(from('0000000', 'NJ87379'), 'NJ87379');
+  assert.strictEqual(from('WBAET37495NJ87379'), 'WBAET37495NJ87379');
+  ok('blank chassis numbers are skipped for the next module');
+}
+
 console.log(`garage: ${passed} checks passed`);
 
 // ---- a shared link carries the report, no VIN ----
@@ -1009,6 +1068,33 @@ console.log(`garage: ${passed} checks passed`);
     const url = await G.garageShareUrl(scan, car, 'https://bmweb.danner.ink/');
     assert.ok(url.startsWith('https://bmweb.danner.ink/#report/'));
     assert.strictEqual(await G.garageShareDecode('not-a-payload'), null);
+    n++;
+    const ident = {
+      ...scan,
+      kind: 'ident',
+      report: {
+        kind: 'ident',
+        modules: [
+          {
+            sgbd: 'kombi46',
+            label: 'KOMBI',
+            ident: {
+              ID_SW_NR: '12',
+              FG_NR: car.vin,
+              AIF_FG_NR: 'NJ87379',
+              VIN: car.vin,
+            },
+          },
+          { sgbd: 'ms450ds0', label: 'MS45', codes: [] },
+        ],
+      },
+    };
+    const named = await G.garageShareDecode(
+      await G.garageShareEncode(ident, { ...car, label: car.vin })
+    );
+    assert.ok(!JSON.stringify(named).includes('NJ87379'), 'no VIN anywhere');
+    assert.deepStrictEqual(named.report.modules[0].ident, { ID_SW_NR: '12' });
+    assert.strictEqual(ident.report.modules[0].ident.FG_NR, car.vin);
     n++;
     console.log(`garage share: ${n} checks passed`);
   } catch (e) {

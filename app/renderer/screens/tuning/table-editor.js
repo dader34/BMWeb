@@ -3,7 +3,7 @@
  * lifetime; table-grid.js draws the grid, table-actions.js edits it.
  */
 
-/* exported tnTableRefreshOpen, tnTableStages */
+/* exported tnTableRefreshOpen, tnTableCloseOpen, tnTableStages */
 /* exported tnOpenTableModal */
 
 /**
@@ -180,6 +180,31 @@ function tnTableBlankSheet(m) {
   }
 }
 
+/**
+ * Put a closing table's unsent live edits back to what the ECU holds, as one
+ * undo step.
+ * @param {TableModal} m
+ * @returns {void}
+ */
+function tnTableDropUnsent(m) {
+  if (typeof tnLive === 'undefined' || !tnLive.armed || !tnLive.staged.size)
+    return;
+  const ranges = [...tnLive.staged.values()];
+  tnLiveDropStaged();
+  tnLive.suppressWrite = true;
+  m.history.begin();
+  try {
+    for (const r of ranges)
+      m.history.write(
+        TN_CAL_START + r.offset,
+        tnLive.due.slice(r.offset, r.offset + r.length)
+      );
+  } finally {
+    tnLive.suppressWrite = false;
+  }
+  m.history.end('dropped unsent edits');
+}
+
 /** The open table editor, if any. */
 let tnOpenTable = null;
 
@@ -189,6 +214,14 @@ let tnOpenTable = null;
  */
 function tnTableRefreshOpen() {
   if (tnOpenTable) tnTableRefresh(tnOpenTable);
+}
+
+/**
+ * Close the open table editor, before its image or definition is replaced.
+ * @returns {void}
+ */
+function tnTableCloseOpen() {
+  if (tnOpenTable) tnOpenTable.close();
 }
 
 /**
@@ -273,7 +306,6 @@ function tnOpenTableModal(ed, item) {
   // held edits and closing without it drops them.
   const doneBtn = box.querySelector('.tn-modal-done');
   const undoAtOpen = tuningState.history.length;
-  m.appliedAt = undoAtOpen; // history length already sent to the car
   let typing = false;
   const live = () => typeof tnLive !== 'undefined' && tnLive.armed;
   const unapplied = () => live() && (tnLive.staged.size > 0 || typing);
@@ -298,7 +330,11 @@ function tnOpenTableModal(ed, item) {
   });
 
   m.history = tnCreateEditHistory(ed, {
-    onReplay: () => tnTableRefresh(m),
+    onReplay: () => {
+      tnTableRefresh(m);
+      // The step may belong to the value open in the list.
+      if (tuningState.selectedId !== item.key) tnRenderDefs(ed);
+    },
     onStateChange: () => {
       tnTableUpdateOpState(m);
       labelDone();
@@ -313,11 +349,10 @@ function tnOpenTableModal(ed, item) {
 
   const onKey = (e) => tnTableOnKey(m, e);
   m.close = () => {
-    // Undo unsent live edits so the editor matches the car.
-    if (typeof tnLive !== 'undefined' && tnLive.armed && tnLive.staged.size) {
-      while (tuningState.history.length > m.appliedAt && m.history.undo());
-      tnLiveDropStaged();
-    }
+    // Commit a cell being typed in before the grid goes.
+    const act = document.activeElement;
+    if (act && act.blur && m.gridWrap.contains(act)) act.blur();
+    tnTableDropUnsent(m);
     back.remove();
     if (pane) pane.classList.remove('tn-has-table');
     if (tnOpenTable === m) tnOpenTable = null;
@@ -340,7 +375,6 @@ function tnOpenTableModal(ed, item) {
     if (unapplied()) {
       typing = false;
       tnLiveApplyStaged();
-      m.appliedAt = tuningState.history.length;
       labelDone();
       tnTableFlashInfo(m, 'applied to the ECU');
       return;

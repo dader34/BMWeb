@@ -310,6 +310,8 @@ export function etkAttachHotspots({
    * @returns {void}
    */
   const onKey = (e) => {
+    // The drawing left the page: let the key through.
+    if (!layer.isConnected) return teardown();
     if (e.key === 'Escape' && pinned) {
       // Keep this Escape from also closing the lightbox.
       e.stopPropagation();
@@ -320,7 +322,10 @@ export function etkAttachHotspots({
   };
   window.addEventListener('keydown', onKey, true);
 
-  const onResize = () => relayout();
+  const onResize = () => {
+    if (layer.isConnected) relayout();
+    else teardown();
+  };
   window.addEventListener('resize', onResize);
   if (img.complete) relayout();
   img.addEventListener('load', relayout);
@@ -331,7 +336,8 @@ export function etkAttachHotspots({
     ro.observe(img);
   }
 
-  return () => {
+  /** Remove the overlay, its listeners and the row wiring. */
+  function teardown() {
     window.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', onResize);
     img.removeEventListener('load', relayout);
@@ -344,5 +350,6 @@ export function etkAttachHotspots({
       row.onpointerleave = null;
       row.onclick = null;
     }
-  };
+  }
+  return teardown;
 }

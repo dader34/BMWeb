@@ -33,7 +33,7 @@ async function showChassis() {
   const _mine = screenOwner();
   sbLeft.textContent = 'select chassis';
   const ids = await tryApi('/api/chassis', null, view);
-  if (!ids) return;
+  if (!ids || !_mine()) return;
 
   if (inpaMode()) {
     // Common chassis on F1-F8, the rest under F9. Keep COMMON at 8.
@@ -527,7 +527,7 @@ async function showSections(id, selectIndex = 0) {
     view,
     `failed to load ${dispChassis(id)}`
   );
-  if (!ch) return;
+  if (!ch || !_mine()) return;
   setStateSgbd(ch); // poll battery/ignition via this chassis's DME
   autoScan(id, ch).catch(() => {}); // background engine/trans scan
   const nav = split.querySelector('#split-nav');
@@ -588,6 +588,7 @@ async function showSections(id, selectIndex = 0) {
     wiringKey = { key: '0', label: 'Wiring', fn: () => wiring.showWiring(id) };
   }
 
+  if (!_mine()) return;
   sbLeft.textContent = ch.description;
   selectSection(Math.min(selectIndex, ch.sections.length - 1));
 

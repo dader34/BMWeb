@@ -15,9 +15,9 @@
 /** Settings key: which pages draw from ISTA's layout. */
 const ISTA_XAML_KEY = 'bmweb.ista.xaml';
 
-/** @type {Map<string, Promise<object|null>>} view name -> its template */
+/** @type {Map<string, object>} view name -> its template */
 const istaXamlTemplates = new Map();
-/** @type {Map<string, Promise<object|null>>} culture -> its string table */
+/** @type {Map<string, object>} culture -> its string table */
 const istaXamlTables = new Map();
 
 /** Legend string key -> dot class. */
@@ -54,14 +54,11 @@ function istaXamlOn(page) {
  * @returns {Promise<object|null>}
  */
 function istaXamlLoad(view) {
-  if (!istaXamlTemplates.has(view))
-    istaXamlTemplates.set(
-      view,
-      typeof hfFetchFirst === 'function'
-        ? hfFetchFirst(`ista/xaml/${view}.json`).catch(() => null)
-        : Promise.resolve(null)
-    );
-  return istaXamlTemplates.get(view);
+  return istaLoadKept(istaXamlTemplates, view, () =>
+    typeof hfFetchFirst === 'function'
+      ? hfFetchFirst(`ista/xaml/${view}.json`)
+      : null
+  );
 }
 
 /**
@@ -71,14 +68,11 @@ function istaXamlLoad(view) {
  */
 function istaXamlStrings(culture) {
   const c = culture || 'en-GB';
-  if (!istaXamlTables.has(c))
-    istaXamlTables.set(
-      c,
-      typeof hfFetchFirst === 'function'
-        ? hfFetchFirst(`ista/xaml/strings.${c}.json`).catch(() => null)
-        : Promise.resolve(null)
-    );
-  return istaXamlTables.get(c);
+  return istaLoadKept(istaXamlTables, c, () =>
+    typeof hfFetchFirst === 'function'
+      ? hfFetchFirst(`ista/xaml/strings.${c}.json`)
+      : null
+  );
 }
 
 // ---- expressions ------------------------------------------------------------

@@ -4,6 +4,32 @@
  */
 
 /**
+ * Pick the script among dropped files, whatever their order: a compiled file,
+ * else an .IPS, else a .SRC no other source includes; the first by name.
+ * @param {Array<{name: string, bytes: Uint8Array}>} files
+ * @returns {{name: string, bytes: Uint8Array}|null}
+ */
+function scriptRunnerPick(files) {
+  const byName = files
+    .map((f) => ({ f, key: f.name.toLowerCase() }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const compiled = byName.find((x) => ipofIsCompiled(x.key));
+  if (compiled) return compiled.f;
+  const sources = byName.filter((x) => ipofIsSource(x.key));
+  const included = new Set();
+  for (const x of sources)
+    for (const name of ipofScanIncludes(scriptRunnerText(x.f.bytes))) {
+      const key = name.toLowerCase().split(/[\\/]/).pop();
+      if (key !== x.key) included.add(key);
+    }
+  const pick =
+    sources.find((x) => /\.ips$/.test(x.key) && !included.has(x.key)) ||
+    sources.find((x) => !included.has(x.key)) ||
+    sources[0];
+  return pick ? pick.f : null;
+}
+
+/**
  * Sort dropped files into the script, its includes and the unusable rest.
  * @param {File[]} files
  * @returns {Promise<{script: {name: string, bytes: Uint8Array}|null,
@@ -11,25 +37,18 @@
  *   by file name.
  */
 async function scriptRunnerRead(files) {
-  const list = Array.from(files || []);
   const includes = {};
   const ignored = [];
-  let script = null;
-  // A compiled file takes the script slot first.
-  const compiled = list.filter((f) => ipofIsCompiled(f.name));
-  const sources = list.filter((f) => ipofIsSource(f.name));
-  const pick = compiled[0] || sources[0] || null;
-  for (const f of list) {
-    if (f === pick) {
-      script = { name: f.name, bytes: await ipofReadBytes(f) };
-      continue;
-    }
-    if (ipofIsInclude(f.name)) {
-      const bytes = await ipofReadBytes(f);
-      includes[f.name] = scriptRunnerText(bytes);
-      continue;
-    }
-    if (!ipofIsCompiled(f.name)) ignored.push(f.name);
+  const usable = [];
+  for (const f of Array.from(files || []))
+    if (ipofIsCompiled(f.name) || ipofIsSource(f.name) || ipofIsInclude(f.name))
+      usable.push({ name: f.name, bytes: await ipofReadBytes(f) });
+    else ignored.push(f.name);
+  const script = scriptRunnerPick(usable);
+  for (const f of usable) {
+    if (f === script) continue;
+    if (ipofIsInclude(f.name)) includes[f.name] = scriptRunnerText(f.bytes);
+    else ignored.push(f.name);
   }
   return { script, includes, ignored };
 }
@@ -166,6 +185,7 @@ async function scriptRunnerSgbd(exec, stem) {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
+    scriptRunnerPick,
     scriptRunnerRead,
     scriptRunnerBuild,
     scriptRunnerSgbd,

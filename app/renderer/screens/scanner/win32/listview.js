@@ -100,8 +100,13 @@ function win32ListViewClasses(kit) {
   };
   /** Change a row's state bits and tell the parent. Yields. */
   const setState = function* (w, i, state, mask) {
-    const it = lv(w).items[i];
+    const { items } = lv(w);
+    const it = items[i];
     if (!it) return;
+    // LVS_SINGLESEL: choosing a row clears the one chosen before
+    if (w.style & 4 && state & mask & 2)
+      for (let k = 0; k < items.length; k++)
+        if (k !== i && items[k].state & 2) yield* setState(w, k, 0, 2);
     const next = (it.state & ~mask) | (state & mask);
     if (next === it.state) return;
     const old = it.state;
@@ -138,6 +143,11 @@ function win32ListViewClasses(kit) {
     if (y < headH(w)) return -1;
     const i = s.top + Math.floor((y - headH(w)) / rowH(w));
     return i < s.items.length ? i : -1;
+  };
+  /** The column under a client x, or -1. */
+  const colAt = (w, x) => {
+    let r = 0;
+    return x < 0 ? -1 : lv(w).cols.findIndex((c) => x < (r += c.width));
   };
   const paint = function* (w, hdc, dc) {
     const s = lv(w);
@@ -276,11 +286,14 @@ function win32ListViewClasses(kit) {
       }
       case WM.MOUSEWHEEL:
       case WM.VSCROLL: {
-        const up = msg === WM.MOUSEWHEEL ? wp >> 16 > 0 : (wp & 0xffff) === 0;
-        const top = Math.max(
-          0,
-          Math.min(Math.max(0, s.items.length - rows(w)), s.top + (up ? -3 : 3))
-        );
+        const end = Math.max(0, s.items.length - rows(w));
+        const code = wp & 0xffff;
+        let to = s.top;
+        if (msg === WM.MOUSEWHEEL) to += wp >> 16 > 0 ? -3 : 3;
+        else if (code < 4) to += [-1, 1, -rows(w), rows(w)][code];
+        else if (code < 6) to = wp >>> 16;
+        else if (code < 8) to = code === 6 ? 0 : end;
+        const top = Math.max(0, Math.min(end, to));
         if (top !== s.top) {
           s.top = top;
           yield* kit.repaint(w);
@@ -385,9 +398,12 @@ function win32ListViewClasses(kit) {
         return 1;
       case 0x100c: {
         // LVM_GETNEXTITEM
-        const want = (lp & 2 ? 2 : 0) | (lp & 1 ? 1 : 0);
-        for (let i = (wp | 0) + 1; i < s.items.length; i++)
-          if (!want || (s.items[i].state & want) === want) return i;
+        const want = lp & 0xf;
+        // nothing is beside a row of the table
+        if (lp & 0xc00) return -1;
+        const step = lp & 0x120 ? -1 : 1;
+        for (let i = (wp | 0) + step; s.items[i]; i += step)
+          if ((s.items[i].state & want) === want) return i;
         return -1;
       }
       case 0x100d: {
@@ -443,6 +459,16 @@ function win32ListViewClasses(kit) {
         m.w32(lp + 12, i);
         return i;
       }
+      case 0x1039: {
+        // LVM_SUBITEMHITTEST
+        const i = rowAt(w, m.r32(lp + 4));
+        const sub = colAt(w, m.r32(lp));
+        const hit = i >= 0 && sub >= 0;
+        m.w32(lp + 8, hit ? 4 : 1);
+        m.w32(lp + 12, hit ? i : -1);
+        m.w32(lp + 16, hit ? sub : 0);
+        return hit ? i : -1;
+      }
       case 0x1013: // LVM_ENSUREVISIBLE
         if (!s.items[wp]) return 0;
         if (wp < s.top) s.top = wp;
@@ -470,7 +496,11 @@ function win32ListViewClasses(kit) {
         let c = s.cols[wp];
         if (msg === 0x101b) {
           c = { text: '', width: 50, fmt: 0 };
-          s.cols.splice(Math.max(0, Math.min(wp, s.cols.length)), 0, c);
+          const at = Math.max(0, Math.min(wp, s.cols.length));
+          s.cols.splice(at, 0, c);
+          // the cells after it move along
+          for (const it of s.items)
+            if (at && it.sub.length > at) it.sub.splice(at, 0, undefined);
         }
         if (!c) return msg === 0x101b ? -1 : 0;
         if (mask & 1) c.fmt = m.r32(lp + 4);
@@ -482,6 +512,8 @@ function win32ListViewClasses(kit) {
       case 0x101c: // LVM_DELETECOLUMN
         if (!s.cols[wp]) return 0;
         s.cols.splice(wp, 1);
+        // the cells after it move along
+        if (wp) for (const it of s.items) it.sub.splice(wp, 1);
         yield* kit.repaint(w);
         return 1;
       case 0x101d:

@@ -4,6 +4,9 @@
  * hooks, resources and drawing helpers.
  */
 
+/** Pause, in ms, between looks at the objects of a wait for objects and messages. */
+const MSG_WAIT_POLL_MS = 2;
+
 /**
  * Install user32 stand-ins and the window system.
  * @param {Win32Host} host
@@ -60,7 +63,54 @@ function win32User32(host, opts = {}) {
     if (wm.onCaret) wm.onCaret(wm.caret);
   };
   const clip = (host.clipboard = { open: 0, data: new Map(), seq: 0 });
-
+  /** Characters 0x80 to 0xff of code page 437, the OEM one (GetOEMCP). */
+  const OEM =
+    'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»' +
+    '░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀' +
+    'αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\xa0';
+  const oemToAnsi = (b) =>
+    b < 0x80 ? b : winCharByte(OEM.charCodeAt(b - 0x80));
+  const ansiToOem = (b) => {
+    if (b < 0x80) return b;
+    const c = String.fromCharCode(cp1252ToChar(b));
+    const i = OEM.indexOf(c);
+    if (i >= 0) return 0x80 + i;
+    // a letter the code page lacks goes without its accent
+    const plain = c.normalize('NFD').charCodeAt(0);
+    return plain < 0x80 ? plain : 0x3f;
+  };
+  /**
+   * Whether input of the kinds in a QS_* mask waits in the queue. Yields.
+   * @param {number} mask
+   */
+  const inputWaiting = function* (mask) {
+    if ((mask & 0xbf) === 0xbf) return !!(yield* wm.take(0, 0, 0, false));
+    const kinds = [
+      [1, 0x100, 0x109],
+      [2, 0x200, 0x200],
+      [4, 0x201, 0x20e],
+      [0x10, 0x113, 0x113],
+      [0x20, 0xf, 0xf],
+      [0x80, 0x312, 0x312],
+    ];
+    for (const [bit, lo, hi] of kinds)
+      if (mask & bit && (yield* wm.take(0, lo, hi, false))) return true;
+    // QS_POSTMESSAGE, QS_ALLPOSTMESSAGE: any other posted message
+    return (
+      !!(mask & 0x108) &&
+      (!!wm.quit ||
+        wm.queue.some(
+          (q) =>
+            wm.mine(q) &&
+            !kinds.some(([, lo, hi]) => q.msg >= lo && q.msg <= hi)
+        ))
+    );
+  };
+  /** Convert `n` bytes from one place to another, or in place. */
+  const recode = (from, to, n, f) => {
+    for (let i = 0; i < n; i++) m.w8(to + i, f(m.r8(from + i)));
+    return 1;
+  };
   host.define('user32.dll', {
     // ---- classes
     RegisterClassA: [
@@ -134,6 +184,9 @@ function win32User32(host, opts = {}) {
           [-12]: 'cursor',
           [-10]: 'background',
           [-8]: 'menuName',
+          [-16]: 'inst',
+          [-18]: 'wndExtra',
+          [-20]: 'clsExtra',
           [-34]: 'iconSm',
         }[i | 0];
         if (key) {
@@ -336,7 +389,7 @@ function win32User32(host, opts = {}) {
             return old;
           case -16:
           case -20: {
-            const key = i === -16 ? 'style' : 'ex';
+            const key = (i | 0) === -16 ? 'style' : 'ex';
             old = w[key];
             const ss = this.heap.alloc(8);
             m.w32(ss, old);
@@ -418,19 +471,10 @@ function win32User32(host, opts = {}) {
       2,
       function (h, p) {
         const w = W(h);
-        if (!w) return 0;
-        m.w32(p, 44);
+        if (!w) return err(1400);
+        if (m.r32(p) !== 44) return err(87);
         m.w32(p + 4, 0);
-        m.w32(
-          p + 8,
-          w.style & WS.visible
-            ? w.style & WS.maximize
-              ? 3
-              : w.style & WS.minimize
-                ? 2
-                : 1
-            : 0
-        );
+        m.w32(p + 8, w.style & WS.minimize ? 2 : w.style & WS.maximize ? 3 : 1);
         m.w32(p + 12, -1);
         m.w32(p + 16, -1);
         m.w32(p + 20, -1);
@@ -444,9 +488,20 @@ function win32User32(host, opts = {}) {
       2,
       function* (h, p) {
         const w = W(h);
-        if (!w) return 0;
+        if (!w) return err(1400);
+        if (m.r32(p) !== 44) return err(87);
         const r = rect(p + 28);
         const cmd = m.r32(p + 8);
+        const { w: sw, h: sh } = wm.screen;
+        // a place wholly off the screen moves onto it
+        if (
+          wm.isTopLevel(w) &&
+          (r.l >= sw || r.t >= sh || r.r <= 0 || r.b <= 0)
+        ) {
+          const x = Math.max(0, Math.min(r.l, sw - (r.r - r.l)));
+          const y = Math.max(0, Math.min(r.t, sh - (r.b - r.t)));
+          Object.assign(r, { l: x, t: y, r: x + r.r - r.l, b: y + r.b - r.t });
+        }
         if (w.style & (WS.maximize | WS.minimize))
           w.restore = { x: r.l, y: r.t, w: r.r - r.l, h: r.b - r.t };
         else
@@ -459,7 +514,9 @@ function win32User32(host, opts = {}) {
             r.b - r.t,
             SWP.noZOrder | SWP.noActivate
           );
-        if (cmd) yield* wm.show(w, cmd);
+        yield* wm.show(w, cmd);
+        // WPF_RESTORETOMAXIMIZED, for the next time it is restored
+        w.restoreMax = cmd === 2 && !!(m.r32(p + 4) & 2);
         return 1;
       },
     ],
@@ -614,6 +671,26 @@ function win32User32(host, opts = {}) {
         return ch ? ch.hwnd : w.hwnd;
       },
     ],
+    ChildWindowFromPointEx: [
+      4,
+      (h, x, y, flags) => {
+        const w = W(h) || (h === wm.desktop.hwnd ? wm.desktop : null);
+        if (!w) return 0;
+        const c = wm.clientOrigin(w);
+        const sx = (x | 0) + c.x;
+        const sy = (y | 0) + c.y;
+        const inside = (r) => sx >= r.l && sx < r.r && sy >= r.t && sy < r.b;
+        if (w !== wm.desktop && !inside(wm.windowRect(w))) return 0;
+        const ch = w.children.find(
+          (k) =>
+            inside(wm.windowRect(k)) &&
+            !(flags & 1 && !(k.style & WS.visible)) &&
+            !(flags & 2 && k.style & WS.disabled) &&
+            !(flags & 4 && k.ex & 0x20)
+        );
+        return ch ? ch.hwnd : w.hwnd;
+      },
+    ],
 
     // ---- activation, focus, capture
     GetActiveWindow: [0, () => (wm.active ? wm.active.hwnd : 0)],
@@ -721,6 +798,55 @@ function win32User32(host, opts = {}) {
         return 1;
       },
     ],
+    MsgWaitForMultipleObjects: [
+      5,
+      function* (n, handles, all, ms, mask) {
+        const wait = (name, ...a) =>
+          this.apis.get(`kernel32.dll!${name}`).fn.apply(this, a);
+        const t0 = this.ticks();
+        let woken = null;
+        for (;;) {
+          const input = yield* inputWaiting(mask);
+          if (all && n) {
+            // every object, and input too
+            if (input) {
+              let r = wait('WaitForMultipleObjects', n, handles, 1, 0);
+              if (r && r.next) r = yield* r;
+              if (!r) return 0;
+            }
+          } else
+            for (let i = 0; i < n; i++) {
+              const h = m.r32(handles + 4 * i) >>> 0;
+              let r = wait('WaitForSingleObject', h, 0);
+              if (r && r.next) r = yield* r;
+              if (!r) return i;
+              if ((r | 0) === -1) return -1;
+            }
+          if (input && !all) return n;
+          if (input && !n) return 0;
+          const left = ms === 0xffffffff ? ms : ms - (this.ticks() - t0);
+          if (left <= 0) return 0x102;
+          // the page's own work in the program, as in WaitMessage
+          if (!woken && this.onIdle) {
+            yield* this.onIdle();
+            woken = { done: true };
+            continue;
+          }
+          if (!woken || woken.done) {
+            const next = (woken = { done: false });
+            next.promise = wm.waitAny().then(() => (next.done = true));
+          }
+          // an object can be set without waking the queue
+          const nap = Math.min(left, n ? MSG_WAIT_POLL_MS : 0x7fffffff);
+          let timer;
+          const late = new Promise((r) => (timer = setTimeout(r, nap)));
+          yield ms === 0xffffffff && !n
+            ? woken.promise
+            : Promise.race([woken.promise, late]);
+          clearTimeout(timer);
+        }
+      },
+    ],
     TranslateMessage: [
       1,
       function (p) {
@@ -825,14 +951,7 @@ function win32User32(host, opts = {}) {
         if (!h) return user.windowDC(null, { client: true });
         const w = W(h);
         if (!w) return 0;
-        if (w.cls.style & 0x20) {
-          if (!w.ownDC) {
-            w.ownDC = user.windowDC(w, { client: true });
-            host.obj(w.ownDC).own = true;
-          }
-          return w.ownDC;
-        }
-        return user.windowDC(w, { client: true });
+        return user.privateDC(w) || user.windowDC(w, { client: true });
       },
     ],
     GetDCEx: [
@@ -840,6 +959,9 @@ function win32User32(host, opts = {}) {
       (h, rgn, flags) => {
         const w = h ? W(h) : null;
         if (h && !w) return 0;
+        // DCX_WINDOW and DCX_CACHE ask for another than the private one
+        const own = w && !(flags & 3) ? user.privateDC(w) : 0;
+        if (own) return own;
         return user.windowDC(w, {
           client: !(flags & 1),
           clipChildren: flags & 8 ? true : undefined,
@@ -1119,6 +1241,14 @@ function win32User32(host, opts = {}) {
         return x ? 1 : 0;
       },
     ],
+    SubtractRect: [
+      3,
+      (d, a, b) => {
+        const box = rgnBox(rgnMinusRect([rect(a)], rect(b)));
+        putRect(d, box || { l: 0, t: 0, r: 0, b: 0 });
+        return box ? 1 : 0;
+      },
+    ],
     UnionRect: [
       3,
       (d, a, b) => {
@@ -1320,64 +1450,31 @@ function win32User32(host, opts = {}) {
     CharLowerA: [
       1,
       function (p) {
-        if (p < 0x10000)
-          return String.fromCharCode(p).toLowerCase().charCodeAt(0) & 0xff;
-        const s = this.str(p);
-        this.putStr(p, s.toLowerCase(), s.length + 1);
+        if (p < 0x10000) return winCaseByte(p & 0xff, false);
+        winCaseMem(m, p, this.str(p).length, false);
         return p;
       },
     ],
     CharLowerBuffA: [
       2,
       (p, n) => {
-        for (let i = 0; i < n; i++)
-          m.w8(
-            p + i,
-            String.fromCharCode(m.r8(p + i))
-              .toLowerCase()
-              .charCodeAt(0) & 0xff
-          );
+        winCaseMem(m, p, n, false);
         return n;
       },
     ],
     CharUpperBuffA: [
       2,
       (p, n) => {
-        for (let i = 0; i < n; i++) {
-          const c = m.r8(p + i);
-          const u =
-            c === 0xff || c === 0xdf
-              ? c
-              : String.fromCharCode(c).toUpperCase().charCodeAt(0);
-          m.w8(p + i, u <= 0xff ? u : c);
-        }
+        winCaseMem(m, p, n, true);
         return n;
       },
     ],
     CharNextA: [1, (p) => (m.r8(p) ? p + 1 : p)],
-    CharToOemA: [
-      2,
-      function (s, d) {
-        const t = this.str(s);
-        this.putStr(d, t, t.length + 1);
-        return 1;
-      },
-    ],
-    CharToOemBuffA: [
-      3,
-      (s, d, n) => {
-        m.write(d, m.read(s, n));
-        return 1;
-      },
-    ],
-    OemToCharA: [
-      2,
-      function (s, d) {
-        const t = this.str(s);
-        this.putStr(d, t, t.length + 1);
-        return 1;
-      },
-    ],
+    // the length includes the NUL, which converts to itself
+    CharToOemA: [2, (s, d) => recode(s, d, host.str(s).length + 1, ansiToOem)],
+    CharToOemBuffA: [3, (s, d, n) => recode(s, d, n, ansiToOem)],
+    OemToCharA: [2, (s, d) => recode(s, d, host.str(s).length + 1, oemToAnsi)],
+    OemToCharBuffA: [3, (s, d, n) => recode(s, d, n, oemToAnsi)],
     IsCharAlphaA: [1, (c) => (winCtype1(c & 0xff) & 0x100 ? 1 : 0)],
     IsCharAlphaNumericA: [1, (c) => (winCtype1(c & 0xff) & 0x104 ? 1 : 0)],
 
@@ -1726,6 +1823,99 @@ function win32User32(host, opts = {}) {
         return this.atoms.add(this.str(p));
       },
     ],
+  });
+
+  // ---- clip regions and coordinates of a device context
+  const point = (p, q) => {
+    if (!p) return;
+    m.w32(p, q.x);
+    m.w32(p + 4, q.y);
+  };
+  /** Region kind: NULLREGION, SIMPLEREGION or COMPLEXREGION. */
+  const kindOf = (rects) => Math.min(rects.length, 2) + 1;
+  /** Give a field of a DC to the program. */
+  const get = (key) => [
+    2,
+    (h, p) => {
+      const dc = dcOf(h);
+      if (dc) point(p, dc[key]);
+      return dc ? 1 : 0;
+    },
+  ];
+  const offset = (key) => [
+    4,
+    (h, dx, dy, old) => {
+      const dc = dcOf(h);
+      if (!dc) return 0;
+      const { x, y } = dc[key];
+      point(old, dc[key]);
+      dc[key] = { x: x + (dx | 0), y: y + (dy | 0) };
+      return 1;
+    },
+  ];
+  const scale = (key) => [
+    6,
+    (h, xn, xd, yn, yd, old) => {
+      const dc = dcOf(h);
+      if (!dc) return 0;
+      const { x, y } = dc[key];
+      point(old, dc[key]);
+      // the fixed mapping modes keep their extents
+      if (dc.mapMode >= 7)
+        dc[key] = {
+          x: Math.trunc((x * (xn | 0)) / (xd | 0)) || 1,
+          y: Math.trunc((y * (yn | 0)) / (yd | 0)) || 1,
+        };
+      return 1;
+    },
+  ];
+  /** Convert an array of points in place. */
+  const convert = (how) => [
+    3,
+    (h, p, n) => {
+      const dc = dcOf(h);
+      if (!dc) return 0;
+      for (let q = p; q < p + 8 * n; q += 8)
+        point(q, host.gdi[how](dc, m.r32(q), m.r32(q + 4)));
+      return 1;
+    },
+  ];
+  /** Combine a region (0 for none) with a DC's clip region; `mode` is RGN_*. */
+  const clipTo = (h, rgn, mode) => {
+    const dc = dcOf(h);
+    if (!dc || mode < 1 || mode > 5) return 0;
+    if (!rgn && mode === 5) {
+      dc.appClip = null;
+      return 2;
+    }
+    const o = rgn ? host.obj(rgn) : null;
+    if (!o || !o.rects) return 0;
+    const minus = (x, y) => y.reduce((acc, rc) => rgnMinusRect(acc, rc), x);
+    const B = o.rects.filter((r) => r.r > r.l && r.b > r.t);
+    // without a clip region of its own a DC draws everywhere
+    const A = dc.appClip || [{ l: -0x8000, t: -0x8000, r: 0x8000, b: 0x8000 }];
+    const out = {
+      1: () => rgnAnd(A, B),
+      2: () => [...A, ...minus(B, A)],
+      3: () => [...minus(A, B), ...minus(B, A)],
+      4: () => minus(A, B),
+      5: () => B,
+    }[mode]();
+    dc.appClip = out.map((r) => ({ ...r }));
+    return kindOf(dc.appClip);
+  };
+  host.define('gdi32.dll', {
+    SelectClipRgn: [2, (h, rgn) => clipTo(h, rgn, 5)],
+    ExtSelectClipRgn: [3, clipTo],
+    GetViewportOrgEx: get('vpOrg'),
+    GetViewportExtEx: get('vpExt'),
+    GetWindowExtEx: get('winExt'),
+    OffsetViewportOrgEx: offset('vpOrg'),
+    OffsetWindowOrgEx: offset('winOrg'),
+    ScaleViewportExtEx: scale('vpExt'),
+    ScaleWindowExtEx: scale('winExt'),
+    LPtoDP: convert('toDev'),
+    DPtoLP: convert('toLog'),
   });
 
   host.define('ntdll.dll', {

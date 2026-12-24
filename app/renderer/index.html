@@ -768,18 +768,23 @@
     <script src="screens/tutorial.js"></script>
     <script src="app.js"></script>
     <script>
-      // Service worker: register, and AUTO-UPDATE. A cache-first worker used to
-      // serve stale HTML/CSS until you force-quit the installed PWA twice --
-      // "it never refreshed". Now the worker is network-first for the app shell
-      // (see sw.js), and this drives the update handshake: when a new worker is
-      // found, tell it to activate immediately, and reload ONCE when it takes
-      // control so the fresh UI shows without any manual restart.
+      // Service worker: register it, activate an update at once, and reload
+      // once when the new worker takes control.
       if ('serviceWorker' in navigator) {
+        const RELOAD_RETRY_MS = 1000;
         let reloading = false;
+        // Never reload while a write is running; wait for it.
+        const reloadWhenUnlocked = () => {
+          if (typeof navReloadBlocked === 'function' && navReloadBlocked()) {
+            setTimeout(reloadWhenUnlocked, RELOAD_RETRY_MS);
+            return;
+          }
+          location.reload();
+        };
         navigator.serviceWorker.addEventListener('controllerchange', () => {
           if (reloading) return;
           reloading = true;
-          location.reload();
+          reloadWhenUnlocked();
         });
         window.addEventListener('load', () => {
           navigator.serviceWorker

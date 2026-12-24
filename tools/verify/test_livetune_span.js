@@ -114,14 +114,18 @@ function world() {
       path.join(__dirname, '../../app/renderer/screens/tuning/live-mode.js'),
       'utf8'
     ) +
-      '\nthis.tnLive = tnLive; this.tnLiveSync = tnLiveSync; this.tnLiveItemState = tnLiveItemState;',
+      '\nthis.tnLive = tnLive; this.tnLiveHold = tnLiveHold; this.tnLiveQueue = tnLiveQueue; this.tnLiveSync = tnLiveSync; this.tnLiveItemState = tnLiveItemState;',
     ctx,
     { filename: 'live-mode.js' }
   );
   Object.assign(ctx.tnLive, { armed: true, lt, ed: { hex: { refresh() {} } } });
+  ctx.tnLiveHold(0, bin.slice(CAL)); // all of it read from the car
   const edit = async (offset, bytes, table = false) => {
     bin.set(bytes, CAL + offset);
-    await ctx.tnLiveSync([{ offset, length: bytes.length, cell: 1, table }]);
+    const range = { offset, length: bytes.length, cell: 1, table };
+    ctx.tnLiveQueue(range);
+    ctx.tnLive.pending.clear();
+    await ctx.tnLiveSync([range]);
   };
   const state = (offset, length, kind = 'constant') => {
     ctx.tnItemByteRange = () => ({

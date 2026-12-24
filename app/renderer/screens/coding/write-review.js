@@ -17,6 +17,7 @@
  * @property {boolean} ok - written and verified
  * @property {string} [err]
  * @property {boolean} [backup] - previous coding backed up
+ * @property {Uint8Array} [netto] - what the module holds after a good write
  */
 
 /**
@@ -71,13 +72,24 @@ function treeReviewRows(built, state, label) {
  * @param {StagedEdit[]} edits
  * @param {Map<string, FunctionState>} state
  * @param {(text: string) => void} [onStage] - progress text
+ * @param {{needBackup?: boolean}} [opts] - needBackup: send nothing unless the backup was saved
  * @returns {Promise<WriteOutcome>} never throws
  */
-async function treeWriteModule(mod, edits, state, onStage) {
+async function treeWriteModule(mod, edits, state, onStage, opts = {}) {
   const sgbd = mod.sgbd;
   try {
     // refuse before anything is sent
     assertResolvedForWrite(sgbd, mod.fns, mod);
+    // A function kept in several places has one value per place; one staged value fits only one.
+    for (const e of edits) {
+      const places = mod.fns.filter((f) => f.name === e.rule.name).length;
+      if (places > 1)
+        return {
+          sgbd,
+          ok: false,
+          err: `${e.rule.name} is stored in ${places} places with a value for each; it is not written from here`,
+        };
+    }
 
     // write the same way it was read
     const src = mod.source;
@@ -137,7 +149,7 @@ async function treeWriteModule(mod, edits, state, onStage) {
     );
     const modHex = codingNettoHex(modified);
 
-    // back up before sending; a failed backup is reported, not fatal
+    // back up before sending; without one the caller decides whether to go on
     const backup =
       typeof saveCodingBackup === 'function'
         ? saveCodingBackup(sgbd, nettoHex, {
@@ -146,6 +158,15 @@ async function treeWriteModule(mod, edits, state, onStage) {
             note: `pre-write (coding, ${src.sgbd} via ${src.script})`,
           })
         : null;
+    if (opts.needBackup && !backup) {
+      return {
+        sgbd,
+        ok: false,
+        err:
+          'nothing was written: the coding it holds now could not be saved in ' +
+          'this browser (storage full or unavailable)',
+      };
+    }
 
     // only bytes that differ from `base` are written
     await webWriteCoding(src.sgbd, modHex, {
@@ -158,15 +179,14 @@ async function treeWriteModule(mod, edits, state, onStage) {
       onStage,
     });
 
-    // staged becomes current
-    for (const f of mod.fns) {
-      const s = state.get(`${sgbd}:${f.name}`);
-      if (s && s.staged != null) {
-        s.current = s.staged;
-        s.staged = null;
-      }
+    // what was sent becomes current; a change staged since then stays staged
+    for (const e of edits) {
+      const s = state.get(`${sgbd}:${e.rule.name}`);
+      if (!s) continue;
+      s.current = e.hex;
+      if (s.staged === e.hex) s.staged = null;
     }
-    return { sgbd, ok: true, backup: !!backup };
+    return { sgbd, ok: true, backup: !!backup, netto: modified };
   } catch (err) {
     return { sgbd, ok: false, err: String(err.message || err) };
   }
@@ -201,9 +221,10 @@ function treeWriteResultsHtml(results) {
  * @param {BuiltModule[]} built
  * @param {Map<string, FunctionState>} state
  * @param {(name: string) => string} label - keyword labeller
+ * @param {(results: WriteOutcome[]) => void} [after] - called once the writes are done
  * @returns {Promise<void>}
  */
-async function treeReview(built, state, label) {
+async function treeReview(built, state, label, after) {
   const byMod = treeStagedEdits(built, state);
   const rows = treeReviewRows(built, state, label);
 
@@ -248,6 +269,8 @@ async function treeReview(built, state, label) {
     }
   } finally {
     if (progress) progress.close();
+    // the screen shows what was written, not what was staged before
+    if (typeof after === 'function') after(results);
   }
 
   const allOk = results.length > 0 && results.every((r) => r.ok);
@@ -265,7 +288,22 @@ async function treeReview(built, state, label) {
   }
 }
 
+/**
+ * Put what each good write left in the module into the scan's images.
+ * @param {ScanCache|null} scan
+ * @param {WriteOutcome[]} results
+ * @returns {void}
+ */
+function treeKeepWritten(scan, results) {
+  for (const r of results || []) {
+    const image =
+      r.ok && r.netto && scan && scan.images && scan.images.get(r.sgbd);
+    if (image) image.bytes = r.netto;
+  }
+}
+
 // Shared with the other coding screens.
 if (typeof window !== 'undefined') {
   window.treeReview = treeReview;
+  window.treeKeepWritten = treeKeepWritten;
 }

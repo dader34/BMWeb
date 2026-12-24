@@ -318,6 +318,39 @@ const logged = (re) => logLines.some((l) => re.test(l));
   assert.ok(logged(/^TCU \(gs8600\) fault memory cleared after the flash$/));
   ok('a refusal is told apart from silence, and the next variant still tried');
 
+  // ---- 5. Clear faults reports what the module answered ----
+  const statuses = [];
+  global.fbConfirm = async () => true;
+  global.fbEnsureCable = async () => true;
+  global.fbOnSharedCar = () => false;
+  global.fbBusy = () => {};
+  global.fbSetStatus = (t) => statuses.push(t);
+  global.fbState.module = 'dme';
+  global.fbState.running = false;
+  P.fbFaults.reading = false;
+  calls.length = 0;
+  answers = { ms450ds0: 'refuse' };
+  await P.fbFaultsClear();
+  assert.deepStrictEqual(calls, [['ms450ds0', 'FS_LOESCHEN', '']]);
+  assert.ok(!statuses.some((t) => /cleared/.test(t)), 'not reported cleared');
+  assert.match(P.fbFaults.error, /could not clear: the DME refused/);
+  assert.match(statuses[statuses.length - 1], /^Clear failed: the DME refused/);
+  ok('Clear faults: a refusal is reported as one, with no read after it');
+
+  calls.length = 0;
+  statuses.length = 0;
+  answers = {};
+  await P.fbFaultsClear();
+  assert.ok(statuses.includes('DME fault memory cleared'));
+  assert.deepStrictEqual(
+    calls.map((c) => c[1]),
+    ['FS_LOESCHEN', 'FS_LESEN'],
+    'cleared, then read again'
+  );
+  ok(
+    'Clear faults: an OKAY answer is reported cleared and the list read again'
+  );
+
   console.log(`\n${passed} passed`);
 })().catch((e) => {
   console.error(e);

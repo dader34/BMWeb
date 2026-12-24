@@ -560,6 +560,64 @@ const jobs = (sgbd) => log.filter((l) => l[0] === sgbd).map((l) => l[1]);
   assert.ok(!heldNow, 'the lock is released when the backup ends');
   ok('the read holds a Web Lock so a background tab is not throttled');
 
+  // the screen wake lock is taken again when the tab comes back
+  {
+    const taken = [];
+    const listeners = new Set();
+    Object.defineProperty(navigator, 'wakeLock', {
+      configurable: true,
+      value: {
+        request: async () => {
+          const lock = {
+            released: false,
+            release() {
+              this.released = true;
+            },
+          };
+          taken.push(lock);
+          return lock;
+        },
+      },
+    });
+    global.document = {
+      visibilityState: 'visible',
+      addEventListener: (type, f) =>
+        type === 'visibilitychange' && listeners.add(f),
+      removeEventListener: (type, f) => listeners.delete(f),
+    };
+    const run = global.webRunJob;
+    let hidden = false;
+    let heldAfterReturn = null;
+    global.webRunJob = async (sgbd, job, arg) => {
+      if (job === 'speicher_lesen_ascii' && !hidden) {
+        hidden = true;
+        // the browser drops the lock when the tab is hidden
+        global.document.visibilityState = 'hidden';
+        taken[0].released = true;
+        for (const f of listeners) f();
+        assert.strictEqual(taken.length, 1, 'not asked for while hidden');
+        global.document.visibilityState = 'visible';
+        for (const f of listeners) f();
+        await new Promise((r) => setTimeout(r, 0));
+        heldAfterReturn = taken.length === 2 && !taken[1].released;
+      }
+      return run(sgbd, job, arg);
+    };
+    connected = 'ms450ds0';
+    await F.flashBackup('ms450ds0', { region: 'data' });
+    global.webRunJob = run;
+    assert.ok(hidden, 'the read ran');
+    assert.strictEqual(heldAfterReturn, true, 'taken again once visible');
+    assert.ok(
+      taken.every((l) => l.released),
+      'every lock is released when the backup ends'
+    );
+    assert.strictEqual(listeners.size, 0, 'the listener is removed');
+    delete navigator.wakeLock;
+    delete global.document;
+    ok('the screen wake lock is taken again when the tab is shown again');
+  }
+
   console.log(`\nflasher: ${passed} checks passed`);
 })().catch((e) => {
   console.error('\nFAILED:', e.stack || e.message);

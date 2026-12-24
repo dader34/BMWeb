@@ -3,8 +3,59 @@
  * modules the chassis marks as holders. An all-F key is skipped for the next.
  */
 
-/* exported ncsReadKeyFromCar */
-/* global loadTables, codingScriptIndex, webCodingScript, webCodingReadJob */
+/* exported ncsReadKeyFromCar, ncsKeyProblem, ncsVinIsReal */
+/* global loadTables, codingScriptIndex, webCodingScript, webCodingReadJob,
+   CodingEncode */
+
+/** Hex digits and check-character prefix of each part of the coding key. */
+const NCS_KEY_PARTS = {
+  GM: { digits: 8, prefix: 'C1' },
+  SA: { digits: 16, prefix: 'C2' },
+  VN: { digits: 10, prefix: 'C3' },
+};
+
+/**
+ * Why one part of a coding key cannot be used, or null.
+ * @param {'GM'|'SA'|'VN'} label
+ * @param {string} text - its hex digits, optionally with the check character
+ * @param {boolean} [recompute] - the check character will be worked out anew
+ * @returns {string|null}
+ */
+function ncsKeyProblem(label, text, recompute) {
+  const { digits, prefix } = NCS_KEY_PARTS[label];
+  const s = String(text || '')
+    .trim()
+    .toUpperCase();
+  if (!new RegExp(`^[0-9A-F]{${digits}}[0-9A-Z]?$`).test(s))
+    return `${label} needs ${digits} hex digits, optionally followed by its check character.`;
+  if (recompute) return null;
+  const check = (body) => CodingEncode.mod36(prefix, body);
+  if (s.length > digits) {
+    const want = check(s.slice(0, digits));
+    return s[digits] === want
+      ? null
+      : `COAPI-1030: ${label} check character is wrong.\n${label} ${s.slice(0, digits)}: expected ${want}, entered ${s[digits]}.`;
+  }
+  // One digit short with its check character looks like a whole key.
+  if (check(s.slice(0, digits - 1)) === s[digits - 1])
+    return (
+      `${label} ${s} also reads as ${digits - 1} digits followed by their check character.\n` +
+      `Enter it with its own check character (Enter Vin/ZCS, Calculate checksum adds it).`
+    );
+  return null;
+}
+
+/**
+ * Whether 17 characters are a car's VIN and not what an uncoded module holds.
+ * @param {string} vin
+ * @returns {boolean}
+ */
+function ncsVinIsReal(vin) {
+  const v = String(vin || '').toUpperCase();
+  if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(v)) return false;
+  // one character repeated, or no maker (no maker's code starts with 0)
+  return !/^(.)\1+$/.test(v) && v[0] !== '0';
+}
 
 /**
  * @typedef {object} NcsKeyRead
@@ -76,7 +127,7 @@ async function ncsReadKeyFromCar(chassisId) {
     const v = String((p && p.FAHRGESTELL_NR) || '')
       .trim()
       .toUpperCase();
-    if (/^[A-HJ-NPR-Z0-9]{17}/.test(v)) return v.slice(0, 17);
+    if (ncsVinIsReal(v.slice(0, 17))) return v.slice(0, 17);
     if (v && !out.vinPart) out.vinPart = v;
     return '';
   };
@@ -117,5 +168,7 @@ async function ncsReadKeyFromCar(chassisId) {
 }
 
 if (typeof window !== 'undefined') {
+  window.ncsKeyProblem = ncsKeyProblem;
+  window.ncsVinIsReal = ncsVinIsReal;
   window.ncsReadKeyFromCar = ncsReadKeyFromCar;
 }

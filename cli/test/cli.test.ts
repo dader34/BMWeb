@@ -137,3 +137,24 @@ test('formatTable pads every column but the last, rules under a header', () => {
   assert.deepEqual(formatTable([]), []);
   assert.equal(formatCount(1234567), '1,234,567');
 });
+
+test('names every object has are neither commands nor options', async () => {
+  for (const argv of [['constructor'], ['search', '--constructor', 'x']]) {
+    const r = await run(argv);
+    assert.equal(r.code, 1);
+    assert.equal(r.err.length, 1);
+    assert.match(r.err[0] as string, /unknown (command|option)/);
+  }
+});
+
+test('--help after -- is an argument', async () => {
+  const r = await run(['report', 'show', '--', '--help']);
+  assert.equal(r.code, 1);
+  assert.doesNotMatch(r.out.join('\n'), /options:/);
+});
+
+test('table cells carry no control characters to the terminal', () => {
+  assert.deepEqual(formatTable([['a\x1b[2Jb\r\nc', '\x9b31mz']]), [
+    'a [2Jb c   31mz',
+  ]);
+});

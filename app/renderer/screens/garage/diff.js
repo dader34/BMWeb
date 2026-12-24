@@ -210,6 +210,7 @@ function garageDiffScans(from, to) {
     }
     if (!a && b) note(b.via || sgbd, b.label, 'answering');
     const fa = garageFaultMap(a);
+    const fb = garageFaultMap(b);
     const added = [];
     const cleared = [];
     const same = [];
@@ -226,7 +227,12 @@ function garageDiffScans(from, to) {
       same.push(c);
     }
     for (const c of (a && a.codes) || [])
-      if (garageFaultKeys(c).length && !matched.has(c)) cleared.push(c);
+      if (
+        garageFaultKeys(c).length &&
+        !matched.has(c) &&
+        !garageFaultMatch(fb, c)
+      )
+        cleared.push(c);
     const fields = kind === 'faults' ? [] : garageIdentFields(a, b);
     modules.push({
       sgbd,

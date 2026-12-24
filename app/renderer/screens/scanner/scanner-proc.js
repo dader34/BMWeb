@@ -874,8 +874,17 @@ let scannerWordIndex = null;
  */
 function scannerPasoftLink(cable) {
   const hex = (p) => p.map((b) => b.toString(16).padStart(2, '0')).join(' ');
-  const answer = (r) =>
-    r && r.reply && ['ok', 'busy', 'negative'].includes(r.status)
+  // A whole DS2 answer with a refusing status counts as an answer, not silence.
+  const refusal = (r, mode) =>
+    mode === 2 &&
+    r.status === 'error' &&
+    r.reply.length >= 4 &&
+    r.reply.length === r.reply[1] &&
+    r.reply.reduce((a, b) => a ^ b, 0) === 0;
+  const answer = (r, mode) =>
+    r &&
+    r.reply &&
+    (['ok', 'busy', 'negative'].includes(r.status) || refusal(r, mode))
       ? Array.from(r.reply)
       : null;
   const send = (kind) => async (addr, pl) => {
@@ -890,7 +899,8 @@ function scannerPasoftLink(cable) {
     return answer(
       await cable.run((port) =>
         port.transfer(w.word, addr, w.payload, w.mode, { retries: 0 })
-      )
+      ),
+      w.mode
     );
   };
   return {
@@ -901,7 +911,8 @@ function scannerPasoftLink(cable) {
       answer(
         await cable.run((port) =>
           port.transfer(w, addr, pl, mode, { retries: 0 })
-        )
+        ),
+        mode
       ),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   };
@@ -911,6 +922,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     SCANNER_KWP_ADDRESS,
     SCANNER_SHADOW,
+    SCANNER_NO_SHADOW,
     scannerKwpAddress,
     scannerReadCounts,
     scannerClearProc,

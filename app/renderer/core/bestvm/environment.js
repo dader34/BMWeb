@@ -39,10 +39,7 @@ Object.assign(Best2Vm.prototype, {
    * @returns {string}
    */
   shmKey(op) {
-    const raw =
-      op[0] === OpMode.IMM_STR ? this.code.strings[op[1]] : this.bytes(op);
-    const bytes = Array.isArray(raw) ? Uint8Array.from(raw) : raw;
-    return Best2Codec.cstr(bytes).toUpperCase();
+    return Best2Codec.cstr(this.bytes(op)).toUpperCase();
   },
 
   /**

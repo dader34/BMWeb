@@ -95,24 +95,29 @@ function ipoStoppedHtml(ecu, program) {
  */
 async function ipoLoadKnownSgbds(ecu) {
   if (ecu._ipoKnownSgbds) return;
-  try {
-    const idx = await fetch('api/ecu-index.json').then((r) =>
-      r.ok ? r.json() : null
-    );
-    ecu._ipoKnownSgbds = new Set(
-      Object.keys(idx || {}).map((k) => k.toLowerCase())
-    );
-  } catch (e) {
-    ecu._ipoKnownSgbds = new Set();
-  }
+  const idx = await fetch('api/ecu-index.json')
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null);
+  // a failed fetch is tried again next time
+  if (!idx) return;
+  ecu._ipoKnownSgbds = new Set(Object.keys(idx).map((k) => k.toLowerCase()));
 }
 
-/** Group to variants map, fetched once. */
+/** @type {Promise<Object<string, string[]>|null>|null} */
 let _ipoVariantsByGroupP = null;
+/**
+ * Group to variants map, fetched once; null when the fetch fails.
+ * @returns {Promise<Object<string, string[]>|null>}
+ */
 function ipoVariantsByGroup() {
   return (_ipoVariantsByGroupP ??= fetch('data/groups/variants-by-group.json')
     .then((r) => (r.ok ? r.json() : null))
-    .catch(() => null));
+    .catch(() => null)
+    .then((map) => {
+      // a failed fetch is tried again next time
+      if (!map) _ipoVariantsByGroupP = null;
+      return map;
+    }));
 }
 
 /**
@@ -182,6 +187,60 @@ async function ipoResolveScriptEcu(ecu, script, exec) {
 }
 
 /**
+ * Close a program as soon as another screen replaces its view, so it sends
+ * nothing more. An exit already running finishes.
+ * @param {IpoProgram} program
+ * @param {() => boolean} mine - whether its view is still showing
+ * @returns {void}
+ */
+function ipoTieToScreen(program, mine) {
+  let { closed, gen } = program;
+  Object.defineProperties(program, {
+    closed: {
+      get: () => closed || (!program.leaving && !mine()),
+      set: (v) => {
+        closed = v;
+      },
+    },
+    // NaN matches no generation, so a late answer changes nothing
+    gen: {
+      get: () => (program.closed ? NaN : gen),
+      set: (v) => {
+        gen = v;
+      },
+    },
+  });
+  const drive = program.drive;
+  program.drive = async (...args) => {
+    const r = await drive.apply(program, args);
+    if (program.closed) program.closeUserbox();
+    return r;
+  };
+}
+
+/**
+ * Stop a UI adapter from drawing once another screen replaces its view.
+ * @param {IpoUi} ui - mutated
+ * @param {() => boolean} mine - whether its view is still showing
+ * @returns {IpoUi}
+ */
+function ipoTieUi(ui, mine) {
+  for (const name of [
+    'route',
+    'status',
+    'error',
+    'message',
+    'renderKeys',
+    'paint',
+    'left',
+  ]) {
+    const draw = ui[name];
+    ui[name] = (...args) => (mine() ? draw(...args) : undefined);
+  }
+  return ui;
+}
+
+/**
  * Open the live program for a module; false when it cannot run live.
  * @param {object} ecu - the module
  * @param {HTMLElement} container
@@ -201,6 +260,7 @@ async function ipoProgramOpen(
 ) {
   if (typeof IpoVm === 'undefined' || typeof FeedHost === 'undefined')
     return false;
+  const mine = typeof screenOwner === 'function' ? screenOwner() : () => true;
   if (ipoRemoteDriving()) {
     ipoNotice(
       container,
@@ -216,6 +276,8 @@ async function ipoProgramOpen(
   const exec = await irLiveExec(irExecSgbd(ecu));
   if (!exec || !exec.procs || !Object.keys(exec.procs).length) return false;
   if (!(exec.procs.inpainit || exec.procs.SgbdInpaCheck)) return false;
+  // another screen opened while loading: start nothing, close nothing
+  if (!mine()) return true;
   if (_ipoCurrent) _ipoCurrent.close();
   if (ecu._ir && typeof irUseTranslations === 'function')
     irUseTranslations(ecu._ir);
@@ -228,11 +290,16 @@ async function ipoProgramOpen(
       /* results stay as sent */
     }
   }
-  const ui = ipoMakeUi(ecu, container, back);
+  if (!mine()) return true;
+  if (_ipoCurrent) _ipoCurrent.close();
+  const ui = ipoTieUi(ipoMakeUi(ecu, container, back), mine);
   const program = new IpoProgram(ecu, exec, ui);
+  ipoTieToScreen(program, mine);
   _ipoCurrent = program;
   sbLeft.textContent = `${ecu.sgbd}.prg · starting`;
   const r = await program.start();
+  // another screen or program took over while the script started
+  if (!mine() || (_ipoCurrent && _ipoCurrent !== program)) return true;
   // No adapter: show it even if the script opened its menu anyway.
   if (program.noCable) {
     program.close();
@@ -301,7 +368,7 @@ async function ipoProgramOpen(
     const it = (program.items || []).find((x) =>
       re.test(String(x.label || '').trim())
     );
-    if (it) program.press(it.nr).catch(() => {});
+    if (it && !program.closed) program.press(it.nr).catch(() => {});
   }
   return true;
 }

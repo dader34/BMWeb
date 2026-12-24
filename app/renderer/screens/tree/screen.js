@@ -232,7 +232,7 @@ async function showEcuTreeChassis(chassis, carId, opts) {
       `failed to load ${dispChassis(car)}`
     ),
   ]);
-  if (gen !== ecuTreeGen) return;
+  if (gen !== ecuTreeGen || !_mine()) return;
   if (!tree) {
     canvas.innerHTML = `<div class="empty">ISTA has no control unit tree for ${esc(dispChassis(car))}.</div>`;
     sbLeft.textContent = 'no tree';
@@ -330,7 +330,7 @@ async function showEcuTreeChassis(chassis, carId, opts) {
   const shipped =
     typeof vehicleScriptShipped === 'function' &&
     (await vehicleScriptShipped(car).catch(() => false));
-  if (gen !== ecuTreeGen) return;
+  if (gen !== ecuTreeGen || !_mine()) return;
   const acts = [
     {
       key: 'Escape',
@@ -351,12 +351,18 @@ async function showEcuTreeChassis(chassis, carId, opts) {
     const handle = ecuTreeScanStart(car, {
       onProgress: (report, text) => {
         if (!live || ecuTreeActiveScan !== handle) return;
+        // the scan ends when the tree is left
+        if (!_mine()) {
+          ecuTreeStopScan();
+          return;
+        }
         if (report) live.report = report;
         if (text) live.text = text;
         paint();
       },
       onMessage: (title, body) => {
         if (!live || ecuTreeActiveScan !== handle) return;
+        if (!_mine()) return;
         live.text = `${title}${body ? `: ${body}` : ''}`;
         paint();
       },
@@ -372,6 +378,7 @@ async function showEcuTreeChassis(chassis, carId, opts) {
     handle.done.then(
       ({ report, lines, cancelled }) => {
         finish();
+        if (!_mine()) return;
         const got = report && (report.modules || []).length;
         done = {
           report,
@@ -391,6 +398,7 @@ async function showEcuTreeChassis(chassis, carId, opts) {
       },
       (e) => {
         finish();
+        if (!_mine()) return;
         paint();
         note.textContent = String((e && e.message) || e);
       }
@@ -402,7 +410,6 @@ async function showEcuTreeChassis(chassis, carId, opts) {
     stopBtn.onclick = () => ecuTreeStopScan();
     acts.push({ key: '1', label: 'Fault scan', fn: run });
   }
-  if (!_mine()) return;
   setActions(acts);
   if (opts && opts.scan && shipped) run();
 }

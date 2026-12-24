@@ -99,9 +99,9 @@ export const printSvg = (...a) => g.printSvg(...a);
 export const tipify = (el) => {
   if (typeof g.tipify === 'function') g.tipify(el);
 };
-/** A body code's label (screens/vehicle-identity), or ''. */
+/** A body code's label (screens/etk), or ''. */
 export const bodyLabel = (code) =>
-  typeof g.bodyLabel === 'function' ? g.bodyLabel(code) : '';
+  g.etk && typeof g.etk.bodyLabel === 'function' ? g.etk.bodyLabel(code) : '';
 /** ISTA's tech-data chapter renderer (screens/techdata/render.js). */
 export const renderTpChapter = (...a) => g.renderTpChapter(...a);
 

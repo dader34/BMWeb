@@ -125,14 +125,14 @@ console.log('\n3. checksums verify with the same rule');
 
 console.log('\n4. the SGBD owns the fallback, not the transport');
 {
-  // A silent ECU must return an empty answer, not throw.
+  // Silence goes to the job as its interface error (test_job_wire_errors.js).
   ok(
     !/toLongForm/.test(src),
     'the transport does NOT rewrite telegrams behind the VM'
   );
   ok(
     /err\.ifh === 'IFH-0009' \|\| err\.ifh === 'IFH-0003'/.test(src),
-    'a silent ECU (0009) AND a failed echo (0003) both become an empty answer'
+    'a silent ECU (0009) and a failed echo (0003) are both handed to the job'
   );
   ok(
     /if \(!isNoUsableAnswer\(err\)\) throw err;/.test(src),
@@ -142,8 +142,8 @@ console.log('\n4. the SGBD owns the fallback, not the transport');
     src.indexOf('if (!isNoUsableAnswer(err)) throw err;')
   );
   ok(
-    /answers\.set\(missing\.key, answer\)/.test(guard),
-    'the empty answer is memoised like any other'
+    /outcomes\.set\(missing\.key, outcome\)/.test(guard),
+    'the error is remembered for the replay like any answer'
   );
 }
 

@@ -7,6 +7,7 @@
  * - Send unlock bytes only for a DME whose unlock is known and whose boot code is the known one.
  * - Never erase or write below 0x10000 (the boot block), except the ISN sector through writeIsnSector.
  * - A write keeps the program and calibration end marks, or the DME will not start.
+ * - Never restart the DME while an ISN sector rewrite is open: the sector holds boot code.
  */
 /* exported ms43Fast */
 
@@ -103,6 +104,50 @@ const m43Be32 = (v) => [
 const M43_GATE_MS = 10000;
 /** When this page last reset the DME, ms. */
 let m43LastReset = 0;
+
+// ---- open ISN sector rewrite ----
+// - Keep the image from the erase until verify passes, and rewrite only from it.
+const M43_REWRITE_KEY = 'bmweb-ms43-isn-rewrite-open';
+const M43_REWRITE_TRIES = 3;
+/** undefined until loaded from storage; null when none is open. */
+let m43Rewrite;
+
+/** The sector image of the open rewrite, or null. @returns {Uint8Array|null} */
+function m43RewriteOpen() {
+  if (m43Rewrite !== undefined) return m43Rewrite;
+  m43Rewrite = null;
+  try {
+    const raw = atob(localStorage.getItem(M43_REWRITE_KEY) || '');
+    if (raw.length === M43_ISN_SECTOR_LEN)
+      m43Rewrite = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  } catch (e) {
+    // no storage or bad record
+  }
+  return m43Rewrite;
+}
+
+/** Record the sector as it will be written; call right before its erase. */
+function m43RewriteBegin(data) {
+  m43Rewrite = Uint8Array.from(data);
+  try {
+    localStorage.setItem(
+      M43_REWRITE_KEY,
+      btoa(Array.from(data, (b) => String.fromCharCode(b)).join(''))
+    );
+  } catch (e) {
+    // storage unavailable: kept in memory only
+  }
+}
+
+/** Close the open rewrite record. */
+function m43RewriteEnd() {
+  m43Rewrite = null;
+  try {
+    localStorage.removeItem(M43_REWRITE_KEY);
+  } catch (e) {
+    // nothing was stored
+  }
+}
 
 const M43_NAK = {
   1: 'that area may not be written',
@@ -440,12 +485,104 @@ function m43Link(bus, opts = {}) {
     }
   }
 
+  /** Read flash. @param {number} off @param {number} n @param {(done: number) => void} [onBytes] */
+  async function read(off, n, onBytes) {
+    const out = new Uint8Array(n);
+    phase = 'reading flash';
+    for (let at = 0; at < n; at += M43_READ_CHUNK) {
+      const k = Math.min(M43_READ_CHUNK, n - at);
+      const r = await svc(
+        [M43_SVC.READ, ...m43Be24(off + at), ...m43Be16(k)],
+        3000
+      );
+      if (r.length !== k) throw new Error('MS43: a read came back short');
+      out.set(r, at);
+      if (onBytes) onBytes(at + k);
+    }
+    return out;
+  }
+
+  /** Check flash against data by its word sum. */
+  async function verify(off, data) {
+    for (let at = 0; at < data.length; at += M43_VERIFY_CHUNK) {
+      const k = data.subarray(at, at + M43_VERIFY_CHUNK);
+      await svc(
+        [
+          M43_SVC.VERIFY,
+          ...m43Be24(off + at),
+          ...m43Be16(k.length),
+          ...m43Be16(m43Sum16(k)),
+        ],
+        5000
+      );
+    }
+  }
+
+  /**
+   * Erase and write the whole ISN sector from the kept image until it verifies.
+   * @throws {Error} With `rewriteOpen` set when the sector is left part-written.
+   */
+  async function rewriteIsnSector(image, onBytes) {
+    m43RewriteBegin(image);
+    let last = null;
+    for (let attempt = 1; attempt <= M43_REWRITE_TRIES; attempt++) {
+      try {
+        await send(0, image, {
+          eraseFirst: true,
+          onBytes: (n) => onBytes && onBytes(n, image.length),
+        });
+        await verify(0, image);
+        m43RewriteEnd();
+        return;
+      } catch (e) {
+        last = e;
+        step(
+          `The ISN sector write did not finish (${e.message}); try ${attempt} of ${M43_REWRITE_TRIES}`
+        );
+      }
+    }
+    throw Object.assign(
+      new Error(
+        `The DME's ISN sector, which also holds its boot code, is only part-written (${last.message}). The DME was not restarted and waits in the flasher: keep the ignition on and run the same write again; it finishes from the image it kept.`
+      ),
+      { rewriteOpen: true }
+    );
+  }
+
   return {
     /**
      * Upload both bodies and switch to 125000 baud.
      * @param {object} blob - ms43FastBlob
      */
     async enter(blob) {
+      // A flasher left running holds a part-written ISN sector: finish that first.
+      if (m43RewriteOpen()) {
+        step('Looking for the flasher left running');
+        await reopen(M43_FAST_BAUD);
+        wide = true;
+        let hello = null;
+        try {
+          hello = await svc([M43_SVC.HELLO, 0, 0, 0], 1000);
+        } catch (e) {
+          // not running: the DME is entered from its own software below
+        }
+        if (hello && M43_HELLO.every((b, i) => hello[i] === b)) {
+          const image = m43RewriteOpen();
+          // Flash only clears bits: this DME's part-written sector still holds every 1 of its image.
+          const chip = await read(0, image.length);
+          if (!chip.every((b, i) => (b & image[i]) === image[i]))
+            throw Object.assign(
+              new Error(
+                "A DME is waiting in the fast flasher, but the ISN sector image kept from the interrupted write is not this DME's. Nothing was written and the DME was not restarted."
+              ),
+              { rewriteOpen: true }
+            );
+          step('Finishing the interrupted ISN sector write');
+          await rewriteIsnSector(image);
+          entered(1);
+          return { version: hello[4], resumed: true };
+        }
+      }
       await reopen(M43_BAUD);
       wide = false;
       const gateIn = m43LastReset + M43_GATE_MS - Date.now();
@@ -581,27 +718,18 @@ function m43Link(bus, opts = {}) {
           `MS43: the flasher does not read this DME's flash (${hex(seen)}), so nothing was read or written`
         );
       phase = 'running at 125000 baud';
+      // The kept image is done with once a DME holds it whole; another DME's is kept.
+      const kept = m43RewriteOpen();
+      if (kept) {
+        const chip = await read(0, kept.length);
+        if (chip.every((b, i) => b === kept[i])) m43RewriteEnd();
+      }
       entered(1);
       step(`Fast flasher running at ${M43_FAST_BAUD} baud`);
       return { version: hello[4] };
     },
 
-    /** Read flash. @param {number} off @param {number} n @param {(done: number) => void} [onBytes] */
-    async read(off, n, onBytes) {
-      const out = new Uint8Array(n);
-      phase = 'reading flash';
-      for (let at = 0; at < n; at += M43_READ_CHUNK) {
-        const k = Math.min(M43_READ_CHUNK, n - at);
-        const r = await svc(
-          [M43_SVC.READ, ...m43Be24(off + at), ...m43Be16(k)],
-          3000
-        );
-        if (r.length !== k) throw new Error('MS43: a read came back short');
-        out.set(r, at);
-        if (onBytes) onBytes(at + k);
-      }
-      return out;
-    },
+    read,
 
     /** Erase the 64 KB sector at `off`. */
     async erase(off) {
@@ -644,41 +772,27 @@ function m43Link(bus, opts = {}) {
       }
       if (lo < 0) return false;
       if (erase) {
-        await send(0, next, {
-          eraseFirst: true,
-          onBytes: (n) => onBytes && onBytes(n, next.length),
-        });
-      } else {
-        lo &= ~1;
-        hi = (hi + 2) & ~1;
-        await send(lo, next.subarray(lo, hi), {
-          onBytes: (n) => onBytes && onBytes(n, hi - lo),
-        });
+        await rewriteIsnSector(next, onBytes);
+        return true;
       }
-      await this.verify(0, next);
-      return erase;
+      lo &= ~1;
+      hi = (hi + 2) & ~1;
+      await send(lo, next.subarray(lo, hi), {
+        onBytes: (n) => onBytes && onBytes(n, hi - lo),
+      });
+      await verify(0, next);
+      return false;
     },
 
-    /** Check flash against data by its word sum. */
-    async verify(off, data) {
-      for (let at = 0; at < data.length; at += M43_VERIFY_CHUNK) {
-        const k = data.subarray(at, at + M43_VERIFY_CHUNK);
-        await svc(
-          [
-            M43_SVC.VERIFY,
-            ...m43Be24(off + at),
-            ...m43Be16(k.length),
-            ...m43Be16(m43Sum16(k)),
-          ],
-          5000
-        );
-      }
-    },
+    verify,
 
     /** Restart the DME's own software and hand the cable back. */
     async leave() {
       try {
-        if (wide) {
+        // Never restart a DME whose ISN sector is part-written.
+        if (wide && m43RewriteOpen())
+          step('The DME stays in the flasher: its ISN sector is part-written');
+        else if (wide) {
           await svc([M43_SVC.RESET, 0, 0, 0], 1500);
           m43LastReset = Date.now();
         }
@@ -746,6 +860,8 @@ const ms43Fast = {
   frame: m43Frame,
   hasMark: m43HasMark,
   link: m43Link,
+  rewriteOpen: m43RewriteOpen,
+  SVC: M43_SVC,
   NoUnlock: Ms43NoUnlock,
   SERIAL_AT: M43_SERIAL_AT,
   SERIAL_LEN: M43_SERIAL_LEN,

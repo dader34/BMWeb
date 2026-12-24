@@ -190,6 +190,9 @@ const TN_KIND_LABEL = {
  * @returns {void}
  */
 function tnAdoptImage(bytes, fileName) {
+  // An open table and live-mode's read marks belong to the image being replaced.
+  if (typeof tnTableCloseOpen === 'function') tnTableCloseOpen();
+  if (typeof tnLiveImageReplaced === 'function') tnLiveImageReplaced();
   tuningState.bin = bytes;
   tuningState.history = [];
   tuningState.redo = [];
@@ -207,6 +210,7 @@ function tnAdoptImage(bytes, fileName) {
  * @returns {void}
  */
 function tnAdoptDefinition(def, text, name) {
+  if (typeof tnTableCloseOpen === 'function') tnTableCloseOpen();
   tuningState.def = def;
   tuningState.defText = text;
   tuningState.defName = name;
@@ -221,6 +225,8 @@ function tnAdoptDefinition(def, text, name) {
  * @returns {void}
  */
 function tnResetState() {
+  if (typeof tnTableCloseOpen === 'function') tnTableCloseOpen();
+  if (typeof tnLiveImageReplaced === 'function') tnLiveImageReplaced();
   tuningState.bin = null;
   tuningState.orig = null;
   tuningState.fileName = '';

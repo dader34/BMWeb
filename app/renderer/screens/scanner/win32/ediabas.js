@@ -197,6 +197,11 @@ function win32Ediabas(host) {
     },
   ];
 
+  const init = (p) => {
+    m.w32(p, newSession());
+    return 1;
+  };
+
   const table = {
     ___apiCheckVersion: [
       2,
@@ -205,20 +210,8 @@ function win32Ediabas(host) {
         return 1;
       },
     ],
-    ___apiInit: [
-      1,
-      (p) => {
-        m.w32(p, newSession());
-        return 1;
-      },
-    ],
-    ___apiInitExt: [
-      5,
-      (p) => {
-        m.w32(p, newSession());
-        return 1;
-      },
-    ],
+    ___apiInit: [1, init],
+    ___apiInitExt: [5, init],
     ___apiEnd: [1, (h) => (sessions.delete(h), 0)],
     ___apiSwitchDevice: [3, () => 1],
     ___apiJob: [5, (h, ecu, job, para) => (start(h, ecu, job, str(para)), 0)],
@@ -252,7 +245,7 @@ function win32Ediabas(host) {
         const s = S(h);
         if (s && s.state === EDIABAS_STATE.busy) {
           s.state = EDIABAS_STATE.break;
-          s.error = { code: 134, text: 'API-0014: Job aborted' };
+          s.error = { code: 121, text: 'API-0001: USER BREAK' };
         }
         return 0;
       },

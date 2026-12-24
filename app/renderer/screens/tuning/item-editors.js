@@ -2,7 +2,7 @@
  * @file Tuning screen: the editors under a definition row, and shared axis labels.
  */
 
-/* exported tnRenderEditor, tnAxisLabels */
+/* exported tnRenderEditor, tnAxisLabels, tnAxisDigits */
 
 /**
  * Render the editor for `item` into `container`.
@@ -21,8 +21,12 @@ function tnRenderEditor(ed, item, container) {
   if (typeof tnLiveFillTable === 'function' && tnLive && tnLive.armed) {
     tnLiveFillTable(item).then((filled) => {
       if (filled && container.isConnected) {
+        const box = container.querySelector('.tn-num');
+        const typed = box && !tnUntouched(box) ? box.value : null;
         container.innerHTML = '';
         tnRenderEditor(ed, item, container);
+        const again = container.querySelector('.tn-num');
+        if (typed != null && again) again.value = typed;
       }
     });
   }
@@ -47,7 +51,6 @@ function tnRenderEditor(ed, item, container) {
  */
 function tnRenderConstantEditor(ed, item, container) {
   const h = tuningState.def.header;
-  const val = window.XDF.decodeConstant(item, tuningState.bin, h);
   const invertible = window.XDF.invertLinear(item.mathEquation) !== null;
   const dp = item.decimalpl != null ? item.decimalpl : h.defaults.sigdigits;
 
@@ -58,7 +61,6 @@ function tnRenderConstantEditor(ed, item, container) {
         <label>Value${item.units ? ` <span class="tn-unit">${esc(item.units)}</span>` : ''}</label>
         <div class="tn-input-row">
           <input type="number" class="tn-num" step="any"
-                 value="${val == null ? '' : fmtNum(val, dp)}"
                  ${invertible ? '' : 'disabled'} />
           <button class="btn primary tn-apply" ${invertible ? '' : 'disabled'}>Apply</button>
         </div>
@@ -90,12 +92,23 @@ function tnRenderConstantEditor(ed, item, container) {
         ? ''
         : `raw ${raw} · ${Math.max(1, Math.ceil(spec.sizeBits / 8))} B ${spec.lsbfirst ? 'LE' : 'BE'}${spec.signed ? ' signed' : ''}`;
   };
-  showRaw();
+  const show = () => {
+    const now = window.XDF.decodeConstant(item, tuningState.bin, h);
+    tnShowValue(numEl, now == null ? '' : fmtNum(now, dp));
+    showRaw();
+  };
+  show();
 
   const apply = () => {
     const v = Number(numEl.value);
-    if (!Number.isFinite(v)) {
+    if (numEl.value.trim() === '' || !Number.isFinite(v)) {
       shake(numEl);
+      return;
+    }
+    // Unchanged: keep the stored bytes, which may be finer than the text.
+    if (tnUntouched(numEl)) {
+      show();
+      tnFlash(applyBtn);
       return;
     }
     if (
@@ -112,10 +125,11 @@ function tnRenderConstantEditor(ed, item, container) {
       ed.els.status.textContent = 'value does not fit this field';
       return;
     }
-    tnWriteBytes(ed, enc.address, enc.bytes);
-    const back = window.XDF.decodeConstant(item, tuningState.bin, h);
-    numEl.value = back == null ? '' : fmtNum(back, dp);
-    showRaw();
+    if (!tnRecordEdit(ed, 'value edit', enc.address, enc.bytes)) {
+      shake(numEl);
+      return;
+    }
+    show();
     tnFlash(applyBtn);
   };
   applyBtn.onclick = apply;
@@ -159,7 +173,8 @@ function tnRenderFlagEditor(ed, item, container) {
       item.mask,
       cb.checked
     );
-    tnWriteBytes(ed, addr, new Uint8Array([next]));
+    if (!tnRecordEdit(ed, 'flag edit', addr, new Uint8Array([next])))
+      cb.checked = !cb.checked;
     label.textContent = cb.checked ? 'On' : 'Off';
   };
 }
@@ -232,18 +247,28 @@ function tnRenderPatchEditor(ed, item, container) {
           <button class="btn tn-patch-revert" ${!canRevert || state === 'virgin' ? 'disabled' : ''}>Revert</button>
         </div>`;
     row.querySelector('.tn-patch-apply').onclick = () => {
-      tnWriteBytes(ed, e.address, e.patchdata);
+      tnRecordEdit(ed, 'patch', e.address, e.patchdata);
       tnRenderDefs(ed);
     };
     const rev = row.querySelector('.tn-patch-revert');
     if (canRevert)
       rev.onclick = () => {
-        tnWriteBytes(ed, e.address, e.basedata);
+        tnRecordEdit(ed, 'patch revert', e.address, e.basedata);
         tnRenderDefs(ed);
       };
     wrap.appendChild(row);
   }
   container.appendChild(wrap);
+}
+
+/**
+ * Decimal places for an axis: its own, else the definition's default.
+ * @param {XdfAxis} axis
+ * @param {XdfHeader} header
+ * @returns {number}
+ */
+function tnAxisDigits(axis, header) {
+  return axis.decimalpl != null ? axis.decimalpl : header.defaults.sigdigits;
 }
 
 /**
@@ -278,8 +303,7 @@ function tnAxisLabels(axis, count, header) {
         tuningState.bin,
         Object.assign({}, spec, { address: spec.address + i * per })
       );
-      if (raw != null)
-        out[i] = fmtNum(conv(raw), axis.decimalpl != null ? axis.decimalpl : 0);
+      if (raw != null) out[i] = fmtNum(conv(raw), tnAxisDigits(axis, header));
     }
   }
   return out;

@@ -2,7 +2,7 @@
  * @file Tuning screen: shared formatting and DOM helpers, and the heat ramp.
  */
 
-/* exported fmtBytes, fmtNum, tnHex2, tnHexOff, tnDefSizeLabel, makeEmpty, makeNote, tnDefsEmptyState, shake, tnFlash, heatColor, heatColorBright */
+/* exported fmtBytes, fmtNum, tnHex2, tnHexOff, tnDefSizeLabel, makeEmpty, makeNote, tnDefsEmptyState, tnShowValue, tnUntouched, shake, tnFlash, heatColor, heatColorBright */
 
 const TN_MB = 1048576;
 
@@ -100,6 +100,31 @@ function tnDefsEmptyState() {
     'Load a .xdf definition to edit named parameters.',
     'Without one you can still browse and edit raw hex.'
   );
+}
+
+/**
+ * Show a stored value in an input, remembering the text shown.
+ * @param {HTMLInputElement} input
+ * @param {string|number} text
+ * @returns {void}
+ */
+function tnShowValue(input, text) {
+  input.value = String(text);
+  input.dataset.shown = input.value;
+}
+
+/**
+ * Whether an input holds nothing usable, or just the value it was showing.
+ * @param {HTMLInputElement} input
+ * @returns {boolean}
+ */
+function tnUntouched(input) {
+  const text = input.value.trim();
+  if (text === '' || text === input.dataset.shown) return true;
+  const v = Number(text);
+  if (!Number.isFinite(v)) return true;
+  const shown = input.dataset.shown;
+  return !!shown && v === Number(shown);
 }
 
 /**

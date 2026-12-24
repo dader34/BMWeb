@@ -275,6 +275,12 @@ function triggerPrint() {
  * @property {() => void} [onReady] - After images decode, before the dialog.
  */
 
+/** How long the print document stays where the browser has no afterprint, in ms. */
+const PRINT_NO_EVENT_MS = 60000;
+
+/** @type {(() => void)|null} removes the print document now on the page */
+let printCleanup = null;
+
 /**
  * Build the print document, print it, then remove it.
  * @param {PrintDocOptions} opts
@@ -320,15 +326,23 @@ function printDoc(opts) {
   document.head.appendChild(pageStyle);
   document.body.classList.add('pr-active'); // gates the @media print takeover
 
+  // A document still up from an earlier print goes first.
+  if (printCleanup) printCleanup();
   let done = false;
+  let timer = null;
   const cleanup = () => {
     if (done) return;
     done = true;
+    if (timer) clearTimeout(timer);
+    if (printCleanup === cleanup) printCleanup = null;
     root.remove();
     pageStyle.remove();
-    document.body.classList.remove('pr-active');
+    // A later document may be up by now.
+    if (!document.getElementById('pr-root'))
+      document.body.classList.remove('pr-active');
     window.removeEventListener('afterprint', cleanup);
   };
+  printCleanup = cleanup;
   window.addEventListener('afterprint', cleanup);
 
   // Wait (capped) for images to decode, else they print blank.
@@ -350,9 +364,10 @@ function printDoc(opts) {
         o.onReady();
       } catch {}
     }
-    const p = triggerPrint();
-    setTimeout(cleanup, 20000); // in case afterprint never fires
-    return p.then(cleanup, cleanup);
+    // The dialog may still be open when print() returns: afterprint cleans up.
+    if (!('onafterprint' in window))
+      timer = setTimeout(cleanup, PRINT_NO_EVENT_MS);
+    return triggerPrint();
   });
 }
 

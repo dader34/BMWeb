@@ -146,7 +146,14 @@ function makeDropdown(opts) {
   }
 
   let outside = null;
+  /** Stop listening for outside clicks and Esc. */
+  function disarm() {
+    if (outside) document.removeEventListener(closeEvent, outside, capture);
+    outside = null;
+    if (escClose) window.removeEventListener('keydown', onEsc, true);
+  }
   function open() {
+    disarm();
     menu.hidden = false;
     root.classList.add('open');
     if (search) search.value = '';
@@ -185,6 +192,8 @@ function makeDropdown(opts) {
     }
     // For 'click', arm on the next tick so the opening click does not close it.
     const arm = () => {
+      // closed or opened again meanwhile
+      if (menu.hidden || outside) return;
       outside = (e) => {
         if (!root.contains(e.target)) close();
       };
@@ -198,11 +207,7 @@ function makeDropdown(opts) {
   function close() {
     menu.hidden = true;
     root.classList.remove('open', 'drop-up', 'drop-right');
-    if (outside) {
-      document.removeEventListener(closeEvent, outside, capture);
-      outside = null;
-    }
-    if (escClose) window.removeEventListener('keydown', onEsc, true);
+    disarm();
   }
 
   function onEsc(e) {

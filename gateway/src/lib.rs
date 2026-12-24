@@ -3,8 +3,9 @@
 //! text frames carry control calls and events; binary frames carry the TCP
 //! stream as it is. Each WebSocket client gets one connection to the car.
 //!
-//! - It gates nothing: bind 127.0.0.1 unless a LAN is meant; anyone who
-//!   reaches the port can talk to the car.
+//! - Web pages may connect only from BMWeb's own origins ([`origin_allowed`]);
+//!   a program that sends no origin is not checked. Bind 127.0.0.1 unless a
+//!   LAN is meant: any program that reaches the port can talk to the car.
 //! - It connects only to private, link-local and loopback addresses, and
 //!   only to the car's diagnostic ports.
 //! - It also hosts the programming engine ([`psdz`]); see that module for
@@ -13,6 +14,8 @@
 pub mod psdz;
 pub mod psdzdata;
 pub mod setup;
+#[cfg(test)]
+mod testhttp;
 pub mod update;
 
 use std::collections::BTreeMap;
@@ -24,10 +27,11 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::Message;
 
 /// Default listen address: this machine only.
@@ -41,6 +45,10 @@ pub const IDENT: [u8; 6] = [0, 0, 0, 0, 0, 0x11];
 /// Where the identification request goes: the broadcasts, and this machine,
 /// for a stand-in car (fake-car.mjs).
 pub const BROADCASTS: [&str; 3] = ["255.255.255.255", "169.254.255.255", "127.0.0.1"];
+/// The site BMWeb is served from.
+pub const APP_ORIGIN: &str = "https://bmweb.danner.ink";
+/// Hosts a copy of BMWeb served from this machine has, on any port.
+const LOCAL_HOSTS: [&str; 2] = ["localhost", "127.0.0.1"];
 /// How long answers to the identification request are collected, ms.
 const DISCOVER_MS: u64 = 2000;
 /// The longest a caller may ask the search to run, ms.
@@ -49,6 +57,8 @@ const DISCOVER_MAX_MS: u64 = 10000;
 const CONNECT_MS: u64 = 5000;
 /// Log lines kept for the window.
 const LOG_LINES: usize = 500;
+/// The file in the gateway's folder that the running gateway keeps locked.
+const LOCK_FILE: &str = "gateway.lock";
 
 /// Where the gateway listens and where it finds the car.
 #[derive(Clone, Debug)]
@@ -128,6 +138,23 @@ pub(crate) fn note(status: &Shared, line: impl Into<String>) {
     }
 }
 
+/// Takes a gateway folder's lock, so only one gateway uses the folder at a
+/// time. The lock is held until the file is dropped or the program ends;
+/// `None` when another gateway holds it.
+pub fn instance_lock(home: &std::path::Path) -> io::Result<Option<std::fs::File>> {
+    std::fs::create_dir_all(home)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join(LOCK_FILE))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// Whether an address is one a car or its interface can have: private,
 /// link-local or this machine.
 pub fn address_allowed(ip: IpAddr) -> bool {
@@ -135,6 +162,28 @@ pub fn address_allowed(ip: IpAddr) -> bool {
         IpAddr::V4(a) => a.is_private() || a.is_link_local() || a.is_loopback(),
         IpAddr::V6(_) => false,
     }
+}
+
+/// Whether a web page of this origin may connect: BMWeb's site, or a copy
+/// served over http from this machine.
+pub fn origin_allowed(origin: &str) -> bool {
+    if origin == APP_ORIGIN {
+        return true;
+    }
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    let host = match rest.rsplit_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() => host,
+        Some(_) => return false,
+        None => rest,
+    };
+    LOCAL_HOSTS.contains(&host)
+}
+
+/// The port a connect call names, if it is a port number at all.
+pub fn port_of(value: &Value) -> Option<u16> {
+    value.as_u64().and_then(|p| u16::try_from(p).ok())
 }
 
 /// The diagnostic address, MAC and VIN in an identification answer.
@@ -214,12 +263,15 @@ pub async fn run(opts: Options, status: Shared) {
 
 /// One tab's connection to the car.
 struct Car {
-    write: OwnedWriteHalf,
+    /// bytes for the car, written in order by `write`
+    send: mpsc::UnboundedSender<Vec<u8>>,
+    write: JoinHandle<()>,
     read: JoinHandle<()>,
 }
 
 impl Drop for Car {
     fn drop(&mut self) {
+        self.write.abort();
         self.read.abort();
     }
 }
@@ -232,9 +284,33 @@ async fn client(
     opts: Options,
     status: Shared,
 ) -> io::Result<()> {
-    let ws = tokio_tungstenite::accept_async(stream)
-        .await
-        .map_err(io::Error::other)?;
+    // a web page must come from BMWeb; other programs send no origin
+    let mut refused = None;
+    let check = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
+        let Some(origin) = req.headers().get("origin") else {
+            return Ok(resp);
+        };
+        let origin = origin.to_str().unwrap_or("?");
+        if origin_allowed(origin) {
+            return Ok(resp);
+        }
+        refused = Some(origin.to_string());
+        let mut no = ErrorResponse::new(Some("this page may not use the gateway".into()));
+        *no.status_mut() = StatusCode::FORBIDDEN;
+        Err(no)
+    };
+    let ws = match tokio_tungstenite::accept_hdr_async(stream, check).await {
+        Ok(ws) => ws,
+        Err(e) => {
+            return match refused {
+                Some(origin) => {
+                    note(&status, format!("refused a page at {origin}: not BMWeb"));
+                    Ok(())
+                }
+                None => Err(io::Error::other(e)),
+            }
+        }
+    };
     let (mut sink, mut incoming) = ws.split();
     let (out, mut queue) = mpsc::unbounded_channel::<Message>();
     let writer = tokio::spawn(async move {
@@ -307,20 +383,17 @@ async fn client(
                     let _ = out.send(text(body));
                 }
             }
-            Message::Binary(bytes) => match car.as_mut() {
-                Some(c) => {
-                    if let Err(e) = c.write.write_all(&bytes).await {
-                        let _ = out.send(text(
-                            json!({ "event": "writeFailed", "error": e.to_string() }),
-                        ));
-                    }
-                }
-                None => {
+            // queued for the car's writer, so a slow car never holds up control calls
+            Message::Binary(bytes) => {
+                let queued = car
+                    .as_ref()
+                    .is_some_and(|c| c.send.send(bytes.to_vec()).is_ok());
+                if !queued {
                     let _ = out.send(text(
                         json!({ "event": "writeFailed", "error": "not connected" }),
                     ));
                 }
-            },
+            }
             Message::Close(_) => break,
             _ => {}
         }
@@ -411,11 +484,10 @@ async fn handle(
             if !address_allowed(ip) {
                 return Err(format!("{ip} is not a car's address"));
             }
-            let port = req
-                .get("port")
-                .and_then(Value::as_u64)
-                .map(|p| p as u16)
-                .unwrap_or(opts.diag_port);
+            let port = match req.get("port") {
+                None | Some(Value::Null) => opts.diag_port,
+                Some(p) => port_of(p).ok_or_else(|| format!("port {p} is not one of the car's"))?,
+            };
             if port != opts.diag_port && port != opts.control_port {
                 return Err(format!("port {port} is not one of the car's"));
             }
@@ -429,7 +501,20 @@ async fn handle(
             .map_err(|_| format!("{ip}:{port} did not answer"))?
             .map_err(|e| format!("{ip}:{port}: {e}"))?;
             stream.set_nodelay(true).ok();
-            let (mut read, write) = stream.into_split();
+            let (mut read, mut write) = stream.into_split();
+            let (send, mut queue) = mpsc::unbounded_channel::<Vec<u8>>();
+            let failed = out.clone();
+            let writer = tokio::spawn(async move {
+                while let Some(bytes) = queue.recv().await {
+                    if let Err(e) = write.write_all(&bytes).await {
+                        let _ = failed.send(Message::Text(
+                            json!({ "event": "writeFailed", "error": e.to_string() })
+                                .to_string()
+                                .into(),
+                        ));
+                    }
+                }
+            });
             let (to_tab, st) = (out.clone(), status.clone());
             let reader = tokio::spawn(async move {
                 let mut buf = vec![0u8; 65536];
@@ -455,7 +540,8 @@ async fn handle(
                 }
             });
             *car = Some(Car {
-                write,
+                send,
+                write: writer,
                 read: reader,
             });
             if let Ok(mut s) = status.lock() {
@@ -497,6 +583,18 @@ fn psdz_state(opts: &Options) -> Value {
 mod tests {
     use super::*;
 
+    /// A folder's lock goes to one holder at a time, and is free again after it.
+    #[test]
+    fn one_gateway_holds_a_folder() {
+        let home = std::env::temp_dir().join(format!("bmweb-lock-test-{}", std::process::id()));
+        let first = instance_lock(&home).unwrap();
+        assert!(first.is_some());
+        assert!(instance_lock(&home).unwrap().is_none());
+        drop(first);
+        assert!(instance_lock(&home).unwrap().is_some());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     /// An event that repeats takes one line with a count.
     #[test]
     fn a_repeated_event_counts_up_on_one_line() {
@@ -521,6 +619,45 @@ mod tests {
         for no in ["8.8.8.8", "172.32.0.1", "1.1.1.1", "::1"] {
             assert!(!address_allowed(no.parse().unwrap()), "{no}");
         }
+    }
+
+    /// Only BMWeb's site and copies served from this machine may connect.
+    #[test]
+    fn only_bmweb_pages_are_allowed() {
+        for ok in [
+            "https://bmweb.danner.ink",
+            "http://localhost",
+            "http://localhost:8080",
+            "http://127.0.0.1:5173",
+        ] {
+            assert!(origin_allowed(ok), "{ok}");
+        }
+        for no in [
+            "https://example.com",
+            "http://bmweb.danner.ink",
+            "https://bmweb.danner.ink.example.com",
+            "https://bmweb.danner.ink:444",
+            "https://localhost",
+            "http://localhost.example.com",
+            "http://localhost:",
+            "http://localhost:99999",
+            "http://example.com:80@localhost",
+            "http://127.0.0.2",
+            "null",
+            "file://",
+            "",
+        ] {
+            assert!(!origin_allowed(no), "{no}");
+        }
+    }
+
+    /// A port number past 65535 is not folded onto a real port.
+    #[test]
+    fn a_port_out_of_range_is_no_port() {
+        assert_eq!(port_of(&json!(6801)), Some(6801));
+        assert_eq!(port_of(&json!(65536 + 6801)), None);
+        assert_eq!(port_of(&json!(-1)), None);
+        assert_eq!(port_of(&json!("6801")), None);
     }
 
     #[test]

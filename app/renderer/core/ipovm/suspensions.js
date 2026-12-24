@@ -51,6 +51,9 @@ const IPO_WAIT_BUILTIN = 'delay';
 
 const IPO_TOGGLELIST_BUILTIN = 'builtin_16';
 
+/** The inputs whose bounds are arguments 3 and 4: inputint, inputnum. */
+const IPO_RANGED_INPUTS = new Set(['inputint', 'builtin_40']);
+
 /** Input builtins the table does not list. */
 const IPO_INPUT_NAME_RE = /^input(int|real|hex|string)?$/;
 
@@ -116,13 +119,17 @@ function ipoDriveBuiltin(vm, t, stack) {
     const nums = stack
       .map((x) => (isPlainInt(x) ? x : isFloat(x) ? x.v : null))
       .filter((x) => x != null && Number.isFinite(x));
+    // inputint / inputnum(->val, title, text, min, max)
+    const ranged = IPO_RANGED_INPUTS.has(name) && stack.length >= 5;
+    const tail = nums.length > 1 ? nums.slice(-2) : [null, null];
+    const [lo, hi] = ranged ? [argNum(stack[3]), argNum(stack[4])] : tail;
     return {
       kind: 'input',
       name,
       prompts,
       refs: stack.filter(isRef).length,
-      lo: nums.length > 1 ? nums[nums.length - 2] : null,
-      hi: nums.length > 1 ? nums[nums.length - 1] : null,
+      lo,
+      hi,
       stack,
       out: vm.out,
     };
@@ -136,10 +143,9 @@ function ipoDriveBuiltin(vm, t, stack) {
   }
   // select: pick which lines to show
   if (name === 'select') {
-    const flag = stack.length ? stack[0] : 0;
     return {
       kind: 'select',
-      multiple: !!(isFloat(flag) ? flag.v : Number(flag)),
+      multiple: stack.length > 0 && flagArg(stack[0]),
       out: vm.out,
     };
   }
@@ -188,8 +194,8 @@ function ipoDriveBuiltin(vm, t, stack) {
     return null;
   }
   if (name === IPO_WAIT_BUILTIN) {
-    const ms = stack.find((x) => isPlainInt(x));
-    return { kind: 'wait', ms: ms != null ? ms : 0, out: vm.out };
+    const ms = stack.length ? Math.trunc(argNum(stack[0])) : 0;
+    return { kind: 'wait', ms: Math.max(0, ms), out: vm.out };
   }
   // `stop`: end the body being run
   if (name === IPO_STOP_BUILTIN) return 'stop';

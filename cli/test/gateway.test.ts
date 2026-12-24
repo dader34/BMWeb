@@ -1,7 +1,9 @@
 // Over a real socket, a remote cable behaves exactly like a local one to the bus.
 import assert from 'node:assert/strict';
+import { connect, createServer, type AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { CliError } from '../src/args.ts';
+import { main } from '../src/bmweb.ts';
 import { GatewayPort, gatewayUrl } from '../src/gateway-client.ts';
 import { parseListen, startGateway } from '../src/gateway.ts';
 import { connectBus, disconnectBus, jobCommand } from '../src/live.ts';
@@ -12,7 +14,14 @@ import {
   type PortConfig,
 } from '../src/serial.ts';
 import { tuiCommand } from '../src/tui.ts';
-import { acceptKey, connectWs, decodeFrame, encodeFrame } from '../src/ws.ts';
+import {
+  acceptKey,
+  connectWs,
+  decodeFrame,
+  encodeFrame,
+  listenWs,
+  WsConnection,
+} from '../src/ws.ts';
 import {
   compile,
   fakeCar,
@@ -848,5 +857,187 @@ test('a write the cable refuses reaches the client, not just the host log', asyn
     "the wire's own message, so no healthy module is blamed"
   );
   p.hangUp();
+  await g.stop();
+});
+
+/**
+ * Settle a promise or give up.
+ * @param p
+ * @param ms
+ * @returns 'hung' when it did not settle in time, else what it settled with
+ */
+async function settles(p: Promise<unknown>, ms = 2000): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise((res) => {
+    timer = setTimeout(() => res('hung'), ms);
+  });
+  try {
+    return await Promise.race([p.catch((e: Error) => e), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+test('dialling something that never finishes the handshake fails, it does not wait forever', async () => {
+  const closer = createServer((s) => {
+    s.once('data', () => s.end());
+  });
+  const mute = createServer((s) => {
+    s.on('error', () => {});
+  });
+  for (const s of [closer, mute])
+    await new Promise<void>((res) => s.listen(0, '127.0.0.1', res));
+  const at = (s: typeof closer): string =>
+    `ws://127.0.0.1:${(s.address() as AddressInfo).port}`;
+  const shut = await settles(connectWs(at(closer)));
+  assert.match(String(shut), /closed before the handshake/);
+  const slow = await settles(connectWs(at(mute), 100));
+  assert.match(String(slow), /no handshake answer/);
+  closer.close();
+  mute.close();
+});
+
+test('an IPv6 gateway: listened on, printed and dialled', async () => {
+  const cable = fakeCable(() => null);
+  const log: string[] = [];
+  let g;
+  try {
+    g = await startGateway({
+      ports: [{ path: '/dev/fake', detail: '' }],
+      listen: '[::1]:0',
+      opener: cable.opener,
+      log: (l) => log.push(l),
+    });
+  } catch (e) {
+    if (/EADDRNOTAVAIL|EAFNOSUPPORT/.test(String(e))) return;
+    throw e;
+  }
+  const url = `ws://[::1]:${g.port}`;
+  assert.ok((log[0] as string).endsWith(url), log[0]);
+  const c = await settles(connectWs(url));
+  assert.ok(c instanceof WsConnection, String(c));
+  c.close();
+  await g.stop();
+  assert.deepEqual(parseListen('::1'), { host: '::1', port: 6801 });
+  assert.deepEqual(parseListen('[::1]'), { host: '::1', port: 6801 });
+  assert.deepEqual(parseListen('[::1]:7000'), { host: '::1', port: 7000 });
+  assert.equal(gatewayUrl('::1'), 'ws://[::1]:6801');
+  assert.equal(gatewayUrl('[::1]'), 'ws://[::1]:6801');
+  assert.equal(gatewayUrl('[::1]:7000'), 'ws://[::1]:7000');
+});
+
+test('nothing after a protocol error is taken as a message', async () => {
+  const got: string[] = [];
+  const server = await listenWs('127.0.0.1', 0, ({ conn }) => {
+    conn.on({ onBinary: (b) => got.push(hex(Array.from(b))) });
+  });
+  const s = connect(server.port, '127.0.0.1');
+  s.on('error', () => {});
+  s.write(
+    'GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n' +
+      'Sec-WebSocket-Key: abc\r\n\r\n'
+  );
+  await new Promise((res) => s.once('data', res));
+  const good = encodeFrame(0x2, Buffer.from([0x12, 0x04]), true);
+  const orphan = encodeFrame(0x0, Buffer.from([1]), true);
+  s.write(Buffer.concat([good, orphan, good]));
+  await new Promise((res) => setTimeout(res, 100));
+  assert.deepEqual(got, ['12 04']);
+  s.destroy();
+  await server.close();
+});
+
+test('stopping does not wait for a socket that never spoke WebSocket', async () => {
+  const cable = fakeCable(() => null);
+  const g = await serve(cable.opener);
+  const idle = connect(g.port, '127.0.0.1');
+  idle.on('error', () => {});
+  await new Promise((res) => idle.once('connect', res));
+  await new Promise((res) => setTimeout(res, 20));
+  assert.notEqual(await settles(g.stop()), 'hung');
+  idle.destroy();
+});
+
+test('an HTTP request gets a whole 400 answer', async () => {
+  const server = await listenWs('127.0.0.1', 0, () => {});
+  const r = await fetch(`http://127.0.0.1:${server.port}/`);
+  assert.equal(r.status, 400);
+  assert.equal(
+    await r.text(),
+    'this port serves a WebSocket gateway, not HTTP\n'
+  );
+  await server.close();
+});
+
+test('a text frame that is JSON but no request is answered, and the gateway lives', async () => {
+  const cable = fakeCable(() => null);
+  const g = await serve(cable.opener);
+  const c = await connectWs(g.url);
+  const got: string[] = [];
+  c.on({ onText: (t) => got.push(t) });
+  c.sendText('null');
+  c.sendText(JSON.stringify({ id: 1, op: 'close' }));
+  await waitFor(() => got.some((t) => /"id":1/.test(t)), 'the next reply');
+  assert.ok(got.some((t) => /not a request/.test(t)));
+  c.close();
+  await g.stop();
+});
+
+test('a client that goes while the port is opening leaves no cable open', async () => {
+  let release: (() => void) | null = null;
+  let open = 0;
+  const g = await serve(async () => {
+    if (!release) await new Promise<void>((res) => (release = res));
+    open++;
+    return {
+      onData: () => {},
+      write: async () => {},
+      set: async () => {},
+      get: async () => null,
+      close: async () => {
+        open--;
+      },
+    };
+  });
+  const first = await connectWs(g.url);
+  first.sendText(
+    JSON.stringify({ id: 1, op: 'open', config: { baudRate: 9600 } })
+  );
+  await waitFor(() => !!release, 'the open to start');
+  first.close();
+  await waitFor(
+    () => g.log.some((l) => /disconnected/.test(l)),
+    'the client to be gone'
+  );
+  const port = new GatewayPort(g.url);
+  await port.dial();
+  const opened = port.open({
+    baudRate: 9600,
+    dataBits: 8,
+    stopBits: 1,
+    parity: 'even',
+  });
+  (release as unknown as () => void)();
+  await opened;
+  assert.equal(open, 1, 'only the second client holds the cable');
+  port.hangUp();
+  await waitFor(() => open === 0, 'the cable to be closed');
+  await g.stop();
+});
+
+test('a write nobody confirmed exits 1 and keeps stdout clean', async () => {
+  const cable = fakeCable(() => null);
+  const g = await serve(cable.opener);
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await main(
+    ['job', 'ms450ds0', 'FS_LOESCHEN', '--json', '--gateway', g.url],
+    (l) => out.push(l),
+    (l) => err.push(l)
+  );
+  assert.equal(code, 1);
+  assert.deepEqual(out, []);
+  assert.match(err.join('\n'), /FS_LOESCHEN on ms450ds0: not sent/);
+  assert.ok(!cable.events.some((e) => e.kind === 'write'));
   await g.stop();
 });

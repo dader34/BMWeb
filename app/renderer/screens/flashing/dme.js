@@ -261,6 +261,44 @@ async function fbDmeIdentify(afterFlash = false) {
   }
 }
 
+/**
+ * Unloads the files and options chosen for the DME identified before, when another one answers.
+ * @param {{vin?: string, hwRef?: string}} before
+ * @param {{vin?: string, hwRef?: string}} now
+ */
+function fbDmeDropFilesOfAnotherDme(before, now) {
+  if (!fbDmeIsAnotherDme(before, now)) return;
+  fbDmeDropLoadedFiles();
+}
+
+/** Whether two identifications name different DMEs; an unread field decides nothing. */
+function fbDmeIsAnotherDme(before, now) {
+  const differs = (a, b) => !!a && !!b && a !== b;
+  // A VIN may be read whole or as its last seven characters.
+  const serial = (vin) => (vin || '').slice(-7);
+  return (
+    differs(serial(before.vin), serial(now.vin)) ||
+    differs(before.hwRef, now.hwRef)
+  );
+}
+
+/** Unloads the files and options chosen for the DME identified before. */
+function fbDmeDropLoadedFiles() {
+  const d = fbState.dme;
+  if (!d.flash && !d.mpc && !d.ews && d.protect === undefined) return;
+  d.flash = null;
+  d.mpc = null;
+  d.flashName = '';
+  d.mpcName = '';
+  d.exchangeKind = null;
+  d.exchangeTuneLoaded = false;
+  d.ews = false;
+  d.protect = undefined;
+  fbLog(
+    'Another DME answered: the loaded files and options were for the one before and have been removed'
+  );
+}
+
 /** @param {boolean} afterFlash */
 async function fbDmeIdentifyRun(afterFlash) {
   const d = fbState.dme;
@@ -277,6 +315,7 @@ async function fbDmeIdentifyRun(afterFlash) {
     afterFlash,
   });
   if (inFlasher) return;
+  if (!afterFlash && ident.answered) fbDmeDropFilesOfAnotherDme(d.ident, ident);
   d.ident = ident;
   d.aif = ident.aif || {};
   if (!afterFlash) {
@@ -344,8 +383,13 @@ async function fbDmeIdentifyThroughFlasher() {
     const magic = String.fromCharCode(...stamp.subarray(0, 6));
     // A blank stamp is still our flasher (a cut-short push erased it).
     const blank = stamp.subarray(0, 16).every((b) => b === 0xff);
-    if (magic !== 'MS45QF' && !blank) return false;
-    if (blank) {
+    const loader = magic === bl.MAGIC;
+    if (magic !== 'MS45QF' && !loader && !blank) return false;
+    if (loader) {
+      // The installed bootloader's own flasher.
+      d.bootLoader = { version: stamp[6], flags: stamp[7] };
+      d.fastFlasher = fbAifEdLoaderAsFlasher(d.bootLoader);
+    } else if (blank) {
       d.fastFlasher = {
         version: fastFlasher.VERSION,
         flags: 0,
@@ -375,20 +419,40 @@ async function fbDmeIdentifyThroughFlasher() {
         stamp
       );
     }
+    // Which DME this is comes from its own flash, never from the one before.
+    const now = await fbDmeIdentityThroughFlasher(link);
+    const before = d.ident || {};
+    const known = !!(before.hwRef || before.vin);
+    const same =
+      known &&
+      !!now.hwRef &&
+      before.hwRef === now.hwRef &&
+      !fbDmeIsAnotherDme(before, now);
+    if (known && !same) {
+      fbDmeDropLoadedFiles();
+      d.aif = {};
+      d.carProgramEwsDeleted = null;
+      d.carTuneEwsDeleted = null;
+      d.carMapSwitch = null;
+      d.carMapLayout = null;
+      d.carMapCount = null;
+      d.carRevLimit = null;
+      d.carProgramKind = null;
+      d.carResetRecord = null;
+    }
     d.identified = true;
     d.ident = {
-      ...d.ident,
+      ...(same ? before : fbDmeFreshState().ident),
       answered: true,
-      type: 'MS45.1',
-      hwRef: d.ident.hwRef || '0044570',
-      vin: d.ident.vin || '',
-      progRef: d.ident.progRef || '',
+      type: FB_MS45_TYPES[now.hwRef] || 'MS45',
+      hwRef: now.hwRef,
+      vin: (same && before.vin) || now.vin,
       inFlasher: true,
     };
     fbDmeSetFastLive(true);
     const installer = bl.isLateInstaller(d.fastFlasher);
     fbSetEcuBox(
-      `MS45.1  ${d.ident.hwRef}  ·  ${installer ? 'in the bootloader installer' : 'in the fast flasher'}`
+      `${d.ident.type}  ${d.ident.hwRef || 'hardware number not read'}  ·  ${installer ? 'in the bootloader installer' : 'in the fast flasher'}`
     );
     fbSetStatus(
       installer
@@ -417,8 +481,36 @@ async function fbDmeIdentifyThroughFlasher() {
   }
 }
 
+/**
+ * The hardware number and newest logged VIN, read from the DME's boot sector
+ * through its running flasher; '' for what could not be read.
+ * @param {object} link - The flasher's link, already answering.
+ * @returns {Promise<{hwRef: string, vin: string}>}
+ */
+async function fbDmeIdentityThroughFlasher(link) {
+  const out = { hwRef: '', vin: '' };
+  try {
+    const client = new fastFlashWire.Client(link, {
+      trace: (t) => flashLog.trace(t),
+    });
+    const tail = await client.read(bl.HW_AT, FB_AIF_ED_END - bl.HW_AT);
+    const hw = String.fromCharCode(...tail.subarray(0, 7));
+    if (/^\d{7}$/.test(hw)) out.hwRef = hw;
+    const log = tail.subarray(FB_AIF_ED_START - bl.HW_AT);
+    const used = fbAifEdUsed(log);
+    if (used)
+      out.vin = fbAifEdField(fbAifEdSlot(log, used - 1), { kind: 'vin' });
+  } catch (e) {
+    flashLog.note(
+      `The flasher did not return the DME's hardware number (${e.message})`
+    );
+  }
+  return out;
+}
+
 /** MS45.1 and MS45.0 hardware references. */
 const FB_MS45_HWREFS = ['0044570', '0044560'];
+const FB_MS45_TYPES = { '0044570': 'MS45.1', '0044560': 'MS45.0' };
 
 /**
  * Whether the identified DME is an MS45.0 or MS45.1.

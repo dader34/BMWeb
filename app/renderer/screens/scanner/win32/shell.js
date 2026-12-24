@@ -45,6 +45,7 @@ function win32Shell(host) {
       flags: m.r32(p + 52) >>> 0,
       files: host.files,
     };
+    m.w32(host.commDlgError, 0);
     if (!host.onFileDialog) return 0;
     const res = yield Promise.resolve(host.onFileDialog(req));
     if (!res || !res.path) return 0;

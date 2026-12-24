@@ -29,16 +29,28 @@ const API =
  */
 
 /**
+ * The stored settings; the old storage key when the new one is absent or
+ * unreadable, and none when neither holds a settings map.
+ * @returns {AppSettings & Object<string, any>}
+ */
+function settingsStored() {
+  for (const key of ['bmweb.settings', 'bmacw.settings']) {
+    try {
+      const got = JSON.parse(localStorage.getItem(key) || 'null');
+      if (got && typeof got === 'object' && !Array.isArray(got)) return got;
+    } catch {
+      /* unreadable: try the next */
+    }
+  }
+  return {};
+}
+
+/**
  * Durable key/value settings, kept in localStorage.
  */
 const Settings = {
   /** @type {AppSettings & Object<string, any>} */
-  // Falls back to the old storage key.
-  data: JSON.parse(
-    localStorage.getItem('bmweb.settings') ||
-      localStorage.getItem('bmacw.settings') ||
-      '{}'
-  ),
+  data: settingsStored(),
 
   /**
    * Read one setting.
@@ -52,15 +64,24 @@ const Settings = {
   },
 
   /**
-   * Write one setting and persist the whole map.
+   * Write one setting and persist the whole map; a value that cannot be
+   * stored is not kept in memory either.
    * @param {string} key
    * @param {any} val
    * @returns {void}
+   * @throws when the browser refuses to store it
    */
   set(key, val) {
+    const had = key in this.data;
+    const old = this.data[key];
     this.data[key] = val;
-    const json = JSON.stringify(this.data);
-    localStorage.setItem('bmweb.settings', json);
+    try {
+      localStorage.setItem('bmweb.settings', JSON.stringify(this.data));
+    } catch (e) {
+      if (had) this.data[key] = old;
+      else delete this.data[key];
+      throw e;
+    }
   },
 };
 

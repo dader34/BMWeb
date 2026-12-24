@@ -807,7 +807,7 @@ class WinkfpProgram {
           saving = true;
           host.files.writeFile(
             WINKFP_INI,
-            Uint8Array.from(text, (c) => charToCp1252(c.charCodeAt(0)) & 0xff)
+            Uint8Array.from(text, (c) => winCharByte(c.charCodeAt(0)))
           );
           setTimeout(() => location.reload(), WINKFP_RESTART_MS);
         },

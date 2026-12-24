@@ -137,6 +137,24 @@ const ok = (name) => {
     "shell: disconnect forgets its own car and every pane's, a dead pane aside"
   );
 
+  // ---- a claim taken while other work waits in the queue ----
+  const claimSide = load({});
+  claimSide.lockBus(claimSide.webBus, () => {});
+  const ran = [];
+  const first = claimSide.withBusLock(async () => {
+    await new Promise((r) => setTimeout(r, 5));
+    ran.push('before the claim');
+  });
+  const claiming = claimSide.webClaimBus('a flash');
+  const late = claimSide.withBusLock(() => ran.push('behind the claim'));
+  await first;
+  const claim = await claiming;
+  await assert.rejects(late, /the cable is busy/);
+  assert.deepStrictEqual(ran, ['before the claim']);
+  claim.release();
+  assert.strictEqual(await claimSide.withBusLock(() => 3), 3);
+  ok('a job queued behind a claim does not run on the claimed cable');
+
   console.log(`${passed} checks passed`);
 })().catch((e) => {
   console.log(`FAILED: ${e.stack || e}`);

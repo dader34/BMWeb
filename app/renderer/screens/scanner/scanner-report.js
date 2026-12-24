@@ -49,10 +49,11 @@ function scannerUnitGroup(m, kwp, groups) {
  * @param {string} unit - short name
  * @param {ScannerFault} f
  * @param {boolean} shadow
+ * @param {{kwp?: boolean}} [id] - the unit's identification
  * @returns {object}
  */
-function scannerFaultEntry(unit, f, shadow) {
-  const t = scannerFaultText(unit, f.code, f.param, shadow);
+function scannerFaultEntry(unit, f, shadow, id) {
+  const t = scannerFaultText(unit, f.code, f.param, shadow, id);
   return {
     F_ORT_NR: f.code,
     F_CODE_STRING: f.code
@@ -85,12 +86,14 @@ function scannerUnitCodes(r) {
   });
   const codes = [];
   if (lists.errors) {
-    for (const f of lists.errors) codes.push(scannerFaultEntry(unit, f, false));
+    for (const f of lists.errors)
+      codes.push(scannerFaultEntry(unit, f, false, r.id));
   } else if (r.errors !== 0) {
     codes.push(unread(r.errors, 'fault memory'));
   }
   if (lists.shadow) {
-    for (const f of lists.shadow) codes.push(scannerFaultEntry(unit, f, true));
+    for (const f of lists.shadow)
+      codes.push(scannerFaultEntry(unit, f, true, r.id));
   } else if (r.shadow) {
     codes.push(unread(r.shadow, 'shadow memory'));
   }

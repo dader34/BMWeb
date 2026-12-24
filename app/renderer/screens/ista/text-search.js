@@ -21,10 +21,10 @@ const ISTA_SEARCH_HIDDEN = new Set([
   'BNT',
 ]);
 
-/** @type {Map<string, Promise<object|null>>} chassis -> its index */
+/** @type {Map<string, object>} chassis -> its index */
 const istaSearchCache = new Map();
-/** @type {Promise<object>|null} the synonym table */
-let istaSearchSynCache = null;
+/** @type {Map<string, object>} the synonym table, under 'terms' */
+const istaSearchSynCache = new Map();
 
 /**
  * A chassis's search index, or null when none ships.
@@ -34,16 +34,13 @@ let istaSearchSynCache = null;
 function istaSearchLoad(chassis) {
   const key = String(chassis || '').toUpperCase();
   if (!key) return Promise.resolve(null);
-  if (!istaSearchCache.has(key))
-    istaSearchCache.set(
-      key,
-      typeof hfFetchFirst === 'function'
-        ? hfFetchFirst(`ista/search/${key}.json.gz`, { as: 'gzjson' })
-            .then((d) => (d && Array.isArray(d.docs) ? d : null))
-            .catch(() => null)
-        : Promise.resolve(null)
-    );
-  return istaSearchCache.get(key);
+  return istaLoadKept(istaSearchCache, key, () =>
+    typeof hfFetchFirst === 'function'
+      ? hfFetchFirst(`ista/search/${key}.json.gz`, { as: 'gzjson' }).then(
+          (d) => (d && Array.isArray(d.docs) ? d : null)
+        )
+      : null
+  );
 }
 
 /**
@@ -51,14 +48,11 @@ function istaSearchLoad(chassis) {
  * @returns {Promise<Object<string, string[]>>}
  */
 function istaSearchSynonyms() {
-  if (!istaSearchSynCache)
-    istaSearchSynCache =
-      typeof hfFetchFirst === 'function'
-        ? hfFetchFirst('ista/search/terms.json.gz', { as: 'gzjson' })
-            .then((d) => d || {})
-            .catch(() => ({}))
-        : Promise.resolve({});
-  return istaSearchSynCache;
+  return istaLoadKept(istaSearchSynCache, 'terms', () =>
+    typeof hfFetchFirst === 'function'
+      ? hfFetchFirst('ista/search/terms.json.gz', { as: 'gzjson' })
+      : null
+  ).then((d) => d || {});
 }
 
 /**
@@ -101,10 +95,8 @@ function istaSearchHolds(title, variants) {
   return variants.every((alts) => alts.some((a) => text.includes(a)));
 }
 
-/** @type {Map<string, Promise<object|null>>} shard key -> its words */
+/** @type {Map<string, object>} content index file -> its contents */
 const istaSearchShards = new Map();
-/** @type {Promise<number[]|null>|null} the indexed documents, in order */
-let istaSearchContentIds = null;
 
 /**
  * One file of the content index.
@@ -205,9 +197,9 @@ function istaSearchContentJoin(variants, docsOf) {
 async function istaSearchContent(text, synonyms) {
   const variants = istaSearchVariants(istaSearchTerms(text), synonyms || {});
   if (!variants.length) return null;
-  if (!istaSearchContentIds)
-    istaSearchContentIds = istaSearchContentFile('ids.json.gz');
-  const ids = await istaSearchContentIds;
+  const file = (name) =>
+    istaLoadKept(istaSearchShards, name, () => istaSearchContentFile(name));
+  const ids = await file('ids.json.gz');
   if (!Array.isArray(ids)) return null;
   // Fetch every needed shard once, in parallel.
   const keyOf = istaSearchShardOf;
@@ -215,15 +207,9 @@ async function istaSearchContent(text, synonyms) {
   for (const alts of variants)
     for (const alt of alts)
       for (const w of istaSearchWords(alt)) need.add(keyOf(w));
-  await Promise.all(
-    [...need].map((k) => {
-      if (!istaSearchShards.has(k))
-        istaSearchShards.set(k, istaSearchContentFile(`${k}.json.gz`));
-      return istaSearchShards.get(k);
-    })
-  );
+  await Promise.all([...need].map((k) => file(`${k}.json.gz`)));
   const tables = new Map();
-  for (const k of need) tables.set(k, await istaSearchShards.get(k));
+  for (const k of need) tables.set(k, await file(`${k}.json.gz`));
   // A whole one-character word is looked up as a prefix.
   const places = istaSearchContentJoin(variants, (w, whole) =>
     istaSearchWordDocs(tables.get(keyOf(w)), w, whole && [...w].length > 1)

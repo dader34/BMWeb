@@ -3,7 +3,7 @@
  * missing job from a silent bus, and the sweep cancel token.
  */
 
-/* exported readFaults, isMissingJob, cancelSweep, claimSweep, fillFaultDetail */
+/* exported readFaults, jobRefusal, isMissingJob, cancelSweep, claimSweep, fillFaultDetail */
 
 /**
  * A fault data set from FS_LESEN, optionally enriched by FS_LESEN_DETAIL.
@@ -38,7 +38,11 @@ async function faultReadArg(sgbd, job) {
           if (args.length !== 1) return '';
           return String(args[0] && (args[0].ARG || args[0].name)) || '';
         })
-        .catch(() => '')
+        .catch(() => {
+          // a failed lookup is tried again next time
+          _faultArg.delete(sgbd);
+          return '';
+        })
     );
   }
   return _faultArg.get(sgbd);
@@ -69,7 +73,22 @@ async function faultReadQuery(ecu, job) {
 async function readFaults(sgbd) {
   const q = await faultReadQuery({ sgbd });
   const d = await api(`/api/ecu/${sgbd}/run/FS_LESEN${q}`, { method: 'POST' });
-  return dataSets(d.sets).filter((c) => c.F_HEX_CODE || c.F_ORT_NR);
+  const faults = dataSets(d.sets).filter((c) => c.F_HEX_CODE || c.F_ORT_NR);
+  const refused = jobRefusal(d);
+  if (refused && !faults.length) throw new Error(`FS_LESEN: ${refused}`);
+  return faults;
+}
+
+/**
+ * The JOB_STATUS of an answer the module refused, else null.
+ * @param {{sets?: object[]}} d - a job's answer
+ * @returns {string|null}
+ */
+function jobRefusal(d) {
+  const st = dataSets(d && d.sets)
+    .map((s) => s && s.JOB_STATUS)
+    .find((v) => v != null && String(v) !== 'OKAY');
+  return st == null ? null : String(st);
 }
 
 /**

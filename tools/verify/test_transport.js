@@ -17,11 +17,13 @@ vm.runInContext(
   exports.assertReachable = assertReachable;
   exports.ifhError = ifhError;
   exports.runExchange = runExchange;
+  exports.readFrame = readFrame;
   exports.setQuickProbe = setQuickProbe;`,
   ctx
 );
 const {
   runExchange,
+  readFrame,
   setQuickProbe,
   ifhError,
   withChecksum,
@@ -250,6 +252,23 @@ check(
     'ISO 9141 opens at 10400 8N1, not the K-line 9600 8E1',
     portConfig({ concept: 0x10c }).baudRate === 10400 &&
       portConfig({ concept: 0x10c }).parity === 'none'
+  );
+}
+
+// ---- where the payload starts ----
+{
+  // BMW-FAST with 56 payload bytes: the format byte is 0xB8, the header 3 bytes
+  const long = [0xb8, 0xf1, 0x12, 0x62, 0x7f, 0x00, 0x78];
+  while (long.length < 3 + 56) long.push(0);
+  check(
+    'a 56-byte BMW-FAST answer is read from its third byte, not as "still working"',
+    isResponsePending(long, FAST) === false
+  );
+  // length in bytes 4-5: the payload starts at byte 6
+  const wide = [0x80, 0xf1, 0x12, 0x00, 0x00, 0x03, 0x7f, 0x31, 0x78];
+  check(
+    'a frame with a two-byte length has its payload after the length',
+    isResponsePending(wide, FAST) === true
   );
 }
 
@@ -667,6 +686,142 @@ console.log('\nDS2 answer length without xawlen');
       err = e;
     }
     check('a garble during the busy wait still surfaces', err !== null);
+    sb = scriptBus([keyBusy, keyPend, 'silent', keyOk]);
+    frame = await runExchange(sb, KEY_REQ, { concept: 6, timeout: 10 });
+    check(
+      'busy, "still working", then silence is re-asked, never answered with the 7F..78',
+      frame[2] === 0x71 && sb.sent === 3
+    );
+    sb = scriptBus(Array(40).fill(keyPend));
+    err = null;
+    try {
+      await runExchange(sb, KEY_REQ, { concept: 6, timeout: 10, repeats: 0 });
+    } catch (e) {
+      err = e;
+    }
+    check(
+      'an ECU stuck on "still working" fails, never returns the 7F..78',
+      err !== null && err.ifh === 'IFH-0009'
+    );
+
+    // a flash block longer than 255 bytes carries its length in two bytes
+    {
+      const seen = [];
+      const wideBus = {
+        lastResponseAt: 0,
+        sessionConcept: null,
+        ensureConfig: async () => {},
+        portHint: () => '',
+        exchangeRaw: async (out, ms) => {
+          seen.push(ms);
+          return [0x82, 0xf1, 0x12, 0x76, 0x01, 0x7c];
+        },
+      };
+      const block = [0x80, 0x12, 0xf1, 0x00, 0x01, 0x02, 0x36];
+      while (block.length < 6 + 258) block.push(0xaa);
+      await runExchange(wideBus, block, { concept: 0x10f, timeout: 500 });
+      check(
+        'a flash block with a two-byte length still gets the 3 s answer time',
+        seen[0] >= 3000
+      );
+    }
+
+    // readFrame: the echo, the answer and the next answer off one slow read
+    {
+      const comm = { concept: 0x10f, timeout: 5 };
+      const sentReq = [0x82, 0x12, 0xf1, 0x1a, 0x80, 0x1f];
+      const first = [0x82, 0xf1, 0x12, 0x5a, 0x80, 0x5f];
+      const second = [0x82, 0xf1, 0x40, 0x5a, 0x80, 0x8d];
+      let reads = 0;
+      const slowPump = async () => {
+        if (reads++) return null;
+        await new Promise((r) => setTimeout(r, 20));
+        return [...sentReq, ...first, ...second];
+      };
+      let rest = null;
+      let got = null;
+      let fault = null;
+      try {
+        got = await readFrame(sentReq, 5, slowPump, comm, (r) => (rest = r));
+      } catch (e) {
+        fault = e;
+      }
+      check(
+        'an echo that arrives with the last read before the deadline is still found',
+        fault === null && got && got.join() === first.join()
+      );
+      check(
+        'bytes read past the frame are handed back, not dropped',
+        rest !== null && rest.join() === second.join()
+      );
+    }
+
+    // readFrame: only the unit that was asked answers a request
+    {
+      const sum = (b) => [...b, b.reduce((a, x) => (a + x) & 0xff, 0)];
+      const xor = (b) => [...b, b.reduce((a, x) => a ^ x, 0)];
+      const read = async (sentReq, chunks, comm) => {
+        const queue = chunks.map((c) => [...c]);
+        const pump = async () => queue.shift() || null;
+        try {
+          return await readFrame(sentReq, 30, pump, comm);
+        } catch (e) {
+          return e.ifh;
+        }
+      };
+      const fast = { concept: 0x10f, timeout: 30 };
+      const ask = sum([0x82, 0x12, 0xf1, 0x1a, 0x80]);
+      const mine = sum([0x82, 0xf1, 0x12, 0x5a, 0x80]);
+      const other = sum([0x82, 0xf1, 0x40, 0x5a, 0x80]);
+      const notForMe = sum([0x82, 0x40, 0x12, 0x5a, 0x80]);
+      check(
+        "BMW-FAST: another unit's frame is skipped and the asked unit's answer returned",
+        String(await read(ask, [[...ask, ...other], mine], fast)) ===
+          String(mine)
+      );
+      check(
+        "BMW-FAST: only another unit's frame is no answer (IFH-0009)",
+        (await read(ask, [[...ask, ...other]], fast)) === 'IFH-0009'
+      );
+      check(
+        'BMW-FAST: a frame addressed to another tester is no answer',
+        (await read(ask, [[...ask, ...notForMe]], fast)) === 'IFH-0009'
+      );
+      const askAll = sum([0xc2, 0xef, 0xf1, 0x1a, 0x80]);
+      check(
+        'BMW-FAST: a request to every module takes an answer from any unit',
+        String(await read(askAll, [[...askAll, ...other]], fast)) ===
+          String(other)
+      );
+      const kwp = { concept: 0x10d, timeout: 30 };
+      const kAsk = xor([0xb8, 0x12, 0xf1, 0x02, 0x1a, 0x80]);
+      const kMine = xor([0xb8, 0xf1, 0x12, 0x02, 0x5a, 0x80]);
+      const kOther = xor([0xb8, 0xf1, 0x18, 0x02, 0x5a, 0x80]);
+      check(
+        "KWP2000*: another unit's frame is skipped",
+        String(await read(kAsk, [[...kAsk, ...kOther, ...kMine]], kwp)) ===
+          String(kMine)
+      );
+      const ds2 = { concept: 6, timeout: 30 };
+      const dAsk = xor([0x12, 0x04, 0x00]);
+      const dMine = xor([0x12, 0x05, 0xa0, 0x01]);
+      const dOther = xor([0x80, 0x05, 0xa0, 0x01]);
+      check(
+        "DS2: another unit's frame is skipped",
+        String(await read(dAsk, [[...dAsk, ...dOther], dMine], ds2)) ===
+          String(dMine)
+      );
+      check(
+        "DS2: only another unit's frame is no answer (IFH-0009)",
+        (await read(dAsk, [[...dAsk, ...dOther]], ds2)) === 'IFH-0009'
+      );
+      // ms450ds0 sends a KWP2000* telegram under the DS2 concept, length in byte 3
+      const wide = { concept: 6, timeout: 30, answerLen: [-3, 5] };
+      check(
+        'DS2 concept with its own length rule: the first byte is not checked',
+        String(await read(kAsk, [[...kAsk, ...kMine]], wide)) === String(kMine)
+      );
+    }
 
     {
       const configs = [];

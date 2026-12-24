@@ -1,11 +1,14 @@
 // The Node serial port drives a cable exactly as the app's bus expects: settings, modem lines, echo and reads.
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import { CliError } from '../src/args.ts';
 import { connectBus, disconnectBus } from '../src/live.ts';
 import {
   choosePort,
+  listPorts,
   NodeSerialPort,
+  openSerialportBinding,
   type PortBinding,
   type PortConfig,
 } from '../src/serial.ts';
@@ -268,4 +271,103 @@ test("the app's bus over the Node port: DS2 then BMW-FAST, wire facts intact", a
   await disconnectBus(R);
   assert.equal(R.webBus.connected, false);
   assert.equal(cable.events[cable.events.length - 1]?.kind, 'close');
+});
+
+/** A stand-in for the serialport package: ports that open, and can be unplugged. */
+function fakeSerialport(setFails = false) {
+  const ports: FakePort[] = [];
+  class FakePort extends EventEmitter {
+    isOpen = false;
+    constructor() {
+      super();
+      ports.push(this);
+    }
+    open(cb: (e: Error | null) => void) {
+      this.isOpen = true;
+      cb(null);
+    }
+    close(cb: (e: Error | null) => void) {
+      this.isOpen = false;
+      cb(null);
+    }
+    // like the real package: a write on a closed port waits for an open
+    write(_d: Buffer, cb: (e: Error | null) => void) {
+      if (this.isOpen) cb(null);
+      return true;
+    }
+    set(_o: object, cb: (e: Error | null) => void) {
+      cb(setFails ? new Error('no modem lines') : null);
+    }
+    get(cb: (e: Error | null) => void) {
+      cb(new Error('closed'));
+    }
+    static async list() {
+      return [
+        {
+          path: '/dev/tty.usbserial-A1',
+          manufacturer: 'FTDI',
+          vendorId: '0403',
+          productId: '6001',
+        },
+      ];
+    }
+  }
+  return { mod: { SerialPort: FakePort } as never, ports };
+}
+
+const CFG: PortConfig = {
+  baudRate: 9600,
+  dataBits: 8,
+  stopBits: 1,
+  parity: 'even',
+};
+
+test('an unplugged cable: a write fails at once, and its error event does not end the process', async () => {
+  const { mod, ports } = fakeSerialport();
+  const b = await openSerialportBinding('/dev/fake', CFG, mod);
+  const port = ports[0]!;
+  port.isOpen = false;
+  port.emit('error', new Error('device not configured'));
+  const late = new Promise((res) => setTimeout(() => res('hung'), 500));
+  const r = await Promise.race([
+    b.write(new Uint8Array([1])).catch((e: Error) => e.message),
+    late,
+  ]);
+  assert.match(String(r), /\/dev\/fake is not open/);
+});
+
+test('a port whose modem lines cannot be set is closed again', async () => {
+  const { mod, ports } = fakeSerialport(true);
+  await assert.rejects(
+    openSerialportBinding('/dev/fake', CFG, mod),
+    /no modem lines/
+  );
+  assert.equal(ports[0]!.isOpen, false);
+});
+
+test('the vendor detail of a dial-in device is shown on its call-out name', async () => {
+  const { mod } = fakeSerialport();
+  const list = await listPorts('/nowhere', mod);
+  const mine = list.filter((p) => p.path.endsWith('usbserial-A1'));
+  assert.deepEqual(mine, [
+    { path: '/dev/cu.usbserial-A1', detail: 'FTDI  0403:6001' },
+  ]);
+});
+
+test('an unplugged cable is no longer reported as connected', async () => {
+  const { mod, ports } = fakeSerialport();
+  const { R } = await connectBus({
+    ports: [{ path: '/dev/fake-kdcan', detail: '' }],
+    opener: (path, cfg) => openSerialportBinding(path, cfg, mod),
+    api: 'http://127.0.0.1:9/',
+  });
+  assert.equal(R.webBus.connected, true);
+  const port = ports[ports.length - 1]!;
+  // a close we asked for is not an unplug
+  port.emit('close', null);
+  assert.equal(R.webBus.connected, true);
+  port.isOpen = false;
+  port.emit('close', Object.assign(new Error('gone'), { disconnected: true }));
+  assert.equal(R.webBus.connected, false);
+  await disconnectBus(R);
 });

@@ -26,7 +26,9 @@ export function gatewayUrl(value: string): string {
   if (!text) throw new CliError('--gateway needs a host:port or a ws:// URL');
   if (/^wss?:\/\//i.test(text)) return text;
   if (/^https?:\/\//i.test(text)) return text.replace(/^http/i, 'ws');
-  return `ws://${text.includes(':') ? text : `${text}:6801`}`;
+  // a bare IPv6 address needs brackets before a port
+  const host = /^[^[]*:[^:]*:/.test(text) ? `[${text}]` : text;
+  return `ws://${/:\d*$/.test(host) ? host : `${host}:6801`}`;
 }
 
 /** A serial port with the Web Serial API's surface, over a gateway socket. */

@@ -19,6 +19,9 @@ function winCtype1W(c) {
   return t;
 }
 
+/** Bytes a wsprintf buffer holds at most, the NUL among them. */
+const WIN_SPRINTF_MAX = 1024;
+
 /** Install the calls. */
 function win32Runtime(host) {
   const m = host.mem;
@@ -74,7 +77,8 @@ function win32Runtime(host) {
     m.w16(p + 2 * s.length, 0);
   };
   const aput = (p, s) => {
-    for (let i = 0; i < s.length; i++) m.w8(p + i, s.charCodeAt(i) & 0xff);
+    for (let i = 0; i < s.length; i++)
+      m.w8(p + i, winCharByte(s.charCodeAt(i)));
     m.w8(p + s.length, 0);
   };
   const counted = (p, n, wide) => {
@@ -107,6 +111,13 @@ function win32Runtime(host) {
     if (mod) return ok(mod.base);
     if (host.onMissingLibrary) host.onMissingLibrary(name);
     return fail(126);
+  };
+
+  const stringTypeW = (type, src, n, out) => {
+    if ((n | 0) < 0) n = host.wstr(src).length + 1;
+    for (let i = 0; i < n; i++)
+      m.w16(out + 2 * i, type === 1 ? winCtype1W(m.r16(src + 2 * i)) : 0);
+    return 1;
   };
 
   host.define('kernel32.dll', {
@@ -343,11 +354,23 @@ function win32Runtime(host) {
     ReleaseMutex: [1, () => 1],
     CreateSemaphoreA: [
       4,
-      function () {
-        return this.newHandle({ kind: 'semaphore' });
+      function (sa, init, max) {
+        return this.newHandle({ kind: 'semaphore', count: init | 0, max });
       },
     ],
-    ReleaseSemaphore: [3, () => 1],
+    ReleaseSemaphore: [
+      3,
+      function (h, n, prev) {
+        const o = this.obj(h, 'semaphore');
+        if (!o) return fail(6);
+        // a release past the maximum fails and changes nothing
+        if ((n | 0) <= 0) return fail(87);
+        if (o.count + n > o.max) return fail(298);
+        if (prev) m.w32(prev, o.count);
+        o.count += n;
+        return 1;
+      },
+    ],
     ResumeThread: [1, () => 0],
     WaitForMultipleObjects: [4, () => 0],
 
@@ -470,7 +493,8 @@ function win32Runtime(host) {
         const t = type & 0xffff;
         // a number asked for as a number
         if (type & 0x20000000) {
-          const v = Number(WIN_LOCALE[t] ?? 0) | 0;
+          // the language codes are kept in hex
+          const v = parseInt(WIN_LOCALE[t], t === 1 || t === 9 ? 16 : 10) || 0;
           if (!size) return 2;
           m.w32(buf, v);
           return 2;
@@ -481,28 +505,8 @@ function win32Runtime(host) {
         return this.putWStr(buf, s, size) + 1;
       },
     ],
-    GetStringTypeW: [
-      4,
-      (type, src, n, out) => {
-        if ((n | 0) < 0) n = host.wstr(src).length + 1;
-        for (let i = 0; i < n; i++) {
-          const c = m.r16(src + 2 * i);
-          m.w16(out + 2 * i, type === 1 ? winCtype1W(c) : 0);
-        }
-        return 1;
-      },
-    ],
-    GetStringTypeExW: [
-      5,
-      (lcid, type, src, n, out) => {
-        if ((n | 0) < 0) n = host.wstr(src).length + 1;
-        for (let i = 0; i < n; i++) {
-          const c = m.r16(src + 2 * i);
-          m.w16(out + 2 * i, type === 1 ? winCtype1W(c) : 0);
-        }
-        return 1;
-      },
-    ],
+    GetStringTypeW: [4, stringTypeW],
+    GetStringTypeExW: [5, (lcid, ...a) => stringTypeW(...a)],
     GetStringTypeA: [
       5,
       (lcid, type, src, n, out) => {
@@ -517,8 +521,11 @@ function win32Runtime(host) {
       (lcid, flags, src, n, dst, size) => {
         let s = counted(src, n, true);
         const whole = (n | 0) < 0;
-        if (flags & 0x100) s = s.toLowerCase();
-        else if (flags & 0x200) s = s.toUpperCase();
+        // one character in, one out: a letter whose other case is longer stays
+        const each = (f) =>
+          Array.from(s, (c) => (f(c).length === c.length ? f(c) : c)).join('');
+        if (flags & 0x100) s = each((c) => c.toLowerCase());
+        else if (flags & 0x200) s = each((c) => c.toUpperCase());
         const need = s.length + (whole ? 1 : 0);
         if (!size) return need;
         if (need > size) return fail(122);
@@ -531,19 +538,9 @@ function win32Runtime(host) {
       6,
       (lcid, flags, src, n, dst, size) => {
         const whole = (n | 0) < 0;
-        const b = [];
         const len = whole ? host.str(src).length : n;
-        for (let i = 0; i < len; i++) {
-          const ch = String.fromCharCode(cp1252ToChar(m.r8(src + i)));
-          const to =
-            flags & 0x100
-              ? ch.toLowerCase()
-              : flags & 0x200
-                ? ch.toUpperCase()
-                : ch;
-          const back = to.length === 1 ? charToCp1252(to.charCodeAt(0)) : -1;
-          b.push(back < 0 ? m.r8(src + i) : back);
-        }
+        let b = Array.from(m.read(src, len));
+        if (flags & 0x300) b = b.map((c) => winCaseByte(c, !(flags & 0x100)));
         if (whole) b.push(0);
         if (!size) return b.length;
         if (b.length > size) return fail(122);
@@ -680,34 +677,6 @@ function win32Runtime(host) {
       },
     ],
   });
-  /** printf-style text for wsprintf: `arg(i)` gives the i-th 32-bit argument. */
-  const sprintf = (fmt, arg, wide) => {
-    let i = 0;
-    return fmt.replace(
-      /%([-#0]*)(\d+)?(?:\.(\d+))?(l|h|w)?([cCdiusSxXp%])/g,
-      (all, flags, width, prec, size, kind) => {
-        if (kind === '%') return '%';
-        const v = arg(i++);
-        let t;
-        if (kind === 'c' || kind === 'C') t = String.fromCharCode(v & 0xffff);
-        else if (kind === 's' || kind === 'S') {
-          const w = size === 'l' || size === 'w' || (kind === 'S') !== wide;
-          t = (w ? host.wstr(v) : host.str(v)) ?? '(null)';
-          if (prec !== undefined) t = t.slice(0, Number(prec));
-        } else {
-          if (kind === 'd' || kind === 'i') t = String(v | 0);
-          else if (kind === 'u') t = String(v >>> 0);
-          else t = (v >>> 0).toString(16);
-          if (kind === 'X') t = t.toUpperCase();
-          if (prec !== undefined) t = t.padStart(Number(prec), '0');
-        }
-        const w = Number(width || 0);
-        if (flags.includes('-')) return t.padEnd(w);
-        return t.padStart(w, flags.includes('0') ? '0' : ' ');
-      }
-    );
-  };
-  host.sprintf = sprintf;
 
   host.define('user32.dll', {
     wsprintfA: [
@@ -715,9 +684,13 @@ function win32Runtime(host) {
       function (buf, fmt) {
         // the values follow the two named arguments on the caller's stack
         const at = this.cpu.r[4] + 8;
-        const t = sprintf(this.str(fmt), (i) => m.r32(at + 4 * i), false);
-        aput(buf, t);
-        return t.length;
+        const t = winSprintf(
+          this,
+          this.str(fmt),
+          (i) => m.r32(at + 4 * i),
+          false
+        );
+        return this.putStr(buf, t, WIN_SPRINTF_MAX);
       },
       { cdecl: true },
     ],
@@ -725,18 +698,26 @@ function win32Runtime(host) {
       2,
       function (buf, fmt) {
         const at = this.cpu.r[4] + 8;
-        const t = sprintf(this.wstr(fmt), (i) => m.r32(at + 4 * i), true);
-        wput(buf, t);
-        return t.length;
+        const t = winSprintf(
+          this,
+          this.wstr(fmt),
+          (i) => m.r32(at + 4 * i),
+          true
+        );
+        return this.putWStr(buf, t, WIN_SPRINTF_MAX);
       },
       { cdecl: true },
     ],
     wvsprintfA: [
       3,
       function (buf, fmt, va) {
-        const t = sprintf(this.str(fmt), (i) => m.r32(va + 4 * i), false);
-        aput(buf, t);
-        return t.length;
+        const t = winSprintf(
+          this,
+          this.str(fmt),
+          (i) => m.r32(va + 4 * i),
+          false
+        );
+        return this.putStr(buf, t, WIN_SPRINTF_MAX);
       },
     ],
   });
@@ -926,14 +907,6 @@ function win32Runtime(host) {
         return 1;
       },
     ],
-    LocalFileTimeToFileTime: [
-      2,
-      (a, b) => {
-        m.w32(b, m.r32(a));
-        m.w32(b + 4, m.r32(a + 4));
-        return 1;
-      },
-    ],
     FlushFileBuffers: [
       1,
       function (h) {
@@ -952,8 +925,8 @@ function win32Runtime(host) {
           this.str(section),
           this.str(key)
         );
-        const n = v === null || v === undefined ? NaN : parseInt(v, 10);
-        return Number.isNaN(n) ? def : n;
+        // a key that is there but is not a number reads as 0
+        return v === null || v === undefined ? def : parseInt(v, 10) || 0;
       },
     ],
     _lopen: [
@@ -1052,12 +1025,7 @@ function win32Runtime(host) {
           if (n > 0) m.w8(buf, 0);
           return 0;
         }
-        let out = '';
-        for (const ch of s) {
-          const b = charToCp1252(ch.charCodeAt(0));
-          out += String.fromCharCode(b < 0 ? 0x3f : b);
-        }
-        return this.putStr(buf, out, n);
+        return this.putStr(buf, s, n);
       },
     ],
     LoadStringW: [
@@ -1199,7 +1167,11 @@ function win32Runtime(host) {
       }
       let at = node.value;
       let len = node.valueLen;
-      if (node.text && !wide) {
+      if (node.text && !len) {
+        // a name with no value answers an empty string of length 0
+        at = this.heap.alloc(2);
+        m.w16(at, 0);
+      } else if (node.text && !wide) {
         const s = this.wstr(node.value);
         at = this.heap.alloc(s.length + 1);
         aput(at, s);

@@ -85,11 +85,16 @@ function ipoProtocolReport(reads, lines) {
   const names = ipoProtocolNames(lines);
   const modules = new Map();
   const silent = new Map();
-  let kind = 'faults';
+  /** Modules whose fault memory was read. */
+  const faultsRead = new Set();
+  let asksFaults = false;
+  let asksIdent = false;
   const first = (sets) => (sets || []).find((s) => Object.keys(s).length) || {};
   const revisions = new Map();
   for (const r of reads || []) {
     const job = String(r.job || '').toUpperCase();
+    if (IPO_FAULT_READ_RE.test(job)) asksFaults = true;
+    if (IPO_IDENT_READ_RE.test(job)) asksIdent = true;
     if (r.error) {
       if (
         (IPO_FAULT_READ_RE.test(job) || IPO_IDENT_READ_RE.test(job)) &&
@@ -100,7 +105,6 @@ function ipoProtocolReport(reads, lines) {
     }
     const sgbd = String(r.variant || r.target).toLowerCase();
     if (IPO_IDENT_READ_RE.test(job)) {
-      kind = 'ident';
       silent.delete(r.target);
       if (!modules.has(sgbd)) {
         modules.set(sgbd, {
@@ -121,8 +125,18 @@ function ipoProtocolReport(reads, lines) {
       if (m && m.ident && rev != null && m.ident.REVISION == null)
         m.ident.REVISION = rev;
     } else if (IPO_FAULT_READ_RE.test(job)) {
-      silent.delete(r.target);
       const codes = (r.sets || []).filter((c) => c.F_HEX_CODE || c.F_ORT_NR);
+      // a refused read is not a clean module
+      const refused = (r.sets || [])
+        .map((s) => s.JOB_STATUS)
+        .find((v) => v != null && String(v) !== 'OKAY');
+      if (refused != null && !codes.length) {
+        if (!faultsRead.has(sgbd) && !silent.has(r.target))
+          silent.set(r.target, String(refused));
+        continue;
+      }
+      silent.delete(r.target);
+      faultsRead.add(sgbd);
       const m = modules.get(sgbd);
       if (!m) {
         modules.set(sgbd, {
@@ -150,14 +164,23 @@ function ipoProtocolReport(reads, lines) {
       }
     }
   }
+  // A script that identifies each module before its fault read reports faults.
+  const kind = asksIdent && !asksFaults ? 'ident' : 'faults';
+  // In a fault report, a module that was only identified is not a clean one.
+  const listed = [...modules.values()].filter(
+    (m) => kind === 'ident' || faultsRead.has(m.sgbd)
+  );
+  const reached = new Set(listed.flatMap((m) => [m.via, m.sgbd]));
   return {
     kind,
-    modules: [...modules.values()],
-    silent: [...silent.entries()].map(([target, error]) => ({
-      target,
-      label: names.get(target) || target.toUpperCase(),
-      error,
-    })),
+    modules: listed,
+    silent: [...silent.entries()]
+      .filter(([target]) => !reached.has(String(target).toLowerCase()))
+      .map(([target, error]) => ({
+        target,
+        label: names.get(target) || target.toUpperCase(),
+        error,
+      })),
     showText: false,
   };
 }

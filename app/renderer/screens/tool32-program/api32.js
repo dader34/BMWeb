@@ -1,8 +1,6 @@
 /**
- * @file The EDIABAS programming interface (`api32.dll`) for a program run
- * on the Win32 host. The program's calls are answered here: a job goes to
- * the EDIABAS BMWeb already has and its result sets are read back through
- * the interface's result calls.
+ * @file The EDIABAS programming interface (`api32.dll`) for a program on the
+ * Win32 host. Its jobs run in BMWeb's own EDIABAS.
  */
 /* exported win32Api32, API_STATE, API_FORMAT, apiErrorNumber, apiResultFormat */
 
@@ -157,7 +155,6 @@ function win32Api32(host, opts) {
       NetworkProtocol: 'TCP',
       ShowIcon: '0',
       LogLevel: '0',
-      TracePath_: '',
       Session: '',
       ...(opts.config || {}),
     }).map(([k, v]) => [k.toUpperCase(), String(v)])
@@ -172,6 +169,8 @@ function win32Api32(host, opts) {
     errorText: '',
     pending: null,
     info: '',
+    /** counts jobs started; a job overtaken by a newer one is dropped */
+    run: 0,
     saved: new Map(),
     nextSaved: 1,
     varText: '',
@@ -193,6 +192,7 @@ function win32Api32(host, opts) {
 
   const start = (h, call) => {
     const s = at(h);
+    const run = ++s.run;
     s.state = API_STATE.busy;
     s.error = 0;
     s.errorText = '';
@@ -202,6 +202,7 @@ function win32Api32(host, opts) {
       .then(() => opts.job(call))
       .then(
         (r) => {
+          if (s.run !== run) return;
           const sets = (r.sets || []).map(upper);
           const system = {
             OBJECT: call.ecu.toLowerCase(),
@@ -220,6 +221,7 @@ function win32Api32(host, opts) {
           s.state = API_STATE.ready;
         },
         (e) => {
+          if (s.run !== run) return;
           const text = String((e && e.message) || e);
           s.state = API_STATE.error;
           s.error = (e && e.code) || apiErrorNumber(text);
@@ -227,7 +229,7 @@ function win32Api32(host, opts) {
         }
       )
       .then(() => {
-        s.pending = null;
+        if (s.run === run) s.pending = null;
       });
   };
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -316,25 +318,16 @@ function win32Api32(host, opts) {
   };
   const asText = (b) => Array.from(b, (c) => String.fromCharCode(c)).join('');
 
+  const init = (ph) => {
+    const h = nextHandle++;
+    sessions.set(h, blank());
+    m.w32(ph, h);
+    return 1;
+  };
+
   const calls = {
-    __apiInit: [
-      1,
-      (ph) => {
-        const h = nextHandle++;
-        sessions.set(h, blank());
-        m.w32(ph, h);
-        return 1;
-      },
-    ],
-    __apiInitExt: [
-      5,
-      (ph) => {
-        const h = nextHandle++;
-        sessions.set(h, blank());
-        m.w32(ph, h);
-        return 1;
-      },
-    ],
+    __apiInit: [1, init],
+    __apiInitExt: [5, init],
     __apiEnd: [
       1,
       (h) => {
@@ -406,7 +399,11 @@ function win32Api32(host, opts) {
       (h) => {
         const s = at(h);
         if (s.pending) {
+          // the job's own end no longer counts
+          s.run++;
+          s.pending = null;
           s.state = API_STATE.break;
+          raise(s, 121, 'API-0001: USER BREAK');
           if (opts.onBreak) opts.onBreak();
         }
         return 0;

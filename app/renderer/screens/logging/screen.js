@@ -6,9 +6,15 @@
 
 /**
  * The live run, if any.
- * @type {{store: LogStore, grid: LogChartGrid, sched: LogScheduler, chassis: string, onCable: Function, timer: any}|null}
+ * @type {{store: LogStore, grid: LogChartGrid, sched: LogScheduler, chassis: string, onCable: Function, timer: any, save: () => Promise<object|null>}|null}
  */
 let _logRun = null;
+
+/**
+ * Settles when the run left last is off the bus.
+ * @type {Promise<void>}
+ */
+let _logEnding = Promise.resolve();
 
 /**
  * True while the page repaints its F-key row, so the leave hook keeps the run.
@@ -17,7 +23,7 @@ let _logRun = null;
 let _logRepainting = false;
 
 /**
- * Stop a logging run and release the bus.
+ * Stop a logging run, keep it in the History and release the bus.
  * @returns {void}
  */
 function stopDataLogging() {
@@ -29,6 +35,8 @@ function stopDataLogging() {
     window.removeEventListener('bmweb-cable', run.onCable);
     run.grid.destroy();
     run.sched.stop();
+    _logEnding = run.sched.ended;
+    run.save();
   } catch (e) {
     /* leaving */
   }
@@ -275,6 +283,8 @@ async function logShowChassis(chassis) {
         store.series.delete(id);
       }
     }
+    // a running log follows the selection
+    if (sched && sched.running) sched.targets = selection.targets();
     grid.build();
     grid.draw();
     paintSummary();
@@ -679,14 +689,34 @@ async function logShowChassis(chassis) {
 
   /** When the current run started. */
   let runFrom = 0;
+  /** Whether the current run still has to go to the History. */
+  let runUnsaved = false;
+  /**
+   * Save the run just ended to the History, once.
+   * @returns {Promise<object|null>} the entry, or null when there is none
+   */
+  const saveRun = async () => {
+    if (!runUnsaved) return null;
+    runUnsaved = false;
+    const log = logSnapshot(store, runFrom, Date.now());
+    if (!log || !log.series.some((s) => s.t.length > 1)) return null;
+    const mods = [...new Set(log.series.map((s) => s.sgbd.toUpperCase()))];
+    return logSaveToHistory(log, {
+      chassis: dispChassis(car),
+      module: mods.join(' '),
+    }).catch(() => null);
+  };
+  /** Whether this page is still the one showing. */
+  const showing = () => !!_logRun && _logRun.store === store;
   /** Save the stretch around a DME reset to the History. */
-  const blackBox = logResetWatch(store, (at) => {
+  const onReset = (at) => {
     const when = new Date(at).toLocaleTimeString();
     sbLeft.textContent = `DME reset at ${when} · keeping the moment`;
     setTimeout(async () => {
-      // the DME's self-reset record, if any
+      // the DME's self-reset record, if any; never read once the page is left
       let record = null;
       if (
+        showing() &&
         typeof ms45ReadResetRecord === 'function' &&
         [...store.meta.values()].some((m) => m.sgbd === 'ms450ds0')
       )
@@ -704,28 +734,22 @@ async function logShowChassis(chassis) {
         reset: at,
         record,
       });
-      if (saved)
+      if (saved && showing())
         sbLeft.textContent = `DME reset at ${when} · the moment is in the History`;
     }, LOG_RESET_AFTER_MS + 500);
-  });
+  };
+  const blackBox = logResetWatch(store, onReset, () => runFrom);
   /**
    * Start or pause the run.
    * @returns {Promise<void>}
    */
   const toggle = async () => {
     if (sched && sched.running) {
-      const from = runFrom;
-      await sched.stop();
-      // save the run to the History
-      const log = logSnapshot(store, from, Date.now());
-      if (log && log.series.some((s) => s.t.length > 1)) {
-        const mods = [...new Set(log.series.map((s) => s.sgbd.toUpperCase()))];
-        const saved = await logSaveToHistory(log, {
-          chassis: dispChassis(car),
-          module: mods.join(' '),
-        });
-        if (saved) sbLeft.textContent = 'paused · this run is in the History';
-      }
+      const stopped = sched.stop();
+      const saved = await saveRun();
+      await stopped;
+      if (saved && showing() && !sched.running)
+        sbLeft.textContent = 'paused · this run is in the History';
       return;
     }
     if (!selection.size) {
@@ -733,14 +757,20 @@ async function logShowChassis(chassis) {
       return;
     }
     syncCharts();
-    sched = new LogScheduler({
+    // the last run may still be ending on its own
+    saveRun();
+    const ending = sched ? sched.ended : _logEnding;
+    const run = new LogScheduler({
       targets: selection.targets(),
       store,
       onState: (s) => {
+        // a run that was replaced or left paints nothing
+        if (!_logRun || _logRun.sched !== run) return;
         startBtn.textContent = s.running ? 'Pause' : 'Start';
         startBtn.classList.toggle('primary', !s.running);
         grid.live = s.running;
         sbLeft.textContent = s.error || (s.running ? 'logging' : 'paused');
+        if (s.error) saveRun();
         if (!s.running) grid.draw();
         paintActions();
       },
@@ -750,11 +780,19 @@ async function logShowChassis(chassis) {
       },
       onJob: () => paintSummary(),
     });
-    if (_logRun) stopDataLogging();
+    sched = run;
+    if (_logRun && _logRun.grid === grid) {
+      // a restart keeps the charts
+      clearInterval(_logRun.timer);
+      window.removeEventListener('bmweb-cable', _logRun.onCable);
+    } else if (_logRun) {
+      stopDataLogging();
+    }
     const onCable = (ev) => {
       // stop on cable loss
       if (ev && ev.detail && ev.detail.connected === false) {
-        sched.stop();
+        run.stop();
+        saveRun();
         sbLeft.textContent = 'cable disconnected · logging stopped';
       }
     };
@@ -762,14 +800,17 @@ async function logShowChassis(chassis) {
     _logRun = {
       store,
       grid,
-      sched,
+      sched: run,
       chassis: car,
       onCable,
       // repaint rates every second
       timer: setInterval(paintSummary, 1000),
+      save: saveRun,
     };
     runFrom = Date.now();
-    sched.start();
+    runUnsaved = true;
+    store.rounds.clear();
+    run.start(ending);
   };
 
   startBtn.onclick = toggle;

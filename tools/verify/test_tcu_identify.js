@@ -128,7 +128,15 @@ const idents = () => calls.filter((c) => c[1] === 'IDENT');
 
   // ---- 4. never answers ----
   fresh();
-  fbState.tcu.sgbd = 'gs20'; // what an earlier identify found
+  // what an earlier identify found
+  Object.assign(fbState.tcu, {
+    sgbd: 'gs20',
+    identSw: '90',
+    identBmw: '7552700',
+    hasReadPatch: true,
+    hasLogClear: true,
+    aif: { AIF_ANZ_FREI: '3' },
+  });
   answer = (sgbd) =>
     sgbd === 'gs20'
       ? { sets: [{ JOB_STATUS: 'ERROR_ECU_NO_RESPONSE' }] }
@@ -148,7 +156,18 @@ const idents = () => calls.filter((c) => c[1] === 'IDENT');
   assert.strictEqual(
     fbState.tcu.sgbd,
     'gs20',
-    'the earlier identity is left alone'
+    'the page stays a GS20 page, so a write can be run again'
+  );
+  assert.deepStrictEqual(
+    [
+      fbState.tcu.identSw,
+      fbState.tcu.identBmw,
+      fbState.tcu.hasReadPatch,
+      fbState.tcu.hasLogClear,
+      fbState.tcu.aif,
+    ],
+    ['', '', false, false, {}],
+    'nothing the earlier transmission reported is kept'
   );
   ok(
     'silent as a GS20: three tries, the message says so, no other SGBD asked even though one would answer'

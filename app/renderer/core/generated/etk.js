@@ -30,10 +30,12 @@ var etk = (() => {
   var index_exports = {};
   __export(index_exports, {
     ETK_STATE: () => ETK_STATE,
+    bodyLabel: () => bodyLabel,
     decodeVin: () => decodeVin,
     etkBackAction: () => etkBackAction,
     etkChassisList: () => etkChassisList,
     etkMatchVariant: () => etkMatchVariant,
+    etkYearMonth: () => etkYearMonth,
     loadEtk: () => loadEtk,
     loadVehicles: () => loadVehicles,
     loadVinIndex: () => loadVinIndex,
@@ -1072,7 +1074,7 @@ var etk = (() => {
   }
   async function loadEtk(chassisId, onProgress) {
     const id = chassisId.toUpperCase();
-    if (ETK_CACHE.has(id)) return ETK_CACHE.get(id);
+    if (ETK_CACHE.has(id)) return etkMergeSides(id, ETK_CACHE.get(id));
     let bytes;
     let images = null;
     let tree;
@@ -1105,57 +1107,76 @@ var etk = (() => {
       tree = JSON.parse(new TextDecoder().decode(unzipped["tree.json"]));
       files = new Map(Object.entries(unzipped));
     }
-    if (typeof etkMergeLines === "function") {
-      const side = await loadEtkLines(id);
-      if (side) etkMergeLines(tree, side);
-    }
-    if (typeof etkRulesMerge === "function") {
-      const side = await loadEtkRules(id);
-      if (side) etkRulesMerge(tree, side);
-    }
     const data = { tree, files };
     if (images) data.images = images;
     ETK_CACHE.set(id, data);
+    return etkMergeSides(id, data);
+  }
+  async function etkMergeSides(id, data) {
+    if (!data.hasLines && typeof etkMergeLines === "function") {
+      const side = await loadEtkLines(id);
+      if (side && !data.hasLines) {
+        etkMergeLines(data.tree, side);
+        data.hasLines = true;
+      }
+    }
+    if (!data.hasRules && typeof etkRulesMerge === "function") {
+      const side = await loadEtkRules(id);
+      if (side && !data.hasRules) {
+        etkRulesMerge(data.tree, side);
+        data.hasRules = true;
+      }
+    }
     return data;
+  }
+  var ETK_MISS_HOLD_MS = 15e3;
+  function etkLoadKept(cache, key, load) {
+    const kept = cache.get(key);
+    if (kept && (!kept.missed || Date.now() - kept.missed < ETK_MISS_HOLD_MS))
+      return kept.got;
+    const rec = { missed: 0, got: null };
+    rec.got = Promise.resolve()
+      .then(load)
+      .then(
+        (v) => (v == null ? null : v),
+        () => null,
+      )
+      .then((v) => {
+        if (v === null) rec.missed = Date.now();
+        return v;
+      });
+    cache.set(key, rec);
+    return rec.got;
   }
   var ETK_LINES_CACHE = /* @__PURE__ */ new Map();
   function loadEtkLines(chassisId) {
     const id = String(chassisId || "").toUpperCase();
-    if (ETK_LINES_CACHE.has(id)) return ETK_LINES_CACHE.get(id);
-    const p = hfFetchFirst(`${id}.lines.json.gz`, {
-      as: "gzjson",
-      local: `data/etk/${id}.lines.json.gz`,
-    })
-      .then((data) => (data && data.ln ? data : null))
-      .catch(() => null);
-    ETK_LINES_CACHE.set(id, p);
-    return p;
+    return etkLoadKept(ETK_LINES_CACHE, id, () =>
+      hfFetchFirst(`${id}.lines.json.gz`, {
+        as: "gzjson",
+        local: `data/etk/${id}.lines.json.gz`,
+      }).then((data) => (data && data.ln ? data : null)),
+    );
   }
   var ETK_RULES_CACHE_FILES = /* @__PURE__ */ new Map();
   function loadEtkRules(chassisId) {
     const id = String(chassisId || "").toUpperCase();
-    if (ETK_RULES_CACHE_FILES.has(id)) return ETK_RULES_CACHE_FILES.get(id);
-    const p = hfFetchFirst(`${id}.rules.json.gz`, {
-      as: "gzjson",
-      local: `data/etk/${id}.rules.json.gz`,
-    })
-      .then((data) => (data && data.dg ? data : null))
-      .catch(() => null);
-    ETK_RULES_CACHE_FILES.set(id, p);
-    return p;
+    return etkLoadKept(ETK_RULES_CACHE_FILES, id, () =>
+      hfFetchFirst(`${id}.rules.json.gz`, {
+        as: "gzjson",
+        local: `data/etk/${id}.rules.json.gz`,
+      }).then((data) => (data && data.dg ? data : null)),
+    );
   }
   var ETK_HS_CACHE = /* @__PURE__ */ new Map();
   function loadEtkHotspots(chassisId) {
     const id = String(chassisId || "").toUpperCase();
-    if (ETK_HS_CACHE.has(id)) return ETK_HS_CACHE.get(id);
-    const p = hfFetchFirst(`${id}.hs.json.gz`, {
-      as: "gzjson",
-      local: `data/etk/${id}.hs.json.gz`,
-    })
-      .then((data) => (data && data.bt ? data : null))
-      .catch(() => null);
-    ETK_HS_CACHE.set(id, p);
-    return p;
+    return etkLoadKept(ETK_HS_CACHE, id, () =>
+      hfFetchFirst(`${id}.hs.json.gz`, {
+        as: "gzjson",
+        local: `data/etk/${id}.hs.json.gz`,
+      }).then((data) => (data && data.bt ? data : null)),
+    );
   }
   async function readWithProgress(resp, onProgress) {
     const total = Number(resp.headers.get("content-length")) || 0;
@@ -1198,7 +1219,8 @@ var etk = (() => {
       }
     };
     const idx = (await tryIndex(true)) || (await tryIndex(false));
-    etkChassisIds = Array.isArray(idx) ? idx.slice().sort() : [];
+    if (!Array.isArray(idx)) return [];
+    etkChassisIds = idx.slice().sort();
     return etkChassisIds;
   }
   var etkVehicles = null;
@@ -1211,15 +1233,20 @@ var etk = (() => {
   }
   var etkThumbs = null;
   var etkThumbsBase = "";
+  var ETK_THUMBS_FILE = /* @__PURE__ */ new Map();
   async function loadEtkThumbs() {
     if (etkThumbs) return etkThumbs;
-    const hit = await etkFetchFirst("thumbs/thumbs.json");
-    if (hit) {
-      etkThumbs = await hit.resp.json();
-      etkThumbsBase = hit.url.replace(/thumbs\.json$/, "");
-      return etkThumbs;
-    }
-    etkThumbs = {};
+    const got = await etkLoadKept(ETK_THUMBS_FILE, "thumbs", async () => {
+      const hit = await etkFetchFirst("thumbs/thumbs.json");
+      if (!hit) return null;
+      return {
+        names: await hit.resp.json(),
+        base: String(hit.url || "").replace(/thumbs\.json$/, ""),
+      };
+    });
+    if (!got) return {};
+    etkThumbs = got.names;
+    etkThumbsBase = got.base;
     return etkThumbs;
   }
   function etkThumbUrl(chassis, body) {
@@ -1336,7 +1363,33 @@ var etk = (() => {
     etkVinIndex = JSON.parse(json);
     return etkVinIndex;
   }
-  function decodeVin(idx, vinRaw) {
+  var etkVinReach = /* @__PURE__ */ new WeakMap();
+  var etkVinShape = (pn) => pn.replace(/[A-Z]/g, "A").replace(/\d/g, "9");
+  function etkRangesHolding(idx, pn) {
+    const R = idx.ranges;
+    let reach = etkVinReach.get(idx);
+    if (!reach) {
+      let top = "";
+      reach = R.map((r) => (top = r[1] > top ? r[1] : top));
+      etkVinReach.set(idx, reach);
+    }
+    let lo = 0,
+      hi = R.length - 1,
+      last = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (R[mid][0] <= pn) {
+        last = mid;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+    const shape = etkVinShape(pn);
+    const out = [];
+    for (let i = last; i >= 0 && reach[i] >= pn; i--)
+      if (R[i][1] >= pn && etkVinShape(R[i][0]) === shape) out.push(i);
+    return out;
+  }
+  function decodeVin(idx, vinRaw, chassis) {
     const vin = String(vinRaw || "")
       .trim()
       .toUpperCase()
@@ -1345,33 +1398,34 @@ var etk = (() => {
       vin.length >= VIN_PROD_LEN
         ? vin.slice(-VIN_PROD_LEN)
         : vin.padStart(VIN_PROD_LEN, "0");
-    const R = idx.ranges;
-    let lo = 0,
-      hi = R.length - 1,
-      hit = -1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      const [von, bis] = R[mid];
-      if (pn < von) hi = mid - 1;
-      else if (pn > bis) lo = mid + 1;
-      else {
-        hit = mid;
-        break;
-      }
-    }
-    if (hit < 0) return null;
-    const [, , vi, prod] = R[hit];
-    const v = idx.variants[vi];
-    return {
-      pn,
-      chassis: v[0],
-      mospid: v[1],
-      model: v[2],
-      body: v[3],
-      motor: v[4],
-      steer: v[5],
-      prod,
-    };
+    const hits = etkRangesHolding(idx, pn).map((i) => {
+      const [, , vi, prod] = idx.ranges[i];
+      const v = idx.variants[vi];
+      return {
+        pn,
+        chassis: v[0],
+        mospid: v[1],
+        model: v[2],
+        body: v[3],
+        motor: v[4],
+        steer: v[5],
+        prod,
+      };
+    });
+    if (!hits.length) return null;
+    const want = String(chassis || "").toUpperCase();
+    const known = want && hits.find((h) => h.chassis.toUpperCase() === want);
+    if (known) return known;
+    const hit = hits[0];
+    const others = [];
+    for (const h of hits)
+      if (
+        h.chassis !== hit.chassis &&
+        !others.some((o) => o.chassis === h.chassis && o.mospid === h.mospid)
+      )
+        others.push(h);
+    if (others.length) hit.others = others;
+    return hit;
   }
 
   // app/renderer/screens/etk/select.mjs
@@ -1503,6 +1557,8 @@ var etk = (() => {
     E26: "M",
     E72: "X6",
     E169: "Moto",
+    F04: "7'",
+    F52: "1'",
     E3: "Classic",
     E9: "Classic",
   };
@@ -1532,7 +1588,11 @@ var etk = (() => {
   }
   function etkIsBikeModel(model) {
     const m = model.trim();
-    return /^[RKC]\s?\d/.test(m) || /^F \d{3}/.test(m) || /^G \d{3}/.test(m);
+    return (
+      /^[RKC]\s?\d/.test(m) ||
+      /^[FGS] \d{3}/.test(m) ||
+      /^(HP\d|R nineT|C evolution)/.test(m)
+    );
   }
   function etkModelSeriesKey(model) {
     const t = model.trim();
@@ -1546,7 +1606,7 @@ var etk = (() => {
   function chassisSeries(code, models) {
     if (ETK_SERIES_HARD[code]) return ETK_SERIES_HARD[code];
     if (/^I\d/.test(code)) return "i";
-    if (/^(R5|R13|R56|R57|R58|R59|F5|F6)/.test(code)) return "MINI";
+    if (/^(R5|R6|R13|F5|F6)/.test(code)) return "MINI";
     const list = [...models];
     const bike = list.filter(etkIsBikeModel).length;
     if (bike > list.length / 2) return "Moto";
@@ -1973,6 +2033,7 @@ var etk = (() => {
         idOpen.hidden = true;
         return;
       }
+      const prod = yearSel && yearSel === year && month ? v[2] : yearSel;
       picked = {
         chassis: state.chassis,
         mospid: v[3],
@@ -1980,7 +2041,8 @@ var etk = (() => {
         body: state.body,
         steer: v[0],
         gear: v[1],
-        prod: v[2],
+        intro: v[2],
+        prod: prod || "",
       };
       idHint.textContent = `${dispChassis(picked.chassis)} \xB7 ${picked.model} \xB7 ${bodyLabel(picked.body)} \xB7 ${etkSteerLabel(picked.steer)}`;
       idOpen.hidden = false;
@@ -2007,7 +2069,15 @@ var etk = (() => {
         loadVinIndex()
           .then((idx) => {
             prodEnds = etkProdEndYears(idx);
-            if (state.model && !selGear.disabled) selGear.onchange();
+            if (!state.model || selGear.disabled) return;
+            const picks = [selYear, selMonth].map((s) => [s, etkSelValue(s)]);
+            selGear.onchange();
+            for (const [sel, val] of picks) {
+              const at = val && sel._vals ? sel._vals.indexOf(val) : -1;
+              if (at < 0) continue;
+              sel.selectedIndex = at + 1;
+              sel.onchange();
+            }
           })
           .catch(() => {});
       } catch (e) {
@@ -2125,6 +2195,8 @@ var etk = (() => {
             model: car.model,
             body: car.body,
             motor: car.motor,
+            steer: car.steer,
+            gear: car.gear,
             prod: car.prod,
             vin: car.vin,
           });
@@ -2152,7 +2224,7 @@ var etk = (() => {
     const go = card.querySelector(".etk-vin-go");
     const result = card.querySelector(".etk-vin-result");
     async function decode() {
-      const vin = input.value.trim();
+      const vin = input.value.replace(/\s/g, "");
       if (vin.length < VIN_PROD_LEN) {
         result.hidden = false;
         result.className = "etk-vin-result etk-vin-err";
@@ -2178,23 +2250,28 @@ var etk = (() => {
           result.textContent = `No vehicle found for \u201C${vin.toUpperCase()}\u201D. Check the VIN, or pick a chassis on the previous screen.`;
           return;
         }
-        hit.vin = vin.toUpperCase();
-        const { disp, bits, date } = etkVinSummary(hit);
-        const dateStr = date ? ` \xB7 ${date}` : "";
-        const canOpen = opts.resolvable
-          ? await opts.resolvable(hit.chassis)
-          : true;
-        result.className = "etk-vin-result etk-vin-ok";
-        if (canOpen) {
-          result.innerHTML = `
-          <div class="etk-vin-veh"><b>${esc(disp)}</b> ${esc(bits)}${esc(dateStr)}</div>
-          <button class="etk-vin-open" type="button">${esc(opts.openLabel ? opts.openLabel(disp) : `Open ${disp} parts \u2192`)}</button>`;
-          result.querySelector(".etk-vin-open").onclick = () => onResolve(hit);
-        } else {
-          result.innerHTML = `
-          <div class="etk-vin-veh"><b>${esc(disp)}</b> ${esc(bits)}${esc(dateStr)}</div>
-          <div class="etk-vin-note">${esc(opts.unavailable ? opts.unavailable(disp) : `Not available for ${disp}.`)}</div>`;
+        const hits = [hit, ...(hit.others || [])];
+        delete hit.others;
+        const rows = [];
+        for (const [at, h] of hits.entries()) {
+          h.vin = vin.toUpperCase();
+          const { disp, bits, date } = etkVinSummary(h);
+          const dateStr = date ? ` \xB7 ${date}` : "";
+          const canOpen = opts.resolvable
+            ? await opts.resolvable(h.chassis)
+            : true;
+          rows.push(
+            `<div class="etk-vin-veh"><b>${esc(disp)}</b> ${esc(bits)}${esc(dateStr)}</div>` +
+              (canOpen
+                ? `<button class="etk-vin-open" type="button" data-at="${at}">${esc(opts.openLabel ? opts.openLabel(disp) : `Open ${disp} parts \u2192`)}</button>`
+                : `<div class="etk-vin-note">${esc(opts.unavailable ? opts.unavailable(disp) : `Not available for ${disp}.`)}</div>`),
+          );
         }
+        result.className = "etk-vin-result etk-vin-ok";
+        result.innerHTML = rows.join("");
+        result.querySelectorAll(".etk-vin-open").forEach((b) => {
+          b.onclick = () => onResolve(hits[Number(b.dataset.at)]);
+        });
       } catch (e) {
         go.disabled = false;
         result.className = "etk-vin-result etk-vin-err";
@@ -2203,12 +2280,13 @@ var etk = (() => {
     }
     go.onclick = () => decode();
     input.onkeydown = (e) => {
-      if (e.key === "Enter") decode();
+      if (e.key === "Enter" && !go.disabled) decode();
     };
     return { el: card, input };
   }
   function etkMatchVariant(variants, hit) {
     const eq = (a, b) => (a || "") === (b || "");
+    const date = String(hit.prod || "").length >= 6 ? hit.prod : hit.intro;
     const vin = String(hit.vin || "").toUpperCase();
     if (vin.length === 17) {
       const key = vin.slice(3, 7);
@@ -2216,7 +2294,7 @@ var etk = (() => {
       variants.forEach((v, i) => {
         if (String(v.key || "").toUpperCase() === key) exact.push(i);
       });
-      if (exact.length) return etkNearestVariant(variants, exact, hit.prod);
+      if (exact.length) return etkNearestVariant(variants, exact, date);
     }
     const steerOk = (v) => !hit.steer || eq(v.steer, hit.steer);
     const tiers = [
@@ -2234,7 +2312,15 @@ var etk = (() => {
       variants.forEach((v, i) => {
         if (ok(v)) found.push(i);
       });
-      if (found.length) return etkNearestVariant(variants, found, hit.prod);
+      const geared = hit.gear
+        ? found.filter((i) => eq(variants[i].gear, hit.gear))
+        : [];
+      if (found.length)
+        return etkNearestVariant(
+          variants,
+          geared.length ? geared : found,
+          date,
+        );
     }
     return -1;
   }
@@ -2455,6 +2541,7 @@ var etk = (() => {
       wired.push(row);
     }
     const onKey = (e) => {
+      if (!layer.isConnected) return teardown();
       if (e.key === "Escape" && pinned) {
         e.stopPropagation();
         e.preventDefault();
@@ -2463,7 +2550,10 @@ var etk = (() => {
       }
     };
     window.addEventListener("keydown", onKey, true);
-    const onResize = () => relayout();
+    const onResize = () => {
+      if (layer.isConnected) relayout();
+      else teardown();
+    };
     window.addEventListener("resize", onResize);
     if (img.complete) relayout();
     img.addEventListener("load", relayout);
@@ -2472,7 +2562,7 @@ var etk = (() => {
       ro = new ResizeObserver(() => relayout());
       ro.observe(img);
     }
-    return () => {
+    function teardown() {
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", onResize);
       img.removeEventListener("load", relayout);
@@ -2484,7 +2574,8 @@ var etk = (() => {
         row.onpointerleave = null;
         row.onclick = null;
       }
-    };
+    }
+    return teardown;
   }
 
   // app/renderer/screens/etk/diagram.mjs
@@ -3247,10 +3338,15 @@ var etk = (() => {
     try {
       data = await loadEtk(id, loading.onProgress);
     } catch (e) {
+      if (!_mine()) return false;
       loading.el.remove();
-      dom.view.appendChild(errorBlock(String(e.message || e)));
-      return;
+      dom.view.insertAdjacentHTML(
+        "beforeend",
+        errorBlock(String(e.message || e)),
+      );
+      return false;
     }
+    if (!_mine()) return false;
     loading.el.remove();
     let pre = preselect || null;
     if (pre && pre.hit) {
@@ -3283,11 +3379,9 @@ var etk = (() => {
     label.textContent = "Vehicle:";
     vbar.appendChild(label);
     vbar.appendChild(buildVariantDropdown(data.tree.variants || []));
-    if (!_mine()) return;
     dom.view.appendChild(vbar);
     const grid = document.createElement("div");
     grid.className = "etk-grid stagger";
-    if (!_mine()) return;
     dom.view.appendChild(grid);
     (data.tree.maingroups || []).forEach((mg) => {
       const card = document.createElement("button");
@@ -3302,11 +3396,9 @@ var etk = (() => {
     });
     stagger(grid, ETK_STAGGER_GRID);
     dom.sbLeft.textContent = `${(data.tree.maingroups || []).length} main groups`;
-    if (!_mine()) return;
     dom.sbRight.textContent = `${(data.tree.variants || []).length} variants`;
     if (typeof routeSetFiltered === "function")
       routeSetFiltered("parts", id, ETK_STATE.vin);
-    if (!_mine()) return;
     setActions([
       etkBackAction(showEtk),
       {
@@ -3316,6 +3408,7 @@ var etk = (() => {
         fn: () => printEtkIndex(data, id),
       },
     ]);
+    return true;
   }
   function printEtkIndex(data, chassisId) {
     const mgs = data.tree.maingroups || [];
@@ -3378,10 +3471,8 @@ var etk = (() => {
   }
   async function showEtkDeep(chassisId, hg, btnr, preselect = null) {
     const id = String(chassisId || "").toUpperCase();
-    if (!hg) {
-      return showEtkChassis(id, preselect);
-    }
-    await showEtkChassis(id, preselect);
+    const shown = await showEtkChassis(id, preselect);
+    if (!hg || !shown) return;
     try {
       const data = await loadEtk(id);
       const mg = (data.tree.maingroups || []).find(

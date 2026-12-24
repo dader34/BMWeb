@@ -66,9 +66,7 @@ const WIN_PASTE_WAIT_MS = 150;
  */
 function winClipboardSetText(clip, text) {
   const t = text.replace(/\r?\n/g, '\r\n');
-  const ansi = Uint8Array.from(
-    [...t].map((ch) => charToCp1252(ch.charCodeAt(0)) & 0xff).concat(0)
-  );
+  const ansi = Uint8Array.from(t + '\0', (ch) => winCharByte(ch.charCodeAt(0)));
   const wide = new Uint8Array((t.length + 1) * 2);
   for (let i = 0; i < t.length; i++) {
     wide[i * 2] = t.charCodeAt(i) & 0xff;
@@ -125,11 +123,37 @@ const WIN_VK_EXTENDED = new Set([
   'NumLock',
 ]);
 
+/** Number pad keys as they act with Num Lock off, by the key they give. */
+const WIN_VK_NUMPAD_NAV = {
+  Insert: 0x2d,
+  Delete: 0x2e,
+  Home: 0x24,
+  End: 0x23,
+  PageUp: 0x21,
+  PageDown: 0x22,
+  ArrowLeft: 0x25,
+  ArrowUp: 0x26,
+  ArrowRight: 0x27,
+  ArrowDown: 0x28,
+  Clear: 0x0c,
+};
+
+/**
+ * Characters a Mac types with Option that a Windows keyboard types without
+ * Alt; they arrive as typed characters, not as Alt with a key.
+ */
+const WIN_OPTION_TYPED = new Set('@\\[]{}|~\u20ac');
+
 /** Virtual-key code for a keyboard event, or 0. */
 function winVkOf(e) {
   const c = e.code || '';
-  if (/^Key[A-Z]$/.test(c)) return c.charCodeAt(3);
+  const k = e.key || '';
+  if (/^Key[A-Z]$/.test(c))
+    // the letter the layout gives the key (Z and Y swap on a German one)
+    return /^[a-z]$/i.test(k) ? k.toUpperCase().charCodeAt(0) : c.charCodeAt(3);
   if (/^Digit[0-9]$/.test(c)) return c.charCodeAt(5);
+  if (/^Numpad([0-9]|Decimal)$/.test(c) && WIN_VK_NUMPAD_NAV[k])
+    return WIN_VK_NUMPAD_NAV[k];
   if (/^Numpad[0-9]$/.test(c)) return 0x60 + Number(c[6]);
   if (/^F([1-9]|1[0-9]|2[0-4])$/.test(c)) return 0x6f + Number(c.slice(1));
   return WIN_VK_BY_CODE[c] || 0;
@@ -354,6 +378,8 @@ class Win32Display {
     const wm = this.wm;
     const vkButton = [1, 4, 2];
     const mouse = (type) => (e) => {
+      // back and forward buttons have no Windows message here
+      if (!vkButton[e.button]) return;
       const p = this.at(e);
       if (type === 'mousedown') {
         c.focus();
@@ -365,7 +391,7 @@ class Win32Display {
         x: p.x,
         y: p.y,
         button: e.button,
-        vkButton: vkButton[e.button] || 1,
+        vkButton: vkButton[e.button],
       });
       e.preventDefault();
     };
@@ -387,7 +413,7 @@ class Win32Display {
       'wheel',
       (e) => {
         const p = this.at(e);
-        // a trackpad sends many small moves: one step per WIN_WHEEL_STEP of travel, each way
+        // a trackpad sends many small moves: one step per WIN_WHEEL_STEP of travel
         for (const axis of ['x', 'y']) {
           const d = axis === 'x' ? e.deltaX : e.deltaY;
           const px = e.deltaMode === 1 ? d * WIN_WHEEL_STEP : d;
@@ -496,8 +522,7 @@ class Win32Display {
           return;
         }
       }
-      // the browser keeps its own shortcuts: Cmd combinations and reload
-      // (F5 goes to a program that has its own use for it)
+      // the browser keeps Cmd combinations, and F5 unless the program uses it
       if (
         e.metaKey ||
         (e.key === 'F5' && !this.programF5) ||
@@ -506,6 +531,11 @@ class Win32Display {
         return;
       const vk = winVkOf(e);
       if (!vk) return;
+      const typed =
+        e.altKey &&
+        !e.ctrlKey &&
+        e.key.length === 1 &&
+        WIN_OPTION_TYPED.has(e.key);
       const char =
         type === 'keydown' && !e.ctrlKey && !e.metaKey
           ? e.key.length === 1
@@ -530,12 +560,17 @@ class Win32Display {
         vk,
         char,
         extended: WIN_VK_EXTENDED.has(e.code),
-        alt: e.altKey,
+        alt: e.altKey && !typed,
+        typed,
       });
       e.preventDefault();
     };
     c.addEventListener('keydown', key('keydown'));
     c.addEventListener('keyup', key('keyup'));
+    // a key held as the page loses the keyboard is let go: its release never arrives
+    c.addEventListener('blur', () => {
+      for (let vk = 8; vk < wm.keys.length; vk++) wm.keys[vk] &= ~0x80;
+    });
   }
 
   /**

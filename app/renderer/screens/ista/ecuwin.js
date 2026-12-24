@@ -237,6 +237,8 @@ function istaEcuWindow(ctx) {
   let chosen = new Set();
   /** @type {string} the right pane's heading: the opened group */
   let resultHead = '';
+  /** @type {boolean} true while a read or trigger is on the bus */
+  let running = false;
 
   const html =
     `<div class="modal irecu" role="dialog" aria-modal="true">` +
@@ -423,7 +425,7 @@ function istaEcuWindow(ctx) {
       resultHead = '';
       paint();
     };
-    const ready = fn ? group && chosen.size > 0 : !!picked;
+    const ready = !running && (fn ? group && chosen.size > 0 : !!picked);
     if (tab === 'scan')
       btns.push(
         ['Undo all', fn && (group || results.length) ? undo : null],
@@ -458,7 +460,9 @@ function istaEcuWindow(ctx) {
    * @returns {Promise<void>}
    */
   async function fire(screen) {
-    if (typeof ctx.run !== 'function') return;
+    if (typeof ctx.run !== 'function' || running) return;
+    running = true;
+    const from = tab;
     results = [['Reading...', '']];
     paint();
     let rows;
@@ -467,7 +471,9 @@ function istaEcuWindow(ctx) {
     } catch (e) {
       rows = [['Error', (e && e.message) || String(e)]];
     }
-    results = rows;
+    running = false;
+    // The answer belongs to the tab it was asked on.
+    if (tab === from) results = rows;
     paint();
   }
 
@@ -477,8 +483,10 @@ function istaEcuWindow(ctx) {
    * @returns {Promise<void>}
    */
   async function fireItems(write) {
-    if (typeof ctx.runJob !== 'function' || !group) return;
-    const items = [...chosen].sort((a, b) => a - b).map((i) => group.items[i]);
+    if (typeof ctx.runJob !== 'function' || !group || running) return;
+    running = true;
+    const from = group;
+    const items = [...chosen].sort((a, b) => a - b).map((i) => from.items[i]);
     results = [['Reading...', '']];
     paint();
     const rows = [];
@@ -498,7 +506,10 @@ function istaEcuWindow(ctx) {
         rows.push([it.title, (e && e.message) || String(e)]);
       }
     }
-    results = rows.length ? rows : [['-', 'the module answered nothing']];
+    running = false;
+    // The answer belongs to the group it was asked in.
+    if (group === from)
+      results = rows.length ? rows : [['-', 'the module answered nothing']];
     paint();
   }
 

@@ -5,6 +5,7 @@
 
 const { execFileSync } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -68,7 +69,7 @@ function pyRun(ecu, proc, mode) {
 // ---- JS side ----
 
 function loadExec(stem) {
-  const f = `/tmp/${stem}.ipoexec.json`;
+  const f = path.join(os.tmpdir(), `${stem}.ipoexec.json`);
   if (!fs.existsSync(f)) {
     execFileSync('python3', ['tools/export/ipo_exec.py', stem, f], {
       cwd: ROOT,

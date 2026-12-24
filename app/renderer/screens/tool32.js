@@ -127,6 +127,8 @@ function showTool32(opts) {
     { label: 'Apps', fn: showApps },
     { label: 'Web32' },
   ]);
+  const t32Mine =
+    typeof screenOwner === 'function' ? screenOwner() : () => true;
   document.body.classList.add('apps-section');
   sbLeft.textContent = 'tool32';
   // The INPA-style layout is EDIABAS ToolSet 32's own window: its title bar
@@ -271,6 +273,10 @@ function showTool32(opts) {
   }
 
   const state = { sgbds: [], jobs: [], sgbd: null, job: null };
+  /** Counts every SGBD and job pick; an answer to an earlier one is dropped. */
+  let picks = 0;
+  /** The pick whose job was last run. */
+  let ran = 0;
   // A remembered job + argument waiting for its SGBD's job list to load
   // (set by the restore at the bottom, applied in sgbdBox.onpick).
   let restoring = null;
@@ -287,6 +293,10 @@ function showTool32(opts) {
 
   sgbdBox.onpick = async (sgbd) => {
     stopRepeat();
+    const pick = ++picks;
+    // the remembered job belongs to this SGBD only
+    const restore = restoring;
+    restoring = null;
     state.sgbd = sgbd;
     state.job = null;
     state.jobs = [];
@@ -302,6 +312,7 @@ function showTool32(opts) {
     out.innerHTML = '';
     try {
       const jobs = await api(`/api/ecu/${sgbd}/jobs`);
+      if (pick !== picks || !t32Mine()) return;
       // jobs.json is either an array or the spec object {jobs:[...]}
       const list = Array.isArray(jobs) ? jobs : (jobs && jobs.jobs) || [];
       state.jobs = list
@@ -322,12 +333,10 @@ function showTool32(opts) {
       // Restoring after a reload: re-pick the remembered job, then put the
       // argument back (jobBox.onpick clears the argument field, so it goes
       // in after). A job this SGBD no longer declares is simply dropped.
-      if (restoring) {
-        const r = restoring;
-        restoring = null;
-        if (r.job && jobBox.select(r.job)) {
-          argInput.value = r.arg || '';
-          tool32Remember({ sgbd, job: r.job, arg: argInput.value });
+      if (restore) {
+        if (restore.job && jobBox.select(restore.job)) {
+          argInput.value = restore.arg || '';
+          tool32Remember({ sgbd, job: restore.job, arg: argInput.value });
         } else {
           tool32Remember({ sgbd, job: null, arg: '' });
         }
@@ -335,6 +344,7 @@ function showTool32(opts) {
         tool32Remember({ sgbd, job: null, arg: '' });
       }
     } catch (e) {
+      if (pick !== picks || !t32Mine()) return;
       jobBox.setLoading(`Could not load jobs: ${e.message || e}`);
     }
   };
@@ -354,6 +364,8 @@ function showTool32(opts) {
 
   jobBox.onpick = async (name) => {
     stopRepeat();
+    const pick = ++picks;
+    const sgbd = state.sgbd;
     state.job = state.jobs.find((j) => j.name === name) || { name };
     const write = typeof isWriteJob === 'function' && isWriteJob(name);
     runHead.innerHTML =
@@ -371,12 +383,11 @@ function showTool32(opts) {
     tool32Remember({ sgbd: state.sgbd, job: name, arg: '' });
     // fetch the declared arguments + results (present in every build via the
     // arguments/:JOB and results/:JOB routes, independent of the jobs array).
-    const jobKey = name;
     try {
       const a = await api(
-        `/api/ecu/${state.sgbd}/arguments/${encodeURIComponent(name)}`
+        `/api/ecu/${sgbd}/arguments/${encodeURIComponent(name)}`
       ).catch(() => null);
-      if (jobKey !== state.job.name) return; // user moved on
+      if (pick !== picks) return;
       const argRows =
         a &&
         (Array.isArray(a.arguments) ? a.arguments : Array.isArray(a) ? a : []);
@@ -388,9 +399,9 @@ function showTool32(opts) {
     }
     try {
       const r = await api(
-        `/api/ecu/${state.sgbd}/results/${encodeURIComponent(name)}`
+        `/api/ecu/${sgbd}/results/${encodeURIComponent(name)}`
       ).catch(() => null);
-      if (jobKey !== state.job.name) return;
+      if (pick !== picks || ran === pick) return;
       renderResultSkeleton(r);
     } catch (e) {
       /* no results declared */
@@ -435,6 +446,7 @@ function showTool32(opts) {
     }
     if (!state.sgbd || !state.job) return;
     const name = state.job.name;
+    const target = { sgbd: state.sgbd, name, pick: picks };
     const write = typeof isWriteJob === 'function' && isWriteJob(name);
     // Writes really run: Best2Vm is permissive by default, so STEUERN_DIGITAL
     // commands the module. The warning says so plainly -- telling the user a
@@ -458,21 +470,23 @@ function showTool32(opts) {
               danger: true,
             })
           : true;
-      if (!okGo) return;
+      // the answer was for this job, on this screen
+      if (!okGo || target.pick !== picks || !t32Mine()) return;
     }
     // REPEAT / TEST MODE. A write job never loops -- commanding an ECU on a
     // timer is exactly what you do NOT want -- so repeat is read-only.
     const repeat = repChk.checked && !write;
     if (repeat) {
-      startRepeat(name);
+      startRepeat(target);
       return;
     }
-    await runOnce(name);
+    await runOnce(target);
   }
 
   // One execution: run the job, render results, then refresh the trace view
   // (cumulative -- the trace grows across runs, like EDIABAS's .trc files).
-  async function runOnce(name, quiet) {
+  async function runOnce({ sgbd, name, pick }, quiet) {
+    ran = pick;
     const arg = argInput.value.trim();
     if (!quiet) {
       runBtn.disabled = true;
@@ -483,18 +497,21 @@ function showTool32(opts) {
     try {
       const q = arg ? `?arg=${encodeURIComponent(arg)}` : '';
       const r = await api(
-        `/api/ecu/${state.sgbd}/run/${encodeURIComponent(name)}${q}`,
+        `/api/ecu/${sgbd}/run/${encodeURIComponent(name)}${q}`,
         { method: 'POST' }
       );
-      renderResults(r);
+      if (!t32Mine()) return false;
       trace.refresh();
+      if (pick !== picks) return false;
+      renderResults(r);
       return true;
     } catch (e) {
-      out.innerHTML = `<div class="t32-err">${esc(String(e.message || e))}</div>`;
       trace.refresh();
+      if (pick !== picks) return false;
+      out.innerHTML = `<div class="t32-err">${esc(String(e.message || e))}</div>`;
       return false;
     } finally {
-      if (!quiet) runBtn.disabled = false;
+      if (!quiet && pick === picks) runBtn.disabled = false;
     }
   }
 
@@ -509,21 +526,28 @@ function showTool32(opts) {
     runBtn.textContent = 'Run';
     runBtn.classList.remove('t32-stop');
   }
-  function startRepeat(name) {
+  function startRepeat(target) {
     stopRepeat();
     const ms = Math.max(100, parseInt(repMs.value, 10) || 500);
     runBtn.textContent = 'Stop';
     runBtn.classList.add('t32-stop');
     let inFlight = false;
     const tick = async () => {
+      // the loop ends when the screen is left
+      if (!t32Mine()) {
+        stopRepeat();
+        return;
+      }
       if (inFlight) return; // never overlap exchanges
       inFlight = true;
-      const ok = await runOnce(name, true);
+      const ok = await runOnce(target, true);
       inFlight = false;
-      if (!ok) stopRepeat(); // a failed exchange ends the loop
+      // a failed exchange ends its own loop
+      if (!ok && repTimer === timer) stopRepeat();
     };
+    const timer = setInterval(tick, ms);
+    repTimer = timer;
     tick();
-    repTimer = setInterval(tick, ms);
   }
 
   runBtn.onclick = run;

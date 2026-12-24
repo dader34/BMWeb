@@ -87,7 +87,7 @@ var wiring = (() => {
     if (typeof g.tipify === "function") g.tipify(el);
   };
   var bodyLabel = (code) =>
-    typeof g.bodyLabel === "function" ? g.bodyLabel(code) : "";
+    g.etk && typeof g.etk.bodyLabel === "function" ? g.etk.bodyLabel(code) : "";
   var renderTpChapter = (...a) => g.renderTpChapter(...a);
   var Settings = {
     get: (...a) => g.Settings.get(...a),
@@ -274,8 +274,9 @@ var wiring = (() => {
     if (WIRING_CHASSIS) return WIRING_CHASSIS;
     const ids = await api("/api/chassis").catch(() => []);
     const have = await Promise.all(ids.map((id) => hasWiring(id)));
-    WIRING_CHASSIS = ids.filter((_, i) => have[i]);
-    return WIRING_CHASSIS;
+    const found = ids.filter((_, i) => have[i]);
+    if (found.length) WIRING_CHASSIS = found;
+    return found;
   }
   async function wiringHasChassis(chassis) {
     const shipped = await wiringChassisList();
@@ -811,9 +812,8 @@ var wiring = (() => {
       hit.model,
       hit.body ? bodyLabel(hit.body) : "",
       hit.motor,
-      hit.prod
-        ? `${String(hit.prod).slice(0, 4)}-${String(hit.prod).slice(4, 6)}`
-        : "",
+      // a build date may be just the year
+      String(hit.prod || "").replace(/^(\d{4})(\d{2}).*$/, "$1-$2"),
     ]
       .filter(Boolean)
       .join(" \xB7 ");
@@ -1299,6 +1299,21 @@ var wiring = (() => {
   }
   function wiringBindMouse(zoom, stage) {
     let mouseDrag = null;
+    const onMove = (e) => {
+      if (!mouseDrag) return;
+      zoom.touched = true;
+      const { k } = zoom.metrics();
+      zoom.panTo(
+        mouseDrag.vx - (e.clientX - mouseDrag.x) * k,
+        mouseDrag.vy - (e.clientY - mouseDrag.y) * k,
+      );
+    };
+    const onUp = () => {
+      mouseDrag = null;
+      stage.classList.remove("grabbing");
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
     stage.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
       mouseDrag = {
@@ -1308,21 +1323,8 @@ var wiring = (() => {
         vy: zoom.cur.y,
       };
       stage.classList.add("grabbing");
-    });
-    window.addEventListener("mousemove", (e) => {
-      if (!mouseDrag) return;
-      zoom.touched = true;
-      const { k } = zoom.metrics();
-      zoom.panTo(
-        mouseDrag.vx - (e.clientX - mouseDrag.x) * k,
-        mouseDrag.vy - (e.clientY - mouseDrag.y) * k,
-      );
-    });
-    window.addEventListener("mouseup", () => {
-      if (mouseDrag) {
-        mouseDrag = null;
-        stage.classList.remove("grabbing");
-      }
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
     });
   }
   function wiringZoomControls(zoom, bar, classic) {
@@ -1407,6 +1409,7 @@ var wiring = (() => {
     else wiringRenderDocument(ctx, entry);
   }
   function wiringRenderPlaceholder(ctx) {
+    ctx.renderSeq = (ctx.renderSeq || 0) + 1;
     ctx.viewEl.innerHTML = `<div class="empty"><div><strong class="wiring-emptycount">${ctx.index.length} documents</strong></div><div>Pick a diagram on the left, or search. Open documents stack as tabs above. Diagrams are vector: scroll to zoom, drag to pan.</div></div>`;
     setActions(ctx.browseActions);
     ctx.refreshCount();
@@ -1417,6 +1420,7 @@ var wiring = (() => {
     if (typeof routeSetDocsDoc === "function")
       routeSetDocsDoc(ctx.chassisId, id);
     const viewEl = ctx.viewEl;
+    const seq = ctx.renderSeq;
     viewEl.innerHTML = "";
     const bar = wiringDocBar(
       entry.name,
@@ -1433,6 +1437,7 @@ var wiring = (() => {
       }
     }
     if (ctx.docsData) await wiringNeed(ctx.docsData, [`docs/${id}.json`]);
+    if (ctx.renderSeq !== seq || !viewEl.isConnected) return;
     const doc = ctx.docsData ? docsDoc(ctx.docsData, id) : null;
     if (!doc || !doc.chapters || !doc.chapters.length) {
       viewEl.insertAdjacentHTML(
@@ -1670,7 +1675,8 @@ var wiring = (() => {
         `svg/${entry.doc}.svgz`,
         `doc/${entry.doc}.html`,
       ]).then(() => {
-        if (ctx.renderSeq === seq) wiringDrawDocument(ctx, entry);
+        if (ctx.renderSeq === seq && ctx.viewEl.isConnected)
+          wiringDrawDocument(ctx, entry);
       });
       return;
     }
@@ -2085,6 +2091,8 @@ var wiring = (() => {
   }
   async function wiringRenderCurrentTree(ctx) {
     const { catHost, searchEl, treeEl } = ctx;
+    const seq = (ctx.treeSeq = (ctx.treeSeq || 0) + 1);
+    const current = () => ctx.treeSeq === seq && treeEl.isConnected;
     const openTab = (entry) => ctx.tabs.openTab(entry);
     catHost &&
       catHost
@@ -2107,7 +2115,9 @@ var wiring = (() => {
       treeEl.appendChild(wait);
       try {
         ctx.docsData = await loadDocs(ctx.chassisId);
+        if (!current()) return;
       } catch {
+        if (!current()) return;
         wait.innerHTML = `<div class="wiring-empty">No documents shipped for ${esc(dispChassis(ctx.chassisId))}.</div>`;
         return;
       }
@@ -2165,7 +2175,8 @@ var wiring = (() => {
   function wiringStep(ctx, d) {
     const index = ctx.index;
     if (!index.length) return;
-    ctx.atIndex = (ctx.atIndex + d + index.length) % index.length;
+    const from = ctx.atIndex < 0 && d < 0 ? 0 : ctx.atIndex;
+    ctx.atIndex = (from + d + index.length) % index.length;
     const entry = index[ctx.atIndex];
     const active = ctx.tabs.activeEntry();
     if (active && active.doc) ctx.tabs.replaceActive(entry);
@@ -2255,6 +2266,7 @@ var wiring = (() => {
       { label: "Wiring & Documents", fn: showWiringChassis },
       { label: dispChassis(chassisId) },
     ]);
+    const _mine = screenOwner();
     if (!openDoc && typeof routeSetFiltered === "function")
       routeSetFiltered("wiring", chassisId, vin && vin.vin);
     dom.sbLeft.textContent = "loading\u2026";
@@ -2275,7 +2287,7 @@ var wiring = (() => {
     wiringOn(split, "#wds-series", showWiringChassis);
     wiringOn(split, "#wds-exit", showChassis);
     wiringOn(split, "#wds-back", showWiringChassis);
-    wiringOn(split, "#wds-start", () => showWiring(chassisId));
+    wiringOn(split, "#wds-start", () => showWiring(chassisId, null, vin));
     wiringOn(split, "#wds-help", () => showWiringHelp(chassisId));
     wiringOn(split, "#wds-print", () => printWiring(chassisId));
     wiringOn(split, "#wds-new", () => {
@@ -2333,21 +2345,25 @@ var wiring = (() => {
         : Promise.resolve(),
     ])
       .then(([data]) => {
+        if (!_mine()) return;
         ctx.data = data;
         ctx.index = wiringIndex(data.tree);
         dom.sbLeft.textContent = "wiring";
         wiringPopulate(ctx, openDoc);
       })
       .catch((e) => {
+        if (!_mine()) return;
+        treeEl.innerHTML = "";
         viewEl.innerHTML = errorBlock(e.message);
         dom.sbLeft.textContent = "no wiring data";
       });
   }
   function showWiringHelp(chassisId) {
+    const back = () => showWiring(chassisId, null, wiringVinHit);
     setCrumbs([
       { label: "Vehicles", fn: showChassis },
       { label: "Wiring", fn: showWiringChassis },
-      { label: dispChassis(chassisId), fn: () => showWiring(chassisId) },
+      { label: dispChassis(chassisId), fn: back },
       { label: "Help" },
     ]);
     dom.view.innerHTML = head("WDS", "Operation and navigation", "");
@@ -2382,7 +2398,7 @@ var wiring = (() => {
           <span class="wiring-dot" style="background:var(--green)"></span>
           component location &nbsp;
           <span class="wiring-dot" style="background:#6ab0ff"></span>
-          connector dom.view</li>
+          connector view</li>
       <li><span class="wiring-dot" style="background:#b98cff;border-radius:50%"></span>
           pin assignment &nbsp;
           <span class="wiring-dot" style="background:#ffd166;border-radius:50%"></span>
@@ -2399,7 +2415,7 @@ var wiring = (() => {
         keyLabel: "Esc",
         label: "Back",
         kind: "back",
-        fn: () => showWiring(chassisId),
+        fn: back,
       },
     ]);
   }
@@ -2544,6 +2560,7 @@ var wiring = (() => {
     host.appendChild(wait);
     host.appendChild(grid);
     const ids = await wiringChassisList();
+    if (!_mine()) return;
     wait.remove();
     if (!ids.length) {
       host.appendChild(wiringAbsentNote());
@@ -2555,9 +2572,7 @@ var wiring = (() => {
       ),
     );
     if (!classic) stagger(grid, 22);
-    if (!_mine()) return;
     dom.sbRight.textContent = `${ids.length} chassis`;
-    if (!_mine()) return;
     setActions([
       ...ids.slice(0, WIRING_PICKER_HOTKEYS).map((id, i) => ({
         key: String(i + 1),

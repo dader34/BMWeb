@@ -471,7 +471,8 @@ function scannerBluetoothWindow(layer, m, link, r) {
         else show(await scannerBtBaseCommand(l, m, on ? 'on' : 'off'));
       });
     };
-    const pair = () =>
+    const pair = async () => {
+      if (!(await sure('Start Bluetooth pairing?'))) return;
       work(async (l) => {
         if (ulf) await scannerBtPair(l, m);
         else show(await scannerBtBaseCommand(l, m, 'pair'));
@@ -483,6 +484,7 @@ function scannerBluetoothWindow(layer, m, link, r) {
               : 'Start base searching on handset, enter passkey "1234567890".'
           );
       });
+    };
     if (ctl[PANELS.name]) ctl[PANELS.name].onclick = editName;
     if (ctl[PANELS.passkey]) ctl[PANELS.passkey].onclick = editPass;
     scannerWireButtons(ctl, {
