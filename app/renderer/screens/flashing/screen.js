@@ -1178,7 +1178,7 @@ async function fbIdentify() {
  */
 function fbBootModule() {
   const m = fbState.module;
-  if (m === 'ms43' && fbState.ms43.identified && !fbMs43Held()) return m;
+  if (m === 'ms43' && fbState.ms43.identified) return m;
   if (m === 'ms42' && fbState.ms42.identified && !fbMs42Held()) return m;
   return null;
 }
@@ -1188,7 +1188,7 @@ function fbRefreshAll() {
   if (!fbEls.actions) return;
   fbEls['dme-panel'].hidden = fbState.module !== 'dme';
   fbEls['tcu-panel'].hidden = fbState.module !== 'tcu';
-  fbEls['ms43-panel'].hidden = fbState.module !== 'ms43' || fbMs43Held();
+  fbEls['ms43-panel'].hidden = fbState.module !== 'ms43';
   fbEls['ms42-panel'].hidden = fbState.module !== 'ms42' || fbMs42Held();
   fbDmeRefresh();
   fbTcuRefresh();
@@ -1221,7 +1221,6 @@ function fbRefreshAll() {
  * @returns {boolean}
  */
 function fbCustomOptionsAllowed() {
-  if (fbState.module === 'ms43' && fbMs43Held()) return false;
   if (fbState.module === 'ms42') return false;
   if (fbDevUi())
     return fbState.module === 'dme' ? fbState.dme.fullBin : !!fbState.module;

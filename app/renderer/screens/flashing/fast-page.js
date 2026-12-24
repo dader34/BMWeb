@@ -41,10 +41,7 @@ function fbFastAvailable() {
       !!(fbState.ms42 && fbState.ms42.identified && fbState.ms42.unlocked)
     );
   if (fbState.module === 'ms43')
-    return (
-      !fbMs43Held() &&
-      !!(fbState.ms43 && fbState.ms43.identified && fbState.ms43.unlocked)
-    );
+    return !!(fbState.ms43 && fbState.ms43.identified && fbState.ms43.unlocked);
   if (fbDevUi()) return true;
   const d = fbState.dme;
   if (!(d && d.identified && fbDmeIsMs45())) return false;
