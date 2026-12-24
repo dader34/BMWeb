@@ -25,10 +25,6 @@ if (!notesPath || !assetsPath) {
 const HEADING = '## Files';
 /** The section the complete build's link is in; the legend stays above it. */
 const COMPLETE_HEADING = '## Complete offline build';
-const ADD_ON_HOME = INSIDE
-  ? 'the no-wiring build'
-  : 'an offline build (the one holding `index.html`)';
-
 /** What each asset is, by the end of its name, in the order shown. */
 const KINDS = [
   [
@@ -36,18 +32,12 @@ const KINDS = [
     'The whole app, offline: unzip and open `index.html`. With the wiring diagrams' +
       (INSIDE ? " and WebKFP's flash files" : '') +
       '; no parts catalogue' +
-      (INSIDE ? '.' : ' and no flash files for WebKFP (see the add-on).'),
+      (INSIDE ? '.' : ' and no flash files for WebKFP.'),
   ],
   [
     '-offline-no-wiring.zip',
     'The same without the wiring diagrams' +
       (INSIDE ? " and without WebKFP's flash files." : '.'),
-  ],
-  [
-    '-offline-spdaten.zip',
-    "Add-on, not an app: BMW's flash files (SP-Daten) that WebKFP programs " +
-      `modules from. Unzip it into the folder of ${ADD_ON_HOME}. Without it ` +
-      'WebKFP downloads each file when a flash needs it.',
   ],
   ['-scanner.zip', 'BMWeb Scanner on its own, offline.'],
   ['-tool32.zip', 'Web32 (Tool32) on its own, offline.'],

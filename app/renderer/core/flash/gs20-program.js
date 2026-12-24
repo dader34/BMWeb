@@ -649,17 +649,20 @@ class Gs20ProgramWriter {
    * @param {number[]} payload
    * @param {number} timeoutMs
    * @param {string} what - Step name for errors.
-   * @param {{abort?: AbortSignal, allowBusy?: boolean, track?: {unanswered?: boolean}}} [opts] -
-   *   track.unanswered is set when a sending got no answer
+   * @param {{abort?: AbortSignal, allowBusy?: boolean, beforeRetry?: () => Promise<void>}} [opts] -
+   *   beforeRetry: runs before the request is sent again; throwing stops the retries.
    * @returns {Promise<number[]>}
    */
   async _exchange(payload, timeoutMs, what, opts = {}) {
     let last = null;
     for (let attempt = 0; attempt < GS20_RETRIES; attempt++) {
       _gs20Check(opts.abort);
-      let reply = null;
       try {
-        reply = await this._wire.transfer(DS2_ADDRESS.tcu, payload, timeoutMs);
+        const reply = await this._wire.transfer(
+          DS2_ADDRESS.tcu,
+          payload,
+          timeoutMs
+        );
         const status = ds2Status(reply);
         if (status === DS2_STATUS.ok) return reply;
         if (opts.allowBusy && status === DS2_STATUS.busy) return reply;
@@ -672,7 +675,6 @@ class Gs20ProgramWriter {
       } catch (e) {
         if (e && e.message === 'cancelled') throw e;
         last = e;
-        if (!reply && opts.track) opts.track.unanswered = true;
         this._note(
           `no reply to ${what} (attempt ${attempt + 1} of ${GS20_RETRIES}): ` +
             `${busTrace.hex(payload.slice(0, 12))} - ${e && e.message}`
@@ -687,6 +689,7 @@ class Gs20ProgramWriter {
               `module did not answer ident either: ${identEx && identEx.message}`
             );
           }
+          if (opts.beforeRetry) await opts.beforeRetry();
         }
       }
     }
@@ -842,6 +845,15 @@ class Gs20ProgramWriter {
     throw new Error(`${_gs20Hex(address)} is outside the program region`);
   }
 
+  /**
+   * The sub-status of the last flash command, without changing anything.
+   * @param {number} address
+   * @returns {Promise<number|null>} null when the transmission did not say.
+   */
+  _lastFlashResult(address) {
+    return _gs20LastFlashResult(this._wire, DS2_ADDRESS.tcu, address);
+  }
+
   async _writeChunk(address, image, offset, length, abort) {
     const payload = [
       0x07,
@@ -852,21 +864,29 @@ class Gs20ProgramWriter {
       length,
       ...image.subarray(offset, offset + length),
     ];
-    const track = { unanswered: false };
+    // Whether the transmission reported a good last write after a lost reply.
+    let programmed = false;
     const reply = await this._exchange(
       payload,
       GS20_NORMAL_TIMEOUT_MS,
       'write',
-      { abort, track }
+      {
+        abort,
+        beforeRetry: async () => {
+          const last = await this._lastFlashResult(address);
+          if (last === GS20_WRITE_FAILED)
+            throw new Error(
+              `the transmission did not program the chunk at ${_gs20Hex(address)}: ${ds2DescribeSubStatus(last)}`
+            );
+          if (last === 1) programmed = true;
+        },
+      }
     );
     // Only sub-status 1 means programmed.
     const sub = ds2SubStatus(reply);
-    // A resent chunk reads "not blank" when its first sending landed. The
-    // program cannot be read back here: the module's own check at the end decides.
-    if (track.unanswered && sub === 3 && reply[7] === 0) {
-      this._note(
-        `write at ${_gs20Hex(address)}: the answer was lost and the resent chunk found its bytes already programmed`
-      );
+    if (sub === GS20_NOT_BLANK && programmed) {
+      // The write whose reply was lost had programmed it.
+      this._note(`chunk at ${_gs20Hex(address)} was already programmed`);
       return;
     }
     if (sub !== 1) {

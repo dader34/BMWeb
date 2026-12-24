@@ -287,8 +287,15 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
       refuseErase: !!opts.refuseErase,
       info: opts.info || null,
       busyOnce: new Set(),
-      notBlank: 0,
       dead: false,
+      lastResult: 1,
+      // Chunk addresses: the reply is lost, the request is lost, the write fails.
+      loseReplyAt: new Set(opts.loseReplyAt || []),
+      loseRequestAt: new Set(opts.loseRequestAt || []),
+      failWriteAt: new Set(opts.failWriteAt || []),
+    };
+    const lost = () => {
+      throw new Error('IFH-0009: no answer from ECU (timeout)');
     };
     const frame = (status, body) => {
       const f = [0x32, body.length + 4, status, ...body];
@@ -369,28 +376,37 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
       }
       if (sub === 0x02) {
         const n = payload[5];
+        // no bytes: only reports the last result
+        if (n === 0) return withSub(m.lastResult);
+        if (m.loseRequestAt.delete(addr)) lost();
         const at = addr - 0x80000;
-        // not blank: nothing programmed
-        if (flash.subarray(at, at + n).some((b) => b !== 0xff)) {
-          m.notBlank++;
-          return withSub(3);
-        }
-        m.writes.push([addr, n]);
-        if (m.writes.length === opts.loseWriteAnswer) {
+        const reply = () => {
+          if (flash.subarray(at, at + n).some((b) => b !== 0xff)) {
+            m.lastResult = 3;
+            return withSub(3);
+          }
+          m.writes.push([addr, n]);
+          if (m.failWriteAt.delete(addr)) {
+            flash[at] &= payload[6];
+            m.lastResult = 2;
+            return withSub(2);
+          }
           for (let i = 0; i < n; i++) flash[at + i] &= payload[6 + i];
-          throw new Error('no answer');
-        }
-        for (let i = 0; i < n; i++) flash[addr - 0x80000 + i] &= payload[6 + i];
-        // answers the next address and the count
-        const next = addr + n;
-        return frame(0xa0, [
-          sub,
-          (next >> 16) & 0xff,
-          (next >> 8) & 0xff,
-          next & 0xff,
-          n,
-          1,
-        ]);
+          m.lastResult = 1;
+          // answers the next address and the count
+          const next = addr + n;
+          return frame(0xa0, [
+            sub,
+            (next >> 16) & 0xff,
+            (next >> 8) & 0xff,
+            next & 0xff,
+            n,
+            1,
+          ]);
+        };
+        const r = reply();
+        if (m.loseReplyAt.delete(addr)) lost();
+        return r;
       }
       return frame(0xb0, []);
     });
@@ -574,21 +590,6 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
     );
   }
   {
-    const m = makeModule({ loseWriteAnswer: 9 });
-    const notes = [];
-    const w = new P.Gs20ProgramWriter(m.wire, { note: (t) => notes.push(t) });
-    await w.write(patch);
-    assert.strictEqual(m.notBlank, 1, 'the resend was answered "not blank"');
-    assert.deepStrictEqual(
-      m.flash.subarray(0x20000, 0x60000),
-      P.gs20ProgramChecksum.corrected(patch).image
-    );
-    assert.ok(notes.some((t) => /answer was lost/.test(t)));
-    ok(
-      'a program chunk whose answer is lost is not failed as "not blank" on the resend'
-    );
-  }
-  {
     // "not blank" with no lost answer before it is still a failure
     const m = makeModule();
     const w = new P.Gs20ProgramWriter(m.wire);
@@ -615,6 +616,45 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
     );
     assert.deepStrictEqual(m.erased, []);
     ok('a module that refuses the status query is refused before any erase');
+  }
+  {
+    const first = 0x0a0000 + patch.findIndex((b) => b !== 0xff);
+    const flashed = (m) => Buffer.from(m.flash.subarray(0x20000, 0x60000));
+    const want = Buffer.from(P.gs20ProgramChecksum.corrected(patch).image);
+
+    let m = makeModule({ loseReplyAt: [first] });
+    const notes = [];
+    await new P.Gs20ProgramWriter(m.wire, {
+      note: (t) => notes.push(t),
+    }).write(patch);
+    assert.ok(flashed(m).equals(want));
+    assert.ok(notes.some((t) => /was already programmed/.test(t)));
+    ok('a lost reply to a programmed chunk does not stop the write');
+
+    m = makeModule({ loseRequestAt: [first] });
+    await new P.Gs20ProgramWriter(m.wire).write(patch);
+    assert.ok(flashed(m).equals(want));
+    ok('a lost write request is sent again and programmed');
+
+    m = makeModule({ loseReplyAt: [first], failWriteAt: [first] });
+    await assert.rejects(
+      () => new P.Gs20ProgramWriter(m.wire).write(patch),
+      /did not program the chunk.*write rejected/
+    );
+    ok('a lost reply to a chunk that failed to program stops the write');
+
+    m = makeModule();
+    m.wire.transfer = ((transfer) => async (address, payload, timeout) => {
+      // something else wrote the first chunk's place
+      if (payload[0] === 0x07 && payload[1] === 0x02 && payload[5] > 0)
+        m.flash[first - 0x80000] = 0;
+      return transfer(address, payload, timeout);
+    })(m.wire.transfer.bind(m.wire));
+    await assert.rejects(
+      () => new P.Gs20ProgramWriter(m.wire).write(patch),
+      /did not program the chunk.*flash not blank/
+    );
+    ok('flash that is not blank without a lost reply still stops the write');
   }
   {
     const m = makeModule();

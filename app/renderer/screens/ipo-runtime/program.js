@@ -207,6 +207,8 @@ class IpoProgram {
     this.inFlight = null;
     /** @type {Set<string>} scope, job and argument confirmed in this menu */
     this.confirmedWrites = new Set();
+    /** @type {Set<string>} "screen:name:job" declined in this menu; the refresh stops asking */
+    this.declinedWrites = new Set();
     /** @type {Array<{target: string, job: string, arg: string|null, status: string}>} sent jobs, newest last */
     this.log = [];
     /** @type {IpoWireRead[]} the current body's answers (protocol.js) */
@@ -612,8 +614,12 @@ class IpoProgram {
       !this.confirmedWrites.has(ckey) &&
       !covered
     ) {
+      if (this.declinedWrites.has(ckey)) return null;
       const ok = await this.ui.confirmWrite(this, job, arg, ctx);
-      if (!ok) return entry ? this._declinedFeed(target, job, arg) : null;
+      if (!ok) {
+        if (scope.startsWith('screen:')) this.declinedWrites.add(ckey);
+        return entry ? this._declinedFeed(target, job, arg) : null;
+      }
       this.confirmedWrites.add(ckey);
     }
     if (
@@ -815,6 +821,7 @@ class IpoProgram {
     this.script = next;
     this.hops = 0;
     this.confirmedWrites.clear();
+    this.declinedWrites.clear();
     this.lineFilter = null;
     this.messages = [];
     this.advisories = [];
@@ -905,6 +912,7 @@ class IpoProgram {
       }
     }
     this.confirmedWrites.clear();
+    this.declinedWrites.clear();
     // Paint the keys before registering the release, or the key bar's leave
     // hook sends the new menu's Back job at once.
     this.ui.renderKeys(this);

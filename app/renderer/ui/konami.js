@@ -21,9 +21,6 @@
   /** The rev counter's full scale, in thousands of rpm. */
   const GAUGE_MAX = 8;
   const GAUGE_R = 150;
-  const B_PATH =
-    'M88 0 H400 C470 0 520 40 516 100 C512 160 480 196 432 214 C488 236 512 290 500 352 C486 440 420 490 320 490 H0 Z';
-  const BOLT_PATH = 'M318 26 L128 262 L230 262 L176 452 L384 210 L282 210 Z';
 
   let pos = 0;
   /** The running egg, or null. */
@@ -57,9 +54,7 @@
 .kn-limit .kn-gauge, .kn-limit .kn-rpm b { animation: kn-buzz .05s linear infinite; }
 .kn-logo { position: absolute; left: 50%; top: 50%; width: 132px; height: 132px; margin: -66px 0 0 -66px; filter: drop-shadow(0 0 26px rgba(255,158,44,.6)); }
 .kn-go .kn-logo { animation: kn-float 4s ease-in-out 1.2s infinite; }
-.kn-logo .bolt { stroke: #fff; stroke-width: 14; stroke-dasharray: 1; stroke-dashoffset: 1; fill: transparent; }
-.kn-go .kn-logo .bolt { animation: kn-draw .7s ease-in .55s forwards, kn-boltfill .3s steps(2) 1.2s forwards, kn-flicker 3.4s steps(1) 2s infinite; }
-.kn-rpm { margin-top: 4px; font: 600 13px ui-monospace, Menlo, monospace; color: #9aa6b2; letter-spacing: .14em; opacity: 0; z-index: 1; }
+.kn-go .kn-rpm { margin-top: 4px; font: 600 13px ui-monospace, Menlo, monospace; color: #9aa6b2; letter-spacing: .14em; opacity: 0; z-index: 1; }
 .kn-rpm b { color: #fff; font-size: 22px; letter-spacing: 0; display: inline-block; min-width: 4.2ch; text-align: right; }
 .kn-go .kn-rpm { animation: kn-fade .4s ease .6s forwards; }
 .kn-limit .kn-rpm b { color: #ff6b6b; text-shadow: 0 0 12px #e5484d; }
@@ -85,9 +80,6 @@
 @keyframes kn-wave { 0% { opacity: 1; transform: scale(.2); } 100% { opacity: 0; transform: scale(30); } }
 @keyframes kn-slam { 0% { opacity: 0; transform: scale(.15) rotate(-25deg); filter: blur(10px); } 60% { opacity: 1; filter: blur(0); } 100% { opacity: 1; transform: scale(1) rotate(0); } }
 @keyframes kn-float { 50% { transform: translateY(-6px); } }
-@keyframes kn-draw { to { stroke-dashoffset: 0; } }
-@keyframes kn-boltfill { to { fill: #eef2f5; stroke-width: 0; } }
-@keyframes kn-flicker { 0%, 100% { opacity: 1; } 46% { opacity: .3; } 48% { opacity: 1; } 50% { opacity: .5; } 52% { opacity: 1; } }
 @keyframes kn-fade { to { opacity: 1; } }
 @keyframes kn-drop { to { opacity: 1; transform: none; filter: none; } }
 @keyframes kn-key {
@@ -435,8 +427,7 @@
       '<div class="kn-center">' +
       gaugeSvg() +
       '<svg class="kn-logo" viewBox="0 0 100 100" aria-hidden="true">' +
-      '<rect x="1.5" y="1.5" width="97" height="97" rx="21" fill="#11161c" stroke="#9aa6b2" stroke-width="3"/>' +
-      `<g transform="translate(17 18.5) scale(0.126)"><path fill="#ff9e2c" d="${B_PATH}"/><path class="bolt" pathLength="1" d="${BOLT_PATH}"/></g>` +
+      LOGO_SVG_BODY +
       '</svg></div>' +
       '<div class="kn-rpm"><b>0</b> RPM</div>' +
       '<h2 class="kn-title">' +
