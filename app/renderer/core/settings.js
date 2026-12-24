@@ -70,8 +70,8 @@ const TESTER_CODE_SHA256 =
 
 /**
  * Whether this browser entered the tester code, which shows the Workshop app,
- * opens the original NCS Expert from the Coding tile and offers the
- * transmission's log clear.
+ * opens the original NCS Expert from the Coding tile, offers the
+ * transmission's log clear and opens the MS42's flashing tools.
  * @returns {boolean}
  */
 function testerOn() {

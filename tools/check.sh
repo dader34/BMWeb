@@ -103,7 +103,10 @@ run node tools/verify/test_push_resume.js
 run node tools/verify/test_fast_line_errors.js
 run node tools/verify/test_fast_read_resume.js
 run node tools/verify/test_ms43_fast.js
+run node tools/verify/test_ms42_fast.js
+run node tools/verify/test_ms42_checksum.js
 run node tools/verify/test_ms43_boot_mode.js
+run node tools/verify/test_ms42_boot_mode.js
 run node tools/verify/test_enet_port.js
 run node tools/verify/test_winkfp_ms45.js
 

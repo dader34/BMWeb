@@ -1,8 +1,8 @@
 // MS43 side of the DME in Flashing: found by Identify's DME sweep, then read
 // and written the stock way (as WinKFP does) or through the fast flasher
-// started in RAM, as the "Use the fast flasher" setting says. Localhost only.
+// started in RAM, as the "Use the fast flasher" setting says.
 // - Rewriting the boot block's ISN sector runs on the MS43 emulator only.
-/* exported fbMs43Held, fbMs43FreshState, fbMs43PanelHtml, fbMs43Wire, fbMs43Refresh, fbMs43Sweep, fbMs43EwsBlocked, fbMs43Guard, fbMs43ReadIsn, fbMs43WriteIsn, fbMs43Virginize, fbMs43SyncEws, fbMs43BootPark, fbMs43BootRead */
+/* exported fbMs43FreshState, fbMs43PanelHtml, fbMs43Wire, fbMs43Refresh, fbMs43Sweep, fbMs43EwsBlocked, fbMs43Guard, fbMs43ReadIsn, fbMs43WriteIsn, fbMs43Virginize, fbMs43SyncEws, fbMs43BootPark, fbMs43BootRead */
 
 /** SGBD the MS43 identifies through. */
 const FB_MS43_SGBD = 'ms430ds0';
@@ -11,14 +11,6 @@ const FB_MS43_GROUP = 'd_0012';
 const FB_MS43_FULL = 0x80000;
 const FB_MS43_CAL = 0x70000;
 const FB_MS43_CAL_LEN = 0x10000;
-
-/**
- * Whether the MS43's tools are held back: anywhere but localhost it is only identified.
- * @returns {boolean}
- */
-function fbMs43Held() {
-  return !(typeof fbLocalhost === 'function' && fbLocalhost());
-}
 
 /** @returns {Object} A fresh MS43 state. */
 function fbMs43FreshState() {
@@ -85,7 +77,7 @@ function fbMs43Refresh() {
   const m = fbState.ms43;
   if (!m || !fbEls['ms43-panel']) return;
   const full = m.fullBin;
-  const off = !m.identified || fbMs43Held();
+  const off = !m.identified;
   fbEls['ms43-read'].disabled = off;
   fbEls['ms43-fullbin'].disabled = off;
   fbEls['ms43-fullbin'].checked = full;
@@ -138,7 +130,7 @@ async function fbMs43ReadIsn() {
  * @param {() => Promise<void>} fn
  */
 async function fbMs43Guard(title, fn) {
-  if (fbState.running || fbMs43Held()) return;
+  if (fbState.running) return;
   if (!(await fbEnsureCable())) return;
   fbBusy(true);
   try {
@@ -154,13 +146,17 @@ async function fbMs43Guard(title, fn) {
 }
 
 /**
- * Asks the engine address which DME answers; an MS43 opens its tools.
- * @returns {Promise<boolean>} Whether an MS43 answered.
+ * Asks the engine address which DME answers; an MS43 or MS42 opens its tools.
+ * @returns {Promise<boolean>} Whether one answered.
  */
 async function fbMs43Sweep() {
   if (typeof webResolveVariant !== 'function') return false;
   const sgbd = await webResolveVariant(FB_MS43_GROUP).catch(() => null);
-  if (!sgbd || !sgbd.startsWith('ms43')) return fbMs43SweepBootBlock();
+  // Without tester access an MS42 is left to the rest of Identify.
+  const ms42 = !fbMs42Held();
+  if (ms42 && sgbd && sgbd.startsWith('ms42')) return fbMs42Found(sgbd);
+  if (!sgbd || !sgbd.startsWith('ms43'))
+    return (await fbMs43SweepBootBlock()) || (ms42 && fbMs42SweepBootBlock());
   const keep = fbState.ms43 || fbMs43FreshState();
   fbState.module = 'ms43';
   fbState.ms43 = {
@@ -242,7 +238,6 @@ async function fbMs43SweepBootBlock() {
 /** Finds this DME's fast flasher unlock, reading and keeping it when new. Reads only. */
 async function fbMs43ReadUnlocked() {
   const m = fbState.ms43;
-  if (fbMs43Held()) return;
   const serial = await ms43Stock.read(ms43Fast.SERIAL_AT, ms43Fast.SERIAL_LEN);
   m.unlocked = ms43Fast.unlockKnown(serial);
   if (!m.unlocked) {
