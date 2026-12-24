@@ -10,7 +10,8 @@ const ok = (what) => {
   if (process.env.V) console.log('  ok', what);
 };
 
-global.window = global.window || {};
+global.window = global.window || global;
+/* global setCrumbs, sbLeft, showEcuTreeChassis */
 const T = loadClassic('screens/tree/');
 const P = loadClassic('screens/ipo-runtime/');
 
@@ -57,6 +58,166 @@ const deps = {
   tree: async () => tree,
   extras: async () => extras,
 };
+
+// ---- the tree screen ----
+/**
+ * Run the tree screen with the real script runtime on a fake car, and leave
+ * it at different moments.
+ * @returns {Promise<void>}
+ */
+async function treeScreen() {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (cond, what) => {
+    for (let n = 0; n < 1000 && !cond(); n++) await sleep(2);
+    assert.ok(cond(), `timed out: ${what}`);
+  };
+  const el = () => {
+    const kids = new Map();
+    return {
+      innerHTML: '',
+      textContent: '',
+      style: {},
+      classList: { add() {}, remove() {}, toggle() {} },
+      appendChild() {},
+      get firstElementChild() {
+        return this.querySelector('*');
+      },
+      querySelector(sel) {
+        if (!kids.has(sel)) kids.set(sel, el());
+        return kids.get(sel);
+      },
+      querySelectorAll: () => [],
+    };
+  };
+  const S = (v) => ({ op: 'const', t: 's', v });
+  const job = (name) => [
+    { op: 'frame' },
+    S(''),
+    S(name),
+    S(''),
+    S(''),
+    { op: 'call', name: 'INPAapiJob' },
+  ];
+  const READS = 60;
+  const procs = {
+    inpainit: [
+      ...job('INFO'),
+      { op: 'frame' },
+      { op: 'procref', kind: 65, n: 0 },
+      { op: 'call', name: 'setmenu' },
+    ],
+    m_fs: [
+      { op: 'ITEM', nr: 1, label: 'FS lesen' },
+      ...Array.from({ length: READS }, () => job('FS_LESEN')).flat(),
+    ],
+  };
+  for (const name of Object.keys(procs))
+    procs[name] = procs[name].map((t, i) => ({ ...t, at: i * 4 }));
+
+  let gen = 0;
+  let sent = [];
+  /** Held requests, by what they ask for. */
+  const held = {};
+  const kept = [];
+  const { IpoVm, FeedHost } = loadClassic('core/ipovm/');
+  Object.assign(global, {
+    IpoVm,
+    FeedHost,
+    document: { createElement: el },
+    view: el(),
+    sbLeft: { textContent: '' },
+    sbRight: { textContent: '' },
+    lastScreen: null,
+    esc: (t) => String(t),
+    head: () => '',
+    dispChassis: (id) => id,
+    showChassis() {},
+    showApps() {},
+    lang: () => 'orig',
+    isWriteJob: () => false,
+    dataSets: (sets) => sets || [],
+    setCrumbs: () => (gen += 1),
+    screenOwner: () => {
+      const g = gen;
+      return () => g === gen;
+    },
+    setActions: (a) => (global.actions = a),
+    garageCars: () => [{ id: 'car', chassis: 'E46', label: 'Car' }],
+    garageScans: () => [],
+    garageAddScan: (id) => kept.push(id),
+    vehicleScriptShipped: async () => true,
+    irLiveExec: async () => ({ procs, byid: { 'menu:0': 'm_fs' } }),
+    tryApi: async () => ({ sections: [] }),
+    hfFetchFirst: async (rel) => {
+      await held.tree;
+      return /index\.json$/.test(rel)
+        ? { trees: { T46: { buses: [] } }, chassis: { E46: 'T46' } }
+        : tree;
+    },
+    api: async (url) => {
+      const run = /\/run\/(\w+)/.exec(url);
+      if (!run) return null;
+      sent.push(run[1]);
+      await held[run[1]];
+      await sleep(10);
+      return { system: {}, sets: [{ JOB_STATUS: 'OKAY' }] };
+    },
+  });
+  const openOther = () => {
+    setCrumbs();
+    sbLeft.textContent = 'other screen';
+    global.actions = 'other keys';
+  };
+  const untouched = () => {
+    assert.strictEqual(sbLeft.textContent, 'other screen');
+    assert.strictEqual(global.actions, 'other keys');
+    assert.deepStrictEqual(kept, [], 'nothing saved to the car');
+  };
+
+  // left while the tree loads
+  let letGo;
+  held.tree = new Promise((r) => (letGo = r));
+  const loading = showEcuTreeChassis('E46', null, { scan: true });
+  openOther();
+  letGo();
+  await loading;
+  await sleep(20);
+  assert.deepStrictEqual(sent, [], 'no scan starts');
+  untouched();
+  ok('a tree left while loading draws nothing and scans nothing');
+
+  // left while the script starts
+  held.INFO = new Promise((r) => (letGo = r));
+  await showEcuTreeChassis('E46', null, { scan: true });
+  await until(() => sent.length === 1, 'the entry job');
+  openOther();
+  letGo();
+  await sleep(100);
+  assert.deepStrictEqual(sent, ['INFO'], 'nothing is read');
+  untouched();
+  ok('a scan left while its script starts reads nothing');
+
+  // left during the read
+  sent = [];
+  await showEcuTreeChassis('E46', null, { scan: true });
+  await until(() => sent.length > 3, 'the read');
+  openOther();
+  // the scan looks at the screen every ECU_TREE_SCAN_TICK_MS
+  await sleep(T.ECU_TREE_SCAN_TICK_MS + 50);
+  const stopped = sent.length;
+  await sleep(100);
+  assert.ok(stopped < READS, 'the read was still going');
+  assert.strictEqual(sent.length, stopped, 'jobs sent after leaving');
+  untouched();
+  ok('a scan whose tree was left stops reading');
+
+  // stayed: the whole read, saved to the car
+  sent = [];
+  await showEcuTreeChassis('E46', null, { scan: true });
+  await until(() => kept.length, 'the finished read');
+  assert.strictEqual(sent.filter((j) => j === 'FS_LESEN').length, READS);
+  ok('a scan whose tree stays open reads to the end and is kept');
+}
 
 // ---- target list ----
 (async () => {
@@ -199,6 +360,39 @@ const deps = {
   assert.strictEqual(report.kind, 'faults');
   ok('the walk folds into a fault report');
 
+  // a module that refuses the fault read is listed as not read, not clean
+  {
+    const rep = P.ipoProtocolReport(
+      [
+        {
+          target: 'd_motor',
+          variant: 'ms430ds0',
+          job: 'FS_LESEN',
+          sets: [{ JOB_STATUS: 'ERROR_ECU_PARAMETER' }],
+        },
+        {
+          target: 'd_kombi',
+          variant: 'kombi46r',
+          job: 'FS_LESEN',
+          sets: [{ JOB_STATUS: 'OKAY' }],
+        },
+      ],
+      []
+    );
+    assert.deepStrictEqual(
+      rep.modules.map((m) => m.sgbd),
+      ['kombi46r']
+    );
+    assert.deepStrictEqual(rep.silent, [
+      {
+        target: 'd_motor',
+        label: rep.silent[0].label,
+        error: 'ERROR_ECU_PARAMETER',
+      },
+    ]);
+    ok('a refused fault read is not reported clean');
+  }
+
   const dme = report.modules.find((m) => m.sgbd === 'ms450ds0');
   assert.ok(dme, 'the module that answered is in the report');
   assert.strictEqual(dme.via, 'd_0012', 'the group it was reached through');
@@ -284,6 +478,100 @@ const deps = {
   }
   assert.match(threw, /no control unit tree/i);
   ok('a chassis with no tree says so');
+
+  // ---- a read under another name counts, and cancel stops the walk ----
+  {
+    const only = async (g) => (g === 'd_0012' ? 'dme' : null);
+    const { report: rep } = await T.ecuTreeWalkStart(
+      'E46',
+      {},
+      { ...walkDeps, resolve: only, jobNames: async () => ['FS_LESEN_GESAMT'] }
+    ).done;
+    assert.deepStrictEqual(
+      rep.modules.map((m) => m.sgbd),
+      ['dme']
+    );
+    ok('a module read through FS_LESEN_GESAMT is in the report');
+
+    for (const step of ['onProgress', 'resolve', 'jobArgs', 'run']) {
+      const log = [];
+      let walk = null;
+      const at = (name, answer) => async (x) => {
+        if (name !== 'jobArgs') log.push(`${name} ${x}`);
+        if (name === step) walk.cancel();
+        return answer;
+      };
+      walk = T.ecuTreeWalkStart(
+        'E46',
+        { onProgress: () => step === 'onProgress' && walk.cancel() },
+        {
+          ...walkDeps,
+          resolve: at('resolve', 'dme'),
+          jobArgs: at('jobArgs', []),
+          run: at('run', { sets: [{}] }),
+        }
+      );
+      const out = await walk.done;
+      assert.strictEqual(out.cancelled, true);
+      const want = {
+        onProgress: [],
+        resolve: ['resolve d_0000'],
+        jobArgs: ['resolve d_0000'],
+        run: ['resolve d_0000', 'run dme'],
+      };
+      assert.deepStrictEqual(log, want[step], `cancelled in ${step}`);
+    }
+    ok('a cancelled walk sends nothing more');
+  }
+
+  // ---- reports from scripts that identify a module before its fault read ----
+  {
+    const ident = (target, sgbd) => ({
+      target,
+      variant: sgbd,
+      job: 'IDENT',
+      sets: [{ JOB_STATUS: 'OKAY', ID_BMW_NR: '7514586' }],
+    });
+    const fs = (target, sgbd, sets) => ({
+      target,
+      variant: sgbd,
+      job: 'FS_LESEN',
+      sets,
+    });
+    const rep = P.ipoProtocolReport([
+      ident('d_motor', 'dme'),
+      fs('d_motor', 'dme', [{ F_ORT_NR: 5 }]),
+      ident('d_egs', 'egs'),
+      { target: 'd_egs', job: 'FS_LESEN', error: 'ERROR_NO_ANSWER' },
+      ident('d_abs', 'abs'),
+      fs('d_abs', 'abs', [{ JOB_STATUS: 'ERROR_ECU_PARAMETER' }]),
+    ]);
+    assert.strictEqual(rep.kind, 'faults');
+    assert.deepStrictEqual(
+      rep.modules.map((m) => [m.sgbd, m.codes.length]),
+      [['dme', 1]]
+    );
+    assert.deepStrictEqual(
+      rep.silent.map((x) => [x.target, x.error]),
+      [
+        ['d_egs', 'ERROR_NO_ANSWER'],
+        ['d_abs', 'ERROR_ECU_PARAMETER'],
+      ]
+    );
+    ok('an identified module whose fault read failed is not a clean one');
+
+    const both = P.ipoProtocolReport([
+      fs('d_motor', 'dme', [{ F_ORT_NR: 5 }]),
+      { target: 'd_motor', job: 'IS_LESEN', error: 'ERROR_NO_ANSWER' },
+      { target: 'dme', job: 'FS_LESEN', error: 'ERROR_NO_ANSWER' },
+    ]);
+    assert.strictEqual(both.modules.length, 1);
+    assert.deepStrictEqual(both.silent, []);
+    ok('a module that answered is not also listed as silent');
+  }
+
+  // ---- the tree screen, left during its scan ----
+  await treeScreen();
 
   console.log(`test_tree_scan: ${passed} checks passed`);
 })().catch((e) => {

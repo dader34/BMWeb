@@ -3,7 +3,7 @@
  * with a shared time axis, cursor and playback.
  */
 
-/* exported logReplayPanes, logReplayStats, logReplayTicks, logSnapshot, logSaveToHistory, logResetWatch, LOG_RESET_BEFORE_MS, LOG_RESET_AFTER_MS, logReplayOpen, logReplayCsv, logReplayValueAt, logReplayScales, logReplayClock */
+/* exported logReplayPanes, logReplayStats, logReplayTicks, logSnapshot, logSaveToHistory, logResetWatch, LOG_RESET_BEFORE_MS, LOG_RESET_AFTER_MS, logReplayOpen, logReplayCsv, logReplayValueAt, logReplaySampleAt, logReplayRawTimes, logReplayScales, logReplayClock */
 
 /**
  * @typedef {Object} ReplaySeries
@@ -235,9 +235,10 @@ const LOG_RESET_APART_MS = 10000;
  * Watch the run's running-time reading for a DME reset.
  * @param {{series: Map<string, {t: number[], v: number[]}>, meta: Map<string, {label: string}>}} store
  * @param {(at: number) => void} onReset - gets the reset time (ms)
+ * @param {() => number} [since] - when the current run started; older samples are not compared
  * @returns {() => void} the check to run after every sample
  */
-function logResetWatch(store, onReset) {
+function logResetWatch(store, onReset, since) {
   let id = null;
   let seen = 0;
   let lastAt = 0;
@@ -254,9 +255,11 @@ function logResetWatch(store, onReset) {
     }
     const ring = store.series.get(id);
     const n = ring.t.length;
-    if (n < 2 || n === seen) return;
+    // a full ring keeps its length, so tell a new sample by its time
+    if (n < 2 || ring.t[n - 1] === seen) return;
     // only the newest pair matters
-    seen = n;
+    seen = ring.t[n - 1];
+    if (since && ring.t[n - 2] < since()) return;
     const prev = ring.v[n - 2];
     const cur = ring.v[n - 1];
     if (!(prev - cur >= LOG_RESET_DROP_S)) return;
@@ -286,6 +289,47 @@ function logReplayValueAt(s, time) {
     else hi = mid - 1;
   }
   return s.v[lo];
+}
+
+/**
+ * A reading's own sample at a time.
+ * @param {{t: number[], v: number[]}} s
+ * @param {number} time
+ * @returns {number|null} null when it was not sampled then
+ */
+function logReplaySampleAt(s, time) {
+  let lo = 0;
+  let hi = s.t.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (s.t[mid] === time) return s.v[mid];
+    if (s.t[mid] < time) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return null;
+}
+
+/**
+ * The Raw table's row times, thinned when there are too many; whole rounds
+ * are kept, so every job keeps its rows.
+ * @param {ReplaySeries[]} series
+ * @param {number} from
+ * @param {number} to
+ * @returns {{times: number[], stride: number}} every `stride`th round is kept
+ */
+function logReplayRawTimes(series, from, to) {
+  const all = new Set();
+  for (const s of series)
+    for (const t of s.t) if (t >= from && t <= to) all.add(t);
+  const times = [...all].sort((a, b) => a - b);
+  const stride = Math.ceil(times.length / LOG_REPLAY_RAW_ROWS);
+  if (stride <= 1) return { times, stride: 1 };
+  // one job's readings share their sample times
+  const round = new Set(series.map((s) => `${s.sgbd}/${s.job}`)).size;
+  return {
+    times: times.filter((_, k) => Math.floor(k / round) % stride === 0),
+    stride,
+  };
 }
 
 /**
@@ -352,7 +396,7 @@ function logReplayCsv(log) {
   const lines = [
     ['time', 'seconds']
       .concat(
-        log.series.map((s) => q(s.label + (s.unit ? ` [${s.unit}]` : '')))
+        logCsvHeads(log.series.map((s) => ({ ...s, name: s.label }))).map(q)
       )
       .join(','),
   ];
@@ -730,10 +774,9 @@ function logReplayOpen(host, log, opts = {}) {
     if (mapPicks.x) mapPicks.x.set(String(m.xi));
     if (mapPicks.y) mapPicks.y.set(String(m.yi));
     const missing = [];
-    if (m.d.x && match.x < 0)
+    if (m.d.x && m.xi < 0)
       missing.push(`across (${m.d.x.title || m.d.x.units})`);
-    if (m.d.y && match.y < 0)
-      missing.push(`down (${m.d.y.title || m.d.y.units})`);
+    if (m.d.y && m.yi < 0) missing.push(`down (${m.d.y.title || m.d.y.units})`);
     mapNote.hidden = !missing.length;
     mapNote.textContent = missing.length
       ? `No logged reading matched the ${missing.join(' and ')} axis: pick one.`
@@ -843,16 +886,17 @@ function logReplayOpen(host, log, opts = {}) {
     const key = `${state.viewFrom}|${state.viewTo}|${cols.join(',')}`;
     if (key !== state.rawKey) {
       state.rawKey = key;
-      const times = new Set();
-      for (const i of cols)
-        for (const t of log.series[i].t)
-          if (t >= state.viewFrom && t <= state.viewTo) times.add(t);
-      let list = [...times].sort((a, b) => a - b);
-      const stride = Math.ceil(list.length / LOG_REPLAY_RAW_ROWS);
-      const thinned = stride > 1;
-      if (thinned) list = list.filter((_, k) => k % stride === 0);
+      const { times: list, stride } = logReplayRawTimes(
+        cols.map((i) => log.series[i]),
+        state.viewFrom,
+        state.viewTo
+      );
+      const cell = (i, t) => {
+        const v = logReplaySampleAt(log.series[i], t);
+        return `<td>${v == null ? '' : fmt(v)}</td>`;
+      };
       rawEl.innerHTML =
-        (thinned
+        (stride > 1
           ? `<div class="log-replay-raw-note">every ${stride}th sample shown: zoom in for all of them</div>`
           : '') +
         '<table><thead><tr><th>Time</th>' +
@@ -867,11 +911,7 @@ function logReplayOpen(host, log, opts = {}) {
           .map(
             (t) =>
               `<tr data-t="${t}"><td>${logReplayClock(t - log.from)}</td>` +
-              cols
-                .map(
-                  (i) => `<td>${fmt(logReplayValueAt(log.series[i], t))}</td>`
-                )
-                .join('') +
+              cols.map((i) => cell(i, t)).join('') +
               '</tr>'
           )
           .join('') +
@@ -1454,6 +1494,8 @@ if (typeof module !== 'undefined' && module.exports) {
     logSaveToHistory,
     logResetWatch,
     logReplayValueAt,
+    logReplaySampleAt,
+    logReplayRawTimes,
     logReplayPalette,
     logReplayScales,
     logReplayClock,

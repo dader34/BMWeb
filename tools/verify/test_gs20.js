@@ -139,6 +139,7 @@ function makeTcu() {
     silentOnce: null, // command byte to ignore once
     log: [],
     writes: 0,
+    loseWriteAnswer: 0, // this write is programmed but its answer is lost
   };
   const reply = (status, data = []) => {
     const body = [0x32, data.length + 4, status, ...data];
@@ -278,6 +279,8 @@ function makeTcu() {
             t.flash[off + i] = data[i];
           }
           t.writes++;
+          if (t.loseWriteAnswer === t.writes)
+            throw ifh('IFH-0009', 'no answer from ECU (timeout)');
           return flashReply(addr + n, n, 1);
         }
         return reply(0xb0);
@@ -472,6 +475,43 @@ const GS20VOLT = 10;
   );
   assert.deepStrictEqual(Array.from(tcu.flash), Array.from(fixed));
   ok('one silent answer is retried and the write completes');
+
+  // a write that landed but whose answer was lost: the resend is checked by read-back
+  tcu = makeTcu();
+  wire = new W.Ds2Wire(tcu.exchange);
+  tcu.loseWriteAnswer = 7;
+  await new G.Gs20CalWriter(wire).write(fixed);
+  assert.deepStrictEqual(Array.from(tcu.flash), Array.from(fixed));
+  assert.ok(
+    tcu.log.some((p) => p[0] === 0x06),
+    'the resent chunk was read back'
+  );
+  ok(
+    'a write whose answer is lost completes once the chunk reads back as sent'
+  );
+
+  // the same, but the flash holds other bytes there: still refused
+  tcu = makeTcu();
+  wire = new W.Ds2Wire(tcu.exchange);
+  tcu.loseWriteAnswer = 7;
+  const plain = tcu.exchange;
+  tcu.exchange = async (out, comm) => {
+    const before = tcu.writes;
+    try {
+      return await plain(out, comm);
+    } finally {
+      if (before === 6 && tcu.writes === 7) {
+        const at = ((out[5] << 8) | out[6]) + 3;
+        tcu.flash[at] ^= 0x10;
+      }
+    }
+  };
+  wire = new W.Ds2Wire(tcu.exchange);
+  await assert.rejects(
+    () => new G.Gs20CalWriter(wire).write(fixed),
+    /write rejected at 0x09[0-9A-F]{4}: flash fault 3/
+  );
+  ok('a resent chunk that does not read back as sent is still refused');
 
   tcu = makeTcu();
   wire = new W.Ds2Wire(tcu.exchange);

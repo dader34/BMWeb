@@ -152,18 +152,7 @@ function win32SystemExt(host) {
     ReleaseStgMedium: [1, () => 0],
   });
   host.define('oleaut32.dll', {
-    SysAllocString: [
-      1,
-      (p) => {
-        const t = p ? host.wstr(p) : '';
-        const b = host.heap.alloc(4 + 2 * t.length + 2);
-        m.w32(b, 2 * t.length);
-        host.putWStr(b + 4, t, t.length + 1);
-        return b + 4;
-      },
-    ],
     SysStringLen: [1, (b) => (b ? m.r32(b - 4) >>> 1 : 0)],
-    VariantChangeType: [4, () => 0x80020005],
     VarBstrFromDate: [5, () => 0x80020005],
     VariantTimeToSystemTime: [3, () => 0],
     SystemTimeToVariantTime: [2, () => 0],
@@ -227,8 +216,18 @@ function win32SystemExt(host) {
           if (!hit) return 0;
           cur = hit;
         }
-        m.w32(out, cur.v);
-        m.w32(len, cur.VL);
+        let at = cur.v;
+        let size = cur.VL;
+        if (cur.type === 1) {
+          // strings are UTF-16 in the resource; the caller asks for ANSI
+          const t = cur.VL ? host.wstr(cur.v) : '';
+          // a name with no value answers an empty string of length 0
+          size = cur.VL ? t.length + 1 : 0;
+          at = host.heap.alloc(t.length + 1);
+          host.putStr(at, t, t.length + 1);
+        }
+        m.w32(out, at);
+        m.w32(len, size);
         return 1;
       },
     ],
@@ -268,7 +267,7 @@ function win32SystemExt(host) {
   });
   host.define('winspool.drv', { GetJobA: [6, () => 0] });
   host.define('comctl32.dll', { ImageList_GetIcon: [3, () => 0] });
-  // GDI+ answers that it is not there; the program then draws without it
+  // GDI+ answers that it is not there
   const gp = {};
   for (const [name, n] of [
     ['GdiplusStartup', 3],

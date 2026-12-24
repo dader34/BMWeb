@@ -58,6 +58,64 @@ const READS = [
 ];
 for (const j of READS) ok(!isWriteJob(j), `read (not write): ${j}`);
 
+console.log('1b. a write verb wins over a read word in the same name');
+const VERB_WINS = [
+  'IDENT_SCHREIBEN',
+  'IDENT_VIN_SCHREIBEN',
+  'WRITE_IDENT',
+  'STEUERN_ANZEIGE',
+  'STEUERN_TEMP_ANZEIGE_KOMBI',
+  'STEUERN_DIAGNOSE_ANZEIGE',
+  'STEUERN_IO_STATUS',
+  'STEUERN_KLEMMENSTATUS',
+  'KALTABFRAGE_SCHREIBEN',
+  'SG_STATUS_SETZEN',
+  'STATUS_SETZEN',
+  'STATUS_EVENT_LOESCHEN',
+  'STATUS_IO_SCHREIBEN',
+  'STATUS_WRITE_AUX_NORM',
+  'STATUS_CHECKCONTROL_HISTORY_CLEAR',
+  'STATUS_VORGEBEN',
+  'IO_STATUS_VORGEBEN',
+  'SET_ECU_STATUS',
+  'START_READ_CAM_DATA',
+  'STOP_CAM_ADC_READINGS',
+  'ADAPTION_LESEN_SETZEN',
+  '_CODIERDATEN_SCHREIBEN_LESEN_EMF',
+];
+for (const j of VERB_WINS) ok(isWriteJob(j), `write: ${j}`);
+
+// a name that reads like a read, or CONFIG/INFO inside a longer word
+const NAMED_WRITES = [
+  'CBS_ZUSTAND_NEUFAHRZEUG',
+  'STATUS_AUTOINIT',
+  'STATUS_ECU_CONNECTIONS',
+  'CBS_CONFIG_MDRV',
+  'ECU_CONFIG_ENABLE',
+  '_JBBFE_CONFIGURATION',
+  'PSGBD_CLEANUP_INFOLOG_64',
+];
+for (const j of NAMED_WRITES) ok(isWriteJob(j), `write: ${j}`);
+
+// a noun about writing, read with a read word, stays a read
+const NOUN_READS = [
+  'IDENT_LESEN',
+  'FS_LESEN_DETAIL',
+  'FLASH_ZEITEN_LESEN',
+  'FLASH_PROGRAMMIER_STATUS_LESEN',
+  'STATUS_ADAPTION_DK',
+  'ABGLEICHWERTE_LESEN',
+  'STATUS_CODIER_CHECKSUMME',
+  'STATUS_RESET_ZAEHLER',
+  'STATUS_MSA_START',
+  'STARTZAEHLER_LESEN',
+  'STATUS_OFFSET_WERTE_VA',
+  'ECU_CONFIG',
+  'ECU_CONFIG_BLOCK5',
+  'INFO',
+];
+for (const j of NOUN_READS) ok(!isWriteJob(j), `read (not write): ${j}`);
+
 console.log('2. VM refuses write jobs when allowWrites is false');
 // The gate fires before any bytecode runs, so a stub program is enough.
 function refuses(job, allowWrites) {

@@ -1,5 +1,5 @@
 /**
- * @file Sets up the scanner program's process: modules, thread block,
+ * @file Sets up a program's process: modules, thread block,
  * thread storage, command line, disk and atoms, then installs every
  * library's stand-ins.
  */
@@ -128,8 +128,8 @@ function win32Install(host, opts = {}) {
     f.dirty = false;
   };
   if (typeof win32Look === 'function') win32Look(host, opts.look);
-  // the scanner's and WinKFP's extras and the runtime set answer many of the
-  // same calls in their own ways, so a program gets one or the other
+  // the two sets of extras answer many of the same calls differently, so a
+  // program gets one or the other
   for (const install of [
     typeof win32Kernel32 === 'function' && win32Kernel32,
     !opts.runtime && typeof win32Threads === 'function' && win32Threads,
@@ -148,7 +148,7 @@ function win32Install(host, opts = {}) {
     !opts.runtime && typeof win32Kernel32Ext === 'function' && win32Kernel32Ext,
     !opts.runtime && typeof win32User32Ext === 'function' && win32User32Ext,
     !opts.runtime && typeof win32SystemExt === 'function' && win32SystemExt,
-    // programs made of real files: their libraries' own needs, last so they win
+    // programs made of real files; last, so theirs win
     opts.runtime && typeof win32Runtime === 'function' && win32Runtime,
     opts.runtime && typeof win32Ole32 === 'function' && win32Ole32,
     opts.runtime && typeof win32UserMore === 'function' && win32UserMore,
@@ -168,14 +168,19 @@ function win32Boot(host) {
   if (!host.peb) {
     host.peb = host.dataAlloc(0x1000);
     host.tlsArray = host.dataAlloc(64 * 4);
+    host.tlsStatics = host.dataAlloc(64 * 4);
     host.tlsBlock = host.dataAlloc(0x2000);
   }
+  // TlsAlloc slots start at zero; static storage slots share an empty
+  // block until a loaded file claims one
   m.fill(host.tlsBlock, 0x2000, 0);
-  for (let i = 0; i < 64; i++) m.w32(host.tlsArray + 4 * i, host.tlsBlock);
+  m.fill(host.tlsArray, 64 * 4, 0);
+  for (let i = 0; i < 64; i++) m.w32(host.tlsStatics + 4 * i, host.tlsBlock);
+  if (typeof winTlsFill === 'function') winTlsFill(host, host.tlsStatics, null);
   m.w32(host.peb + 8, host.imageBase ?? SCN_LAYOUT.base);
   m.w32(teb + 0x20, 0x100);
   m.w32(teb + 0x24, 0x104);
-  m.w32(teb + 0x2c, host.tlsArray);
+  m.w32(teb + 0x2c, host.tlsStatics);
   m.w32(teb + 0x30, host.peb);
   m.w32(teb + 0x34, 0);
 }

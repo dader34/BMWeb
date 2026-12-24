@@ -173,8 +173,20 @@ async function ncsReadSlot(chassis, slot, opts = {}) {
       ci,
       cbd,
     });
-  const row = rows[0];
-  const file = String(row.SGNAME).toUpperCase();
+  // Several coding files can share one slot and index; only the car's order tells them apart.
+  const fileOf = (r) => String(r.SGNAME).toUpperCase();
+  const files = [...new Set(rows.map(fileOf))];
+  const wanted =
+    slot.select && slot.select.sgname
+      ? String(slot.select.sgname).toUpperCase()
+      : '';
+  // Not told apart: shown with the first file's layout, never written.
+  const unsettled = files.length > 1 && !files.includes(wanted);
+  const row =
+    files.length > 1 && !unsettled
+      ? rows.find((r) => fileOf(r) === wanted)
+      : rows[0];
+  const file = fileOf(row);
   const daten = await ncsDatenFile(ch);
   const entry = daten && daten.modules && daten.modules[file];
   if (!entry)
@@ -204,7 +216,10 @@ async function ncsReadSlot(chassis, slot, opts = {}) {
     script,
     dispatchKey: scripts[script] || ownKey,
     cabd,
-    decided: true,
+    decided: !unsettled,
+    why: unsettled
+      ? `${cbd} names ${files.length} coding files for ${slot.umrsg} (${files.join(', ')}); read or enter the car's Vin/ZCS/FA so the right one is used`
+      : undefined,
     blocked: numbered,
     file,
     cbd,

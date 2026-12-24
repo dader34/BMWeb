@@ -290,7 +290,7 @@ async function viReadEwsOdometer(sgbd) {
     if (bytes.slice(0, VI_EWS_KD_MIN_BYTES).every((b) => b === 0xff))
       return null;
     const km = bytes[2] | (bytes[3] << 8) | (bytes[4] << 16);
-    if (km === 0 || km === VI_KM_BLANK) return null;
+    if (km === 0 || km > VI_KM_MAX) return null;
     return km;
   } catch (e) {
     return null;

@@ -36,8 +36,16 @@ const IPOF_ALIAS_NUMS = {
   returnstatemachine: 0x08,
   setjobstatus: 0x0b,
   delay: 0x1b,
-  inputnum: 0x39,
-  inputtext: 0x3a,
+  scriptselect: 0x0e,
+  realtoint: 0x26,
+  inttoreal: 0x27,
+  PEMProtokollZeile: 0x2d,
+  inputtext: 0x3f,
+  inputnum: 0x40,
+  infobox: 0x53,
+  INP1apiState: 0x70,
+  DTMGetVarWert: 0x80,
+  StrArrayGetElementCount: 0x90,
   ftextclear: 0x4f,
   clearrect: 0x50,
   SPSInit: 0x92,
@@ -61,61 +69,29 @@ function ipofBuiltinTable() {
 }
 
 /**
- * The parameter modes (in/out/inout) of every prototype the includes declare;
- * out and inout are passed by reference.
- * @param {Object<string, string>} files Name -> text.
- * @returns {Object<string, string[]>} Function name -> parameter modes.
+ * Index prototypes by script name and, for imports, by DLL entry name; the
+ * first of a name wins.
+ * @param {Object[]} protos From the parser.
+ * @returns {{byName: Object<string, Object>, imports: string[]}} `imports`
+ *   lists the DLL functions in declaration order, with an `alias` map from
+ *   entry name to script name.
  */
-function ipofScanPrototypes(files) {
-  const out = {};
-  for (const name of Object.keys(files || {})) {
-    const text = String(files[name])
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/\/\/[^\n]*/g, '');
-    const re = /(?:extern|import32|import)\b[^(;]*?(\w+)\s*\(([^)]*)\)\s*;/g;
-    let m = re.exec(text);
-    while (m) {
-      const modes = [];
-      const pre = /\b(in|out|inout)\s*:/g;
-      let p = pre.exec(m[2]);
-      while (p) {
-        modes.push(p[1]);
-        p = pre.exec(m[2]);
-      }
-      if (modes.length && !out[m[1]]) out[m[1]] = modes;
-      m = re.exec(text);
+function ipofIndexProtos(protos) {
+  const byName = {};
+  const imports = [];
+  imports.alias = {};
+  for (const p of protos) {
+    if (byName[p.name]) continue;
+    byName[p.name] = p;
+    if (p.lib === null) continue;
+    imports.push(p.name);
+    const entry = p.lib.split('::')[1];
+    if (entry && entry !== p.name) {
+      imports.alias[entry] = p.name;
+      if (!byName[entry]) byName[entry] = p;
     }
   }
-  return out;
-}
-
-/**
- * The DLL functions the includes import (`import32 ... lib "dll::Entry" Name`),
- * in declaration order; calls use that index.
- * @param {Object<string, string>} files Name -> text.
- * @returns {string[]} Names by index, with an `alias` map from DLL entry name
- *   to script name.
- */
-function ipofScanImports(files) {
-  const out = [];
-  out.alias = {};
-  for (const name of Object.keys(files || {})) {
-    const text = String(files[name])
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/\/\/[^\n]*/g, '');
-    const re = /import32\b[^\n]*?\blib\s+"([^"]*)"\s+(\w+)/g;
-    let m = re.exec(text);
-    while (m) {
-      // one slot per import; the entry name is an alias, as decompiled source uses it
-      const entry = m[1].indexOf('::') >= 0 ? m[1].split('::')[1] : '';
-      if (out.indexOf(m[2]) < 0) {
-        if (entry && entry !== m[2]) out.alias[entry] = m[2];
-        out.push(m[2]);
-      }
-      m = re.exec(text);
-    }
-  }
-  return out;
+  return { byName, imports };
 }
 
 /**
@@ -126,28 +102,22 @@ function ipofScanImports(files) {
 function ipofScanIncludes(src) {
   const out = [];
   const re = /^[ \t]*#\s*include\s*"([^"]+)"/gm;
-  let m = re.exec(src);
+  const code = ipofBlankComments(src);
+  let m = re.exec(code);
   while (m) {
     if (out.indexOf(m[1]) < 0) out.push(m[1]);
-    m = re.exec(src);
+    m = re.exec(code);
   }
   return out;
-}
-
-/**
- * Whether an include is a declarations-only `.h` header.
- * @param {string} name
- * @returns {boolean}
- */
-function ipofIsDeclOnly(name) {
-  return /\.h$/i.test(name);
 }
 
 /**
  * Join a script and its includes into one source, includes first.
  * @param {string} src The main script.
  * @param {Object<string, string>} files Name -> text; names match case-insensitively.
- * @returns {{text: string, used: string[], missing: string[]}}
+ * @returns {{text: string, used: string[], missing: string[], origins:
+ *   Array<{name: string|null, start: number}>}} `origins` lists each file's
+ *   first line in `text`; the script's own name is null.
  */
 function ipofResolveIncludes(src, files) {
   const lower = {};
@@ -167,6 +137,19 @@ function ipofResolveIncludes(src, files) {
   const missing = [];
   const seen = {};
   const parts = [];
+  const origins = [];
+  let line = 1;
+  /**
+   * Append one file's text without its include lines.
+   * @param {string|null} name
+   * @param {string} text
+   * @returns {void}
+   */
+  const add = (name, text) => {
+    origins.push({ name, start: line });
+    parts.push(text.replace(/^[ \t]*#\s*include\s*"[^"]+"/gm, ''));
+    line += text.split('\n').length;
+  };
   /**
    * Pull one include in, nested includes first.
    * @param {string} name
@@ -183,28 +166,25 @@ function ipofResolveIncludes(src, files) {
     }
     used.push(name);
     for (const nested of ipofScanIncludes(text)) pull(nested);
-    parts.push(ipofStripPrototypes(text, ipofIsDeclOnly(name)));
+    add(name, text);
   };
   for (const name of ipofScanIncludes(src)) pull(name);
-  parts.push(src.replace(/^[ \t]*#\s*include\s*"[^"]+"[ \t]*$/gm, ''));
-  return { text: parts.join('\n'), used, missing };
+  add(null, src);
+  return { text: parts.join('\n'), used, missing, origins };
 }
 
 /**
- * Blank out prototype declarations and includes, which the parser doesn't take.
- * @param {string} text
- * @param {boolean} declOnly - Unused.
- * @returns {string}
+ * An error as the caller sees it, with the line counted in its own file.
+ * @param {{line: number, message: string}} err The line is in the joined text.
+ * @param {Array<{name: string|null, start: number}>} origins
+ * @returns {{line: number, message: string, text: string}}
  */
-function ipofStripPrototypes(text, declOnly) {
-  // keep newlines so error lines stay right
-  let out = text.replace(
-    /^[ \t]*(?:extern|import32|import)\b[\s\S]*?;/gm,
-    (m) => m.replace(/[^\n]/g, ' ')
-  );
-  out = out.replace(/^[ \t]*#\s*include\s*"[^"]+"[ \t]*$/gm, '');
-  void declOnly;
-  return out;
+function ipofLocateError(err, origins) {
+  const from = origins.filter((o) => o.start <= err.line).pop();
+  if (!from) return { line: 0, message: err.message, text: err.message };
+  const line = err.line - from.start + 1;
+  const where = from.name ? `${from.name} line ${line}` : `line ${line}`;
+  return { line, message: err.message, text: `${where}: ${err.message}` };
 }
 
 /**
@@ -242,7 +222,12 @@ function ipofCompileSource(src, opts) {
     ast = ipofParse(r.text);
   } catch (err) {
     if (!(err instanceof IpofSyntaxError)) throw err;
-    errors.push({ line: err.line, message: err.message, text: err.message });
+    errors.push(
+      ipofLocateError(
+        { line: err.line, message: err.message.replace(/^line \d+: /, '') },
+        r.origins
+      )
+    );
     return {
       ok: false,
       exec: null,
@@ -251,14 +236,17 @@ function ipofCompileSource(src, opts) {
       missing: r.missing,
     };
   }
+  const protos = ast.protos.slice();
+  for (const name of Object.keys(o.files || {}))
+    protos.push(...ipofParseProtos(String(o.files[name])));
+  const index = ipofIndexProtos(protos);
+  const includes = ipofScanIncludes(src);
   const c = new IpofCompiler(ast, {
+    includes,
     builtins: ipofBuiltinTable(),
-    // the caller's table wins over the includes'
-    imports:
-      o.imports && o.imports.length
-        ? o.imports
-        : ipofScanImports(o.files || {}),
-    protos: ipofScanPrototypes(o.files || {}),
+    // the caller's table wins over the declared one
+    imports: o.imports && o.imports.length ? o.imports : index.imports,
+    protos: index.byName,
   });
   c.ecu = o.name || 'script';
   const exec = c.compile();
@@ -266,7 +254,7 @@ function ipofCompileSource(src, opts) {
     return {
       ok: false,
       exec: null,
-      errors: exec.errors,
+      errors: exec.errors.map((e) => ipofLocateError(e, r.origins)),
       includes: r.used,
       missing: r.missing,
     };
@@ -278,8 +266,9 @@ function ipofCompileSource(src, opts) {
       procs: exec.procs,
       byid: exec.byid,
       coding: false,
-      includes: ast.includes,
+      includes,
       imports: {},
+      globals: exec.globals,
     },
     errors: [],
     includes: r.used,
@@ -293,8 +282,7 @@ if (typeof module !== 'undefined' && module.exports) {
     ipofResolveIncludes,
     ipofScanIncludes,
     ipofBuiltinTable,
-    ipofScanPrototypes,
-    ipofScanImports,
+    ipofIndexProtos,
     IPOF_BUILTIN_NUMS,
     IPOF_ALIAS_NUMS,
   };

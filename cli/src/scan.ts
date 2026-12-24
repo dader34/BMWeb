@@ -5,7 +5,7 @@
  * - Read-only: the UI adapter declines every write.
  */
 import { CliError } from './args.ts';
-import { openModule } from './live.ts';
+import { openModule, VEHICLE_SCRIPTS } from './live.ts';
 import { reportBodyLines } from './report.ts';
 import { formatTable } from './table.ts';
 import {
@@ -21,20 +21,7 @@ import {
   type Runtime,
 } from './runtime.ts';
 
-/** The whole-vehicle script name per chassis. */
-export const VEHICLE_SCRIPTS: Record<string, string> = {
-  E46: 'e46',
-  E53: 'e53',
-  E65: 'e65',
-  E83: 'e83',
-  E85: 'e85',
-  E87: 'e87',
-  E89: 'e89_d_all',
-  E90: 'e90',
-  R50: 'r50',
-  R56: 'r56_all',
-};
-
+export { VEHICLE_SCRIPTS };
 /** Captions of the whole-vehicle scripts' fault-memory read key. */
 export const FAULT_KEY_RE =
   /^(FS lesen|Fehlerspeicher lesen|Read (fault|error) memory)$/i;
@@ -252,7 +239,9 @@ async function treeScanRun(
       const list = Array.isArray(j) ? j : j.jobs || [];
       return list
         .map((x) =>
-          typeof x === 'string' ? x : (x as { job?: string; name?: string }).job
+          typeof x === 'string'
+            ? x
+            : (x as { job?: string }).job || (x as { name?: string }).name
         )
         .filter((x): x is string => !!x);
     } catch {
@@ -282,7 +271,13 @@ async function treeScanRun(
       },
     },
     { jobNames, jobArgs }
-  ).done;
+  ).done.catch((e: Error) => {
+    // the walk says this when every module stayed silent
+    if (e.message !== 'No adapter connected') throw e;
+    throw new CliError(
+      `${cid}: no module answered (is the ignition on and the cable connected?)`
+    );
+  });
   const summary = R.garageScanSummary(report);
   const at = new Date().toISOString();
   let link: string | undefined;

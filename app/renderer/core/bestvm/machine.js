@@ -51,7 +51,10 @@ class VmError extends Error {}
  * @callback TelegramSink
  * @param {number[]} request
  * @param {?import('./codec.js').CommParams} comm - null before any `xsetpar`.
- * @returns {Uint8Array|number[]|undefined}
+ * @returns {Uint8Array|number[]|undefined} The answer; `elapsedMs` on it
+ *   moves the job's clock.
+ * @throws {Error} With `ifh` set (e.g. 'IFH-0009'): an interface error,
+ *   which the job may have masked.
  */
 
 /**
@@ -102,7 +105,7 @@ class VmError extends Error {}
  * @property {boolean} [allowWrites] - Permit a write job to transmit.
  * @property {?import('./codec.js').CommParams} [comm] - From the session's
  *   INITIALISIERUNG.
- * @property {?Date} [now] - Fixed clock for `date`/`time`/`ticks`.
+ * @property {?Date} [now] - Start of the job's own clock for `date`/`time`/`ticks`.
  * @property {string} [interfaceType] - What `xtype` reports: 'OBD'
  *   (default) or 'EDIC'.
  */
@@ -138,8 +141,29 @@ class Best2Vm {
      * @type {number}
      */
     this.floatPrecision = FLOAT_PRECISION;
-    // fixed clock so replayed runs send identical telegrams
+    // The job's own clock, so replayed runs send identical telegrams: it
+    // starts at `now` and moves only with waits, answers and `ticks` reads.
     this.now = opts.now || null;
+    this.elapsedMs = 0;
+  }
+
+  /**
+   * The time `date`, `time` and `ticks` read.
+   * @returns {Date}
+   */
+  clock() {
+    return this.now
+      ? new Date(this.now.getTime() + this.elapsedMs)
+      : new Date();
+  }
+
+  /**
+   * Move the job's clock on to when an answer came in.
+   * @param {number|undefined} elapsedMs - Since the job started.
+   * @returns {void}
+   */
+  passTime(elapsedMs) {
+    if (elapsedMs > this.elapsedMs) this.elapsedMs = elapsedMs;
   }
 
   /**

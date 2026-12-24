@@ -3,6 +3,16 @@
  */
 
 /**
+ * Text without control characters, so data cannot steer the terminal.
+ * @param s
+ * @returns
+ */
+export function plainText(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ');
+}
+
+/**
  * Lay rows out as aligned columns, with an optional ruled header.
  * @param rows
  * @param header
@@ -15,7 +25,9 @@ export function formatTable(
   indent = ''
 ): string[] {
   const all = header ? [header, ...rows] : rows;
-  const text = all.map((r) => r.map((c) => (c === undefined ? '' : String(c))));
+  const text = all.map((r) =>
+    r.map((c) => (c === undefined ? '' : plainText(String(c))))
+  );
   const cols = Math.max(0, ...text.map((r) => r.length));
   const widths: number[] = [];
   for (let c = 0; c < cols; c++)

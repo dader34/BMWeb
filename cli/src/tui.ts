@@ -34,6 +34,7 @@ import {
 } from './runtime.ts';
 import { VEHICLE_SCRIPTS } from './scan.ts';
 import type { LiveOptions } from './live.ts';
+import { plainText } from './table.ts';
 
 /**
  * The home script's host for the terminal.
@@ -311,7 +312,7 @@ export class TuiUi implements IpoUi {
       const rows = shown();
       const w = this.term.columns;
       const window = Math.max(3, this.term.rows - 7);
-      if (cursor >= rows.length) cursor = Math.max(0, rows.length - 1);
+      cursor = Math.max(0, Math.min(cursor, rows.length - 1));
       if (cursor < top) top = cursor;
       if (cursor >= top + window) top = cursor - window + 1;
       const count =
@@ -327,11 +328,13 @@ export class TuiUi implements IpoUi {
         const i = rows.indexOf(o);
         const mark = multiple ? (marked.has(o.value) ? '[x] ' : '[ ] ') : '';
         const meta = o.meta ? `  ${o.meta}` : '';
-        const text = `${mark}${o.label}${meta}`.slice(0, w - 4);
+        const text = plainText(`${mark}${o.label}${meta}`).slice(0, w - 4);
+        // where the dimmed part starts
+        const dim = plainText(`${mark}${o.label}`).length;
         lines.push(
           i === cursor
             ? `\x1b[7m > ${text.padEnd(w - 4)} \x1b[0m`
-            : `   ${o.meta ? `${mark}${o.label}\x1b[2m${meta}\x1b[0m` : text}`
+            : `   ${o.meta ? `${text.slice(0, dim)}\x1b[2m${text.slice(dim)}\x1b[0m` : text}`
         );
       }
       if (!rows.length) lines.push('   \x1b[2m(nothing matches)\x1b[0m');
@@ -419,6 +422,11 @@ export class TuiUi implements IpoUi {
   /** Esc during a parked state machine: stop it at the next tick. */
   requestStop(): void {
     this.stopRequested = true;
+  }
+
+  /** Drop a stop nobody took. */
+  clearStop(): void {
+    this.stopRequested = false;
   }
 
   sleep(ms: number): Promise<void> {
@@ -745,7 +753,7 @@ export class TuiUi implements IpoUi {
     let body: string[];
     if (p.view) {
       // scrolling viewer, with a position line when it overflows
-      const lines = [...(p.view.lines || [])];
+      const lines = (p.view.lines || []).map((l) => plainText(String(l)));
       if (p.view !== this.viewShown) {
         this.viewShown = p.view;
         this.viewTop = 0;
@@ -815,7 +823,7 @@ export class TuiUi implements IpoUi {
     for (let r = 0; r <= maxRow; r++) {
       const line: string[] = [];
       for (const c of (rows.get(r) || []).sort((a, b) => a.col - b.col)) {
-        const text = cellText(c);
+        const text = plainText(cellText(c));
         while (line.length < c.col) line.push(' ');
         for (const ch of text) line.push(ch);
       }
@@ -977,55 +985,83 @@ export async function tuiCommand(
         opts.apiFn
       ));
     }
-    p = new R.IpoProgram(ecu, exec, ui);
-    ui.attach(p);
-    const r = await p.start();
-    if (p.noCable) throw new CliError('no cable connected');
-    if (!r.ok) {
-      const last = p.messages[p.messages.length - 1];
-      throw new CliError(
-        `${ecu.sgbd}: the script did not start (${r.reason || 'stopped'})` +
-          (last ? `: ${last.title}${last.body ? ` ${last.body}` : ''}` : '')
-      );
-    }
-    if (opts.menu) {
-      if (!exec.procs[opts.menu])
-        throw new CliError(`${ecu.sgbd}: no menu ${opts.menu}`);
-      if (opts.menu !== p.menu) await p.openMenu(opts.menu);
-    }
-    const program = p;
+    const program = new R.IpoProgram(ecu, exec, ui);
+    p = program;
+    ui.attach(program);
+    let starting = true;
     let leaving = false;
+    /** Run the entry, then the menu asked for. */
+    const enter = async (): Promise<void> => {
+      const r = await program.start();
+      if (leaving) return;
+      if (program.noCable) throw new CliError('no cable connected');
+      if (!r.ok) {
+        const last = program.messages[program.messages.length - 1];
+        throw new CliError(
+          `${ecu.sgbd}: the script did not start (${r.reason || 'stopped'})` +
+            (last ? `: ${last.title}${last.body ? ` ${last.body}` : ''}` : '')
+        );
+      }
+      if (opts.menu) {
+        if (!exec.procs[opts.menu])
+          throw new CliError(`${ecu.sgbd}: no menu ${opts.menu}`);
+        if (opts.menu !== program.menu) await program.openMenu(opts.menu);
+      }
+    };
+    const entered = enter().finally(() => {
+      starting = false;
+    });
+    /** Release and run inpaexit, but leave within QUIT_MS. */
+    const quit = (): void => {
+      if (leaving) return;
+      leaving = true;
+      const done = (async () => {
+        if (starting) {
+          ui.requestStop();
+          program.cancelRequested = true;
+          await entered.catch(() => {});
+          // not to stop the exit job
+          program.cancelRequested = false;
+          ui.clearStop();
+        }
+        await program.leaveModule();
+      })().catch(() => {});
+      const late = new Promise<void>((r) => setTimeout(r, QUIT_MS));
+      Promise.race([done, late]).then(() => ui.left());
+    };
+    // a closed terminal window or a kill still releases what the script drives
+    const signals: NodeJS.Signals[] = opts.term ? [] : ['SIGTERM', 'SIGHUP'];
+    for (const s of signals) process.on(s, quit);
     const unsubscribe = term.onKey((k) => {
       if (ui.modal) return;
       if (ui.scrollView(k.name)) return;
       const what = keyToPress(k);
       if (what === null) return;
       if (what === 'quit') {
-        if (leaving) {
-          // a second Ctrl+C leaves at once
-          if (k.ctrl && !opts.term) {
-            term.close();
-            process.exit(130);
-          }
-          return;
+        // a second Ctrl+C leaves at once
+        if (leaving && k.ctrl && !opts.term) {
+          term.close();
+          process.exit(130);
         }
-        leaving = true;
-        // run inpaexit, but leave within QUIT_MS
-        const done = program.leaveModule().catch(() => {});
-        const late = new Promise<void>((r) => setTimeout(r, QUIT_MS));
-        Promise.race([done, late]).then(() => ui.left());
+        quit();
         return;
       }
       if (leaving) return;
       if (what === 'back') {
-        ui.requestStop();
-        program.back().catch(() => {});
+        // only a run that is going can be stopped
+        if (starting || program.running || program.busy) ui.requestStop();
+        if (!starting) program.back().catch(() => {});
         return;
       }
-      program.press(what).catch(() => {});
+      if (!starting) program.press(what).catch(() => {});
     });
-    await ui.leftPromise;
-    unsubscribe();
+    try {
+      await Promise.race([ui.leftPromise, entered]);
+      await ui.leftPromise;
+    } finally {
+      unsubscribe();
+      for (const s of signals) process.off(s, quit);
+    }
     return { log: program.log, messages: program.messages };
   } finally {
     if (p && !p.closed) p.close();

@@ -120,7 +120,9 @@ export function mountSeriesData(
           tell();
           try {
             const bytes = await fetched(index.packs[pack], offset, length);
-            await (await kept).put(key(name), new Response(bytes));
+            // full storage does not cost the file that has arrived
+            const store = await kept;
+            await store.put(key(name), new Response(bytes)).catch(() => {});
             return bytes;
           } finally {
             coming.delete(name);

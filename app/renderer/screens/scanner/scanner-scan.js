@@ -12,6 +12,7 @@
  * @property {ScannerModule} module
  * @property {ScannerIdent} id
  * @property {number[]} raw - ident answer
+ * @property {number} [addr] - address that answered, when not the unit's usual one
  * @property {number|null} [alg] - the unit's algorithm, 0 for none
  * @property {'found'} state
  * @property {number|null} errors - fault count
@@ -25,6 +26,7 @@
 /**
  * The cable, as the scan uses it.
  * @typedef {object} ScannerScanIo
+ * @property {() => boolean} [connected] - false once the cable is gone
  * @property {(m: ScannerModule) => Promise<{id: ScannerIdent, raw: number[], addr?: number}|null>} identify -
  *   `addr` is the address that answered
  * @property {(m: ScannerModule, how: object) => Promise<number>} [algorithm]
@@ -56,7 +58,8 @@ function scannerFaultListWanted(m, counts) {
 
 /**
  * Scan the units. Fault lists are read before any clear. Never throws: a
- * cable failure ends the scan and comes back as `error`.
+ * cable failure ends the scan and comes back as `error`, with `lost` set
+ * when the cable is gone.
  * @param {object} opts
  * @param {ScannerModule[]} opts.units - in asking order
  * @param {() => boolean} opts.alive - false once stopped
@@ -64,12 +67,17 @@ function scannerFaultListWanted(m, counts) {
  * @param {boolean} [opts.clear] - clear units that have faults
  * @param {boolean} [opts.faults] - read fault lists
  * @param {(phase: ScannerScanPhase, m: ScannerModule, r: ScannerUnitResult|null, index: number) => void} [opts.on]
- * @returns {Promise<{answered: ScannerUnitResult[], cleared: number, error: Error|null}>}
+ * @returns {Promise<{answered: ScannerUnitResult[], cleared: number, error: (Error & {lost?: boolean})|null}>}
  */
 async function scannerScanUnits(opts) {
   const { units, alive, io } = opts;
   const clear = !!opts.clear;
   const on = opts.on || (() => {});
+  const gone = () => !!io.connected && !io.connected();
+  /** Without a cable every unit would look silent: end the scan instead. */
+  const check = () => {
+    if (gone()) throw new Error('the cable is not connected');
+  };
   /** @type {ScannerUnitResult[]} */
   const answered = [];
   let cleared = 0;
@@ -81,6 +89,7 @@ async function scannerScanUnits(opts) {
       let found;
       try {
         found = await io.identify(m);
+        if (!found) check();
       } catch (e) {
         on('failed', m, null, i);
         throw e;
@@ -98,6 +107,7 @@ async function scannerScanUnits(opts) {
         module: m,
         id: found.id,
         raw: found.raw,
+        addr: found.addr,
         alg: how.alg,
         state: 'found',
         errors: null,
@@ -111,8 +121,11 @@ async function scannerScanUnits(opts) {
       r.shadow = counts.shadow;
       how.shadow = counts.shadow;
       on('counted', m, r, i);
-      if (opts.faults && alive() && scannerFaultListWanted(m, counts))
+      check();
+      if (opts.faults && alive() && scannerFaultListWanted(m, counts)) {
         r.faults = await io.faultList(m, how);
+        check();
+      }
       // Clear a unit with stored or shadow-memory faults.
       if (clear && (r.errors || r.shadow) && alive()) {
         on('clearing', m, r, i);
@@ -121,11 +134,14 @@ async function scannerScanUnits(opts) {
         r.after = out.left;
         if (out.ok) cleared++;
         on('cleared', m, r, i);
+        check();
       }
       on('done', m, r, i);
     }
   } catch (e) {
-    error = e instanceof Error ? e : new Error(String(e));
+    error = e && e.message != null ? e : new Error(String(e));
+    // a USB cable's own error can come before it reads as disconnected
+    error.lost = gone() || error.name === 'NetworkError';
   }
   return { answered, cleared, error };
 }

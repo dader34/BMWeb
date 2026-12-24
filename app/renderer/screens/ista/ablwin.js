@@ -6,6 +6,12 @@
 // document tabs beside it. core/abl/engine.js drives it.
 // Back only re-shows earlier steps; the car's state cannot be rewound.
 
+/** How long a live frame stays up before the module reads again, in ms. */
+const ISTA_ABL_LIVE_MS = 300;
+
+/** Jobs a closed module may still send to end what it was driving. */
+const ISTA_ABL_AFTER_CLOSE = 20;
+
 /** States a test plan row can show. */
 const ISTA_ABL_STATE = {
   none: { cls: 'irst-none', label: 'not called' },
@@ -159,6 +165,20 @@ function istaAblWindow(host, ctx) {
   let shown = null;
   /** @type {Function|null} */
   let answer = null;
+  /** @type {Function|null} ends the module at the current step */
+  let refuse = null;
+  /** @type {string} the kind of step waiting for an answer */
+  let asked = '';
+  /** @type {boolean} true while a live frame is up */
+  let live = false;
+  /** @type {boolean} Continue was pressed between two live frames */
+  let leave = false;
+  /** @type {boolean} the next live frame waits for Continue */
+  let hold = false;
+  /** @type {boolean} true while the module may be driving a component */
+  let driving = false;
+  /** @type {number} jobs sent since the window closed */
+  let afterClose = 0;
   /** @type {boolean} true while a job is on the bus */
   let busy = false;
   /** @type {object[]} steps drawn, for Back */
@@ -181,17 +201,39 @@ function istaAblWindow(host, ctx) {
   /** @type {string} */
   let verdict = '';
 
+  /** @returns {boolean} the window was closed or left */
+  const gone = () => closed || !host.isConnected;
+
   const engine = new AblEngine(graph, {
     job: async (spec) => {
-      busy = true;
-      paint();
+      // A closed module may only go on to end what it is driving.
+      if (gone() && (!driving || ++afterClose > ISTA_ABL_AFTER_CLOSE))
+        throw new AblHalt('the test module was closed');
+      const ends = /^DIAGNOSE_ENDE$/i.test(String(spec.job || ''));
+      const write =
+        !ends && typeof isWriteJob === 'function' && isWriteJob(spec.job);
+      const before = driving;
+      // Never repeat a command unasked: the next live frame waits.
+      if (write) driving = hold = true;
+      // A live frame stays up while its next values are read.
+      busy = !live;
+      if (busy) paint();
       try {
-        return ctx.runner && typeof ctx.runner.job === 'function'
-          ? await ctx.runner.job(spec)
-          : null;
+        const r =
+          ctx.runner && typeof ctx.runner.job === 'function'
+            ? await ctx.runner.job(spec)
+            : null;
+        if (write && r && r.refused) driving = before;
+        if (ends) driving = false;
+        // A closed module ends when one of its commands is declined.
+        if (gone() && r && r.refused)
+          throw new AblHalt('the test module was closed');
+        return r;
       } finally {
-        busy = false;
-        paint();
+        if (busy) {
+          busy = false;
+          paint();
+        }
       }
     },
     module: ctx.runner && ctx.runner.module,
@@ -206,6 +248,7 @@ function istaAblWindow(host, ctx) {
       value: (v) => ask(v),
       hide: async () => {
         shown = null;
+        live = leave = false;
         paint();
       },
     },
@@ -217,11 +260,20 @@ function istaAblWindow(host, ctx) {
    * @returns {Promise<*>} whatever the step's dialog returns
    */
   function ask(what) {
-    return new Promise((resolve) => {
-      if (closed) {
-        resolve(what.kind === 'selection' ? 1 : { quit: true });
+    return new Promise((resolve, reject) => {
+      if (gone()) {
+        // Never answer a question for the technician.
+        if (what.kind === 'message') resolve({ quit: true });
+        else reject(new AblHalt('the test module was closed'));
         return;
       }
+      asked = what.kind;
+      if (what.live && !hold) {
+        askLive(what, resolve);
+        return;
+      }
+      live = leave = hold = false;
+      refuse = reject;
       shown = what;
       picked = null;
       typed = '';
@@ -241,10 +293,41 @@ function istaAblWindow(host, ctx) {
   }
 
   /**
+   * Show a live frame, then let the module read again until Continue.
+   * @param {object} what - the engine's request
+   * @param {Function} resolve
+   * @returns {void}
+   */
+  function askLive(what, resolve) {
+    if (leave) {
+      live = leave = false;
+      resolve({ quit: true });
+      return;
+    }
+    const again = live;
+    live = true;
+    if (again) history[history.length - 1] = what;
+    else history.push(what);
+    if (again && shown && shown._replay) shown._next = what;
+    else {
+      shown = what;
+      if (again) paintLive();
+      else paint();
+    }
+    answer = resolve;
+    setTimeout(() => {
+      if (answer !== resolve) return;
+      answer = null;
+      resolve({ quit: false });
+    }, ISTA_ABL_LIVE_MS);
+  }
+
+  /**
    * Answer the current step with whatever its kind returns.
    * @returns {void}
    */
   function advance() {
+    if (live && !answer) leave = true;
     if (!shown || !answer) return;
     const done = answer;
     answer = null;
@@ -274,7 +357,7 @@ function istaAblWindow(host, ctx) {
         return;
       }
       done({
-        value: typed === '' ? null : Number(typed),
+        value: typed === '' ? null : Number(typed.replace(',', '.')),
         reached: picked === 1,
       });
       return;
@@ -299,6 +382,18 @@ function istaAblWindow(host, ctx) {
     if (!shown || !shown._replay) return;
     shown = shown._next;
     paint();
+  }
+
+  /**
+   * Redraw only the step, so the documents keep their place.
+   * @returns {void}
+   */
+  function paintLive() {
+    if (split) return;
+    const body = host.querySelector('.irabl-proc-b');
+    if (!body) return;
+    body.innerHTML = istaAblStepHtml(shown, {});
+    bar();
   }
 
   /** @returns {void} */
@@ -344,6 +439,7 @@ function istaAblWindow(host, ctx) {
     else body.classList.remove('irabl-replay');
 
     body.querySelectorAll('.irabl-pick').forEach((el) => {
+      if (!replay && picked === Number(el.dataset.pick)) el.classList.add('on');
       el.onclick = () => {
         if (replay) return;
         picked = Number(el.dataset.pick);
@@ -572,7 +668,9 @@ function istaAblWindow(host, ctx) {
     if (answer) {
       const done = answer;
       answer = null;
-      done({ quit: true, cancelled: true });
+      if (asked !== 'message' && refuse)
+        refuse(new AblHalt('the test module was closed'));
+      else done({ quit: true, cancelled: true });
     }
     if (typeof ctx.onClose === 'function') ctx.onClose(verdict);
   }

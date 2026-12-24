@@ -3,7 +3,7 @@
  * timers, input routing, painting and invalidation, activation and focus.
  *
  * - Methods that send messages are generators; use them with `yield*`
- *   from a stand-in so program code runs at the top level.
+ *   from a stand-in.
  * - Window rectangles are kept relative to the parent's client area
  *   (the screen for top-level windows); client rectangles relative to
  *   the window's own corner.
@@ -62,6 +62,7 @@ const WM = {
   GETTEXTLENGTH: 0xe,
   PAINT: 0xf,
   CLOSE: 0x10,
+  QUERYENDSESSION: 0x11,
   QUIT: 0x12,
   ERASEBKGND: 0x14,
   SYSCOLORCHANGE: 0x15,
@@ -391,8 +392,12 @@ class Win32Windows {
     this.windows.set(this.desktop.hwnd, this.desktop);
     this.active = null;
     this.focus = null;
+    /** the window already told that it loses the focus it still has */
+    this.losing = null;
     this.capture = null;
     this.appActive = false;
+    /** whether Alt is down, or was let go, with nothing else pressed */
+    this.altAlone = false;
     /** posted messages */
     this.queue = [];
     /** raw mouse and keyboard events from the page */
@@ -486,11 +491,6 @@ class Win32Windows {
   }
 
   /**
-   * Visible region of a window in screen coordinates.
-   * @param {Win32Window} w
-   * @param {{client?: boolean, clipChildren?: boolean, clipSiblings?: boolean}} o
-   */
-  /**
    * Corner pixels a top-level window leaves to what is under it, in the
    * modern look, where windows have round corners. Screen rectangles.
    */
@@ -523,11 +523,7 @@ class Win32Windows {
     return rgn;
   }
 
-  /**
-   * Where a window's children may show: its client rectangle, and what its
-   * `reach()` adds to that (a workspace whose document windows may also
-   * cover a neighbouring window, which then names it in `coveredBy`).
-   */
+  /** Where a window's children may show: its client rectangle and what its `reach()` adds. */
   showRect(p) {
     const c = this.clientRect(p);
     const more = p.reach ? p.reach() : null;
@@ -549,6 +545,11 @@ class Win32Windows {
     return this.childAt(by, x, y);
   }
 
+  /**
+   * Visible region of a window in screen coordinates.
+   * @param {Win32Window} w
+   * @param {{client?: boolean, clipChildren?: boolean, clipSiblings?: boolean}} o
+   */
   visRegion(w, o = {}) {
     if (w === this.desktop) {
       let rgn = [{ l: 0, t: 0, r: this.screen.w, b: this.screen.h }];
@@ -772,7 +773,9 @@ class Win32Windows {
 
   /** @private Whether a message passes a GetMessage filter. */
   static pass(m, hwnd, lo, hi, wm) {
-    if (hwnd && m.hwnd !== hwnd) {
+    if (hwnd === 0xffffffff) {
+      if (m.hwnd) return false;
+    } else if (hwnd && m.hwnd !== hwnd) {
       const w = wm.win(m.hwnd);
       if (!w) return false;
       let ok = false;
@@ -790,6 +793,8 @@ class Win32Windows {
    * (or without, `remove` false). Yields; returns the message or null.
    */
   *take(hwnd, lo, hi, remove) {
+    const root = hwnd ? this.win(hwnd) : this.desktop;
+    if (!root && hwnd !== 0xffffffff) return null;
     for (let i = 0; i < this.queue.length; i++) {
       const m = this.queue[i];
       if (!this.mine(m)) continue;
@@ -801,7 +806,7 @@ class Win32Windows {
     }
     // input, timers and quitting are the main thread's
     if (this.threadId() !== 0x104) return null;
-    if (this.quit && (!lo || lo <= WM.QUIT) && (!hi || hi >= WM.QUIT)) {
+    if (this.quit) {
       const q = this.quit;
       if (remove) this.quit = null;
       return {
@@ -815,9 +820,8 @@ class Win32Windows {
     }
     while (this.raw.length) {
       const ev = this.raw[0];
-      // working an event out sends messages, and a program may look for
-      // input again while answering one: the event is not ready for that
-      // inner look, and is worked out once
+      // working an event out sends messages, and the program may look for input
+      // again meanwhile; the event is worked out once
       if (ev.cooking) break;
       ev.cooking = true;
       const m = yield* this.cook(ev);
@@ -841,8 +845,8 @@ class Win32Windows {
       this.msgPos = m.pt;
       return m;
     }
-    if (!lo || (lo <= WM.PAINT && hi >= WM.PAINT)) {
-      const p = this.paintCandidate(hwnd ? this.win(hwnd) : this.desktop);
+    if (root && ((!lo && !hi) || (lo <= WM.PAINT && hi >= WM.PAINT))) {
+      const p = this.paintCandidate(root);
       if (p) {
         if (p.ncDirty && !p.upd.length && !p.internalPaint) {
           p.ncDirty = false;
@@ -859,12 +863,17 @@ class Win32Windows {
         };
       }
     }
-    if (!lo || (lo <= WM.TIMER && hi >= WM.TIMER)) {
+    if (root && ((!lo && !hi) || (lo <= WM.TIMER && hi >= WM.TIMER))) {
       const now = this.host.ticks();
-      for (const t of this.timers.values()) {
+      for (const [k, t] of this.timers) {
         if (t.next > now) continue;
-        if (hwnd && t.hwnd !== hwnd) continue;
-        if (remove) t.next = now + t.ms;
+        const m = { hwnd: t.hwnd, msg: WM.TIMER };
+        if (!Win32Windows.pass(m, hwnd, lo, hi, this)) continue;
+        if (remove) {
+          t.next = now + t.ms;
+          this.timers.delete(k);
+          this.timers.set(k, t);
+        }
         return {
           hwnd: t.hwnd,
           msg: WM.TIMER,
@@ -904,7 +913,8 @@ class Win32Windows {
     const pt = { x: ev.x ?? this.cursorPos.x, y: ev.y ?? this.cursorPos.y };
     if (ev.cooked) return ev.cooked;
     if (ev.type === 'keydown' || ev.type === 'keyup') {
-      const alt = !!(this.keys[0x12] & 0x80) || ev.alt;
+      // a character typed with the Mac's Option key is no Alt keystroke
+      const alt = !ev.typed && (!!(this.keys[0x12] & 0x80) || ev.alt);
       const target = this.focus || this.active;
       if (!target) return null;
       const sys = alt || (!this.focus && ev.vk !== undefined);
@@ -980,8 +990,7 @@ class Win32Windows {
       if (ma === 1 || ma === 2 || !ma) yield* this.activate(top, 2);
       if (ma === 4 || ma === 2) return null;
     } else if (btnDown && !this.capture && top === this.active) {
-      // a press inside a document window of an active frame still asks, so
-      // that the document window under the pointer becomes the current one
+      // a press inside a document window still asks, so that it becomes the current one
       let doc = target;
       while (doc && !(doc.ex & 0x40)) doc = doc.parent;
       if (doc) {
@@ -1025,14 +1034,13 @@ class Win32Windows {
     } else msg = msgDown[1];
     if (nc && msg !== WM.MOUSEWHEEL) msg = msg - WM.MOUSEMOVE + WM.NCMOUSEMOVE;
     if (msg !== WM.MOUSEWHEEL && !this.capture) {
-      const sc = yield* this.send(
+      yield* this.send(
         target,
         WM.SETCURSOR,
         target.hwnd,
         (ht & 0xffff) |
           ((ev.type === 'mousemove' ? WM.MOUSEMOVE : msgDown[0]) << 16)
       );
-      void sc;
     }
     let wp;
     let lp;
@@ -1103,6 +1111,11 @@ class Win32Windows {
   /** @private Update key state and the cursor once a message is removed. */
   commitInput(ev, m) {
     this.cursorPos = m.pt;
+    if (ev.type === 'keydown' && ev.vk === 0x12) {
+      const other = (this.keys[0x10] | this.keys[0x11]) & 0x80;
+      if (!(this.keys[0x12] & 0x80)) this.altAlone = !other;
+    } else if (ev.type === 'keydown' || ev.type === 'mousedown')
+      this.altAlone = false;
     if (ev.type === 'keydown')
       this.keys[ev.vk] = 0x80 | ((this.keys[ev.vk] & 1) ^ 1);
     else if (ev.type === 'keyup') this.keys[ev.vk] &= 1;
@@ -1238,6 +1251,7 @@ class Win32Windows {
 
   /** Remove a client rectangle (or all) from the update region. */
   validate(w, rc) {
+    w.beganPaint = true;
     if (!rc) {
       w.upd = [];
       w.erase = false;
@@ -1435,9 +1449,8 @@ class Win32Windows {
   /** ShowWindow. Yields; returns whether it was visible before. */
   *show(w, cmd) {
     const was = !!(w.style & WS.visible);
-    // a document window on screen is minimised, maximised and restored
-    // inside its workspace
-    if (was && this.showChild && w.ex & 0x40 && (yield* this.showChild(w, cmd)))
+    // a document window is minimised, maximised and restored inside its workspace
+    if (this.showChild && w.ex & 0x40 && (yield* this.showChild(w, cmd)))
       return was;
     let flags = SWP.noSize | SWP.noMove | SWP.noZOrder;
     let show = true;
@@ -1460,18 +1473,19 @@ class Win32Windows {
       case 3: {
         flags = SWP.showWindow | SWP.frameChanged;
         if (!w.restore) w.restore = { x: w.x, y: w.y, w: w.w, h: w.h };
+        w.restoreMax = false;
         w.style = (w.style & ~WS.minimize) | WS.maximize;
-        const sw = this.screen.w;
-        const sh = this.screen.h;
-        const b = w.style & WS.thickFrame ? 4 : 3;
+        const r = this.maxRect(w);
         yield* this.send(w, WM.SHOWWINDOW, 1, 0);
-        yield* this.setPos(w, 0, -b, -b, sw + 2 * b, sh + 2 * b, flags);
+        yield* this.setPos(w, 0, r.x, r.y, r.w, r.h, flags);
         yield* this.sizeMsg(w, 2);
         return was;
       }
       case 9:
       case 1:
       case 10:
+        if (w.style & WS.minimize && w.restoreMax)
+          return yield* this.show(w, 3);
         flags |= SWP.showWindow;
         if (w.style & (WS.minimize | WS.maximize) && w.restore) {
           const r = w.restore;
@@ -1512,6 +1526,31 @@ class Win32Windows {
     return was;
   }
 
+  /** @private Where a maximised window goes: over the screen, or its parent's client area. */
+  maxRect(w) {
+    const c = (w.parent || this.desktop).cl;
+    const b = w.style & WS.thickFrame ? 4 : 3;
+    return { x: -b, y: -b, w: c.r - c.l + 2 * b, h: c.b - c.t + 2 * b };
+  }
+
+  /**
+   * Ask a window for its smallest and largest size when dragged. Yields.
+   * @returns {Generator<any, {minW: number, minH: number, maxW: number, maxH: number}>}
+   */
+  *trackSize(w) {
+    const m = this.host.mem;
+    const mm = this.host.heap.alloc(40);
+    const sw = this.screen.w;
+    const sh = this.screen.h;
+    [0, 0, sw, sh, -4, -4, 112, 27, sw + 8, sh + 8].forEach((v, i) =>
+      m.w32(mm + 4 * i, v)
+    );
+    yield* this.send(w, WM.GETMINMAXINFO, 0, mm);
+    const [minW, minH, maxW, maxH] = [24, 28, 32, 36].map((o) => m.r32(mm + o));
+    this.host.heap.free(mm);
+    return { minW, minH, maxW, maxH };
+  }
+
   /** @private WM_SIZE with the current client size. */
   *sizeMsg(w, type) {
     const cw = w.cl.r - w.cl.l;
@@ -1526,7 +1565,7 @@ class Win32Windows {
    * @param {number} how - 1 activated, 2 by a click
    */
   *activate(w, how = 1) {
-    if (w && w.destroyed) return;
+    if (w && (w.destroyed || w === this.desktop)) return;
     if (w === this.active) {
       if (w && how) this.zToTop(w);
       return;
@@ -1540,9 +1579,18 @@ class Win32Windows {
       this.host.heap.free(st);
       if (r) return;
     }
+    if (w && w.destroyed) return;
     if (old && !old.destroyed) {
       yield* this.send(old, WM.NCACTIVATE, 0, 0);
       yield* this.send(old, WM.ACTIVATE, 0, w ? w.hwnd : 0);
+    }
+    if (w && w.destroyed) {
+      // the one before it was told it is inactive, so choose again
+      if (this.active === old) {
+        this.active = null;
+        yield* this.activateNext(w);
+      }
+      return;
     }
     this.active = w;
     if (!this.appActive && w) {
@@ -1554,9 +1602,11 @@ class Win32Windows {
       for (const t of [...this.desktop.children])
         yield* this.send(t, WM.ACTIVATEAPP, 0, 0);
     }
-    if (!w) return;
+    // what it was told may have destroyed it or activated another
+    if (!w || w.destroyed || this.active !== w) return;
     this.zToTop(w);
     yield* this.send(w, WM.NCACTIVATE, 1, 0);
+    if (w.destroyed || this.active !== w) return;
     yield* this.send(
       w,
       WM.ACTIVATE,
@@ -1597,27 +1647,38 @@ class Win32Windows {
 
   /** SetFocus. Yields; returns the window that had it. */
   *setFocus(w) {
-    const old = this.focus;
-    if (w === old) return old;
+    const first = this.focus;
+    if (w === first) return first;
+    let old = first;
     if (w) {
       const top = this.topLevel(w);
-      if (top !== this.active && this.isTopLevel(top))
+      if (top !== this.active && this.isTopLevel(top)) {
+        // the loser hears of it before the activation, and only once
+        if (old && this.losing !== old) {
+          this.losing = old;
+          yield* this.send(old, WM.KILLFOCUS, w.hwnd, 0);
+        }
         yield* this.activate(top, 1);
+        old = this.focus;
+        if (w === old || w.destroyed) return first;
+      }
       for (const h of this.hooks.filter((x) => x.type === 5)) {
         const r = yield this.host.callback(h.proc, [
           9,
           w.hwnd,
           old ? old.hwnd : 0,
         ]);
-        if (r) return old;
+        if (r) return first;
       }
     }
     this.focus = w;
-    if (old && !old.destroyed)
+    const told = this.losing;
+    this.losing = null;
+    if (old && old !== told && !old.destroyed)
       yield* this.send(old, WM.KILLFOCUS, w ? w.hwnd : 0, 0);
     if (w && this.focus === w && !w.destroyed)
       yield* this.send(w, WM.SETFOCUS, old ? old.hwnd : 0, 0);
-    return old;
+    return first;
   }
 
   /** SetCapture / ReleaseCapture. Yields. */
@@ -1658,7 +1719,8 @@ class Win32Windows {
       w.id = a.menu;
     } else {
       w.parent = this.desktop;
-      w.owner = parent ? this.topLevel(parent) : null;
+      w.owner =
+        parent && parent !== this.desktop ? this.topLevel(parent) : null;
       w.menu = a.menu;
       if (!(w.style & WS.popup)) w.style |= WS.clipSiblings | WS.caption;
       w.style |= WS.clipSiblings;
@@ -1728,16 +1790,8 @@ class Win32Windows {
         return null;
       }
     }
-    if (!(w.style & WS.child) || w.style & WS.thickFrame) {
-      const mm = host.heap.alloc(40);
-      const sw = this.screen.w;
-      const sh = this.screen.h;
-      [0, 0, sw, sh, -4, -4, 112, 27, sw + 8, sh + 8].forEach((v, i) =>
-        m.w32(mm + 4 * i, v)
-      );
-      yield* this.send(w, WM.GETMINMAXINFO, 0, mm);
-      host.heap.free(mm);
-    }
+    if (!(w.style & WS.child) || w.style & WS.thickFrame)
+      yield* this.trackSize(w);
     const ok = yield* this.send(w, WM.NCCREATE, 0, cs);
     if (!ok || w.destroyed) {
       host.heap.free(cs);
@@ -1768,6 +1822,12 @@ class Win32Windows {
       if (a.style & WS.maximize) yield* this.show(w, 3);
       else if (a.style & WS.minimize) yield* this.show(w, 6);
       else yield* this.show(w, 5);
+    } else if (a.style & WS.maximize && !w.destroyed) {
+      // hidden, it already has the place it is shown in
+      w.restore = { x: w.x, y: w.y, w: w.w, h: w.h };
+      const to = this.maxRect(w);
+      const quiet = SWP.noZOrder | SWP.noActivate | SWP.frameChanged;
+      yield* this.setPos(w, 0, to.x, to.y, to.w, to.h, quiet);
     }
     return w.destroyed ? null : w;
   }
@@ -1825,6 +1885,7 @@ class Win32Windows {
     for (const [k, t] of this.timers)
       if (t.hwnd === w.hwnd) this.timers.delete(k);
     this.queue = this.queue.filter((q) => q.hwnd !== w.hwnd);
+    if (w.ownDC) this.host.closeHandle(w.ownDC);
     if (this.active === w) this.active = null;
     if (this.focus === w) this.focus = null;
     if (this.capture === w) this.capture = null;

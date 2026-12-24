@@ -23,13 +23,18 @@
 let _ecuGroupIndexP = null;
 
 /**
- * The list of shipped address groups, fetched once; null if none.
+ * The list of shipped address groups, fetched once; null if the fetch fails.
  * @returns {Promise<{groups?: string[]}|null>}
  */
 const ecuGroupIndex = () =>
   (_ecuGroupIndexP ??= fetch('data/groups/index.json')
     .then((r) => (r.ok ? r.json() : null))
-    .catch(() => null));
+    .catch(() => null)
+    .then((idx) => {
+      // a failed fetch is tried again next time
+      if (!idx) _ecuGroupIndexP = null;
+      return idx;
+    }));
 
 /**
  * Ask the module's address group which variant the car has, before the
@@ -56,7 +61,11 @@ async function irResolveGroupVariant(ecu) {
     return;
   }
   const idx = await ecuGroupIndex();
-  if (!idx || !(idx.groups || []).includes(g)) {
+  if (!idx) {
+    ecu._variantSource = 'unavailable';
+    return;
+  }
+  if (!(idx.groups || []).includes(g)) {
     ecu._variantSource = 'nogroup';
     return;
   }
@@ -236,6 +245,7 @@ async function showEcu(
   if (window.cableReady) await window.cableReady.catch(() => {});
 
   await irResolveGroupVariant(ecu);
+  if (!_mine()) return;
   // Name the identified module in the header and crumb.
   if (ecu._sgbdBase && ecu._sgbdBase !== ecu.sgbd) {
     const ch = await api(`/api/chassis/${chassisId}`).catch(() => null);
@@ -287,10 +297,12 @@ async function showEcu(
   }
 
   const back = () => backToModules(chassisId);
+  // another module was opened meanwhile
+  if (!_mine()) return;
   const took =
     typeof ipoProgramOpen === 'function' &&
     (await ipoProgramOpen(ecu, grid, back, openMenu, openScreen, pressKey));
-  if (took) return;
+  if (took || !_mine()) return;
 
   // No runnable script: INPA has no screen for this ECU.
   grid.className = 'results-panel';
@@ -299,7 +311,6 @@ async function showEcu(
       'Its jobs are shipped in ecus/ but INPA draws no UI for it.'
   );
   sbLeft.textContent = 'no screen';
-  if (!_mine()) return;
   setActions([
     { key: 'Escape', keyLabel: 'Esc', label: 'Back', kind: 'back', fn: back },
   ]);

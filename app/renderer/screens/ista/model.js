@@ -4,7 +4,7 @@
  * Tab labels are BMW's exact strings, inconsistencies included; do not tidy them.
  */
 
-/* exported ISTA_TABS istaRouteParse istaRouteBuild istaFavourites
+/* exported istaBodyLabel istaBuildDate ISTA_TABS istaRouteParse istaRouteBuild istaFavourites
    istaFavouriteToggle istaIsFavourite istaCarBits istaTab istaSub
    istaSubsOf istaFirstSub istaSub3 istaSubs3Of istaFirstSub3 istaLeaf
    ISTA_BOTTOM istaBottomFor */
@@ -729,6 +729,64 @@ function istaFavouriteToggle(tab, sub, sub3) {
   return pinned;
 }
 
+/** How long a load that gave nothing is kept before it is tried again, in ms. */
+const ISTA_MISS_HOLD_MS = 15000;
+
+/**
+ * Load a file once per key. A load that gave nothing is not kept for good:
+ * it is tried again after a while.
+ * @param {Map<string, {missed: number, got: Promise<*>}>} cache
+ * @param {string} key
+ * @param {() => Promise<*>|*} load - gives null, or throws, when there is nothing
+ * @returns {Promise<*>} null when there is nothing
+ */
+function istaLoadKept(cache, key, load) {
+  const kept = cache.get(key);
+  if (kept && (!kept.missed || Date.now() - kept.missed < ISTA_MISS_HOLD_MS))
+    return kept.got;
+  const rec = { missed: 0, got: null };
+  rec.got = Promise.resolve()
+    .then(load)
+    .then(
+      (v) => (v == null ? null : v),
+      () => null
+    )
+    .then((v) => {
+      if (v === null) rec.missed = Date.now();
+      return v;
+    });
+  cache.set(key, rec);
+  return rec.got;
+}
+
+/**
+ * A body code as the parts catalogue names it; the code itself when unknown.
+ * @param {string|null|undefined} code
+ * @returns {string}
+ */
+function istaBodyLabel(code) {
+  const parts = globalThis.etk;
+  if (!code) return '';
+  return parts && typeof parts.bodyLabel === 'function'
+    ? parts.bodyLabel(code)
+    : String(code);
+}
+
+/**
+ * A build date (YYYYMM, YYYYMMDD or a year alone) as "MM/YYYY" or the year.
+ * @param {string|number|null|undefined} prod
+ * @returns {string}
+ */
+function istaBuildDate(prod) {
+  const d = String(prod || '');
+  if (!/^\d{4}/.test(d)) return '';
+  if (!/^\d{6}/.test(d)) return d.slice(0, 4);
+  const parts = globalThis.etk;
+  return parts && typeof parts.etkYearMonth === 'function'
+    ? parts.etkYearMonth(d)
+    : `${d.slice(4, 6)}/${d.slice(0, 4)}`;
+}
+
 /**
  * The banner's one-line car description, without the chassis.
  * @param {object|null} car - a GarageCar
@@ -736,12 +794,8 @@ function istaFavouriteToggle(tab, sub, sub3) {
  */
 function istaCarBits(car) {
   if (!car) return '';
-  const date =
-    car.prod && typeof etkYearMonth === 'function'
-      ? etkYearMonth(String(car.prod))
-      : '';
-  const body =
-    car.body && typeof bodyLabel === 'function' ? bodyLabel(car.body) : '';
+  const date = istaBuildDate(car.prod);
+  const body = istaBodyLabel(car.body);
   return [car.model, body, car.motor, date].filter(Boolean).join(' · ');
 }
 
@@ -753,6 +807,7 @@ if (typeof window !== 'undefined') {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
+    istaLoadKept,
     ISTA_TABS,
     ISTA_HOME_TAB,
     ISTA_HOME_SUB,

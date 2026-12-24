@@ -1,8 +1,9 @@
 /**
  * @file The CLI's cache directory: $XDG_CACHE_HOME/bmweb-cli or ~/.cache/bmweb-cli.
  */
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 /** A cached file older than this is refreshed. */
 export const CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -18,6 +19,26 @@ export function cacheDir(env: NodeJS.ProcessEnv = process.env): string {
       ? env.XDG_CACHE_HOME
       : join(homedir(), '.cache');
   return join(base, 'bmweb-cli');
+}
+
+/**
+ * Write a cached file whole; a cache that cannot be written is skipped.
+ * @param file
+ * @param bytes
+ */
+export function writeCached(file: string, bytes: Uint8Array): void {
+  const part = `${file}.${process.pid}.part`;
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(part, bytes);
+    renameSync(part, file);
+  } catch {
+    try {
+      rmSync(part, { force: true });
+    } catch {
+      /* nothing was written */
+    }
+  }
 }
 
 /**

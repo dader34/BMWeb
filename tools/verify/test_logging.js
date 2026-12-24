@@ -56,6 +56,16 @@ assert.strictEqual(logParseNumber('13.8'), 13.8);
 assert.strictEqual(logParseNumber('13.8 V'), 13.8, 'unit suffix ignored');
 assert.strictEqual(logParseNumber('-40.0 °C'), -40);
 assert.strictEqual(logParseNumber('1013'), 1013);
+for (const notNumber of [
+  '12.03.2005',
+  '14:35:10',
+  '01 2F A4',
+  '1/min',
+  [18, 52],
+])
+  assert.strictEqual(logParseNumber(notNumber), null, String(notNumber));
+assert.strictEqual(logParseNumber('5 1/min'), 5, 'a unit may hold digits');
+assert.strictEqual(logParseNumber('2. Gang'), 2);
 assert.strictEqual(logParseNumber('12,5'), 12.5, 'German decimal comma');
 assert.strictEqual(logParseNumber(42), 42, 'already a number');
 assert.strictEqual(logParseNumber('1.5e3'), 1500);
@@ -289,6 +299,27 @@ function fakeApi(opts = {}) {
     'the failing job was tried once, then dropped'
   );
   ok('a failing job leaves the rotation');
+
+  // a selection changed mid-run is what gets polled next
+  const sent4 = fakeApi();
+  const st4 = new LogStore(60000);
+  const s4 = new LogScheduler({
+    targets: targets.slice(0, 1),
+    store: st4,
+    gapMs: 0,
+  });
+  s4.start();
+  while (sent4.length < 2) await new Promise((r) => setImmediate(r));
+  s4.targets = targets.slice(3);
+  const mark = sent4.length;
+  while (sent4.length < mark + 6) await new Promise((r) => setImmediate(r));
+  await s4.stop();
+  const later = sent4.slice(mark + 1).map((c) => c.job);
+  assert.ok(
+    later.length >= 5 && later.every((j) => j === 'STATUS_D'),
+    `after the change: ${later.join(' ')}`
+  );
+  ok('a running log follows a changed selection');
 
   // stop() is final: no call may land after it
   const before = sent2.length;

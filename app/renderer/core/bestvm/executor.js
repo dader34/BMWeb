@@ -56,6 +56,24 @@ const FLAG_OVERFLOW = 8;
 /** `jt target, 32` aliases the unmapped trap bit 0. */
 const TRAP_BIT_ALIAS_UNMAPPED = 32;
 
+/** Trap bit of interface error IFH-0001; the errors up to IFH-0016 follow in order. */
+const TRAP_IFH_FIRST = 11;
+/** The last interface error with a trap bit of its own. */
+const TRAP_IFH_LAST = 16;
+/** Clock time one `ticks` read takes on the job's own clock, ms. */
+const TICK_READ_MS = 1;
+
+/**
+ * The trap bit of an interface error, or -1 when it has none.
+ * @param {*} err - An error with an `ifh` code such as 'IFH-0009'.
+ * @returns {number}
+ */
+function ifhTrapBit(err) {
+  const m = /^IFH-(\d{4})$/.exec((err && err.ifh) || '');
+  const n = m ? Number(m[1]) : 0;
+  return n >= 1 && n <= TRAP_IFH_LAST ? TRAP_IFH_FIRST + n - 1 : -1;
+}
+
 /** Interface name `xtype` reports; SGBDs branch on it. */
 const INTERFACE_TYPE = 'OBD';
 
@@ -1025,7 +1043,19 @@ Object.assign(Best2Vm.prototype, {
           comm = { ...(comm || {}), waitMs: this.pendingWaitMs };
           this.pendingWaitMs = 0;
         }
-        const ans = this.send(Array.from(req), comm) || [];
+        let ans;
+        try {
+          ans = this.send(Array.from(req), comm) || [];
+        } catch (e) {
+          // An interface error the job masked sets its trap bit and leaves
+          // the register as it was; any other ends the job.
+          const bit = ifhTrapBit(e);
+          if (bit < 0 || !((this.trapMask >>> bit) & 1)) throw e;
+          this.passTime(e.elapsedMs);
+          this.trapBit = bit;
+          return;
+        }
+        this.passTime(ans.elapsedMs);
         if (ans.length > this.arraySize) {
           // Never half-store an oversized answer.
           throw new VmError(
@@ -1070,9 +1100,11 @@ Object.assign(Best2Vm.prototype, {
           }
         }
         if (words.length >= 2 && words[0] > 0 && words[0] <= COMM_CONCEPT_MAX) {
+          // New parameters keep the repeat count; the answer length goes
+          // back to the concept's own until the next `xawlen`.
+          const repeats = this.comm ? this.comm.repeats : undefined;
           this.comm = Best2Codec.decodeCommParams(words);
-          if (this.answerLen) this.comm.answerLen = this.answerLen;
-          if (this.repeats !== undefined) this.comm.repeats = this.repeats;
+          if (repeats !== undefined) this.comm.repeats = repeats;
         }
         return;
       }
@@ -1126,13 +1158,17 @@ Object.assign(Best2Vm.prototype, {
         return;
       }
       case 'ticks': {
-        // wall clock, ms
-        this.store(A, (this.now ? this.now.getTime() : Date.now()) >>> 0);
+        // ms; on the job's own clock each read takes a moment, owed to the wire
+        if (this.now) {
+          this.elapsedMs += TICK_READ_MS;
+          this.pendingWaitMs = (this.pendingWaitMs || 0) + TICK_READ_MS;
+        }
+        this.store(A, this.clock().getTime() >>> 0);
         return;
       }
       case 'date': {
-        // dd.MM.yyyy; this.now keeps replays identical
-        const d = this.now || new Date();
+        // dd.MM.yyyy
+        const d = this.clock();
         this.storeText(
           A,
           `${twoDigits(d.getDate())}.${twoDigits(d.getMonth() + 1)}.${d.getFullYear()}`
@@ -1140,7 +1176,7 @@ Object.assign(Best2Vm.prototype, {
         return;
       }
       case 'time': {
-        const d = this.now || new Date();
+        const d = this.clock();
         this.storeText(
           A,
           `${twoDigits(d.getHours())}:${twoDigits(d.getMinutes())}:${twoDigits(d.getSeconds())}`
@@ -1149,17 +1185,19 @@ Object.assign(Best2Vm.prototype, {
       }
       case 'wait': {
         // Seconds; the transport waits before the next exchange.
-        this.pendingWaitMs =
-          (this.pendingWaitMs || 0) + this.val(A) * MS_PER_SECOND;
+        const ms = this.val(A) * MS_PER_SECOND;
+        this.pendingWaitMs = (this.pendingWaitMs || 0) + ms;
+        this.elapsedMs += ms;
         return;
       }
       case 'waitex': {
         // milliseconds
         this.pendingWaitMs = (this.pendingWaitMs || 0) + this.val(A);
+        this.elapsedMs += this.val(A);
         return;
       }
       case 'generr': {
-        // Raise an error into the trap register (the trap mask is not modelled).
+        // Raise an error into the trap register.
         this.trapBit = this.val(A) || TRAP_USER;
         return;
       }
@@ -1185,18 +1223,23 @@ Object.assign(Best2Vm.prototype, {
           const v = raw[i] | (raw[i + 1] << 8);
           al.push(v & 0x8000 ? v - 0x10000 : v);
         }
-        this.answerLen = al;
         this.comm = Object.assign({}, this.comm || {}, { answerLen: al });
         return;
       }
       case 'xreps': {
         // resend count for unanswered telegrams, passed to the transport
         const n = this.val(A) >>> 0;
-        this.repeats = n;
         this.comm = Object.assign({}, this.comm || {}, { repeats: n });
         return;
       }
       case 'xconnect':
+        // The interface starts over: no repeats, the concept's own answer
+        // length; the protocol set last stays.
+        if (this.comm) {
+          this.comm = Object.assign({}, this.comm, { repeats: 0 });
+          delete this.comm.answerLen;
+        }
+        return;
       case 'xhangup':
       case 'xstopf':
       case 'xkeyb':
@@ -1241,5 +1284,6 @@ if (typeof module !== 'undefined' && module.exports) {
     negateU32,
     toInt32,
     twoDigits,
+    ifhTrapBit,
   };
 }

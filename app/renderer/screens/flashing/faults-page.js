@@ -279,7 +279,8 @@ async function fbFaultsClear() {
   fbSetStatus(`Clearing the ${name}'s fault memory...`);
   fbFaultsPaint();
   try {
-    await fbFaultsRunner()(sgbd, 'FS_LOESCHEN', '');
+    const r = await fbFaultsRunner()(sgbd, 'FS_LOESCHEN', '');
+    if (!fbFaultsJobOk(r)) throw new Error(`the ${name} refused`);
     fbSetStatus(`${name} fault memory cleared`);
   } catch (e) {
     fbFaults.error = `could not clear: ${fbDescribeError(e)}`;

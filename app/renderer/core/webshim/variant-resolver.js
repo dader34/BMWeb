@@ -47,7 +47,11 @@ const GROUP_MISS_TTL_MS = 15000;
 function loadGroupCode(name) {
   const key = String(name).toLowerCase();
   if (!groupCodeCache.has(key)) {
-    groupCodeCache.set(key, webFetchGz(`data/groups/${key}.json.gz`));
+    const p = webFetchGz(`data/groups/${key}.json.gz`);
+    groupCodeCache.set(key, p);
+    // Retry a failed fetch next time.
+    const forget = () => groupCodeCache.delete(key);
+    p.then((code) => code || forget(), forget);
   }
   return groupCodeCache.get(key);
 }
@@ -62,7 +66,10 @@ async function webIsGroup(name) {
     groupNamesPromise = webFetchJson('data/groups/index.json').then(
       (d) =>
         new Set(((d && d.groups) || []).map((g) => String(g).toLowerCase())),
-      () => new Set()
+      () => {
+        groupNamesPromise = null; // retry next time
+        return new Set();
+      }
     );
   }
   return (await groupNamesPromise).has(String(name).toLowerCase());
@@ -75,6 +82,8 @@ async function webIsGroup(name) {
 function loadGroupVariants() {
   if (!groupVariantsPromise) {
     groupVariantsPromise = webFetchJson('data/groups/variants.json');
+    // Retry a failed fetch next time.
+    groupVariantsPromise.catch(() => (groupVariantsPromise = null));
   }
   return groupVariantsPromise;
 }
@@ -144,12 +153,14 @@ function noteResolve(key, path, extra) {
 }
 
 /**
- * Resolve a group to its SGBD over the live bus.
+ * Resolve a group to its SGBD over the live bus. The whole probe holds the
+ * bus lock, so its telegrams never mix with another job's.
  * @param {string} groupName - d_xxxx.
+ * @param {ExchangeFn} [exchange] - The raw exchange, when the caller holds the bus lock.
  * @returns {Promise<string|null>} Lowercased SGBD name, or null when
  *   unresolved; never a guess.
  */
-async function webResolveVariant(groupName) {
+async function webResolveVariant(groupName, exchange) {
   const key = String(groupName).toLowerCase();
   if (groupVariantCache.has(key)) return groupVariantCache.get(key);
   const missedAt = groupMissCache.get(key);
@@ -167,8 +178,9 @@ async function webResolveVariant(groupName) {
 
   let sets;
   const tally = newTally();
-  try {
-    const r = await driveJobOverBus(
+  // Each pass builds a fresh VM, so no shared data carries between passes.
+  const probe = (wire) =>
+    driveJobOverBus(
       (send, now) =>
         new Best2Vm(code, {
           tables,
@@ -181,8 +193,15 @@ async function webResolveVariant(groupName) {
         }),
       'IDENTIFIKATION',
       '',
-      tally
+      tally,
+      wire
     );
+  try {
+    const r = exchange
+      ? await probe(exchange)
+      : await withBusLock(() =>
+          probe((out, comm) => webBusRawExchange(out, comm))
+        );
     sets = r.sets;
   } catch (e) {
     noteResolve(key, 'probe-error', {

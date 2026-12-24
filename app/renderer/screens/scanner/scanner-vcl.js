@@ -360,6 +360,8 @@ async function scannerOpenForm(win, cls, bind) {
   if (bind) hooks = bind(ctl, () => closer && closer(), layer) || null;
   // Leaving the screen stops the work and closes the form.
   const away = () => {
+    // the app stays on this screen while a unit is written
+    if (typeof navLocked === 'function' && navLocked()) return;
     leaving = true;
     if (hooks && hooks.cancel) hooks.cancel();
     if (closer) closer();

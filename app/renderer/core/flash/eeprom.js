@@ -33,13 +33,11 @@ async function dumpEeprom(client, opts = {}) {
 }
 
 /**
- * Write bytes to the EEPROM and verify by reading back.
- * @param {object} client - fastFlashWire.Client (v15+ body).
- * @param {number} at - 0..0xFFF
- * @param {number[]|Uint8Array} bytes - 1..25
- * @returns {Promise<void>}
+ * Throw unless the write fits one queue, the part and one page.
+ * @param {number} at
+ * @param {number[]|Uint8Array} bytes
  */
-async function writeEeprom(client, at, bytes) {
+function checkWrite(at, bytes) {
   const n = bytes ? bytes.length : 0;
   if (n < 1 || n > EE_WMAX)
     throw new Error(
@@ -49,6 +47,18 @@ async function writeEeprom(client, at, bytes) {
     throw new Error(`EEPROM write at ${at}+${n}: past the part's end`);
   if ((at % EE_WPAGE) + n > EE_WPAGE)
     throw new Error(`EEPROM write at ${at}+${n}: would cross the 32-byte page`);
+}
+
+/**
+ * Write bytes to the EEPROM and verify by reading back.
+ * @param {object} client - fastFlashWire.Client (v15+ body).
+ * @param {number} at - 0..0xFFF
+ * @param {number[]|Uint8Array} bytes - 1..25
+ * @returns {Promise<void>}
+ */
+async function writeEeprom(client, at, bytes) {
+  checkWrite(at, bytes);
+  const n = bytes.length;
   const off = (EE_WINDOW | at) >>> 0;
   const payload = [
     (off >>> 24) & 0xff,
@@ -140,13 +150,15 @@ function isnWrites(img, oldIsn, newIsn) {
 }
 
 /**
- * Apply write ops in order, each verified; returns the count applied.
+ * Apply write ops in order, each verified; returns the count applied. Nothing is written when any op is not writable.
  * @param {object} client
  * @param {{at: number, bytes: number[]|Uint8Array}[]} ops
  * @param {{progress?: (done: number, total: number) => void}} [opts]
  * @returns {Promise<number>}
  */
 async function applyWrites(client, ops, opts = {}) {
+  // Refuse the whole set before the first write, so no part of it lands alone.
+  for (const op of ops) checkWrite(op.at, op.bytes);
   let done = 0;
   for (const op of ops) {
     await writeEeprom(client, op.at, op.bytes);

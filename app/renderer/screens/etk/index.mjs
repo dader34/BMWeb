@@ -14,3 +14,4 @@ export {
 export { decodeVin, loadVinIndex } from './vin.mjs';
 export { loadVehicles, etkChassisList, loadEtk } from './data.mjs';
 export { showVinDecoder, etkMatchVariant } from './identify.mjs';
+export { bodyLabel, etkYearMonth } from './labels.mjs';

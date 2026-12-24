@@ -133,7 +133,11 @@ async function expertModuleScreen(chassisId, m, back, scan) {
         keyLabel: 'F2',
         kind: 'navAction',
         label: `Apply (${n})`,
-        fn: () => treeReview(built, state, label),
+        fn: () =>
+          treeReview(built, state, label, (results) => {
+            treeKeepWritten(scan, results);
+            draw();
+          }),
       });
       acts.push({
         key: '3',

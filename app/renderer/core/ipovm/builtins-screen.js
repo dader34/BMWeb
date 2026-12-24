@@ -8,12 +8,6 @@
 /** A unit result key. */
 const IPO_UNIT_KEY_RE = /(_EINH|_EINHEIT)$/;
 
-/** analogout's format: "<width>.<decimals>". */
-const IPO_ANALOG_FMT_RE = /^(\d+)\.(\d+)$/;
-
-/** Most decimals toFixed() accepts. */
-const IPO_MAX_DECIMALS = 20;
-
 /** Bytes per line of INPA's hexdump. */
 const IPO_HEXDUMP_LINE = 16;
 
@@ -34,9 +28,15 @@ function bSetTitle(vm, stack) {
  */
 function bSetitem(vm, stack) {
   const ints = allInts(stack);
-  const nr = ints.length ? ints[0] : null;
-  const cap = stack.find(isPlainStr);
-  const on = ints.length > 1 ? ints[ints.length - 1] : null;
+  const liveNr = liveInt(vm, stack, 0);
+  const liveOn = liveInt(vm, stack, 2);
+  const nr = liveNr != null ? liveNr : ints.length ? ints[0] : null;
+  const cap =
+    liveNr != null && stack.length > 1
+      ? asStr(stack[1])
+      : stack.find(isPlainStr);
+  const on =
+    liveOn != null ? liveOn : ints.length > 1 ? ints[ints.length - 1] : null;
   if (nr != null) vm.out.items.push({ nr, label: cap, on, fromSetitem: true });
 }
 
@@ -64,7 +64,10 @@ function bSetscreen(vm, stack, item) {
     vm.out.screen = tgt;
     if (item) item.screen = tgt;
     const flags = stack.filter((x) => isPlainInt(x) || typeof x === 'boolean');
-    vm.out.screenFrequent = flags.length ? !!flags[flags.length - 1] : false;
+    const flag = liveInt(vm, stack, 1);
+    if (flag != null) vm.out.screenFrequent = !!flag;
+    else
+      vm.out.screenFrequent = flags.length ? !!flags[flags.length - 1] : false;
   }
 }
 
@@ -108,11 +111,17 @@ function bUserboxClear(vm) {
 }
 
 /**
- * The foreground/background colours: the last two integer arguments.
+ * The foreground/background colours: two arguments from `at` in a live call,
+ * else the last two integers.
+ * @param {IpoVm} vm
  * @param {IpoValue[]} stack
+ * @param {number} at - position of the foreground colour
  * @returns {{fg: number, bk: number}|null}
  */
-function ipoColorArgs(stack) {
+function ipoColorArgs(vm, stack, at) {
+  const fg = liveInt(vm, stack, at);
+  const bk = liveInt(vm, stack, at + 1);
+  if (fg != null && bk != null) return { fg, bk };
   const n = allInts(stack);
   if (n.length < 2) return null;
   return { fg: n[n.length - 2], bk: n[n.length - 1] };
@@ -123,7 +132,7 @@ function ipoColorArgs(stack) {
  * @type {IpoBuiltin}
  */
 function bSetcolor(vm, stack) {
-  const c = ipoColorArgs(stack);
+  const c = ipoColorArgs(vm, stack, 0);
   if (c) vm.out.color = c;
 }
 
@@ -132,12 +141,13 @@ function bSetcolor(vm, stack) {
  * @type {IpoBuiltin}
  */
 function bUserboxSetcolor(vm, stack) {
-  const c = ipoColorArgs(stack);
+  const c = ipoColorArgs(vm, stack, 1);
   if (c && vm.userbox) vm.userbox.color = c;
 }
 
 /**
- * userboxftextout(text, row, col): a progress-window line, also printed.
+ * userboxftextout(box, text, row, col, size, attr): a progress-window line,
+ * also printed.
  * @type {IpoBuiltin}
  */
 function bUserboxTextout(vm, stack) {
@@ -148,7 +158,7 @@ function bUserboxTextout(vm, stack) {
       if (vm.onUserbox) vm.onUserbox(vm.userbox);
     }
   }
-  bTextout(vm, stack);
+  ipoTextout(vm, stack, 1);
 }
 
 /**
@@ -175,7 +185,7 @@ function ipoClearRect(vm, rect) {
  * @type {IpoBuiltin}
  */
 function bClearRect(vm, stack) {
-  const n = allInts(stack);
+  const n = intArgs(vm, stack, [0, 1, 2, 3]);
   if (n.length < 4) return;
   ipoClearRect(vm, {
     row: n[0],
@@ -191,21 +201,41 @@ function bClearRect(vm, stack) {
  */
 function bFtextClear(vm, stack) {
   const t = firstText(stack);
-  const n = allInts(stack);
+  const n = intArgs(vm, stack, [1, 2]);
   if (n.length < 2) return;
   const len = t == null ? 1 : Math.max(1, asStr(t).length);
   ipoClearRect(vm, { row: n[0], col: n[1], h: 1, w: len });
 }
 
 /**
- * ftextout(text, row, col): print a literal or a result value; a unit joins
- * its value.
+ * textout / ftextout(text, row, col, ...).
  * @type {IpoBuiltin}
  */
 function bTextout(vm, stack) {
+  ipoTextout(vm, stack, 0);
+}
+
+/**
+ * text(row, col, text).
+ * @type {IpoBuiltin}
+ */
+function bText(vm, stack) {
+  ipoTextout(vm, stack, 2);
+}
+
+/**
+ * Print a literal or a result value at a cell; a unit joins its value.
+ * @param {IpoVm} vm
+ * @param {IpoValue[]} stack
+ * @param {number} textAt - position of the text; row and column follow it, or
+ *   lead when it is last
+ * @returns {void}
+ */
+function ipoTextout(vm, stack, textAt) {
+  const cellAt = textAt === 2 ? 0 : textAt + 1;
   if (vm.onText) {
     const t = firstText(stack);
-    if (t != null && String(t).trim()) vm.onText(asStr(t));
+    if (t != null && asStr(t).trim()) vm.onText(asStr(t));
   }
   let key = null,
     also = [],
@@ -223,9 +253,12 @@ function bTextout(vm, stack) {
       if (key) break;
     }
   }
-  const lit = firstStr(stack);
+  let lit = firstStr(stack);
+  const arg = textAt < stack.length ? stack[textAt] : null;
+  // live, text held in a variable prints as it stands
+  if (lit == null && vm.wireJobs && isBound(arg)) lit = arg.s;
   if (key == null && lit == null) return;
-  const ints = allInts(stack);
+  const ints = intArgs(vm, stack, [cellAt, cellAt + 1]);
   const line = currentLine(vm);
   if (key && IPO_UNIT_KEY_RE.test(key.toUpperCase())) {
     for (let e = line.elements.length - 1; e >= 0; e--) {
@@ -316,20 +349,13 @@ function bHexdump(vm, stack) {
  * @returns {IpoElement}
  */
 function drawField(vm, stack, kind) {
-  const ints = allInts(stack);
+  const ints = intArgs(vm, stack, [1, 2]);
   const strs = allStrs(stack);
   /** @type {IpoElement} */
   const el = { t: kind === 'analog' ? 'gauge' : 'lamp' };
   if (ints.length >= 2) {
     el.row = ints[0];
     el.col = ints[1];
-  }
-  if (vm.wireJobs && stack.length >= 3) {
-    const isInt = (x) => isPlainInt(x) && typeof x !== 'boolean';
-    if (isInt(stack[1]) && isInt(stack[2])) {
-      el.row = stack[1];
-      el.col = stack[2];
-    }
   }
   let key = keyed(stack);
   if (key == null) {
@@ -373,12 +399,14 @@ function drawField(vm, stack, kind) {
  */
 function bAnalogout(vm, stack) {
   const el = drawField(vm, stack, 'analog');
-  const nums = stack
-    .slice(3)
-    .filter(
-      (x) => isFloat(x) || (typeof x === 'number' && typeof x !== 'boolean')
-    )
-    .map(num);
+  // live: min, max and the valid range sit at positions 3 to 6
+  const nums =
+    vm.wireJobs && stack.length >= 7
+      ? stack.slice(3, 7).map(argNum)
+      : stack
+          .slice(3)
+          .filter((x) => isFloat(x) || typeof x === 'number')
+          .map(num);
   if (nums.length >= 2) {
     el.min = nums[0];
     el.max = nums[1];
@@ -391,21 +419,12 @@ function bAnalogout(vm, stack) {
     (x) => (isPlainStr(x) || isBound(x)) && asStr(x).trim()
   );
   if (fmt) el.fmt = asStr(fmt).trim();
-  // the format is the last plain string; the first may be the reading
-  if (vm.wireJobs && el.s != null) {
-    let fmtStr = null;
-    for (let k = stack.length - 1; k >= 0; k--) {
-      if (isPlainStr(stack[k]) && stack[k].trim()) {
-        fmtStr = stack[k].trim();
-        break;
-      }
-    }
-    const m = fmtStr ? IPO_ANALOG_FMT_RE.exec(fmtStr) : null;
+  // live: the format is the eighth argument
+  if (vm.wireJobs && el.s != null && el.s !== '') {
     const n = Number(el.s);
-    if (m && !Number.isNaN(n)) {
-      const digits = Math.max(0, Math.min(IPO_MAX_DECIMALS, Number(m[2])));
-      el.s = n.toFixed(digits);
-    }
+    const spec = ipoRealFormat(stack.length > 7 ? asStr(stack[7]) : '');
+    if (!Number.isNaN(n))
+      el.s = spec ? n.toFixed(spec.decimals) : ipoPrintfG(n);
   }
 }
 
@@ -534,6 +553,7 @@ if (typeof module !== 'undefined' && module.exports) {
     bSetitem,
     bSetmenu,
     bSetscreen,
+    bText,
     bTextout,
     ipoHexdumpLines,
     bHexdump,

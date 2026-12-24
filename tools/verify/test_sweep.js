@@ -352,13 +352,6 @@ const SHIPPED = new Set(GROUPS.groups || []);
     vm.runInContext(`${SRC.slice(m.index, end)}\n;this.${n} = ${n};`, pk);
   }
 
-  // isWriteJob alone does not catch IDENT_SCHREIBEN
-  assert.strictEqual(
-    bv.isWriteJob('IDENT_SCHREIBEN'),
-    false,
-    'isWriteJob now guards IDENT_SCHREIBEN -- re-check whether the explicit ' +
-      'write-verb gate in sweep.js is still the right one'
-  );
   assert.strictEqual(
     pk.isIdentReadJob('IDENT_SCHREIBEN'),
     false,
@@ -494,4 +487,209 @@ const SHIPPED = new Set(GROUPS.groups || []);
   ok('clearing confirms first and proves the result by re-reading');
 }
 
-console.log(`\nsweep: ${passed} checks passed`);
+// a refused fault read throws instead of reading as no faults
+{
+  const make = new Function(
+    'api',
+    'dataSets',
+    'faultReadQuery',
+    `${declSource('jobRefusal')}\n${declSource('readFaults')}\nreturn readFaults;`
+  );
+  const dataSets = (sets) => sets || [];
+  const reader = (sets) =>
+    make(
+      async () => ({ sets }),
+      dataSets,
+      async () => ''
+    );
+  reader([{ JOB_STATUS: 'ERROR_ECU_PARAMETER' }])('ms430ds0').then(
+    () => assert.fail('a refused read returned'),
+    (e) => assert.match(e.message, /FS_LESEN: ERROR_ECU_PARAMETER/)
+  );
+  reader([{ JOB_STATUS: 'OKAY' }])('ms430ds0').then((f) =>
+    assert.deepStrictEqual(f, [])
+  );
+  ok('a refused FS_LESEN is an error, an empty one is clean');
+}
+
+// ---- the sweep screen ----
+/**
+ * The sweep scripts running against a small page and a fake car.
+ * @returns {object} the context, with `sent`, `texts` and `openOther`
+ */
+function sweepPage() {
+  const node = () => {
+    const kids = new Map();
+    return {
+      innerHTML: '',
+      textContent: '',
+      className: '',
+      disabled: false,
+      nextElementSibling: null,
+      classList: { add() {}, remove() {} },
+      appendChild(k) {
+        page.added.push(k);
+      },
+      querySelector(sel) {
+        if (!kids.has(sel)) kids.set(sel, node());
+        return kids.get(sel);
+      },
+      remove() {},
+    };
+  };
+  let gen = 0;
+  const page = {
+    console,
+    setTimeout,
+    added: [],
+    sent: [],
+    held: null,
+    answer: () => ({ sets: [{ JOB_STATUS: 'OKAY' }] }),
+    document: { createElement: node },
+    view: node(),
+    sbLeft: { textContent: '' },
+    actions: null,
+    esc: (t) => String(t),
+    head: () => '',
+    dispChassis: (id) => id,
+    showChassis() {},
+    showSections() {},
+    setCrumbs: () => (gen += 1),
+    screenOwner: () => {
+      const g = gen;
+      return () => g === gen;
+    },
+    setActions: (a) => (page.actions = a),
+    isWriteJob: () => false,
+    confirmDialog: async () => true,
+    webResolveVariant: async (g) => `${g}_v`,
+    broken: null,
+    fetch: async () => {
+      if (page.broken) throw new Error('offline');
+      return {
+        ok: true,
+        json: async () => ({ groups: ['d_a', 'd_b', 'd_c'] }),
+      };
+    },
+    tryApi: async () => ({
+      sections: [
+        {
+          name: 'Engine',
+          key: 'ROOT_MOTOR',
+          ecus: ['a', 'b', 'c'].map((n) => ({
+            sgbd: `${n}_cfg`,
+            label: n,
+            group: `d_${n}`,
+          })),
+        },
+      ],
+    }),
+    api: async (url) => {
+      if (page.broken && page.broken.test(url)) throw new Error('offline');
+      const run = /\/api\/ecu\/([^/]+)\/run\/([^?]+)/.exec(url);
+      if (run) page.sent.push(`${run[1]} ${run[2]}`);
+      if (page.held && page.held.test(url))
+        await new Promise((r) => (page.release = r));
+      if (url === '/api/port') return { port: 'cable' };
+      if (/\/jobs$/.test(url)) return ['IDENT'];
+      if (/\/arguments\//.test(url)) return { arguments: [{ ARG: 'ALL' }] };
+      if (run) return page.answer(run[2]);
+      return {};
+    },
+    // another screen opens without telling the sweep
+    openOther() {
+      page.setCrumbs();
+      page.sbLeft.textContent = 'other screen';
+      page.actions = 'other keys';
+    },
+  };
+  vm.createContext(page);
+  vm.runInContext(
+    `${DATASETS}\n${SRC}\nObject.assign(this, { clearModule, faultReadArg });`,
+    page
+  );
+  page.node = node;
+  return page;
+}
+
+/** Start a sweep, leave it while a request is held, and let that finish. */
+async function leftDuring(held) {
+  const page = sweepPage();
+  page.held = held;
+  const sweep = page.quickIdentSweep('E46');
+  for (let n = 0; n < 200 && !page.release; n++)
+    await new Promise((r) => setTimeout(r, 1));
+  assert.ok(page.release, `the sweep never asked for ${held}`);
+  const before = page.sent.length;
+  page.openOther();
+  page.held = null;
+  page.release();
+  await sweep;
+  assert.deepStrictEqual(page.sent.slice(before), [], `left during ${held}`);
+  assert.strictEqual(page.sbLeft.textContent, 'other screen');
+  assert.strictEqual(page.actions, 'other keys');
+  return page;
+}
+
+(async () => {
+  const stayed = sweepPage();
+  await stayed.quickIdentSweep('E46');
+  assert.deepStrictEqual(stayed.sent, [
+    'd_a_v IDENT',
+    'd_b_v IDENT',
+    'd_c_v IDENT',
+  ]);
+  assert.match(stayed.sbLeft.textContent, /3 present/);
+  ok('an identification sweep left open reads every module');
+
+  await leftDuring(/\/api\/port/);
+  await leftDuring(/d_a_v\/run\/IDENT/);
+  await leftDuring(/d_b_v\/jobs/);
+  await leftDuring(/d_c_v\/run\/IDENT/);
+  ok('a sweep whose screen was left sends and paints nothing more');
+
+  // a clear the module refused, and one whose re-read failed
+  for (const [job, note] of [
+    ['FS_LOESCHEN', /clear failed/],
+    ['FS_LESEN', /re-read failed/],
+  ]) {
+    const page = sweepPage();
+    page.answer = (j) => ({
+      sets: [{ JOB_STATUS: j === job ? 'ERROR_ECU' : 'OKAY' }],
+    });
+    const classes = [];
+    const row = page.node();
+    row.classList = {
+      add: (c) => classes.push(c),
+      remove: (c) => classes.push(`-${c}`),
+    };
+    const codes = [{ F_ORT_NR: 1 }];
+    await page.clearModule({ row, codes, ecu: { sgbd: 'x', label: 'X' } });
+    assert.deepStrictEqual(classes, [], `${job} refused: marked clean`);
+    assert.match(row.querySelector('.quick-status').innerHTML, /1 fault/);
+    assert.ok(
+      page.added.some((k) => note.test(k.textContent)),
+      `${job} refused: ${note}`
+    );
+  }
+  ok('a refused clear or re-read keeps the row on its faults');
+
+  // lookups that fail once are made again
+  {
+    const page = sweepPage();
+    page.broken = /./;
+    assert.strictEqual(await page.groupRunnable('d_a'), false);
+    assert.strictEqual((await page.jobNamesFor('x')).length, 0);
+    assert.strictEqual(await page.faultReadArg('x'), '');
+    page.broken = null;
+    assert.strictEqual(await page.groupRunnable('d_a'), true);
+    assert.strictEqual((await page.jobNamesFor('x')).length, 1);
+    assert.strictEqual(await page.faultReadArg('x'), 'ALL');
+    ok('a failed group, job or argument lookup is not kept');
+  }
+
+  console.log(`\nsweep: ${passed} checks passed`);
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

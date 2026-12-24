@@ -36,22 +36,23 @@ async function webReadCoding(sgbd, opts = {}) {
   const tables = (await webFetchJson(`data/sgbd-tables/${key}.json`)) || {};
   const dispatch = await webCodingScript(opts.dispatchKey || key);
   if (!dispatch) throw new Error(`no coding script shipped for ${sgbd}`);
-  await switchSession(sgbd);
-  const session = sessionFor(sgbd);
-  return withBusLock(() =>
-    window.readCoding(sgbd, {
+  // The session switch and the read share one bus lock.
+  return withBusLock(async () => {
+    const exchange = (out, comm) => webBusRawExchange(out, comm);
+    await switchSession(sgbd, exchange);
+    return window.readCoding(sgbd, {
       code,
       tables,
-      exchange: (out, comm) => webBusRawExchange(out, comm),
-      session,
+      exchange,
+      session: sessionFor(sgbd),
       dispatch,
       dataOrg: dispatch.dataOrg || null,
       // Jobs of other SGBDs run on those SGBDs.
       codeFor: jobCodeFor,
       cabd: opts.cabd,
       fa: opts.fa || undefined,
-    })
-  );
+    });
+  });
 }
 
 /**
@@ -71,20 +72,21 @@ async function webCodingReadJob(sgbd, opts) {
   const tables = (await webFetchJson(`data/sgbd-tables/${key}.json`)) || {};
   const dispatch = await webCodingScript(opts.dispatchKey || key);
   if (!dispatch) throw new Error(`no coding script shipped for ${sgbd}`);
-  await switchSession(sgbd);
-  const session = sessionFor(sgbd);
-  return withBusLock(() =>
-    window.runCodingReadJob(sgbd, {
+  // The session switch and the job share one bus lock.
+  return withBusLock(async () => {
+    const exchange = (out, comm) => webBusRawExchange(out, comm);
+    await switchSession(sgbd, exchange);
+    return window.runCodingReadJob(sgbd, {
       code,
       tables,
-      exchange: (out, comm) => webBusRawExchange(out, comm),
-      session,
+      exchange,
+      session: sessionFor(sgbd),
       dispatch,
       dataOrg: dispatch.dataOrg || null,
       codeFor: jobCodeFor,
       jobname: opts.jobname,
-    })
-  );
+    });
+  });
 }
 
 /** @type {Map<string, Promise<boolean>>} sgbd+blocks to the cached answer */
@@ -154,18 +156,18 @@ async function webWriteCoding(sgbd, nettoHex, opts = {}) {
     );
   }
 
-  // The whole write sequence runs under one bus lock.
-  await switchSession(sgbd);
-  const session = sessionFor(sgbd);
-  return withBusLock(() =>
-    window.writeCoding(sgbd, nettoHex, {
+  // The session switch and the whole write sequence share one bus lock.
+  return withBusLock(async () => {
+    // Raw exchange: the bus lock is already held.
+    const exchange = (out, comm) => webBusRawExchange(out, comm);
+    await switchSession(sgbd, exchange);
+    return window.writeCoding(sgbd, nettoHex, {
       confirmed: true,
       code,
       tables,
       jobs: code.jobs,
-      // Raw exchange: the bus lock is already held.
-      exchange: (out, comm) => webBusRawExchange(out, comm),
-      session,
+      exchange,
+      session: sessionFor(sgbd),
       dispatch: dispatch,
       dataOrg: dispatch.dataOrg || null,
       codeFor: jobCodeFor,
@@ -177,6 +179,6 @@ async function webWriteCoding(sgbd, nettoHex, opts = {}) {
       vin: opts.vin || undefined,
       fa: opts.fa || undefined,
       onStage: opts.onStage,
-    })
-  );
+    });
+  });
 }

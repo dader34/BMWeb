@@ -129,8 +129,9 @@ function phraseText(text) {
     return ARG_PHRASES[trimmed];
   // Fault-location texts from every ECU.
   if (typeof window !== 'undefined' && window.BMW_FAULT_PHRASES) {
-    const hit = window.BMW_FAULT_PHRASES[trimmed];
-    if (hit) return hit;
+    const map = window.BMW_FAULT_PHRASES;
+    if (Object.prototype.hasOwnProperty.call(map, trimmed) && map[trimmed])
+      return map[trimmed];
   }
   for (const [de, en] of FAULT_PHRASES) if (trimmed === de) return en;
   return text;

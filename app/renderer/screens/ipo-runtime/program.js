@@ -34,6 +34,9 @@ const IPO_BACK_KEY = 10;
 /** A job the wire could not run at all. */
 const IPO_STATUS_NO_ANSWER = 'ERROR_NO_ANSWER';
 
+/** JOB_STATUS of a startup write the user declined; it was not sent. */
+const IPO_STATUS_DECLINED = 'Not sent: declined';
+
 /**
  * Plain-word JOB_STATUS for a remote owner's refusals.
  * @type {Array<[RegExp, string]>}
@@ -114,6 +117,7 @@ function ipoEnvValueText(v, u) {
  * @property {string} scope - entry | exit | menu:<name> | screen:<name> |
  *   key:<menu>:<nr> | machine:<name>
  * @property {boolean} [preConfirmed] - writes already confirmed
+ * @property {string[]} [confirmedJobs] - the only writes that confirm named
  */
 
 /**
@@ -199,7 +203,9 @@ class IpoProgram {
     this.gen = 0; // bumped on navigation; stops stale cycles
     this.closed = false;
     this.leaving = false; // inpaexit is running
-    /** @type {Set<string>} "scope:job" confirmed in this menu */
+    /** @type {Promise<IpoDriveResult>|null} the run being driven */
+    this.inFlight = null;
+    /** @type {Set<string>} scope, job and argument confirmed in this menu */
     this.confirmedWrites = new Set();
     /** @type {Array<{target: string, job: string, arg: string|null, status: string}>} sent jobs, newest last */
     this.log = [];
@@ -280,6 +286,39 @@ class IpoProgram {
    * @throws {Error} when the run raises more suspensions than IPO_MAX_STEPS
    */
   async drive(step, ctx) {
+    const run = this._driveSteps(step, ctx);
+    this.inFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (this.inFlight === run) this.inFlight = null;
+    }
+  }
+
+  /**
+   * End the run in flight before its next job, and wait for it.
+   * @returns {Promise<void>}
+   */
+  async _settleRun() {
+    const run = this.inFlight;
+    if (!run) return;
+    this.cancelRequested = true;
+    try {
+      await run;
+    } catch (e) {
+      /* its starter reports it */
+    }
+    this.cancelRequested = false;
+  }
+
+  /**
+   * The suspension loop behind drive().
+   * @param {IpoStep} step - the first pending action
+   * @param {IpoRunContext} ctx - what is running
+   * @returns {Promise<IpoDriveResult>}
+   * @throws {Error} when the run raises more suspensions than IPO_MAX_STEPS
+   */
+  async _driveSteps(step, ctx) {
     const vm = this.vm;
     let n = 0;
     while (step && step.kind !== 'done') {
@@ -541,7 +580,9 @@ class IpoProgram {
   }
 
   /**
-   * Send one job and build the VM's feed; a write asks to confirm once per context.
+   * Send one job and build the VM's feed; a write asks to confirm once per
+   * context and argument. A write declined while the module opens is not
+   * sent and the script carries on.
    * @param {string|null} sgbd - the SGBD the script named
    * @param {string} job - job name
    * @param {string|null} arg - job argument
@@ -549,18 +590,30 @@ class IpoProgram {
    * @returns {Promise<IpoFeed|null>} the feed, or null when the user declined
    */
   async runJob(sgbd, job, arg, ctx) {
+    // A closed program sends nothing more.
+    if (this.closed) return null;
     const target = ipoWireTarget(this.ecu, sgbd);
-    const entry = !!(ctx && (ctx.scope === 'entry' || ctx.scope === 'exit'));
-    const write = !entry && ipoNeedsConfirm(job);
-    const ckey = `${ctx && ctx.scope ? ctx.scope : '*'}:${job}`;
+    const scope = ctx && ctx.scope ? ctx.scope : '*';
+    const entry = scope === 'entry';
+    // Release on leave never asks; the startup proc asks for its own writes.
+    const write =
+      scope === 'exit'
+        ? false
+        : entry
+          ? ipoEntryNeedsConfirm(job)
+          : ipoNeedsConfirm(job);
+    const ckey = JSON.stringify([scope, job, arg == null ? '' : String(arg)]);
+    const covered =
+      !!(ctx && ctx.preConfirmed) &&
+      (!ctx.confirmedJobs || ctx.confirmedJobs.includes(job));
     if (
       write &&
       ipoConfirmWanted(job) &&
       !this.confirmedWrites.has(ckey) &&
-      !(ctx && ctx.preConfirmed)
+      !covered
     ) {
       const ok = await this.ui.confirmWrite(this, job, arg, ctx);
-      if (!ok) return null;
+      if (!ok) return entry ? this._declinedFeed(target, job, arg) : null;
       this.confirmedWrites.add(ckey);
     }
     if (
@@ -594,6 +647,9 @@ class IpoProgram {
       }
       // As EDIABAS numbers them: 0 is the system record.
       fed.sets = [d.system || {}, ...sets];
+      // Result types of the same sets, so number formats know their type.
+      const types = d.types || [];
+      fed.types = [{}, ...types.slice(types.length - sets.length)];
       // Kept so a written protocol can be shown as data.
       this.wireReads.push({
         target,
@@ -637,6 +693,29 @@ class IpoProgram {
         ? `${target} > `
         : '';
     this.ui.status(this, `${where}${job}${arg ? ` ${arg}` : ''} · ${status}`);
+    return fed;
+  }
+
+  /**
+   * The feed for a write the user declined: nothing sent, a failed status.
+   * @param {string} target - the SGBD it would have gone to
+   * @param {string} job - job name
+   * @param {string|null} arg - job argument
+   * @returns {IpoFeed}
+   */
+  _declinedFeed(target, job, arg) {
+    /** @type {IpoFeed} */
+    const fed = new Map();
+    fed.set('JOB_STATUS', IPO_STATUS_DECLINED);
+    fed.sets = [{}];
+    this.log.push({
+      target,
+      job,
+      arg: arg || null,
+      status: IPO_STATUS_DECLINED,
+    });
+    if (this.log.length > IPO_LOG_MAX) this.log.shift();
+    this.ui.status(this, `${job} · ${IPO_STATUS_DECLINED}`);
     return fed;
   }
 
@@ -889,7 +968,7 @@ class IpoProgram {
    * @returns {void}
    */
   registerRelease() {
-    if (typeof registerMenuLeave !== 'function') return;
+    if (typeof registerMenuLeave !== 'function' || this.ui.headless) return;
     const { job, arg } = this._backItemJob();
     registerMenuLeave(this.ecu, `${this.ecu.sgbd}:${this.menu}`, job, arg);
   }
@@ -899,7 +978,7 @@ class IpoProgram {
    * @returns {void}
    */
   forgetRelease() {
-    if (typeof registerMenuLeave !== 'function') return;
+    if (typeof registerMenuLeave !== 'function' || this.ui.headless) return;
     registerMenuLeave(this.ecu, `${this.ecu.sgbd}:${this.menu}`, null, null);
   }
 
@@ -1012,7 +1091,7 @@ class IpoProgram {
    * @returns {Promise<void|boolean>}
    */
   async cycle(gen) {
-    if (this.closed || gen !== this.gen || !this.screen) return;
+    if (this.closed || this.leaving || gen !== this.gen || !this.screen) return;
     if (this.busy) {
       this.scheduleCycle(gen);
       return;
@@ -1192,6 +1271,7 @@ class IpoProgram {
    */
   async press(nr) {
     if (!this.items.some((x) => x.nr === nr)) return false;
+    if (this.leaving) return true;
     if (this.running || this.busy) {
       this.queued = nr;
       return true;
@@ -1211,7 +1291,7 @@ class IpoProgram {
    */
   _drain() {
     const q = this.queued;
-    if (q == null || this.closed) return;
+    if (q == null || this.closed || this.leaving) return;
     this.queued = null;
     setTimeout(() => {
       if (q === 'back') this.back();
@@ -1257,7 +1337,12 @@ class IpoProgram {
     return this._runForKey(
       it,
       gen,
-      { label: it.label, scope: `key:${this.menu}:${nr}`, preConfirmed },
+      {
+        label: it.label,
+        scope: `key:${this.menu}:${nr}`,
+        preConfirmed,
+        confirmedJobs: asks,
+      },
       () => this.vm.stepStartItem(this.menu, nr),
       it.label,
       true
@@ -1270,13 +1355,19 @@ class IpoProgram {
    * @param {IpoMenuItem} it - the key that started it
    * @param {number} gen - the navigation generation
    * @param {boolean} preConfirmed - the key's confirm covered its writes
+   * @param {string[]} [confirmedJobs] - the writes that confirm named
    * @returns {Promise<boolean>}
    */
-  async runMachine(name, it, gen, preConfirmed) {
+  async runMachine(name, it, gen, preConfirmed, confirmedJobs) {
     return this._runForKey(
       it,
       gen,
-      { label: it.label || name, scope: `machine:${name}`, preConfirmed },
+      {
+        label: it.label || name,
+        scope: `machine:${name}`,
+        preConfirmed,
+        confirmedJobs,
+      },
       () => {
         this.vm.currentMachine = name;
         return this.vm.stepStart(name);
@@ -1334,7 +1425,13 @@ class IpoProgram {
     }
     this.takeCells(out);
     if (followMachine && out.stateEnter && this.exec.procs[out.stateEnter]) {
-      return this.runMachine(out.stateEnter, it, gen, ctx.preConfirmed);
+      return this.runMachine(
+        out.stateEnter,
+        it,
+        gen,
+        ctx.preConfirmed,
+        ctx.confirmedJobs
+      );
     }
     return this.settle(out, it, gen);
   }
@@ -1382,6 +1479,7 @@ class IpoProgram {
   async back() {
     // Stay put while a flash runs.
     if (typeof navRefuse === 'function' && navRefuse()) return;
+    if (this.leaving) return;
     if (this.running || this.busy) {
       this.queued = 'back';
       return;
@@ -1413,8 +1511,13 @@ class IpoProgram {
     // Mark closed only after inpaexit, or drive() cancels it before it ends the session.
     this.leaving = true;
     this.stopCycle();
-    // Send the menu's release first, while the session is open.
-    if (typeof registerMenuLeave === 'function')
+    // One run at a time on the VM: the run in flight ends first, and nothing
+    // it set is followed.
+    this.gen += 1;
+    await this._settleRun();
+    // Send the menu's release first, while the session is open. A headless
+    // run leaves the open module's release alone.
+    if (typeof registerMenuLeave === 'function' && !this.ui.headless)
       registerMenuLeave(null, null, null, null);
     if (this.exec.procs.inpaexit) {
       try {

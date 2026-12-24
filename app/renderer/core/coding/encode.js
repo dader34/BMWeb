@@ -15,7 +15,7 @@
  * @property {number} word - byte offset.
  * @property {number} byte - width in bytes.
  * @property {number} mask - first byte's mask.
- * @property {number[]} [masks] - one mask per byte when not all 0xFF.
+ * @property {number[]} [masks] - the mask as bytes, high first, repeated along the field.
  * @property {number} shift - trailing zeros of `mask`.
  * @property {Array<[string, string]>} values - `[optionName, hex]` pairs.
  * @property {string} [unit] - 'h' (default), 'd', 'a', 'A', 'b'.
@@ -215,7 +215,19 @@
     return rule.shift || 0;
   }
 
-  // Each byte's value is stored shifted down to bit 0 of its own mask.
+  // A field's mask list is one mask of that many bytes, high byte first,
+  // repeated along the field. Each repeat's value sits shifted down to bit 0
+  // of the mask.
+  /**
+   * The mask list a field repeats along its bytes.
+   * @param {DatenField} rule
+   * @returns {number[]}
+   */
+  function maskList(rule) {
+    return Array.isArray(rule.masks) && rule.masks.length
+      ? rule.masks
+      : [firstMask(rule)];
+  }
   /**
    * The mask of a field's byte.
    * @param {DatenField} rule
@@ -223,24 +235,128 @@
    * @returns {number}
    */
   function maskAt(rule, i) {
-    if (Array.isArray(rule.masks) && i < rule.masks.length)
-      return rule.masks[i] & 0xff;
-    return i === 0 ? firstMask(rule) : 0xff;
+    const list = maskList(rule);
+    return list[i % list.length] & 0xff;
   }
   /**
-   * The shift of a field's byte.
+   * Why a field's bits cannot be told from its mask list, or null.
    * @param {DatenField} rule
-   * @param {number} i
+   * @returns {string|null}
+   */
+  function fieldProblem(rule) {
+    if (!Array.isArray(rule.masks) || rule.masks.length < 2) return null;
+    const width = rule.byte || 1;
+    const n = rule.masks.length;
+    if (width % n)
+      return `${rule.name}: its ${n}-byte mask does not divide its ${width} bytes`;
+    // A list filled out to the field's width hides how often its mask repeats.
+    if (n === width && width > 2 && rule.masks.some((m) => (m & 0xff) !== 0xff))
+      return `${rule.name}: this coding data lists its mask padded to ${width} bytes; it is not read or written until the coding data is rebuilt`;
+    return null;
+  }
+  /**
+   * A mask list as one number, with its trailing zero count.
+   * @param {number[]} list
+   * @returns {{mask: bigint, shift: bigint}}
+   */
+  function wideMask(list) {
+    let mask = 0n;
+    for (const m of list) mask = (mask << 8n) | BigInt(m & 0xff);
+    let shift = 0n;
+    if (mask) while (!((mask >> shift) & 1n)) shift++;
+    return { mask, shift };
+  }
+  /**
+   * A field's bytes with each repeat masked and shifted down.
+   * @param {DatenField} rule
+   * @param {ArrayLike<number>} netto
+   * @returns {number[]}
+   */
+  function liftBytes(rule, netto) {
+    const width = rule.byte || 1;
+    const at = rule.word || 0;
+    const list = maskList(rule);
+    const out = new Array(width);
+    if (list.length === 1) {
+      const m = list[0] & 0xff;
+      const sh = Array.isArray(rule.masks) ? shiftOf(m) : firstShift(rule);
+      for (let i = 0; i < width; i++)
+        out[i] = ((netto[at + i] & m) >>> sh) & 0xff;
+      return out;
+    }
+    const n = list.length;
+    const { mask, shift } = wideMask(list);
+    for (let i = 0; i < width; i += n) {
+      let v = 0n;
+      for (let k = 0; k < n; k++)
+        v = (v << 8n) | BigInt((netto[at + i + k] ?? 0) & 0xff);
+      v = (v & mask) >> shift;
+      for (let k = n - 1; k >= 0; k--) {
+        out[i + k] = Number(v & 0xffn);
+        v >>= 8n;
+      }
+    }
+    return out.slice(0, width);
+  }
+  /**
+   * Put a field's bytes back under its mask, touching only its own bits.
+   * @param {DatenField} rule
+   * @param {ArrayLike<number>} bytes - as liftBytes gives them.
+   * @param {Uint8Array|number[]} netto - mutated.
+   * @param {boolean} strict - throw on a value that does not fit the mask.
+   * @returns {void}
+   * @throws {Error} on a field whose bits cannot be told, or a value that
+   *   does not fit when `strict`.
+   */
+  function placeBytes(rule, bytes, netto, strict) {
+    const problem = fieldProblem(rule);
+    if (problem) throw new Error(problem);
+    const at = rule.word || 0;
+    const list = maskList(rule);
+    const count = Math.min(rule.byte || 1, bytes.length);
+    if (list.length === 1) {
+      const m = list[0] & 0xff;
+      const sh = Array.isArray(rule.masks) ? shiftOf(m) : firstShift(rule);
+      for (let i = 0; i < count; i++) {
+        const b = bytes[i] & 0xff;
+        if (strict && ((b << sh) & ~m) !== 0)
+          throw new Error(
+            `${rule.name}: 0x${toHex(b)} does not fit mask 0x${toHex(m)}`
+          );
+        netto[at + i] =
+          ((netto[at + i] & (~m & 0xff)) | ((b << sh) & m)) & 0xff;
+      }
+      return;
+    }
+    const n = list.length;
+    const { mask, shift } = wideMask(list);
+    for (let i = 0; i + n <= count; i += n) {
+      let v = 0n;
+      let held = 0n;
+      for (let k = 0; k < n; k++) {
+        v = (v << 8n) | BigInt(bytes[i + k] & 0xff);
+        held = (held << 8n) | BigInt(netto[at + i + k] & 0xff);
+      }
+      if (strict && ((v << shift) & ~mask) !== 0n)
+        throw new Error(
+          `${rule.name}: 0x${v.toString(16)} does not fit mask 0x${mask.toString(16)}`
+        );
+      let next = (held & ~mask) | ((v << shift) & mask);
+      for (let k = n - 1; k >= 0; k--) {
+        netto[at + i + k] = Number(next & 0xffn);
+        next >>= 8n;
+      }
+    }
+  }
+  /**
+   * A mask's trailing zero count.
+   * @param {number} m
    * @returns {number}
    */
-  function shiftAt(rule, i) {
-    if (Array.isArray(rule.masks) && i < rule.masks.length) {
-      const m = rule.masks[i] & 0xff;
-      let sh = 0;
-      while (m && !((m >> sh) & 1)) sh++;
-      return sh;
-    }
-    return i === 0 ? firstShift(rule) : 0;
+  function shiftOf(m) {
+    let sh = 0;
+    while (m && !((m >> sh) & 1)) sh++;
+    return sh;
   }
 
   // Fields wider than 4 bytes are buffers, valued as lowercase hex in address order.
@@ -270,23 +386,13 @@
    */
   function decodeField(rule, netto) {
     const width = rule.byte || 1;
-    const at = rule.word || 0;
 
+    const bytes = liftBytes(rule, netto);
     if (isBuffer(rule)) {
-      // No operations on buffers; whole bytes unless masks are listed.
-      const listed = Array.isArray(rule.masks);
+      // No operations on buffers.
       let s = '';
-      for (let i = 0; i < width; i++) {
-        const raw = netto[at + i] & 0xff;
-        s += toHex(listed ? (raw & maskAt(rule, i)) >>> shiftAt(rule, i) : raw);
-      }
+      for (let i = 0; i < width; i++) s += toHex(bytes[i]);
       return s;
-    }
-
-    const bytes = new Array(width);
-    for (let i = 0; i < width; i++) {
-      const raw = netto[at + i] & 0xff;
-      bytes[i] = (raw & maskAt(rule, i)) >>> shiftAt(rule, i);
     }
 
     let value = einheitDecode(textUnit(rule, width), bytes);
@@ -306,7 +412,6 @@
    */
   function encodeField(rule, value, netto) {
     const width = rule.byte || 1;
-    const at = rule.word || 0;
 
     if (isBuffer(rule)) {
       let bytes;
@@ -318,13 +423,7 @@
         bytes = Array.from(value, (b) => b & 0xff);
       }
       // A short value leaves the remaining bytes as they are.
-      const listed = Array.isArray(rule.masks);
-      for (let i = 0; i < width && i < bytes.length; i++) {
-        const m = listed ? maskAt(rule, i) : 0xff;
-        const sh = listed ? shiftAt(rule, i) : 0;
-        netto[at + i] =
-          ((netto[at + i] & (~m & 0xff)) | ((bytes[i] << sh) & m)) & 0xff;
-      }
+      placeBytes(rule, bytes, netto, false);
       return netto;
     }
 
@@ -337,52 +436,28 @@
     const enc = einheitEncode(textUnit(rule, width), v, width);
 
     // Touch only the mask's bits, so neighbours sharing a byte survive.
-    for (let i = 0; i < width; i++) {
-      const m = maskAt(rule, i);
-      const placed = (enc[i] << shiftAt(rule, i)) & m;
-      netto[at + i] = ((netto[at + i] & (~m & 0xff)) | placed) & 0xff;
-    }
+    placeBytes(rule, enc, netto, false);
     return netto;
   }
 
   // ---- option form ----
   // A coding description writes an option value as the field's bytes in
-  // address order, each shifted down to bit 0 of its own mask.
-  /**
-   * A byte's mask in option form; unlisted buffers are whole bytes.
-   * @param {DatenField} rule
-   * @param {number} i
-   * @returns {number}
-   */
-  function byteMask(rule, i) {
-    if (Array.isArray(rule.masks)) return maskAt(rule, i);
-    return i === 0 && !isBuffer(rule) ? firstMask(rule) : 0xff;
-  }
-  /**
-   * A byte's shift in option form.
-   * @param {DatenField} rule
-   * @param {number} i
-   * @returns {number}
-   */
-  function byteShift(rule, i) {
-    if (Array.isArray(rule.masks)) return shiftAt(rule, i);
-    return i === 0 && !isBuffer(rule) ? firstShift(rule) : 0;
-  }
+  // address order, each repeat shifted down to bit 0 of its mask.
   /**
    * A field's value in option form, as lowercase hex.
    * @param {DatenField} rule
    * @param {ArrayLike<number>} netto
-   * @returns {string|null} null when outside the image.
+   * @returns {string|null} null when outside the image, or its bits cannot
+   *   be told.
    */
   function fieldHex(rule, netto) {
     const width = rule.byte || 1;
     const at = rule.word || 0;
     if (at < 0 || at + width > netto.length) return null;
+    if (fieldProblem(rule)) return null;
+    const bytes = liftBytes(rule, netto);
     let s = '';
-    for (let i = 0; i < width; i++)
-      s += toHex(
-        (netto[at + i] & 0xff & byteMask(rule, i)) >>> byteShift(rule, i)
-      );
+    for (let i = 0; i < width; i++) s += toHex(bytes[i]);
     return s;
   }
   /**
@@ -391,8 +466,8 @@
    * @param {string} hex - two digits per byte.
    * @param {Uint8Array|number[]} netto - mutated.
    * @returns {Uint8Array|number[]} the same `netto`.
-   * @throws {Error} on a wrong width, a byte that doesn't fit its mask, or
-   *   a field outside the image.
+   * @throws {Error} on a wrong width, a value that doesn't fit its mask, a
+   *   field outside the image, or one whose bits cannot be told.
    */
   function encodeFieldHex(rule, hex, netto) {
     const width = rule.byte || 1;
@@ -404,16 +479,10 @@
       );
     if (at < 0 || at + width > netto.length)
       throw new Error(`${rule.name}: outside the coding image`);
-    for (let i = 0; i < width; i++) {
-      const b = parseInt(text.substr(i * 2, 2), 16);
-      const m = byteMask(rule, i);
-      const sh = byteShift(rule, i);
-      if (b > m >>> sh)
-        throw new Error(
-          `${rule.name}: 0x${toHex(b)} does not fit mask 0x${toHex(m)}`
-        );
-      netto[at + i] = ((netto[at + i] & (~m & 0xff)) | ((b << sh) & m)) & 0xff;
-    }
+    const bytes = [];
+    for (let i = 0; i < width; i++)
+      bytes.push(parseInt(text.substr(i * 2, 2), 16));
+    placeBytes(rule, bytes, netto, true);
     return netto;
   }
 
@@ -586,6 +655,8 @@
     decodeField,
     fieldHex,
     encodeFieldHex,
+    fieldProblem,
+    maskAt,
     spliceEdits,
     applyOp,
     applyOpInverse,

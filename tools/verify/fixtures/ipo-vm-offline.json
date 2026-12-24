@@ -1,0 +1,630 @@
+[
+ {
+  "name": "! takes one operand",
+  "procs": {
+   "main": [
+    {
+     "op": "const",
+     "t": "i",
+     "v": 0,
+     "at": 0
+    },
+    {
+     "op": "binop",
+     "name": "not",
+     "at": 4
+    },
+    {
+     "op": "store",
+     "n": 1,
+     "sc": 0,
+     "at": 8
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 1,
+     "at": 12
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 0,
+     "at": 16
+    },
+    {
+     "op": "binop",
+     "name": "not",
+     "at": 20
+    },
+    {
+     "op": "binop",
+     "name": "and",
+     "at": 24
+    },
+    {
+     "op": "store",
+     "n": 2,
+     "sc": 0,
+     "at": 28
+    }
+   ]
+  },
+  "globals": {
+   "1": true,
+   "2": true
+  }
+ },
+ {
+  "name": "&, |, ^ and ^^ compute their values",
+  "procs": {
+   "main": [
+    {
+     "op": "const",
+     "t": "i",
+     "v": 421,
+     "at": 0
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 256,
+     "at": 4
+    },
+    {
+     "op": "binop",
+     "name": "band",
+     "at": 8
+    },
+    {
+     "op": "store",
+     "n": 1,
+     "sc": 0,
+     "at": 12
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 5,
+     "at": 16
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 2,
+     "at": 20
+    },
+    {
+     "op": "binop",
+     "name": "bor",
+     "at": 24
+    },
+    {
+     "op": "store",
+     "n": 2,
+     "sc": 0,
+     "at": 28
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 5,
+     "at": 32
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 1,
+     "at": 36
+    },
+    {
+     "op": "binop",
+     "name": "bxor",
+     "at": 40
+    },
+    {
+     "op": "store",
+     "n": 3,
+     "sc": 0,
+     "at": 44
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 1,
+     "at": 48
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 0,
+     "at": 52
+    },
+    {
+     "op": "binop",
+     "name": "xor",
+     "at": 56
+    },
+    {
+     "op": "store",
+     "n": 4,
+     "sc": 0,
+     "at": 60
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": -1,
+     "at": 64
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 255,
+     "at": 68
+    },
+    {
+     "op": "binop",
+     "name": "band",
+     "at": 72
+    },
+    {
+     "op": "store",
+     "n": 5,
+     "sc": 0,
+     "at": 76
+    }
+   ]
+  },
+  "globals": {
+   "1": 256,
+   "2": 7,
+   "3": 4,
+   "4": true,
+   "5": 255
+  }
+ },
+ {
+  "name": "a result read into a forwarded parameter reaches the caller",
+  "procs": {
+   "main": [
+    {
+     "op": "frame",
+     "at": 0
+    },
+    {
+     "op": "procref",
+     "kind": 0,
+     "n": 1,
+     "at": 4
+    },
+    {
+     "op": "calluser",
+     "n": 7,
+     "at": 8
+    },
+    {
+     "op": "frame",
+     "at": 12
+    },
+    {
+     "op": "var",
+     "n": 1,
+     "sc": 0,
+     "at": 16
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 3,
+     "at": 20
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 4,
+     "at": 24
+    },
+    {
+     "op": "call",
+     "name": "textout",
+     "at": 28
+    }
+   ],
+   "f": [
+    {
+     "op": "frame",
+     "at": 0
+    },
+    {
+     "op": "var",
+     "n": 0,
+     "sc": 2,
+     "at": 4
+    },
+    {
+     "op": "const",
+     "t": "s",
+     "v": "ECU",
+     "at": 8
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 1,
+     "at": 12
+    },
+    {
+     "op": "const",
+     "t": "s",
+     "v": "",
+     "at": 16
+    },
+    {
+     "op": "call",
+     "name": "INPAapiResultText",
+     "at": 20
+    }
+   ]
+  },
+  "byid": {
+   "func:7": "f"
+  },
+  "lines": [
+   [
+    {
+     "t": "value",
+     "key": "ECU",
+     "row": 3,
+     "col": 4
+    }
+   ]
+  ]
+ },
+ {
+  "name": "a parameter forwarded through two functions is written",
+  "procs": {
+   "main": [
+    {
+     "op": "frame",
+     "at": 0
+    },
+    {
+     "op": "procref",
+     "kind": 0,
+     "n": 1,
+     "at": 4
+    },
+    {
+     "op": "calluser",
+     "n": 7,
+     "at": 8
+    }
+   ],
+   "f": [
+    {
+     "op": "frame",
+     "at": 0
+    },
+    {
+     "op": "var",
+     "n": 0,
+     "sc": 2,
+     "at": 4
+    },
+    {
+     "op": "calluser",
+     "n": 8,
+     "at": 8
+    }
+   ],
+   "g": [
+    {
+     "op": "const",
+     "t": "s",
+     "v": "set",
+     "at": 0
+    },
+    {
+     "op": "store",
+     "n": 0,
+     "sc": 2,
+     "ref": true,
+     "at": 4
+    }
+   ]
+  },
+  "byid": {
+   "func:7": "f",
+   "func:8": "g"
+  },
+  "globals": {
+   "1": "set"
+  }
+ },
+ {
+  "name": "a local passed by reference is written in its own frame",
+  "procs": {
+   "main": [
+    {
+     "op": "frame",
+     "at": 0
+    },
+    {
+     "op": "calluser",
+     "n": 7,
+     "at": 4
+    }
+   ],
+   "f": [
+    {
+     "op": "frame",
+     "at": 0
+    },
+    {
+     "op": "procref",
+     "kind": 2,
+     "n": 0,
+     "at": 4
+    },
+    {
+     "op": "calluser",
+     "n": 8,
+     "at": 8
+    },
+    {
+     "op": "var",
+     "n": 0,
+     "sc": 2,
+     "at": 12
+    },
+    {
+     "op": "store",
+     "n": 1,
+     "sc": 0,
+     "at": 16
+    }
+   ],
+   "g": [
+    {
+     "op": "const",
+     "t": "s",
+     "v": "lokal",
+     "at": 0
+    },
+    {
+     "op": "store",
+     "n": 0,
+     "sc": 2,
+     "ref": true,
+     "at": 4
+    }
+   ]
+  },
+  "byid": {
+   "func:7": "f",
+   "func:8": "g"
+  },
+  "globals": {
+   "1": "lokal"
+  }
+ },
+ {
+  "name": "a local declared with a value starts with it",
+  "procs": {
+   "main": [
+    {
+     "op": "frame",
+     "at": 0
+    },
+    {
+     "op": "const",
+     "t": "s",
+     "v": "arg",
+     "at": 4
+    },
+    {
+     "op": "calluser",
+     "n": 7,
+     "at": 8
+    }
+   ],
+   "f": [
+    {
+     "op": "block",
+     "dwords": 0,
+     "at": 0
+    },
+    {
+     "op": "decl",
+     "type": "int",
+     "at": 4
+    },
+    {
+     "op": "const",
+     "t": "s",
+     "v": "hi",
+     "at": 8
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 3,
+     "at": 12
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 9,
+     "at": 16
+    },
+    {
+     "op": "store",
+     "n": 4,
+     "sc": 0,
+     "at": 20
+    },
+    {
+     "op": "var",
+     "n": 2,
+     "sc": 2,
+     "at": 24
+    },
+    {
+     "op": "store",
+     "n": 1,
+     "sc": 0,
+     "at": 28
+    },
+    {
+     "op": "var",
+     "n": 3,
+     "sc": 2,
+     "at": 32
+    },
+    {
+     "op": "store",
+     "n": 2,
+     "sc": 0,
+     "at": 36
+    },
+    {
+     "op": "var",
+     "n": 0,
+     "sc": 2,
+     "at": 40
+    },
+    {
+     "op": "store",
+     "n": 3,
+     "sc": 0,
+     "at": 44
+    }
+   ]
+  },
+  "byid": {
+   "func:7": "f"
+  },
+  "globals": {
+   "1": "hi",
+   "2": 3,
+   "3": "arg",
+   "4": 9
+  }
+ },
+ {
+  "name": "a value rewritten in place by a function keeps its result key",
+  "procs": {
+   "main": [
+    {
+     "op": "frame",
+     "at": 0
+    },
+    {
+     "op": "procref",
+     "kind": 0,
+     "n": 1,
+     "at": 4
+    },
+    {
+     "op": "const",
+     "t": "s",
+     "v": "HEX",
+     "at": 8
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 1,
+     "at": 12
+    },
+    {
+     "op": "const",
+     "t": "s",
+     "v": "",
+     "at": 16
+    },
+    {
+     "op": "call",
+     "name": "INPAapiResultText",
+     "at": 20
+    },
+    {
+     "op": "frame",
+     "at": 24
+    },
+    {
+     "op": "procref",
+     "kind": 0,
+     "n": 1,
+     "at": 28
+    },
+    {
+     "op": "calluser",
+     "n": 7,
+     "at": 32
+    },
+    {
+     "op": "frame",
+     "at": 36
+    },
+    {
+     "op": "var",
+     "n": 1,
+     "sc": 0,
+     "at": 40
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 3,
+     "at": 44
+    },
+    {
+     "op": "const",
+     "t": "i",
+     "v": 4,
+     "at": 48
+    },
+    {
+     "op": "call",
+     "name": "textout",
+     "at": 52
+    }
+   ],
+   "f": [
+    {
+     "op": "block",
+     "dwords": 0,
+     "at": 0
+    },
+    {
+     "op": "const",
+     "t": "s",
+     "v": "0101",
+     "at": 4
+    },
+    {
+     "op": "store",
+     "n": 0,
+     "sc": 2,
+     "ref": true,
+     "at": 8
+    }
+   ]
+  },
+  "byid": {
+   "func:7": "f"
+  },
+  "lines": [
+   [
+    {
+     "t": "value",
+     "key": "HEX",
+     "row": 3,
+     "col": 4
+    }
+   ]
+  ]
+ }
+]

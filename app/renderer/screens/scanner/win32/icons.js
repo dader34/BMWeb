@@ -343,19 +343,30 @@ function win32IconApis(host) {
   const m = host.mem;
   const icons = host.icons;
   const key = (p) => (p < 0x10000 ? p : host.str(p));
+  /** handles of icons and cursors loaded from resources, by module and name */
+  const loaded = new Map();
+  /** An icon or cursor resource's handle: loaded once, the same handle after. */
+  const loadOnce = (inst, name, cursor) => {
+    const id = `${inst}|${cursor ? 'c' : 'i'}|${typeof name === 'string' ? name.toUpperCase() : `#${name}`}`;
+    const have = loaded.get(id);
+    if (have && host.obj(have, 'icon')) return have;
+    const h = icons.fromResource(name, cursor) || 0;
+    if (h) loaded.set(id, h);
+    return h;
+  };
   host.define('user32.dll', {
     LoadIconA: [
       2,
       function (inst, name) {
         if (!inst || (name >= 32512 && name < 32520)) return icons.stock(name);
-        return icons.fromResource(key(name), false) || 0;
+        return loadOnce(inst, key(name), false);
       },
     ],
     LoadCursorA: [
       2,
       function (inst, name) {
         if (!inst) return this.cursors.system(name);
-        return icons.fromResource(key(name), true) || 0;
+        return loadOnce(inst, key(name), true);
       },
     ],
     CreateIcon: [
@@ -392,7 +403,13 @@ function win32IconApis(host) {
       1,
       function (h) {
         const o = this.obj(h, 'icon');
-        if (o && ![...icons.system.values()].includes(h)) this.closeHandle(h);
+        // icons loaded from resources are shared and stay
+        if (
+          o &&
+          ![...icons.system.values()].includes(h) &&
+          ![...loaded.values()].includes(h)
+        )
+          this.closeHandle(h);
         return 1;
       },
     ],

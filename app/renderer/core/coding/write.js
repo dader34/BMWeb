@@ -149,8 +149,7 @@
   }
 
   // ---- VM job runner ----
-  // Replays the job from the top after each bus answer, memoised by
-  // occurrence and request bytes; the write permission comes from the caller.
+
   /**
    * Runs a job addressed to another SGBD on that SGBD's code, in its own session.
    * @param {string} sgbd - the coding SGBD.
@@ -180,11 +179,12 @@
   }
 
   /**
-   * Run one SGBD job over the bus with the context's write permission.
+   * Run one SGBD job over the bus with the context's write permission,
+   * replaying it from the top after each bus answer.
    * @param {WriteContext} ctx
    * @param {string} sgbd
    * @param {string} job
-   * @param {string | {bin: number[]} | null | undefined} arg
+   * @param {string|null|undefined} arg
    * @returns {Promise<Array<Record<string, string>>>}
    * @throws {Error} when the VM throws or the job does not settle.
    */
@@ -194,22 +194,19 @@
     const tables = ctx.tables || {};
     const answers = new Map();
     const jobNow = ctx.now || new Date();
-    const argText =
-      arg && typeof arg === 'object' && arg.bin
-        ? bytesToArgString(arg.bin)
-        : arg == null
-          ? ''
-          : String(arg);
+    const argText = arg == null ? '' : String(arg);
 
     for (let attempt = 0; attempt < MAX_EXCHANGES; attempt++) {
       let missing = null;
       let sendSeq = 0;
+      // Each replay starts from the session's shared data; the last one is kept.
+      const passShared = new Map(ctx.session.shared);
       const vm = new Vm(code, {
         tables,
         args: argText,
         // True only for confirmed write steps.
         allowWrites: !!ctx.allowWrites,
-        shared: ctx.session.shared,
+        shared: passShared,
         inited: ctx.session.inited,
         comm: ctx.session.comm,
         now: jobNow,
@@ -224,6 +221,8 @@
       });
       try {
         const sets = vm.run(job, argText);
+        for (const [key, value] of passShared)
+          ctx.session.shared.set(key, value);
         ctx.session.inited = true;
         ctx.session.comm = vm.comm || ctx.session.comm;
         return sets;
@@ -232,7 +231,9 @@
         answers.set(missing.key, await ctx.exchange(missing.out, missing.comm));
       }
     }
-    throw new Error(`coding job ${job} did not settle after 128 exchanges`);
+    throw new Error(
+      `coding job ${job} did not settle after ${MAX_EXCHANGES} exchanges`
+    );
   }
 
   /**
@@ -353,6 +354,24 @@
    *   ERROR_VERIFY when a step fails or the read-back differs.
    */
   async function writeCoding(sgbd, nettoBytes, opts = /** @type {any} */ ({})) {
+    // No update reload while the module is being written.
+    const release =
+      typeof root.navHoldReload === 'function' ? root.navHoldReload() : null;
+    try {
+      return await writeCodingHeld(sgbd, nettoBytes, opts);
+    } finally {
+      if (release) release();
+    }
+  }
+
+  /**
+   * The write itself; see writeCoding.
+   * @param {string} sgbd
+   * @param {string|ArrayLike<number>} nettoBytes
+   * @param {WriteOptions} opts
+   * @returns {Promise<WriteResult>}
+   */
+  async function writeCodingHeld(sgbd, nettoBytes, opts) {
     if (!opts.confirmed) {
       throw new Error(
         'coding write refused: opts.confirmed must be set ' +
@@ -754,14 +773,12 @@
       netto: new Array(size).fill(0),
       readAddrs: codedAddrs(cabd, size, true),
       // Read-only, whatever the script asks for.
-      runJob: async (jobSgbd, job, argText, o) =>
+      runJob: async (jobSgbd, job, argText) =>
         runJobOverBus(
           await ctxFor({ ...baseCtx, allowWrites: false }, jobSgbd),
           jobSgbd || sgbd,
           job,
-          o && o.binary
-            ? { bin: Array.from(argText, (c) => c.charCodeAt(0)) }
-            : argText
+          argText
         ),
     });
     if (!r.ok) {
@@ -868,14 +885,12 @@
       netto: [],
       readAddrs: [],
       systemData: systemDataFor(opts),
-      runJob: async (jobSgbd, job, argText, o) =>
+      runJob: async (jobSgbd, job, argText) =>
         runJobOverBus(
           await ctxFor({ ...baseCtx, allowWrites: false }, jobSgbd),
           jobSgbd || sgbd,
           job,
-          o && o.binary
-            ? { bin: Array.from(argText, (c) => c.charCodeAt(0)) }
-            : argText
+          argText
         ),
     });
     return { ok: r.ok, pars: r.pars || {}, info: r.info, log: r.log };
@@ -1061,18 +1076,14 @@
       );
     }
 
-    /** @type {CdhRunJob} */
     const ctxFor = foreignJobs(sgbd, opts);
+    /** @type {CdhRunJob} */
     const runJob = async (jobSgbd, job, argText, o) => {
       const ctx = await ctxFor(
         { ...baseCtx, allowWrites: !!(o && o.allowWrites) },
         jobSgbd
       );
-      const arg =
-        o && o.binary
-          ? { bin: Array.from(argText, (c) => c.charCodeAt(0)) }
-          : argText;
-      return runJobOverBus(ctx, jobSgbd || sgbd, job, arg);
+      return runJobOverBus(ctx, jobSgbd || sgbd, job, argText);
     };
     const common = {
       sgbd,
@@ -1248,8 +1259,9 @@
           (tried
             ? `; ${tried} write telegram${tried === 1 ? '' : 's'} had gone out` +
               ` (${sent.size} bytes confirmed), so the module may hold part of ` +
-              'the new coding: read it again, then write the saved backup ' +
-              'back or run the coding again'
+              'the new coding: read it again and run the coding again. What it ' +
+              'held before is saved in this browser, but nothing here writes ' +
+              'a saved coding back'
             : '; nothing was written')
       );
     }
@@ -1308,6 +1320,7 @@
     _extractNetto: extractNetto,
     _systemDataFor: systemDataFor,
     _zcsKeyOf: zcsKeyOf,
+    _runJobOverBus: runJobOverBus,
     runCodingReadJob,
     blockOnTheWire,
     codingBlocks,

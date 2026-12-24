@@ -51,6 +51,9 @@ function site(dir) {
       if (!index.ecus[n])
         fail(`${id} lists ${sgbd} as ECU ${n}, which is not in the index`);
   }
+  for (const { m, what } of members)
+    if (!index.packs[m[0]])
+      fail(`${what} is in pack ${m[0]}, which is not there`);
   let bytes = 0;
   let files = 0;
   index.packs.forEach((name, p) => {
@@ -128,6 +131,10 @@ function archives(at, label, onMember) {
       byPack.get(m[0]).push({ m, what: `${name}/${member}` });
     }
   }
+  for (const [p, list] of byPack)
+    if (!index.packs[p])
+      for (const { what } of list)
+        fail(`${what} is in pack ${p}, which is not there`);
   let bytes = 0;
   index.packs.forEach((name, p) => {
     let raw;

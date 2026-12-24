@@ -117,6 +117,16 @@ class Win32User {
     return h;
   }
 
+  /** The private DC of a window whose class has CS_OWNDC, or 0. */
+  privateDC(w) {
+    if (!w.cls || !(w.cls.style & 0x20)) return 0;
+    if (!w.ownDC) {
+      w.ownDC = this.windowDC(w, { client: true });
+      this.host.obj(w.ownDC).own = true;
+    }
+    return w.ownDC;
+  }
+
   releaseDC(h) {
     const dc = this.host.obj(h, 'dc');
     if (!dc || dc.own) return dc ? 1 : 0;
@@ -133,15 +143,16 @@ class Win32User {
       w.ncDirty = false;
       yield* wm.send(w, WM.NCPAINT, 1, 0);
     }
+    w.beganPaint = true;
     const upd = w.upd;
     const erase = w.erase;
     w.painting = upd;
     wm.validate(w, null);
     const co = wm.clientOrigin(w);
-    const hdc = this.windowDC(w, {
-      client: true,
-      paint: rgnOffset(upd, co.x, co.y),
-    });
+    const paint = rgnOffset(upd, co.x, co.y);
+    const own = this.privateDC(w);
+    if (own) Object.assign(this.host.obj(own), { paint, vis: null });
+    const hdc = own || this.windowDC(w, { client: true, paint });
     let fErase = 0;
     if (erase) fErase = (yield* wm.send(w, WM.ERASEBKGND, hdc, 0)) ? 0 : 1;
     const box = rgnBox(upd) || { l: 0, t: 0, r: 0, b: 0 };
@@ -159,6 +170,8 @@ class Win32User {
 
   endPaint(w, ps) {
     const hdc = this.host.mem.r32(ps);
+    if (w.ownDC)
+      Object.assign(this.host.obj(w.ownDC), { paint: null, vis: null });
     this.releaseDC(hdc);
     // a window that does not clip its children has just painted over them
     const wm = this.wm;
@@ -718,6 +731,8 @@ class Win32User {
         if (w.style & WS.child && w.parent && w.parent !== wm.desktop) {
           if (yield* wm.send(w.parent, msg, wp, lp)) return 1;
         }
+        // asked for a child, which then sets its own cursor
+        if (wp >>> 0 !== w.hwnd) return 0;
         if (ht === HT.error && lp >>> 16 >= WM.LBUTTONDOWN) {
           if (wm.onBeep) wm.onBeep();
           return 0;
@@ -734,8 +749,11 @@ class Win32User {
         }[ht];
         if (id)
           this.setCursor(this.host.cursors ? this.host.cursors.system(id) : 0);
-        else if (ht === HT.client) this.setCursor(w.cls ? w.cls.cursor : 0);
-        else
+        else if (ht === HT.client) {
+          // a class without a cursor leaves it to the program
+          if (!w.cls || !w.cls.cursor) return 0;
+          this.setCursor(w.cls.cursor);
+        } else
           this.setCursor(
             this.host.cursors ? this.host.cursors.system(32512) : 0
           );
@@ -806,7 +824,7 @@ class Win32User {
         }
         return 0;
       case WM.SYSKEYUP:
-        if (wp === 0x12 || wp === 0x79) {
+        if ((wp === 0x12 && wm.altAlone) || wp === 0x79) {
           const top = wm.topLevel(w);
           if (top.menu && this.host.menus)
             yield* wm.send(top, WM.SYSCOMMAND, SC.keyMenu, 0);
@@ -1021,10 +1039,12 @@ class Win32User {
       ]);
     const w = wm.win(msg.hwnd);
     if (!w) return 0;
+    w.beganPaint = false;
     const r = yield* wm.send(w, msg.msg, msg.wp, msg.lp);
     if (
       msg.msg === WM.PAINT &&
       !w.destroyed &&
+      !w.beganPaint &&
       (w.upd.length || w.internalPaint)
     )
       wm.validate(w, null);
@@ -1068,6 +1088,7 @@ class Win32User {
     const wm = this.wm;
     const start = { x: (lp << 16) >> 16, y: lp >> 16 };
     const r0 = { x: w.x, y: w.y, w: w.w, h: w.h };
+    const lim = ht === HT.caption ? null : yield* wm.trackSize(w);
     yield* wm.send(w, WM.ENTERSIZEMOVE, 0, 0);
     yield* wm.setCapture(w);
     yield* this.modal(
@@ -1098,8 +1119,10 @@ class Win32User {
           }
           if (ht === HT.bottom || ht === HT.bottomLeft || ht === HT.bottomRight)
             ch += dy;
-          cw = Math.max(cw, 112);
-          ch = Math.max(ch, 27);
+          cw = Math.max(Math.min(cw, lim.maxW), lim.minW);
+          ch = Math.max(Math.min(ch, lim.maxH), lim.minH);
+          if (x !== r0.x) x = r0.x + r0.w - cw;
+          if (y !== r0.y) y = r0.y + r0.h - ch;
         }
         if (x !== w.x || y !== w.y || cw !== w.w || ch !== w.h) {
           if (cw !== w.w || ch !== w.h || !(yield* this.slide(w, x, y)))
@@ -1225,7 +1248,7 @@ class Win32User {
           k = Math.max(0, Math.min(1, k));
           const pos = Math.round(info.min + k * span);
           if (msg.msg === WM.LBUTTONUP) {
-            info.track = undefined;
+            info.track = pos;
             yield* wm.send(
               notify,
               msgId,

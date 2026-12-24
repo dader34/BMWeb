@@ -4,7 +4,7 @@
  * bound either to another loaded file's exports or to the host's stand-ins.
  *
  * - A program made of several real files (an EXE, its runtime DLLs and
- *   controls) is loaded with `win32LoadProgram`; libraries the program asks
+ *   controls) is loaded with `win32LoadExe`; libraries the program asks
  *   for later come from the same set through `host.loadLibrary`.
  * - A library with no real file is a stand-in module: every import from it
  *   becomes a host hook, which faults by name if it has no stand-in.
@@ -196,6 +196,56 @@ function peMap(mem, file, base, path) {
   return mod;
 }
 
+/**
+ * Give a mapped file with static thread storage its index; each thread
+ * then gets its own copy of the file's starting data.
+ * @param {Win32Host} host
+ * @param {PeModule} mod
+ */
+function peTls(host, mod) {
+  const dir = mod.file.dir(PE_DIR.tls);
+  if (!dir.rva) return;
+  const mem = host.mem;
+  const d = mod.base + dir.rva;
+  const start = mem.r32(d) >>> 0;
+  const list = (host.tlsModules = host.tlsModules || []);
+  const entry = {
+    start,
+    size: (mem.r32(d + 4) >>> 0) - start,
+    zero: mem.r32(d + 16) >>> 0,
+    index: list.length,
+    main: 0,
+  };
+  list.push(entry);
+  const indexAt = mem.r32(d + 8) >>> 0;
+  if (indexAt) mem.w32(indexAt, entry.index);
+  // a file loaded while the program runs joins the first thread
+  if (host.tlsStatics) winTlsFill(host, host.tlsStatics, null);
+}
+
+/**
+ * Point a thread's static storage slots at its own copies of each file's
+ * starting data.
+ * @param {Win32Host} host
+ * @param {number} array - the thread's slots (fs:[0x2c])
+ * @param {?function(number): number} alloc - null for the first thread
+ * @returns {number[]} the blocks made with `alloc`
+ */
+function winTlsFill(host, array, alloc) {
+  const mem = host.mem;
+  const made = [];
+  for (const e of host.tlsModules || []) {
+    const size = e.size + e.zero;
+    let block;
+    if (alloc) made.push((block = alloc(Math.max(size, 4))));
+    else block = e.main = e.main || host.dataAlloc(Math.max(size, 4));
+    mem.fill(block, size, 0);
+    if (e.size) mem.write(block, mem.read(e.start, e.size));
+    mem.w32(array + 4 * e.index, block);
+  }
+  return made;
+}
+
 /** A library name as modules are keyed: lower case, with an extension. */
 function peLibName(name) {
   const s = name.replace(/^.*[\\/]/, '').toLowerCase();
@@ -255,6 +305,7 @@ function win32Loader(host, opts) {
     nextBase += (file.imageSize + 0xffff) & ~0xffff;
     const mod = peMap(mem, file, base, `${dir}\\${f.name}`);
     host.modules.set(dll, mod);
+    peTls(host, mod);
     host.pendingAttach.push(mod);
     host.bindModule(mod);
     return mod;
@@ -278,10 +329,7 @@ function win32Loader(host, opts) {
     }
   };
 
-  /**
-   * Run the entry of every library waiting for it. Yields; use from a
-   * generator stand-in or drive with `win32Drive`.
-   */
+  /** Run the entry of every library waiting for it. Yields. */
   host.attachPending = function* () {
     while (host.pendingAttach.length) {
       const mod = host.pendingAttach.shift();
@@ -318,6 +366,7 @@ function win32LoadExe(host, name, path) {
   mod.name = file.name;
   host.modules.set('', mod);
   host.modules.set(file.name, mod);
+  peTls(host, mod);
   host.bindModule(mod);
   return mod;
 }
@@ -330,5 +379,7 @@ if (typeof module !== 'undefined' && module.exports)
     peLibName,
     win32Loader,
     win32LoadExe,
+    peTls,
+    winTlsFill,
     PE_DIR,
   };

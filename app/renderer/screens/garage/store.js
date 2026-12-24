@@ -35,7 +35,9 @@ const GARAGE_VIN_TAIL = 7;
  * @property {string} [model]
  * @property {string} [body]
  * @property {string} [motor]
- * @property {string} [prod] - Build date, YYYYMM(DD).
+ * @property {string} [steer] - 'L' or 'R'.
+ * @property {string} [gear] - 'A', 'M' or 'N'.
+ * @property {string} [prod] - Build date, YYYYMM(DD), or just YYYY.
  * @property {string[]} [sa] - SA option codes last read on the equipment page.
  */
 
@@ -171,6 +173,8 @@ function garageAddCar(entry) {
       model: e.model || existing.model,
       body: e.body || existing.body,
       motor: e.motor || existing.motor,
+      steer: e.steer || existing.steer,
+      gear: e.gear || existing.gear,
       prod: e.prod || existing.prod,
       vin: vin.length >= prev.length ? vin || prev : prev,
     });
@@ -184,7 +188,7 @@ function garageAddCar(entry) {
   };
   if (vin) car.vin = vin;
   if (e.notes) car.notes = String(e.notes);
-  for (const k of ['model', 'body', 'motor', 'prod'])
+  for (const k of ['model', 'body', 'motor', 'steer', 'gear', 'prod'])
     if (e[k]) car[k] = String(e[k]);
   if (!car.label) car.label = garageCarLabel(car);
   garageWrite(GARAGE_CARS_KEY, [car, ...garageCars()]);
@@ -329,7 +333,8 @@ function garageCompactReport(report) {
  * @param {string} carId
  * @param {object} view - {report, lines} or a bare report.
  * @param {{chassis?: string, at?: string}} [meta]
- * @returns {GarageScan|null} null when there is no report.
+ * @returns {GarageScan|null} null when there is no report, or it is older
+ *   than every scan a full history keeps.
  */
 function garageAddScan(carId, view, meta) {
   const v = view || {};
@@ -350,7 +355,12 @@ function garageAddScan(carId, view, meta) {
   if (Array.isArray(v.lines) && v.lines.length) scan.lines = v.lines.slice();
   const all = garageAllScans();
   const list = Array.isArray(all[carId]) ? all[carId] : [];
-  all[carId] = [scan, ...list].slice(0, GARAGE_SCAN_CAP);
+  // A saved shared report may be older than what is here.
+  const at = list.findIndex((s) => String(s.at || '') <= scan.at);
+  const next = list.slice();
+  next.splice(at < 0 ? list.length : at, 0, scan);
+  all[carId] = next.slice(0, GARAGE_SCAN_CAP);
+  if (!all[carId].includes(scan)) return null;
   garageWrite(GARAGE_SCANS_KEY, all);
   return scan;
 }
@@ -386,6 +396,8 @@ function garageCarFromHit(hit) {
     model: h.model,
     body: h.body,
     motor: h.motor,
+    steer: h.steer,
+    gear: h.gear,
     prod: h.prod,
   };
 }

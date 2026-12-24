@@ -48,6 +48,9 @@ const IPOF_UNOP_CODE = { '-': 0x6d, '!': 0x6e };
 
 const IPOF_TYPES = new Set(['bool', 'byte', 'int', 'long', 'real', 'string']);
 
+/** Words that open a prototype declaration. */
+const IPOF_PROTO_WORDS = new Set(['extern', 'import', 'import32']);
+
 /**
  * A recursive-descent parser over one file's tokens.
  */
@@ -118,12 +121,14 @@ class IpofParser {
 
   /**
    * Parse a whole file.
-   * @returns {{includes: string[], globals: Object[], procs: Object[]}}
+   * @returns {{includes: string[], globals: Object[], procs: Object[],
+   *   protos: Object[]}}
    */
   parseFile() {
     const includes = [];
     const globals = [];
     const procs = [];
+    const protos = [];
     while (!this.at('eof')) {
       if (this.at('include')) {
         includes.push(this.next().value);
@@ -133,9 +138,57 @@ class IpofParser {
         globals.push(...this.parseVarDecl());
         continue;
       }
+      if (this.atProto()) {
+        protos.push(this.parseProto());
+        continue;
+      }
       procs.push(this.parseProc());
     }
-    return { includes, globals, procs };
+    return { includes, globals, procs, protos };
+  }
+
+  /**
+   * Whether a prototype declaration starts here.
+   * @returns {boolean}
+   */
+  atProto() {
+    const after = this.toks[this.i + 1];
+    return (
+      this.at('id') &&
+      IPOF_PROTO_WORDS.has(this.peek().value) &&
+      !(after.kind === 'op' && after.value === '(')
+    );
+  }
+
+  /**
+   * Parse `extern Name(params);` or `import32 "C" lib "dll::Entry" Name(params);`.
+   * @returns {{name: string, lib: string|null, modes: string[], types: string[]}}
+   *   `returns:` parameters have mode out.
+   */
+  parseProto() {
+    const line = this.next().line;
+    let name = null;
+    let lib = null;
+    while (!this.at('op', '(')) {
+      const t = this.next();
+      if (t.kind === 'id') name = t.value;
+      else if (t.kind === 'str') lib = t.value;
+      else throw new IpofSyntaxError('unreadable declaration', t.line);
+    }
+    if (!name) throw new IpofSyntaxError('declaration without a name', line);
+    this.next();
+    const modes = [];
+    const types = [];
+    while (!this.accept('op', ')')) {
+      const mode = this.next();
+      this.expect('op', ':');
+      modes.push(mode.value === 'returns' ? 'out' : mode.value);
+      types.push(String(this.next().value));
+      this.expect('id');
+      if (!this.at('op', ')')) this.expect('op', ',');
+    }
+    this.expect('op', ';');
+    return { name, lib, modes, types };
   }
 
   /**
@@ -309,6 +362,19 @@ class IpofParser {
         });
         continue;
       }
+      if (kind === 'statemachine' && this.at('id') && this.opensBlock()) {
+        const st = this.next();
+        this.next();
+        const body = this.parseStmts();
+        this.expect('op', '}');
+        sections.push({
+          node: 'STATE',
+          name: st.value,
+          body,
+          line: st.line,
+        });
+        continue;
+      }
       pre.push(this.parseStmt());
     }
     this.expect('op', '}');
@@ -322,6 +388,15 @@ class IpofParser {
       sections,
       line,
     };
+  }
+
+  /**
+   * Whether the next token but one is an opening brace.
+   * @returns {boolean}
+   */
+  opensBlock() {
+    const after = this.toks[this.i + 1];
+    return after.kind === 'op' && after.value === '{';
   }
 
   /**
@@ -516,16 +591,37 @@ class IpofParser {
 /**
  * Parse one INPA source file.
  * @param {string} src
- * @returns {{includes: string[], globals: Object[], procs: Object[]}}
+ * @returns {{includes: string[], globals: Object[], procs: Object[],
+ *   protos: Object[]}}
  * @throws {IpofSyntaxError}
  */
 function ipofParse(src) {
   return new IpofParser(ipofLex(src)).parseFile();
 }
 
+/**
+ * The prototypes a file declares; whatever else it holds is skipped.
+ * @param {string} src
+ * @returns {Object[]} As IpofParser.parseProto gives them.
+ */
+function ipofParseProtos(src) {
+  const out = [];
+  try {
+    const p = new IpofParser(ipofLex(src));
+    while (!p.at('eof')) {
+      if (p.atProto()) out.push(p.parseProto());
+      else p.next();
+    }
+  } catch (err) {
+    if (!(err instanceof IpofSyntaxError)) throw err;
+  }
+  return out;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     ipofParse,
+    ipofParseProtos,
     IpofParser,
     IPOF_PREC,
     IPOF_OP_CODE,

@@ -354,6 +354,34 @@ const SCANNER_UNIT_ONLY = {
   reprogramming: (m, r) => scannerTyreSupported(m, r),
 };
 
+/** Whether a unit's EEPROM is being written. */
+let _scannerWriting = false;
+
+/**
+ * Run an EEPROM write with the app held on this screen.
+ * @template T
+ * @param {() => Promise<T>} write
+ * @returns {Promise<T>}
+ */
+async function scannerHoldScreen(write) {
+  _scannerWriting = true;
+  navSetLocked(true);
+  try {
+    return await write();
+  } finally {
+    _scannerWriting = false;
+    navSetLocked(false);
+  }
+}
+
+if (typeof window !== 'undefined')
+  // Ask before a reload or close cuts off a write.
+  window.addEventListener('beforeunload', (e) => {
+    if (!_scannerWriting) return;
+    e.preventDefault();
+    e.returnValue = '';
+  });
+
 /**
  * EEPROM read/write and the hex editor of a Unit info window. Closing
  * during work stops it first.
@@ -497,27 +525,42 @@ function scannerUnitTools(ctl, m, r, layer, ops) {
       if (ok !== 'Write') return;
       let out;
       try {
-        out = await waited(SCANNER_WAIT_TEXT.write, (lit, tell) =>
-          scannerEepromWrite(
-            lit,
-            m,
-            p,
-            data,
-            (a, verifying) =>
-              tell(
-                `${verifying ? SCANNER_WAIT_TEXT.verify : SCANNER_WAIT_TEXT.write} ${hex4(a)}`
-              ),
-            stopped
-          )
+        out = await scannerHoldScreen(() =>
+          waited(SCANNER_WAIT_TEXT.write, async (lit, tell) => {
+            await scannerEepromSameUnit(lit, m, r && r.raw);
+            return scannerEepromWrite(
+              lit,
+              m,
+              p,
+              data,
+              (a, verifying) =>
+                tell(
+                  `${verifying ? SCANNER_WAIT_TEXT.verify : SCANNER_WAIT_TEXT.write} ${hex4(a)}`
+                ),
+              stopped
+            );
+          })
         );
       } catch (e) {
-        if (!e || !e.stopped) throw e;
-        status(`Write stopped at ${at(p, e.at)}`);
-        if (!quiet)
+        if (e && e.unread) {
+          status('Written, not checked');
           await say(
             'warn',
-            `The write was stopped at ${at(p, e.at)}. Everything before it is written; from there on the unit still holds its old bytes. Write again to finish, or read the EEPROM to see what it holds now.`
+            `The write went through, but the EEPROM could not be read back to check it: ${e.message}. Read the EEPROM to see what the unit holds now.`
           );
+          return;
+        }
+        if (!e || e.at == null) throw e;
+        const where = at(p, e.at);
+        status(`Write stopped at ${where}`);
+        await say(
+          e.broke ? 'error' : 'warn',
+          (e.broke
+            ? `The write broke off at ${where}: ${e.message}. Everything before it is written; the bytes at ${where} may or may not be, and after them`
+            : `The write was stopped at ${where}. Everything before it is written; from there on`) +
+            ' the unit still holds its old bytes. Write again to finish, or read the EEPROM to see what it holds now.' +
+            (e.refused ? ` The unit refused ${e.refused} write(s).` : '')
+        );
         return;
       }
       if (out.identical) {

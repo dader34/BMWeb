@@ -179,6 +179,8 @@ function etkSavedVehiclesPanel(onResolve) {
           model: car.model,
           body: car.body,
           motor: car.motor,
+          steer: car.steer,
+          gear: car.gear,
           prod: car.prod,
           vin: car.vin,
         });
@@ -216,7 +218,7 @@ function etkVinBox(opts, onResolve) {
 
   /** Decode the VIN and show the result. */
   async function decode() {
-    const vin = input.value.trim();
+    const vin = input.value.replace(/\s/g, '');
     if (vin.length < VIN_PROD_LEN) {
       result.hidden = false;
       result.className = 'etk-vin-result etk-vin-err';
@@ -242,24 +244,30 @@ function etkVinBox(opts, onResolve) {
         result.textContent = `No vehicle found for “${vin.toUpperCase()}”. Check the VIN, or pick a chassis on the previous screen.`;
         return;
       }
-      hit.vin = vin.toUpperCase();
-      const { disp, bits, date } = etkVinSummary(hit);
-      const dateStr = date ? ` · ${date}` : '';
-      // The section may not cover this chassis.
-      const canOpen = opts.resolvable
-        ? await opts.resolvable(hit.chassis)
-        : true;
-      result.className = 'etk-vin-result etk-vin-ok';
-      if (canOpen) {
-        result.innerHTML = `
-          <div class="etk-vin-veh"><b>${esc(disp)}</b> ${esc(bits)}${esc(dateStr)}</div>
-          <button class="etk-vin-open" type="button">${esc(opts.openLabel ? opts.openLabel(disp) : `Open ${disp} parts →`)}</button>`;
-        result.querySelector('.etk-vin-open').onclick = () => onResolve(hit);
-      } else {
-        result.innerHTML = `
-          <div class="etk-vin-veh"><b>${esc(disp)}</b> ${esc(bits)}${esc(dateStr)}</div>
-          <div class="etk-vin-note">${esc(opts.unavailable ? opts.unavailable(disp) : `Not available for ${disp}.`)}</div>`;
+      // A number more than one chassis uses: each is offered.
+      const hits = [hit, ...(hit.others || [])];
+      delete hit.others;
+      const rows = [];
+      for (const [at, h] of hits.entries()) {
+        h.vin = vin.toUpperCase();
+        const { disp, bits, date } = etkVinSummary(h);
+        const dateStr = date ? ` · ${date}` : '';
+        // The section may not cover this chassis.
+        const canOpen = opts.resolvable
+          ? await opts.resolvable(h.chassis)
+          : true;
+        rows.push(
+          `<div class="etk-vin-veh"><b>${esc(disp)}</b> ${esc(bits)}${esc(dateStr)}</div>` +
+            (canOpen
+              ? `<button class="etk-vin-open" type="button" data-at="${at}">${esc(opts.openLabel ? opts.openLabel(disp) : `Open ${disp} parts →`)}</button>`
+              : `<div class="etk-vin-note">${esc(opts.unavailable ? opts.unavailable(disp) : `Not available for ${disp}.`)}</div>`)
+        );
       }
+      result.className = 'etk-vin-result etk-vin-ok';
+      result.innerHTML = rows.join('');
+      result.querySelectorAll('.etk-vin-open').forEach((b) => {
+        b.onclick = () => onResolve(hits[Number(b.dataset.at)]);
+      });
     } catch (e) {
       go.disabled = false;
       result.className = 'etk-vin-result etk-vin-err';
@@ -269,7 +277,7 @@ function etkVinBox(opts, onResolve) {
 
   go.onclick = () => decode();
   input.onkeydown = (e) => {
-    if (e.key === 'Enter') decode();
+    if (e.key === 'Enter' && !go.disabled) decode();
   };
   return { el: card, input };
 }
@@ -282,6 +290,8 @@ function etkVinBox(opts, onResolve) {
  */
 export function etkMatchVariant(variants, hit) {
   const eq = (a, b) => (a || '') === (b || '');
+  // Without a build month, the picked variant's introduction decides.
+  const date = String(hit.prod || '').length >= 6 ? hit.prod : hit.intro;
   // A full VIN's characters 4-7 are the type key; an exact match wins.
   const vin = String(hit.vin || '').toUpperCase();
   if (vin.length === 17) {
@@ -290,7 +300,7 @@ export function etkMatchVariant(variants, hit) {
     variants.forEach((v, i) => {
       if (String(v.key || '').toUpperCase() === key) exact.push(i);
     });
-    if (exact.length) return etkNearestVariant(variants, exact, hit.prod);
+    if (exact.length) return etkNearestVariant(variants, exact, date);
   }
   // Unknown steering matches any.
   const steerOk = (v) => !hit.steer || eq(v.steer, hit.steer);
@@ -309,7 +319,12 @@ export function etkMatchVariant(variants, hit) {
     variants.forEach((v, i) => {
       if (ok(v)) found.push(i);
     });
-    if (found.length) return etkNearestVariant(variants, found, hit.prod);
+    // Prefer the picked gearbox where the catalogue splits by it.
+    const geared = hit.gear
+      ? found.filter((i) => eq(variants[i].gear, hit.gear))
+      : [];
+    if (found.length)
+      return etkNearestVariant(variants, geared.length ? geared : found, date);
   }
   return -1;
 }

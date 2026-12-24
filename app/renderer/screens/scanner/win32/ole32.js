@@ -1,8 +1,7 @@
 /**
  * @file ole32 for programs that bring their own COM libraries: the task
- * allocator, identifiers and their text forms, creating objects from the
- * libraries named in the registry, and memory-backed streams. Also the
- * rest of the registry calls those libraries use to look themselves up.
+ * allocator, identifiers, creating objects from registered libraries and
+ * streams in memory. Also the registry calls those libraries use.
  *
  * - One apartment, one thread: nothing is marshalled.
  * - An object made here is a block whose first word points at a table of
@@ -279,7 +278,8 @@ function win32Ole32(host) {
         5,
         function* (st, dest, lo, hi, readp, writtenp) {
           const nd = st.node;
-          const n = hi ? nd.size - st.pos : Math.min(lo, nd.size - st.pos);
+          const left = Math.max(0, nd.size - st.pos);
+          const n = hi ? left : Math.min(lo, left);
           const buf = host.heap.alloc(Math.max(n, 1));
           m.write(buf, nd.data.subarray(st.pos, st.pos + n));
           st.pos += n;
@@ -337,6 +337,7 @@ function win32Ole32(host) {
     fileNotFound: 0x80030002 | 0,
     fileExists: 0x80030050 | 0,
     create: 0x1000,
+    convert: 0x20000,
   };
   const IID_ISTORAGE = '0000000B-0000-0000-C000-000000000046';
   const child = (st, name) => st.dir.kids.get(name.toUpperCase());
@@ -450,9 +451,17 @@ function win32Ole32(host) {
   );
   /** storages by file path, so a file written here can be opened again */
   const storageFiles = new Map();
-  const openStorage = (name, out, make) => {
+  const openStorage = (name, out, make, mode = 0) => {
     const key = name ? name.toUpperCase() : null;
     let dir = key ? storageFiles.get(key) : null;
+    if (dir && make) {
+      // creating over a file: replace it when asked to, else refuse
+      if (mode & STG.create) dir = null;
+      else if (!(mode & STG.convert)) {
+        m.w32(out, 0);
+        return STG.fileExists;
+      }
+    }
     if (!dir) {
       if (!make) {
         m.w32(out, 0);
@@ -686,7 +695,7 @@ function win32Ole32(host) {
     StgCreateDocfile: [
       4,
       (name, mode, r, out) =>
-        openStorage(name ? host.wstr(name) : null, out, true),
+        openStorage(name ? host.wstr(name) : null, out, true, mode),
     ],
     StgOpenStorage: [
       6,
@@ -741,14 +750,14 @@ function win32Ole32(host) {
       3,
       (clsid, aspect, out) => {
         if (out) m.w32(out, 0);
-        return 0x80040154 | 0;
+        return HR.classNotRegistered;
       },
     ],
     OleRegGetUserType: [
       3,
       (clsid, form, out) => {
         if (out) m.w32(out, 0);
-        return 0x80040154 | 0;
+        return HR.classNotRegistered;
       },
     ],
     OleGetClipboard: [
@@ -762,8 +771,8 @@ function win32Ole32(host) {
     OleQueryLinkFromData: [1, () => 1],
     OleDuplicateData: [3, () => 0],
     OleGetIconOfClass: [3, () => 0],
-    OleGetAutoConvert: [2, () => 0x80040154 | 0],
-    OleDoAutoConvert: [2, () => 0x80040154 | 0],
+    OleGetAutoConvert: [2, () => HR.classNotRegistered],
+    OleDoAutoConvert: [2, () => HR.classNotRegistered],
     WriteFmtUserTypeStg: [3, () => 0],
     GetClassFile: [2, () => 0x800401e4 | 0],
     ...Object.fromEntries(
@@ -807,246 +816,6 @@ function win32Ole32(host) {
         if (unk) yield release(unk);
         else if (m.r32(p) === 1 && m.r32(p + 4)) host.heap.free(m.r32(p + 4));
         m.fill(p, 12, 0);
-      },
-    ],
-  });
-
-  // ---- the registry calls the libraries use on themselves
-  const pathOf = (hk, sub) => {
-    const base = HKEY_ROOTS[hk >>> 0] || (host.obj(hk, 'regkey') || {}).path;
-    if (!base) return null;
-    return sub ? `${base}\\${sub}` : base;
-  };
-  const text = (p, wide) => (p ? (wide ? host.wstr(p) : host.str(p)) : '');
-  const open = (wide) =>
-    function (hk, sub, out) {
-      const path = pathOf(hk, text(sub, wide));
-      if (!path) return 6;
-      const key = reg.get(path);
-      if (host.onRegistry) host.onRegistry('open', path, '', key ? 0 : -1);
-      if (!key) return 2;
-      m.w32(out, this.newHandle({ kind: 'regkey', path: key.name }));
-      return 0;
-    };
-  const create = (wide) =>
-    function (hk, sub, out) {
-      const path = pathOf(hk, text(sub, wide));
-      if (!path) return 6;
-      const [key] = reg.create(path);
-      m.w32(out, this.newHandle({ kind: 'regkey', path: key.name }));
-      return 0;
-    };
-  /** Names of the keys directly under a path. */
-  const children = (path) => {
-    const up = path.toUpperCase() + '\\';
-    const out = [];
-    for (const [k, key] of reg.keys)
-      if (k.startsWith(up) && !k.slice(up.length).includes('\\'))
-        out.push(key.name.slice(up.length));
-    return out;
-  };
-  const removeKey = (path) => {
-    const up = path.toUpperCase();
-    for (const k of [...reg.keys.keys()])
-      if (k === up || k.startsWith(up + '\\')) reg.keys.delete(k);
-  };
-  const putText = (buf, s, wide, size) =>
-    wide ? host.putWStr(buf, s, size) : host.putStr(buf, s, size);
-  const enumKey = (wide) =>
-    function (hk, i, buf, size) {
-      const path = pathOf(hk, '');
-      if (!path || !reg.get(path)) return 6;
-      const names = children(path);
-      if (i >= names.length) return 259;
-      if (names[i].length + 1 > size) return 234;
-      putText(buf, names[i], wide, size);
-      return 0;
-    };
-  const enumKeyEx = (wide) =>
-    function (hk, i, buf, sizep) {
-      const path = pathOf(hk, '');
-      if (!path || !reg.get(path)) return 6;
-      const names = children(path);
-      if (i >= names.length) return 259;
-      if (names[i].length + 1 > m.r32(sizep)) return 234;
-      m.w32(sizep, putText(buf, names[i], wide, m.r32(sizep)));
-      return 0;
-    };
-  /** Value bytes as the caller's character width wants them. */
-  const valueBytes = (v, wide) => {
-    if (!wide || (v.type !== 1 && v.type !== 2)) return v.data;
-    const out = new Uint8Array(2 * v.data.length);
-    v.data.forEach((b, i) => (out[2 * i] = b));
-    return out;
-  };
-  const queryEx = (wide) =>
-    function (hk, name, res, typep, data, sizep) {
-      const path = pathOf(hk, '');
-      const key = path && reg.get(path);
-      if (!key) return 6;
-      const nm = text(name, wide);
-      const v = key.values.get(nm.toUpperCase());
-      if (host.onRegistry) host.onRegistry('query', path, nm, v ? 0 : -1);
-      if (!v) return 2;
-      const bytes = valueBytes(v, wide);
-      if (typep) m.w32(typep, v.type);
-      if (!sizep) return data ? 87 : 0;
-      const have = m.r32(sizep) >>> 0;
-      m.w32(sizep, bytes.length);
-      if (!data) return 0;
-      if (have < bytes.length) return 234;
-      m.write(data, bytes);
-      return 0;
-    };
-  // the default value of a key or of a key under it
-  const query = (wide) =>
-    function (hk, sub, data, sizep) {
-      const path = pathOf(hk, text(sub, wide));
-      const key = path && reg.get(path);
-      if (host.onRegistry)
-        host.onRegistry('query', path || '?', '', key ? 0 : -1);
-      if (!key) return 2;
-      const v = key.values.get('');
-      const bytes = v ? valueBytes(v, wide) : new Uint8Array(wide ? 2 : 1);
-      if (!sizep) return 0;
-      const have = m.r32(sizep) | 0;
-      m.w32(sizep, bytes.length);
-      if (!data) return 0;
-      if (have < bytes.length) return 234;
-      m.write(data, bytes);
-      return 0;
-    };
-  const narrow = (data, size, wide, type) => {
-    if (!data) return new Uint8Array(0);
-    if (wide && (type === 1 || type === 2)) {
-      const out = [];
-      for (let i = 0; i + 1 < size; i += 2) out.push(m.r16(data + i) & 0xff);
-      if (!out.length || out[out.length - 1]) out.push(0);
-      return Uint8Array.from(out);
-    }
-    let bytes = m.read(data, size);
-    if (
-      (type === 1 || type === 2) &&
-      (!bytes.length || bytes[bytes.length - 1])
-    )
-      bytes = Uint8Array.from([...bytes, 0]);
-    return bytes;
-  };
-  const setEx = (wide) =>
-    function (hk, name, res, type, data, size) {
-      const path = pathOf(hk, '');
-      if (!path) return 6;
-      reg.set(path, text(name, wide), type, narrow(data, size, wide, type));
-      return 0;
-    };
-  const set = (wide) =>
-    function (hk, sub, type, data) {
-      const path = pathOf(hk, text(sub, wide));
-      if (!path) return 6;
-      const s = text(data, wide);
-      reg.set(
-        path,
-        '',
-        1,
-        Uint8Array.from([...s].map((c) => c.charCodeAt(0) & 0xff).concat(0))
-      );
-      return 0;
-    };
-  const delKey = (wide) =>
-    function (hk, sub) {
-      const path = pathOf(hk, text(sub, wide));
-      if (!path || !reg.get(path)) return 2;
-      removeKey(path);
-      return 0;
-    };
-  const delValue = (wide) =>
-    function (hk, name) {
-      const key = reg.get(pathOf(hk, '') || '');
-      if (!key) return 6;
-      return key.values.delete(text(name, wide).toUpperCase()) ? 0 : 2;
-    };
-  const enumValue = (wide) =>
-    function (hk, i, name, namep, res, typep, data, sizep) {
-      const key = reg.get(pathOf(hk, '') || '');
-      if (!key) return 6;
-      const v = [...key.values.values()][i];
-      if (!v) return 259;
-      if (v.name.length + 1 > m.r32(namep)) return 234;
-      m.w32(namep, putText(name, v.name, wide, m.r32(namep)));
-      if (typep) m.w32(typep, v.type);
-      const bytes = valueBytes(v, wide);
-      if (sizep) {
-        const have = m.r32(sizep) >>> 0;
-        m.w32(sizep, bytes.length);
-        if (data) {
-          if (have < bytes.length) return 234;
-          m.write(data, bytes);
-        }
-      }
-      return 0;
-    };
-  host.define('advapi32.dll', {
-    RegOpenKeyA: [3, open(false)],
-    RegOpenKeyW: [3, open(true)],
-    RegOpenKeyExW: [
-      5,
-      function (hk, sub, opts, sam, out) {
-        return open(true).call(this, hk, sub, out);
-      },
-    ],
-    RegCreateKeyA: [3, create(false)],
-    RegCreateKeyW: [3, create(true)],
-    RegCreateKeyExW: [
-      9,
-      function (hk, sub, res, cls, opts, sam, sa, out, disp) {
-        if (disp) m.w32(disp, 2);
-        return create(true).call(this, hk, sub, out);
-      },
-    ],
-    RegEnumKeyA: [4, enumKey(false)],
-    RegEnumKeyW: [4, enumKey(true)],
-    RegEnumKeyExA: [8, enumKeyEx(false)],
-    RegEnumKeyExW: [8, enumKeyEx(true)],
-    RegEnumValueA: [8, enumValue(false)],
-    RegEnumValueW: [8, enumValue(true)],
-    RegQueryValueExW: [6, queryEx(true)],
-    RegQueryValueA: [4, query(false)],
-    RegQueryValueW: [4, query(true)],
-    RegSetValueA: [5, set(false)],
-    RegSetValueW: [5, set(true)],
-    RegSetValueExW: [6, setEx(true)],
-    RegDeleteKeyA: [2, delKey(false)],
-    RegDeleteKeyW: [2, delKey(true)],
-    RegDeleteValueA: [2, delValue(false)],
-    RegDeleteValueW: [2, delValue(true)],
-    RegQueryInfoKeyA: [
-      12,
-      function (
-        hk,
-        cls,
-        clsn,
-        res,
-        nsub,
-        maxsub,
-        maxcls,
-        nval,
-        maxname,
-        maxval
-      ) {
-        const path = pathOf(hk, '');
-        const key = path && reg.get(path);
-        if (!key) return 6;
-        const names = children(path);
-        const vals = [...key.values.values()];
-        if (nsub) m.w32(nsub, names.length);
-        if (maxsub) m.w32(maxsub, Math.max(0, ...names.map((n) => n.length)));
-        if (maxcls) m.w32(maxcls, 0);
-        if (nval) m.w32(nval, vals.length);
-        if (maxname)
-          m.w32(maxname, Math.max(0, ...vals.map((v) => v.name.length)));
-        if (maxval)
-          m.w32(maxval, Math.max(0, ...vals.map((v) => v.data.length)));
-        return 0;
       },
     ],
   });

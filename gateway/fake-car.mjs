@@ -27,11 +27,14 @@
  * Connections that open with DoIP framing are answered in DoIP.
  * --port N and --control-port N move the car off 6801 and 6811, to run
  * several at once.
+ * It answers on this machine only (127.0.0.1); --host ADDR names another of
+ * the machine's addresses, 0.0.0.0 all of them.
  * --real HOST with --pass 10,40 hands requests for those modules to the real
  * car at HOST, writes and flashes included, and answers for the rest itself.
  * Made-up data.
  *
  *   node gateway/fake-car.mjs [--vin WBA...] [--profile car.json] [--state state.json] [--port N] [--control-port N]
+ *     [--host ADDR]
  *     [--real HOST --pass 10,40 [--nc]]
  */
 import fs, { readFileSync } from 'node:fs';
@@ -49,6 +52,9 @@ const portArg = (flag, fallback) => {
 };
 const DIAG_PORT = portArg('--port', 6801);
 const CONTROL_PORT = portArg('--control-port', 6811);
+/** The address the car answers on: this machine only, unless set. */
+const hostAt = process.argv.indexOf('--host');
+const HOST = hostAt > 0 ? process.argv[hostAt + 1] : '127.0.0.1';
 /** The real car and the modules it answers for, when set. */
 const realAt = process.argv.indexOf('--real');
 const [REAL, realPort] =
@@ -897,7 +903,7 @@ udp.on('message', (msg, from) => {
   udp.send(frame(0x11, body), from.port, from.address);
   console.log(`search from ${from.address}: answered with ${VIN}`);
 });
-udp.bind(CONTROL_PORT, '0.0.0.0');
+udp.bind(CONTROL_PORT, HOST);
 
 /** --capture FILE: every telegram in full, with its time and connection. */
 const captureAt = process.argv.indexOf('--capture');
@@ -1084,8 +1090,8 @@ createServer((s) => {
     }
   });
   s.on('error', () => {});
-}).listen(DIAG_PORT, '0.0.0.0', () =>
+}).listen(DIAG_PORT, HOST, () =>
   console.log(
-    `fake car ${VIN}: search on UDP ${CONTROL_PORT}, diagnostics on TCP ${DIAG_PORT}`
+    `fake car ${VIN} at ${HOST}: search on UDP ${CONTROL_PORT}, diagnostics on TCP ${DIAG_PORT}`
   )
 );

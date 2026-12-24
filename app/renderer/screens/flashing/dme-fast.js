@@ -8,6 +8,7 @@ async function fbDmeFastFlashTune() {
   const d = fbState.dme;
   if (!d.identified || !d.flash) return;
   if (!(await fbDmeFastFlasherAvailable('Fast Flash Tune'))) return;
+  if (!(await fbDmeMapSwitchTuneOk('Fast Flash Tune'))) return;
   await fbDmeFastFlash({
     title: 'Fast Flash Tune',
     operation: 'fast-flash-tune',
@@ -908,7 +909,8 @@ async function fbDmeEnterAtKeyOn(owner, ui) {
   try {
     const stamp = await link.enter({ holdUntil, onLine: fbDmeNoteLine });
     const magic = String.fromCharCode(...stamp.subarray(0, 6));
-    if (magic !== 'MS45QF')
+    // Key-on entry lands in the bootloader's flasher when one is installed.
+    if (magic !== 'MS45QF' && magic !== bl.MAGIC)
       throw new Error(
         `The DME answered, but its HELLO stamp read "${magic}", not a fast flasher.`
       );

@@ -20,7 +20,28 @@ function win32Kernel32Ext(host) {
   const heaps = new Map();
   let tls = 0;
   const w = (p) => (p ? host.wstr(p) : '');
-  const wa = (p) => (p < 0x10000 ? p : host.dataStr(host.wstr(p)));
+  const fail = (e) => {
+    host.lastError = e;
+    return 0;
+  };
+  /** Call `fn` with a short-lived ANSI copy of a wide string. */
+  const withA = (p, fn) => {
+    const s = w(p);
+    const t = host.heap.alloc(s.length + 1);
+    host.putStr(t, s, s.length + 1);
+    const r = fn(t);
+    host.heap.free(t);
+    return r;
+  };
+  /** As withA; a resource number passes through. */
+  const withIdA = (p, fn) => (p < 0x10000 ? fn(p) : withA(p, fn));
+  const findResourceW = (h, name, type) =>
+    withIdA(name, (n) => withIdA(type, (t) => callA('FindResourceA', h, n, t)));
+  /** Copy a path out, or answer the room it needs when `size` is too small. */
+  const putPath = (buf, size, s, wide = false) => {
+    if (s.length + 1 > size) return s.length + 1;
+    return wide ? host.putWStr(buf, s, size) : host.putStr(buf, s, size);
+  };
   host.define('kernel32.dll', {
     GetSystemTimeAsFileTime: [1, (p) => (ft(p, Date.now()), 0)],
     GetCurrentProcess: [0, () => 0xffffffff],
@@ -127,8 +148,7 @@ function win32Kernel32Ext(host) {
       1,
       function (p) {
         if (!p) return callA('GetModuleHandleA', 0);
-        const s = host.dataStr(w(p));
-        return callA('GetModuleHandleA', s);
+        return withA(p, (s) => callA('GetModuleHandleA', s));
       },
     ],
     GetModuleFileNameW: [
@@ -144,7 +164,7 @@ function win32Kernel32Ext(host) {
     LoadLibraryW: [
       1,
       function (p) {
-        return callA('LoadLibraryA', host.dataStr(w(p)));
+        return withA(p, (s) => callA('LoadLibraryA', s));
       },
     ],
     GetSystemDefaultUILanguage: [0, () => 0x409],
@@ -225,31 +245,26 @@ function win32Kernel32Ext(host) {
         return x < y ? 1 : x > y ? 3 : 2;
       },
     ],
-    GetCurrentDirectoryW: [
-      2,
-      (n, p) => {
-        host.putWStr(p, host.files.cwd, n);
-        return host.files.cwd.length;
-      },
-    ],
+    GetCurrentDirectoryW: [2, (n, p) => putPath(p, n, host.files.cwd, true)],
     SetCurrentDirectoryW: [
       1,
-      (p) => ((host.files.cwd = host.files.full(w(p))), 1),
+      (p) => withA(p, (s) => callA('SetCurrentDirectoryA', s)),
     ],
     GetDriveTypeW: [1, () => 3],
     GetFileSizeEx: [
       2,
       function (h, p) {
-        const lo = k32('GetFileSize').fn.call(host, h, 0);
-        m.w32(p, lo);
+        const size = callA('GetFileSize', h, 0);
+        if (size === -1) return 0;
+        m.w32(p, size);
         m.w32(p + 4, 0);
-        return lo === 0xffffffff ? 0 : 1;
+        return 1;
       },
     ],
     CreateFileW: [
       7,
       function (p, ...rest) {
-        return k32('CreateFileA').fn.call(host, host.dataStr(w(p)), ...rest);
+        return withA(p, (s) => callA('CreateFileA', s, ...rest));
       },
     ],
     GetStartupInfoA: [1, (p) => (m.fill(p, 68, 0), m.w32(p, 68), 0)],
@@ -301,17 +316,16 @@ function win32Kernel32Ext(host) {
       4,
       (p, n, buf, part) => {
         const full = host.files.full(host.str(p));
-        host.putStr(buf, full, n);
-        if (part) m.w32(part, buf + full.lastIndexOf('\\') + 1);
-        return full.length;
+        const k = putPath(buf, n, full);
+        if (part && k === full.length)
+          m.w32(part, buf + full.lastIndexOf('\\') + 1);
+        return k;
       },
     ],
     GetShortPathNameA: [
       3,
       (p, d, n) => {
-        const t = host.str(p);
-        host.putStr(d, t, n);
-        return t.length;
+        return putPath(d, n, host.str(p));
       },
     ],
     FlushFileBuffers: [1, () => 1],
@@ -348,10 +362,6 @@ function win32Kernel32Ext(host) {
         ft(f, Date.UTC(g(0), g(1) - 1, g(3), g(4), g(5), g(6), g(7)));
         return 1;
       },
-    ],
-    LocalFileTimeToFileTime: [
-      2,
-      (a, b) => (m.w32(b, m.r32(a)), m.w32(b + 4, m.r32(a + 4)), 1),
     ],
     TerminateProcess: [
       2,
@@ -392,28 +402,45 @@ function win32Kernel32Ext(host) {
     GetTempFileNameA: [
       4,
       (dir, pre, u, out) => {
-        const name = `${host.str(dir).replace(/\\$/, '')}\\${host.str(pre).slice(0, 3)}${(u || Date.now() & 0xffff).toString(16).toUpperCase()}.TMP`;
-        host.putStr(out, name, 260);
-        host.files.writeFile(name, new Uint8Array(0));
-        return u || 1;
+        const start = `${host.str(dir).replace(/\\$/, '')}\\${host.str(pre).slice(0, 3)}`;
+        const path = (n) => `${start}${n.toString(16).toUpperCase()}.TMP`;
+        let n = u & 0xffff;
+        if (!u) {
+          n = Date.now() & 0xffff || 1;
+          while (host.files.get(path(n))) n = (n + 1) & 0xffff || 1;
+          if (!host.files.writeFile(path(n), new Uint8Array(0))) return fail(3);
+        }
+        host.putStr(out, path(n), 260);
+        return n;
       },
     ],
     MoveFileA: [
       2,
       (a, b) => {
-        const d = host.files.readFile(host.str(a));
-        if (!d) return 0;
-        host.files.writeFile(host.str(b), d);
-        host.files.remove(host.str(a), false);
+        const files = host.files;
+        const from = host.str(a);
+        const to = host.str(b);
+        const d = files.readFile(from);
+        if (!d) return fail(2);
+        // the same file under another case is only renamed
+        const same = files.get(to) === files.get(from);
+        if (!same && files.get(to)) return fail(183);
+        if (!files.writeFile(to, d)) return fail(3);
+        if (!same) files.remove(from, false);
         return 1;
       },
     ],
     ReplaceFileA: [
       6,
-      (a, b) => {
-        const d = host.files.readFile(host.str(b));
-        if (!d) return 0;
-        host.files.writeFile(host.str(a), d);
+      (a, b, backup) => {
+        const files = host.files;
+        const old = files.readFile(host.str(a));
+        const d = files.readFile(host.str(b));
+        if (!d) return fail(2);
+        if (backup && old && !files.writeFile(host.str(backup), old))
+          return fail(3);
+        if (!files.writeFile(host.str(a), d)) return fail(3);
+        files.remove(host.str(b), false);
         return 1;
       },
     ],
@@ -428,20 +455,15 @@ function win32Kernel32Ext(host) {
           (ext && !/\.[^.\\]+$/.test(host.str(file)) ? host.str(ext) : '');
         const full = host.files.full(f);
         if (!host.files.get(full)) return 0;
-        host.putStr(buf, full, n);
-        if (part) m.w32(part, buf + full.lastIndexOf('\\') + 1);
-        return full.length;
+        const k = putPath(buf, n, full);
+        if (part && k === full.length)
+          m.w32(part, buf + full.lastIndexOf('\\') + 1);
+        return k;
       },
     ],
     VirtualProtect: [4, (a, n, prot, old) => (old && m.w32(old, 4), 1)],
-    FindResourceW: [
-      3,
-      (h, n, t) => k32('FindResourceA').fn.call(host, h, wa(n), wa(t)),
-    ],
-    FindResourceExW: [
-      4,
-      (h, t, n) => k32('FindResourceA').fn.call(host, h, wa(n), wa(t)),
-    ],
+    FindResourceW: [3, (h, n, t) => findResourceW(h, n, t)],
+    FindResourceExW: [4, (h, t, n) => findResourceW(h, n, t)],
     // a text editor run on a file shows it in a window; nothing else starts
     WinExec: [
       2,
@@ -467,7 +489,13 @@ function win32Kernel32Ext(host) {
         return r || 2;
       },
     ],
-    GlobalGetAtomNameA: [3, (a, p, n) => (host.putStr(p, `#${a}`, n), 0)],
+    GlobalGetAtomNameA: [
+      3,
+      (a, p, n) => {
+        const name = host.atoms.name(a);
+        return name === null ? 0 : host.putStr(p, name, n);
+      },
+    ],
     GetNumberFormatA: [
       6,
       (l, f, v, fmt, out, n) => {
@@ -482,12 +510,14 @@ function win32Kernel32Ext(host) {
         const secs = host.files.iniRead
           ? host.files.iniRead(host.profilePath(host.str(file)))
           : [];
-        const t = (secs || []).map((x) => x.name).join('\0') + '\0\0';
+        if (n < 2) return 0;
+        let t = (secs || []).map((x) => x.name).join('\0') + '\0\0';
+        if (t.length > n) t = t.slice(0, n - 2) + '\0\0';
         m.write(
           p,
-          Uint8Array.from(t.slice(0, n), (c) => c.charCodeAt(0))
+          Uint8Array.from(t, (c) => c.charCodeAt(0))
         );
-        return Math.max(0, Math.min(t.length, n) - 2);
+        return t.length - 2;
       },
     ],
     SetStdHandle: [2, () => 1],

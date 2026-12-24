@@ -4,7 +4,7 @@
  */
 import { CliError } from './args.ts';
 import { faultRow } from './faults.ts';
-import { formatTable } from './table.ts';
+import { formatTable, plainText } from './table.ts';
 import {
   loadRuntime,
   type FaultCode,
@@ -279,18 +279,19 @@ export async function reportDiff(
   ]);
   for (const m of diff.modules) {
     out.push('');
+    const label = plainText(String(m.label));
     if (m.unread) {
-      out.push(`${m.label}  (not read in the newer report)`);
+      out.push(`${label}  (not read in the newer report)`);
       continue;
     }
     if (!m.changed) {
       out.push(
-        `${m.label}  unchanged` +
+        `${label}  unchanged` +
           (m.same.length ? ` (${m.same.length} still present)` : '')
       );
       continue;
     }
-    out.push(m.label);
+    out.push(label);
     const rows: string[][] = [];
     for (const c of m.added) rows.push(diffFaultRow('+', c));
     for (const c of m.cleared) rows.push(diffFaultRow('-', c));

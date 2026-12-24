@@ -2,7 +2,7 @@
  * @file Tuning screen: pattern parsing and byte search for the hex find box.
  */
 
-/* exported tnLowerBound, tnSearchAll, tnParseHexPattern, tnParseTextPattern */
+/* exported tnLowerBound, tnSearchAll, tnParseHexPattern, tnParseHexByte, tnParseTextPattern */
 
 /**
  * Index of the first hit >= off, or hits.length.
@@ -53,6 +53,16 @@ function tnParseHexPattern(text) {
   for (let i = 0; i < out.length; i++)
     out[i] = parseInt(clean.substr(i * 2, 2), 16);
   return out;
+}
+
+/**
+ * One byte typed as hex, with or without 0x; null when it is not one.
+ * @param {string} text
+ * @returns {number|null}
+ */
+function tnParseHexByte(text) {
+  const m = /^(?:0x)?([0-9a-f]{1,2})$/i.exec(text.trim());
+  return m ? parseInt(m[1], 16) : null;
 }
 
 /**

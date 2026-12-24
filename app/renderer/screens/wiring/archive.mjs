@@ -322,8 +322,10 @@ export async function wiringChassisList() {
   const ids = await api('/api/chassis').catch(() => []);
   // all 21 probes in parallel: serially it was seconds of blank screen
   const have = await Promise.all(ids.map((id) => hasWiring(id)));
-  WIRING_CHASSIS = ids.filter((_, i) => have[i]);
-  return WIRING_CHASSIS;
+  const found = ids.filter((_, i) => have[i]);
+  // an empty answer may be a failed probe: ask again next time
+  if (found.length) WIRING_CHASSIS = found;
+  return found;
 }
 
 /**

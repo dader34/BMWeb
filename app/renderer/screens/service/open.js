@@ -68,6 +68,7 @@ async function serviceOpenModule(chassisId, sgbd, menu, screen, pressLabel) {
       return showVehicleScript(chassisId, menu, screen, press);
     return;
   }
+  const mine = typeof screenOwner === 'function' ? screenOwner() : () => true;
   const ch =
     typeof tryApi === 'function'
       ? await tryApi(
@@ -77,7 +78,7 @@ async function serviceOpenModule(chassisId, sgbd, menu, screen, pressLabel) {
           `failed to load ${typeof dispChassis === 'function' ? dispChassis(chassisId) : chassisId}`
         )
       : null;
-  if (!ch) return;
+  if (!ch || !mine()) return;
   for (const sec of ch.sections || []) {
     const ecu = (sec.ecus || []).find(
       (e) => String(e.sgbd).toLowerCase() === want
@@ -85,7 +86,24 @@ async function serviceOpenModule(chassisId, sgbd, menu, screen, pressLabel) {
     if (ecu && typeof showEcu === 'function')
       return showEcu(chassisId, sec.name, ecu, menu, screen, press);
   }
-  // Module not in this chassis config: show the module list.
+  // A variant without a row of its own opens from its own record.
+  const rec = await tryApi(`/api/ecu/${encodeURIComponent(want)}/ecu`, null);
+  if (!mine()) return;
+  if (rec && rec.sgbd && typeof showEcu === 'function')
+    return showEcu(
+      chassisId,
+      rec.section || '',
+      {
+        code: rec.code || rec.sgbd,
+        label: rec.label || rec.sgbd,
+        sgbd: rec.sgbd,
+        group: rec.group || null,
+      },
+      menu,
+      screen,
+      press
+    );
+  // Nothing ships for this module: show the module list.
   if (typeof sbLeft !== 'undefined' && sbLeft)
     sbLeft.textContent = `${sgbd} not in ${typeof dispChassis === 'function' ? dispChassis(chassisId) : chassisId}`;
   if (typeof backToModules === 'function') return backToModules(chassisId);

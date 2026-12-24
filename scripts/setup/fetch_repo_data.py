@@ -31,26 +31,58 @@ ROOTS = (
 KEEP = ("data/service-functions.json",)
 
 
-def download(urls, dest):
+def download(url, dest, tries=4, wait=3):
+    """Download one URL to dest, trying again when the connection fails.
+
+    @param url: the source
+    @param dest: file to write
+    @param tries: attempts before giving up
+    @param wait: seconds before the second attempt; grows with each
+    @return: None on success, else why it failed
+    """
     last = None
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(wait * attempt)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "fetch_repo_data.py"})
+            with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as f:
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        return None
+                    f.write(chunk)
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code in (401, 403, 404):
+                break  # asking again will not help
+        except (urllib.error.URLError, OSError) as e:
+            last = e
+    return str(last)
+
+
+def fetch_pinned(urls, dest, want, tries=4, wait=3):
+    """Download the archive from the first source that has the pinned one.
+
+    @param urls: sources, in order
+    @param dest: file to write
+    @param want: the pinned SHA-256
+    @return: the URL it came from
+    """
+    problems = []
     for url in urls:
-        for attempt in range(4):
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "fetch_repo_data.py"})
-                with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as f:
-                    while True:
-                        chunk = r.read(1 << 20)
-                        if not chunk:
-                            return url
-                        f.write(chunk)
-            except urllib.error.HTTPError as e:
-                last = e
-                if e.code in (401, 403, 404):
-                    break  # try the next mirror
-            except (urllib.error.URLError, OSError) as e:
-                last = e
-            time.sleep(3 * (attempt + 1))
-    raise SystemExit(f"error: no source answered ({last})")
+        why = download(url, dest, tries, wait)
+        if why is None:
+            got = sha256_of(dest)
+            if got == want:
+                return url
+            why = f"its archive is {got[:16]}, not the pinned {want[:16]}"
+        problems.append(f"  {url}: {why}")
+        print(f"skipping {url}: {why}", file=sys.stderr)
+    raise SystemExit(
+        "error: no source gave the archive pinned in "
+        "scripts/setup/repo-data.sha256\n" + "\n".join(problems)
+    )
 
 
 def sha256_of(path):
@@ -103,7 +135,12 @@ def main():
             f"https://huggingface.co/datasets/{m}/resolve/main/repo-data/repo-data.tar"
             for m in MIRRORS
         ]
-        print(f"fetched {download(urls, path)}")
+        try:
+            print(f"fetched {fetch_pinned(urls, path, want)}")
+        except BaseException:
+            if os.path.exists(path):
+                os.remove(path)
+            raise
     try:
         got = sha256_of(path)
         if got != want:

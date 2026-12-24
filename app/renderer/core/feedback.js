@@ -112,6 +112,8 @@ function feedbackReport(given, where) {
   const a = feedbackAnswers(given);
   const used = FEEDBACK_USED.find((u) => u.id === a.used);
   const has = (name) => typeof globalThis[name] !== 'undefined';
+  const scrub = (text) =>
+    typeof scrubVin === 'function' ? scrubVin(text) : text;
   return {
     v: 1,
     kind: 'feedback',
@@ -124,7 +126,7 @@ function feedbackReport(given, where) {
       ` · ${used ? used.label.toLowerCase() : 'not said'}` +
       (a.wants ? ` · ${a.wants}` : ''),
     feedback: a,
-    route: (typeof location !== 'undefined' && location.hash) || '',
+    route: scrub((typeof location !== 'undefined' && location.hash) || ''),
     ua: (typeof navigator !== 'undefined' && navigator.userAgent) || '',
     platform: (typeof navigator !== 'undefined' && navigator.platform) || '',
     screen:

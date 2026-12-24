@@ -6,6 +6,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const zlib = require('zlib');
 const { execFileSync } = require('child_process');
 const { loadClassic } = require('./lib/load_classic.js');
 
@@ -407,4 +408,112 @@ const S = loadClassic('screens/service/');
   ok('the Garage supplies "my car" only when it is unambiguous');
 }
 
-console.log(`service functions: ${passed} checks passed`);
+// every shipped link opens the module it names, on a menu its script has
+async function checkLinks() {
+  const data = path.join(ROOT, 'data');
+  const shipped = path.join(data, 'service-functions.chassis.json');
+  const configs = path.join(data, 'chassis-config');
+  if (![shipped, configs, tree].every((p) => fs.existsSync(p))) {
+    console.log('  skip  link half: data/chassis or its mapping missing');
+    return;
+  }
+  const read = new Map();
+  const json = (p) => {
+    if (!read.has(p)) read.set(p, JSON.parse(fs.readFileSync(p, 'utf8')));
+    return read.get(p);
+  };
+  /** @type {Map<string, string>} SGBD -> its first folder, as exported */
+  const folders = new Map();
+  for (const c of fs.readdirSync(tree).sort())
+    for (const name of fs.readdirSync(path.join(tree, c))) {
+      const dir = path.join(tree, c, name);
+      if (!fs.existsSync(path.join(dir, 'ecu.json'))) continue;
+      const sgbd = json(path.join(dir, 'ecu.json')).sgbd.toLowerCase();
+      if (!folders.has(sgbd)) folders.set(sgbd, dir);
+    }
+  const scripts = new Map();
+  const script = (sgbd) => {
+    if (!scripts.has(sgbd)) {
+      const gz = path.join(folders.get(sgbd), 'ipoexec.json.gz');
+      scripts.set(
+        sgbd,
+        JSON.parse(zlib.gunzipSync(fs.readFileSync(gz)).toString())
+      );
+    }
+    return scripts.get(sgbd);
+  };
+  const inConfig = (chassis, sgbd) =>
+    sgbd === chassis.toLowerCase() ||
+    json(path.join(configs, `${chassis}.json`)).sections.some((sec) =>
+      sec.ecus.some((e) => e.sgbd.toLowerCase() === sgbd)
+    );
+  let opened;
+  global.view = {};
+  global.sbLeft = {};
+  global.tryApi = async (url) => {
+    const [, kind, id] = url.split('/').slice(1);
+    if (kind === 'chassis') return json(path.join(configs, `${id}.json`));
+    const dir = folders.get(id);
+    return dir ? json(path.join(dir, 'ecu.json')) : null;
+  };
+  global.showVehicleScript = (id, menu, screen, press) =>
+    (opened = { sgbd: id, menu, press });
+  global.showEcu = (id, sec, ecu, menu, screen, press) =>
+    (opened = { sgbd: ecu.sgbd, menu, press, ecu, sec });
+  global.backToModules = () => {};
+
+  let links = 0;
+  let missing = 0;
+  let own = 0;
+  const missed = new Set();
+  for (const [chassis, tasks] of Object.entries(json(shipped).chassis))
+    for (const hit of Object.values(tasks).flat()) {
+      links++;
+      opened = null;
+      await S.serviceOpenModule(
+        chassis,
+        hit.sgbd,
+        hit.menu,
+        hit.screen,
+        hit.label
+      );
+      if (!opened) {
+        missing++;
+        missed.add(`${chassis}/${hit.sgbd}`);
+        continue;
+      }
+      assert.strictEqual(opened.sgbd.toLowerCase(), hit.sgbd);
+      assert.strictEqual(opened.menu, hit.menu);
+      assert.ok(opened.press.test(hit.label.trim()));
+      // a configured row may take its script from its code
+      if (inConfig(chassis, hit.sgbd)) continue;
+      own++;
+      assert.ok(
+        script(hit.sgbd).procs[hit.menu],
+        `${hit.sgbd} has the menu ${hit.menu}`
+      );
+    }
+  assert.strictEqual(
+    missing,
+    0,
+    `${missing} of ${links} links open no module: ${[...missed].join(' ')}`
+  );
+  ok(`all ${links} links open their module, ${own} from its own record`);
+
+  // a screen opened meanwhile keeps the view
+  let mine = true;
+  global.screenOwner = () => () => mine;
+  opened = null;
+  const late = S.serviceOpenModule('E46', 'lws5', 'm_abgleich', null, 'x');
+  mine = false;
+  await late;
+  assert.strictEqual(opened, null);
+  ok('a link left while it loads opens nothing');
+}
+
+checkLinks()
+  .then(() => console.log(`service functions: ${passed} checks passed`))
+  .catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });

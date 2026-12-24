@@ -40,9 +40,9 @@ function fbFastAvailable() {
   if (fbState.module === 'ms43')
     return !!(fbState.ms43 && fbState.ms43.identified);
   const d = fbState.dme;
-  if (!(d && d.identified && fbDmeIsMs45())) return false;
-  if (d.ident.inFlasher) return true;
-  return true;
+  if (!(d && d.identified)) return false;
+  // A DME in its flasher stays reachable even when its hardware number could not be read.
+  return !!d.ident.inFlasher || fbDmeIsMs45();
 }
 
 function fbFastShow() {

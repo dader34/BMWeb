@@ -1,5 +1,5 @@
 //! The `psdz` call refuses writes without starting the engine, reports the
-//! engine's state, and (with a real engine set up) relays a read to it.
+//! engine's state, and relays a read to a real engine (ignored unless asked for).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -61,10 +61,21 @@ fn call(v: Value) -> Message {
 #[tokio::test]
 async fn writes_are_refused_before_the_engine_starts() {
     let status: Shared = Arc::new(Mutex::new(Status::default()));
+    // a data folder with an empty manifest: nothing is fetched from the mirrors
+    let data = std::env::temp_dir().join(format!("bmweb-psdz-test-data-{}", std::process::id()));
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join(format!(
+            "manifest-{}.json",
+            bmweb_gateway::psdzdata::VERSION
+        )),
+        r#"{"files":{}}"#,
+    )
+    .unwrap();
     let setup = Setup {
         java: "/nonexistent/java".into(),
         jar: "/nonexistent/Psdz-Webservice.jar".into(),
-        data: "/nonexistent".into(),
+        data: data.clone(),
         ediabas: std::env::temp_dir().join("bmweb-psdz-test-ediabas"),
         logs: std::env::temp_dir().join("bmweb-psdz-test-logs"),
     };
@@ -114,6 +125,7 @@ async fn writes_are_refused_before_the_engine_starts() {
     for dir in ["bmweb-psdz-test-ediabas", "bmweb-psdz-test-logs"] {
         let _ = std::fs::remove_dir_all(std::env::temp_dir().join(dir));
     }
+    let _ = std::fs::remove_dir_all(data);
 }
 
 #[tokio::test]
@@ -135,13 +147,14 @@ async fn without_an_engine_the_call_says_so() {
     );
 }
 
-/// Runs only with BMWEB_PSDZ_JAR, BMWEB_PSDZ_DATA and a Java runtime set.
+/// Starts the real engine: run it with `cargo test --test psdz -- --ignored`.
 #[tokio::test]
+#[ignore = "needs a real engine: BMWEB_PSDZ_JAR, BMWEB_PSDZ_DATA and a Java runtime"]
 async fn relays_a_read_to_the_real_engine() {
-    if std::env::var_os("BMWEB_PSDZ_JAR").is_none() {
-        eprintln!("skipped: set BMWEB_PSDZ_JAR (and BMWEB_PSDZ_DATA, BMWEB_PSDZ_JAVA) to run");
-        return;
-    }
+    assert!(
+        std::env::var_os("BMWEB_PSDZ_JAR").is_some(),
+        "set BMWEB_PSDZ_JAR (and BMWEB_PSDZ_DATA, BMWEB_PSDZ_JAVA) to run this"
+    );
     let mut setup = locate().expect("the engine is set up");
     let home = std::env::temp_dir().join(format!("bmweb-psdz-it-{}", std::process::id()));
     setup.logs = home.join("logs");

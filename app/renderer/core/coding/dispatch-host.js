@@ -308,16 +308,14 @@
         }
         const width = Math.max(1, f.byte | 0);
         this.fieldRanges.get(key).push([f.word | 0, (f.word | 0) + width]);
+        // a mask list repeats along the function
+        const list =
+          Array.isArray(f.masks) && f.masks.length
+            ? f.masks
+            : [f.mask == null ? 0xff : f.mask];
         const masks = [];
-        for (let i = 0; i < width; i++) {
-          masks.push(
-            Array.isArray(f.masks) && i < f.masks.length
-              ? f.masks[i] & 0xff
-              : i === 0 && f.mask != null
-                ? f.mask & 0xff
-                : 0xff
-          );
-        }
+        for (let i = 0; i < width; i++)
+          masks.push(list[i % list.length] & 0xff);
         this.fieldMasks.get(key).push({ start: f.word | 0, masks });
       }
       /** @type {Map<string, Array<[number, number]>>} group -> [start, end) ranges */

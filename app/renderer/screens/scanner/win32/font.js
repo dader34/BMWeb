@@ -50,10 +50,8 @@ class Win32Fonts {
     this.cache = new Map();
     this.ctx = null;
     /**
-     * The page may choose how a font is drawn: (lf, fixed) => null, or
-     * {family, weight?, scale?} (a CSS family, a CSS weight in place of the
-     * font's own, a factor on its size). Call reset() after changing what
-     * it answers.
+     * How a font is drawn, chosen by the page: (lf, fixed) => null or
+     * {family, weight?, scale?}. Call reset() after changing what it answers.
      */
     this.faceFor = null;
   }
@@ -315,8 +313,8 @@ function winCharsetText(s, charset, face = '') {
   // Marlett draws window symbols from letters; macOS has no Marlett
   if (/^marlett$/i.test(face))
     return [...s].map((ch) => WIN_MARLETT[ch] || ch).join('');
-  const cp = WIN_CHARSET_CODEPAGE[charset];
-  if (!cp || !/[\u0080-\uffff]/.test(s)) return s;
+  if (!/[\u0080-\uffff]/.test(s)) return s;
+  const cp = WIN_CHARSET_CODEPAGE[charset] || 'windows-1252';
   let table = winCharsetTables.get(cp);
   if (!table) {
     table = new TextDecoder(cp).decode(
@@ -326,8 +324,9 @@ function winCharsetText(s, charset, face = '') {
   }
   let out = '';
   for (const ch of s) {
-    const b = charToCp1252(ch.charCodeAt(0));
-    out += b >= 128 && b < 256 ? table[b - 128] : ch;
+    const c = ch.charCodeAt(0);
+    const b = c < 256 ? c : charToCp1252(c);
+    out += b >= 128 ? table[b - 128] : ch;
   }
   return out;
 }

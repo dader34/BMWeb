@@ -114,7 +114,7 @@ function ipoMakeUi(ecu, container, back) {
     },
     error: (p, text) => {
       if (statusEl) statusEl.textContent = `error: ${text}`;
-      sbLeft.textContent = `${ecu.sgbd}.prg · ${text}`;
+      sbLeft.textContent = `${(p.ecu || ecu).sgbd}.prg · ${text}`;
     },
     message: (title, body) =>
       messageDialog({
@@ -124,7 +124,7 @@ function ipoMakeUi(ecu, container, back) {
     askInput: (step, label) => irAskInput(step, label),
     confirmKey: (p, it, jobs, writes) =>
       confirmDialog({
-        title: `${esc(ipoKeyLabel(p, it))} on ${esc(ecu.label)}?`,
+        title: `${esc(ipoKeyLabel(p, it))} on ${esc((p.ecu || ecu).label)}?`,
         body:
           `Runs INPA's own key script live; it can send ` +
           `<span class="mono">${jobs.map(esc).join(' · ')}</span>.` +
@@ -135,7 +135,7 @@ function ipoMakeUi(ecu, container, back) {
       }),
     confirmWrite: (p, job, arg, ctx) =>
       confirmDialog({
-        title: `Send ${esc(job)} on ${esc(ecu.label)}?`,
+        title: `Send ${esc(job)} on ${esc((p.ecu || ecu).label)}?`,
         body:
           `The ${esc(ctx && ctx.label ? ctx.label : 'script')} wants to send ` +
           `<span class="mono">${esc(job)}${arg ? ' ' + esc(arg) : ''}</span>` +

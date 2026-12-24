@@ -18,6 +18,8 @@ const ETK_SERIES_HARD = {
   E26: 'M',
   E72: 'X6',
   E169: 'Moto',
+  F04: "7'",
+  F52: "1'",
   E3: 'Classic',
   E9: 'Classic',
 };
@@ -69,7 +71,11 @@ function seriesSort(codes) {
  */
 function etkIsBikeModel(model) {
   const m = model.trim();
-  return /^[RKC]\s?\d/.test(m) || /^F \d{3}/.test(m) || /^G \d{3}/.test(m);
+  return (
+    /^[RKC]\s?\d/.test(m) ||
+    /^[FGS] \d{3}/.test(m) ||
+    /^(HP\d|R nineT|C evolution)/.test(m)
+  );
 }
 
 /**
@@ -96,7 +102,7 @@ function etkModelSeriesKey(model) {
 function chassisSeries(code, models) {
   if (ETK_SERIES_HARD[code]) return ETK_SERIES_HARD[code];
   if (/^I\d/.test(code)) return 'i';
-  if (/^(R5|R13|R56|R57|R58|R59|F5|F6)/.test(code)) return 'MINI';
+  if (/^(R5|R6|R13|F5|F6)/.test(code)) return 'MINI';
   const list = [...models];
   const bike = list.filter(etkIsBikeModel).length;
   if (bike > list.length / 2) return 'Moto';

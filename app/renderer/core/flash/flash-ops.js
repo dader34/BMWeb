@@ -67,7 +67,7 @@ const FLASH_PAYLOAD_MAX = 4 * 1024 * 1024;
  * @typedef {Object} FlashResult
  * @property {boolean} ok
  * @property {string} status - Message for the user.
- * @property {boolean} [eraseStarted] - TCU cal: erase had begun when it failed.
+ * @property {boolean} [eraseStarted] - TCU: an erase had been sent when it failed.
  * @property {number} [erasedSectors] - TCU program: sectors erased when it failed.
  * @property {boolean} [programWritten] - TCU program: program written, calibration failed.
  * @property {boolean} [calibrationEraseStarted]
@@ -285,6 +285,7 @@ async function flashTcuProgram(p, c) {
       ok: false,
       status: (e && e.message) || String(e),
       erasedSectors: (e && e.erasedSectors) || 0,
+      eraseStarted: !!(e && e.eraseStarted),
       programWritten: !!(e && e.programWritten),
       calibrationEraseStarted: !!(e && e.calibrationEraseStarted),
     };

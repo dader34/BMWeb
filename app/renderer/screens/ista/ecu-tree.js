@@ -203,8 +203,8 @@ function ecuTreeBuild(tree, input) {
       col = colUnset;
       colUnset++;
     } else {
-      colUnset = 0;
-      col = colUnset;
+      col = 0;
+      colUnset = 1;
       rowUnset++;
     }
     return [col, rowUnset];

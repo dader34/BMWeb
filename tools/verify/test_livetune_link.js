@@ -88,7 +88,7 @@ function world() {
     ) +
       '\nthis.tnLive = tnLive; this.tnLiveBeat = tnLiveBeat; this.tnLiveSync = tnLiveSync; this.tnLiveDisarm = tnLiveDisarm;' +
       'this.tnLiveOnWrite = tnLiveOnWrite; this.tnLiveApplyStaged = tnLiveApplyStaged; this.tnLiveDropStaged = tnLiveDropStaged;' +
-      'this.tnLiveBaseline = tnLiveBaseline; this.tnLiveBaselineKnown = tnLiveBaselineKnown;' +
+      'this.tnLiveHold = tnLiveHold; this.tnLiveBaseline = tnLiveBaseline; this.tnLiveBaselineKnown = tnLiveBaselineKnown;' +
       'this.tnLiveDiscard = tnLiveDiscard; this.tnLiveOpenItems = tnLiveOpenItems; this.tnLiveShowOpenOnly = tnLiveShowOpenOnly;',
     ctx,
     { filename: 'live-mode.js' }
@@ -100,6 +100,7 @@ function world() {
     checkedAt: now,
     ed: { hex: { refresh() {} } },
   });
+  ctx.tnLiveHold(0, new Uint8Array(0x1d000)); // all of it read from the car
   return { ctx, live: ctx.tnLive, dme, lt, timers, pass: (ms) => (now += ms) };
 }
 

@@ -323,8 +323,11 @@ const cb = () => {
 
   // ---- a rewrite cut after its erase ----
   const wire = fastFlashWire;
+  const forgetAll = () => {
+    while (wire.rewriteOpen()) wire.rewriteEnd();
+  };
   const cutRewrite = async (landed) => {
-    wire.rewriteEnd();
+    forgetAll();
     const dme = stock();
     const before = dme.chip.slice(BOOT, AIF);
     const aif = new Uint8Array(LOG_LEN).fill(0xff);
@@ -426,8 +429,8 @@ const cb = () => {
     );
   }
   {
-    // a record that is not about this DME: its ladder has moved on
-    wire.rewriteEnd();
+    // a record that is not about this DME is kept for the DME it is about
+    forgetAll();
     const dme = stock();
     wire.rewriteBegin(
       BOOT,
@@ -435,11 +438,12 @@ const cb = () => {
       'the boot sector'
     );
     check(
-      "stale: marker not armed -> 'none'",
+      "another DME: marker not armed -> 'none'",
       (await wire.rewriteState(dme.client)) === 'none'
     );
-    check('stale: the record is dropped', wire.rewriteOpen() === null);
+    check('another DME: the record is kept', wire.rewriteOpen() !== null);
     // armed, but bits clear that the image wants set: not written over
+    forgetAll();
     wire.rewriteBegin(
       BOOT,
       new Uint8Array(BOOT_END - BOOT).fill(0xff),
@@ -448,15 +452,90 @@ const cb = () => {
     await dme.client.aifArm();
     const erases = dme.erases;
     check(
-      'stale: a sector the image does not fit is left alone',
+      'another DME: a sector the image does not fit is left alone, the record kept',
       (await aifLog.finishInterrupted(dme.client, cb())) === false &&
         dme.erases === erases &&
+        wire.rewriteOpen() !== null
+    );
+  }
+  {
+    // a second DME's session and its own cut rewrite leave the first DME's image
+    const a = await cutRewrite(false);
+    const imageA = wire.rewriteOpen().data.slice();
+    const other = stock();
+    check(
+      "two DMEs: a healthy second DME reads 'none'",
+      (await wire.rewriteState(other.client)) === 'none'
+    );
+    const b = stock();
+    b.chip[BOOT + 0x40] ^= 0x5a; // its loader differs from the first DME's
+    const beforeB = b.chip.slice(BOOT, AIF);
+    b.loseChunk = 12;
+    try {
+      await aifLog.rewrite(b.client, a.aif, cb());
+    } catch (e) {
+      /* cut */
+    }
+    check(
+      "two DMEs: the first DME still reads 'open' with its own image",
+      (await wire.rewriteState(a.dme.client)) === 'open' &&
+        wire.rewriteOpen().data.every((x, i) => x === imageA[i])
+    );
+    check(
+      'two DMEs: the first is finished from its own image',
+      (await aifLog.finishInterrupted(a.dme.client, cb())) === true &&
+        a.dme.chip.subarray(BOOT, AIF).every((x, i) => x === a.before[i])
+    );
+    check(
+      'two DMEs: the second is finished from its own image',
+      (await aifLog.finishInterrupted(b.client, cb())) === true &&
+        b.chip.subarray(BOOT, AIF).every((x, i) => x === beforeB[i]) &&
         wire.rewriteOpen() === null
+    );
+    // both cut with the sector still blank: no image is guessed
+    const blank = stock();
+    blank.chip.fill(0xff, BOOT, BOOT_END);
+    await blank.client.aifArm();
+    wire.rewriteBegin(BOOT, imageA, 'the boot sector');
+    const imageB = imageA.slice();
+    imageB[0x40] ^= 0x5a;
+    wire.rewriteBegin(BOOT, imageB, 'the boot sector');
+    let unsure = '';
+    const erasesBlank = blank.erases;
+    try {
+      await aifLog.finishInterrupted(blank.client, cb());
+    } catch (e) {
+      unsure = e.message;
+    }
+    check(
+      'two DMEs, both blank: no image is written on a guess',
+      /cannot be told apart/.test(unsure) &&
+        blank.erases === erasesBlank &&
+        blank.chip.subarray(BOOT, BOOT_END).every((x) => x === 0xff)
+    );
+    // the real client's reset(), over the mock's services
+    const real = Object.create(wire.Client.prototype);
+    Object.assign(real, blank.client, {
+      readMax: 0x1000,
+      call: async (svc) => {
+        if (svc === wire.SVC.RESET) blank.resets++;
+        return new Uint8Array(0);
+      },
+    });
+    let held = '';
+    try {
+      await real.reset();
+    } catch (e) {
+      held = e.message;
+    }
+    check(
+      'two DMEs, both blank: no restart either',
+      /not restarted/.test(held) && blank.resets === 0
     );
   }
   {
     // an erase the program refuses outright leaves nothing open
-    wire.rewriteEnd();
+    forgetAll();
     const dme = stock();
     dme.client.erase = async () => {
       throw new wire.Nak(wire.SVC.ERASE, 3);
@@ -471,6 +550,73 @@ const cb = () => {
       /* refused */
     }
     check('refused erase: nothing is open', wire.rewriteOpen() === null);
+    // an erase that ran but did not read blank keeps the image
+    dme.client.erase = async () => {
+      throw new wire.Nak(wire.SVC.ERASE, 4);
+    };
+    try {
+      await aifLog.rewrite(
+        dme.client,
+        new Uint8Array(LOG_LEN).fill(0xff),
+        cb()
+      );
+    } catch (e) {
+      /* refused */
+    }
+    check(
+      'erase not blank afterwards: the record stays open',
+      wire.rewriteOpen() !== null
+    );
+    wire.rewriteEnd();
+  }
+
+  // ---- ARM and DONE whose first sending landed and was sent again ----
+  {
+    forgetAll();
+    const dme = stock();
+    const arm = dme.client.aifArm;
+    const done = dme.client.aifDone;
+    // the flasher programs a slot only over the state the step follows
+    dme.client.aifArm = async () => {
+      await arm();
+      if (dme.slots[dme.cur] !== MARK.FRESH)
+        throw new wire.Nak(wire.SVC.AIF, 4);
+    };
+    dme.client.aifDone = async () => {
+      await done();
+      if (dme.slots[dme.cur] !== MARK.ARMED)
+        throw new wire.Nak(wire.SVC.AIF, 4);
+    };
+    const aif = new Uint8Array(LOG_LEN).fill(0xff);
+    aif[0] = 0x40;
+    let threw = '';
+    try {
+      await aifLog.rewrite(dme.client, aif, cb());
+    } catch (e) {
+      threw = e.message;
+    }
+    check(
+      'resent ARM and DONE: the rewrite completes, one slot used',
+      threw === '' &&
+        dme.slots[0] === MARK.DONE &&
+        dme.cur === 1 &&
+        dme.chip.subarray(AIF, BOOT_END).every((b, i) => b === aif[i])
+    );
+    // an ARM the flasher refuses outright still stops the rewrite
+    const dme2 = stock();
+    dme2.client.aifArm = async () => {
+      throw new wire.Nak(wire.SVC.AIF, 4);
+    };
+    let refused = '';
+    try {
+      await aifLog.rewrite(dme2.client, aif, cb());
+    } catch (e) {
+      refused = e.message;
+    }
+    check(
+      'a refused ARM: nothing erased',
+      /did not arm/.test(refused) && dme2.erases === 0
+    );
   }
 
   // ---- RESET is not sent while a boot sector is part-written ----
@@ -498,6 +644,30 @@ const cb = () => {
         /without its loader/.test(threw.message)
     );
     check('reset: nothing was sent', dme.resets === 0);
+    // an unanswered marker read is not a reason to restart
+    const quiet = Object.create(client);
+    quiet.aifRead = async () => {
+      throw new Error('no answer');
+    };
+    let lost = null;
+    try {
+      await quiet.reset();
+    } catch (e) {
+      lost = e;
+    }
+    check(
+      'reset: not sent when the marker read goes unanswered',
+      !!lost && dme.resets === 0 && wire.rewriteOpen() !== null
+    );
+    quiet.aifRead = async () => {
+      throw new wire.Nak(wire.SVC.AIF, 6);
+    };
+    await quiet.reset();
+    check(
+      'reset: a flasher without the marker service restarts',
+      dme.resets === 1
+    );
+    dme.resets = 0;
     await aifLog.finishInterrupted(dme.client, cb());
     await client.reset();
     check('reset: sent once the sector is whole again', dme.resets === 1);

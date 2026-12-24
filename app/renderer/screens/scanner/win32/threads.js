@@ -9,6 +9,8 @@
 const WIN_THREAD_STACK = 0x80000;
 /** Gap between checks while a thread waits on an object, in ms. */
 const WIN_WAIT_POLL_MS = 2;
+/** A wait ended by a mutex whose owner ended without releasing it. */
+const WIN_WAIT_ABANDONED = 0x80;
 
 /**
  * Let the page run, then go on: a message-channel turn, which browsers do
@@ -46,6 +48,10 @@ class Win32Thread {
     this.lastError = 0;
     this.tlsArray = 0;
     this.teb = 0;
+    /** heap blocks freed when it ends: stack, thread block, storage */
+    this.owned = [];
+    /** ends a wait for its own suspension to be lifted */
+    this.wake = null;
   }
 }
 
@@ -96,6 +102,9 @@ class Win32Threads {
     m.fill(block, 0x2000, 0);
     const statics = host.heap.alloc(64 * 4);
     for (let i = 0; i < 64; i++) m.w32(statics + 4 * i, block);
+    t.owned = [base, t.teb, t.tlsArray, block, statics];
+    if (typeof winTlsFill === 'function')
+      t.owned.push(...winTlsFill(host, statics, (n) => host.heap.alloc(n)));
     const main = this.main.teb;
     m.w32(t.teb, -1);
     m.w32(t.teb + 4, top);
@@ -141,6 +150,10 @@ class Win32Threads {
     t.exitCode = code;
     const h = this.host.obj(t.handle);
     if (h) h.done = true;
+    // its stack and storage go back; the main thread's are the program's
+    for (const p of t.owned) this.host.heap.free(p);
+    t.owned = [];
+    if (t !== this.main) this.list.splice(this.list.indexOf(t), 1);
     // stop running it; the scheduler moves on
     this.host.cpu.pauseWith = { promise: new Promise(() => {}), finish() {} };
   }
@@ -245,7 +258,8 @@ class Win32Threads {
     const slice = opts.slice || 2e6;
     let t = this.main;
     for (;;) {
-      if (t.pending && t.pending.done) {
+      // a suspended thread's wait is finished once it is resumed
+      if (t.pending && t.pending.done && !t.suspended) {
         const p = t.pending;
         t.pending = null;
         if (p.error) throw p.error;
@@ -316,40 +330,45 @@ function win32Threads(host) {
     if (idp) m.w32(idp, t.id);
     return t.handle;
   };
-  /** Whether an object is signalled now; takes it when a wait would. */
-  const take = (o) => {
+  /** Whether a wait on an object would end now. */
+  const signalled = (o) => {
     if (!o) return true;
-    if (o.kind === 'event') {
-      if (!o.set) return false;
-      if (!o.manual) o.set = false;
-      return true;
-    }
+    if (o.kind === 'event') return !!o.set;
     if (o.kind === 'thread') return !!o.done;
-    if (o.kind === 'mutex') {
-      const me = th.current;
-      if (o.owner && o.owner !== me && !o.owner.done) return false;
-      o.owner = me;
-      o.count = (o.count || 0) + 1;
-      return true;
-    }
-    if (o.kind === 'semaphore') {
-      if (!(o.count > 0)) return false;
-      o.count--;
-      return true;
-    }
+    if (o.kind === 'mutex')
+      return !o.owner || o.owner === th.current || !!o.owner.done;
+    if (o.kind === 'semaphore') return o.count > 0;
     return true;
+  };
+  /**
+   * Take an object as a finished wait does.
+   * @returns {number} 0 not signalled, 1 taken, 2 a mutex taken from an owner that ended
+   */
+  const take = (o) => {
+    if (!signalled(o)) return 0;
+    if (!o) return 1;
+    if (o.kind === 'event' && !o.manual) o.set = false;
+    else if (o.kind === 'mutex') {
+      const abandoned = !!o.owner && o.owner !== th.current && o.owner.done;
+      if (abandoned) o.count = 0;
+      o.owner = th.current;
+      o.count = (o.count || 0) + 1;
+      if (abandoned) return 2;
+    } else if (o.kind === 'semaphore') o.count--;
+    return 1;
   };
   function* wait(handles, all, ms) {
     const t0 = host.ticks();
     for (;;) {
       const objs = handles.map((h) => host.obj(h));
       if (all) {
-        if (objs.every((o) => !o || o.kind !== 'event' || o.set || o.manual)) {
-          let ok = true;
-          for (const o of objs) ok = take(o) && ok;
-          if (ok) return 0;
+        if (objs.every(signalled))
+          return objs.map(take).includes(2) ? WIN_WAIT_ABANDONED : 0;
+      } else
+        for (let i = 0; i < objs.length; i++) {
+          const got = take(objs[i]);
+          if (got) return (got === 2 ? WIN_WAIT_ABANDONED : 0) + i;
         }
-      } else for (let i = 0; i < objs.length; i++) if (take(objs[i])) return i;
       if (ms === 0 || (ms !== 0xffffffff && host.ticks() - t0 >= ms))
         return 258;
       yield idle();
@@ -399,17 +418,22 @@ function win32Threads(host) {
         }
         if (early) {
           // the time has passed; the other threads still get a turn
-          if (!alone) yield Promise.resolve();
+          if (!alone) yield winYield();
           return;
         }
         if (ms) yield new Promise((r) => setTimeout(r, ms));
-        else if (!alone) yield Promise.resolve();
+        else if (!alone) yield winYield();
       },
     ],
     SwitchToThread: [
       0,
       function* () {
-        yield Promise.resolve();
+        // 0 when no other thread could take the turn
+        const others = th.list.some(
+          (t) => t !== th.current && !t.done && !t.suspended
+        );
+        if (!others) return 0;
+        yield winYield();
         return 1;
       },
     ],
@@ -453,8 +477,13 @@ function win32Threads(host) {
       (h, n, prev) => {
         const o = host.obj(h, 'semaphore');
         if (!o) return 0;
+        // a release past the maximum fails and changes nothing
+        if ((n | 0) <= 0 || o.count + n > o.max) {
+          host.lastError = (n | 0) <= 0 ? 87 : 298;
+          return 0;
+        }
         if (prev) m.w32(prev, o.count);
-        o.count = Math.min(o.max, o.count + n);
+        o.count += n;
         return 1;
       },
     ],
@@ -463,18 +492,27 @@ function win32Threads(host) {
       (h) => {
         const o = host.obj(h, 'thread');
         if (!o || !o.thread) return 0xffffffff;
-        const before = o.thread.suspended;
-        if (before) o.thread.suspended--;
+        const t = o.thread;
+        const before = t.suspended;
+        if (before) t.suspended--;
+        if (!t.suspended && t.wake) {
+          t.wake();
+          t.wake = null;
+        }
         if (th.kick) th.kick();
         return before;
       },
     ],
     SuspendThread: [
       1,
-      (h) => {
+      function* (h) {
         const o = host.obj(h, 'thread');
         if (!o || !o.thread) return 0xffffffff;
-        return o.thread.suspended++;
+        const t = o.thread;
+        const before = t.suspended++;
+        // a thread that suspends itself goes no further until resumed
+        if (t === th.current) yield new Promise((r) => (t.wake = r));
+        return before;
       },
     ],
     GetExitCodeThread: [
@@ -509,7 +547,7 @@ function win32Threads(host) {
     RtlEnterCriticalSection: [1, cs.enter],
     RtlLeaveCriticalSection: [1, cs.leave],
   });
-  // a C runtime locks around every character it reads; keep that cheap
+  // called for every character a C runtime reads; keep it cheap
   const enterFree = (p) => (cs.tryEnter(p) ? 0 : undefined);
   for (const [dll, pre] of [
     ['kernel32.dll', ''],

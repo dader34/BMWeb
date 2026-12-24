@@ -1751,6 +1751,126 @@ const be32 = (b, at) =>
     ok('v28 push: only under pipelined sets');
   }
 
+  // ---- 4i. a failed pipelined chunk is never marked valid ----
+  {
+    const S = W.SVC;
+    const sizes = {
+      0x60000: 0x20000,
+      0x80000: 0x40000,
+      0xc0000: 0x40000,
+    };
+    // A byte-level flasher: each pipelined ACK carries the chunk before's result.
+    const device = ({ failAt, garble }) => {
+      const mem = new Uint8Array(0x100000).fill(0xff);
+      const d = { mem, marks: false };
+      let prev = 0xff;
+      let failed = false;
+      let garbled = false;
+      d.link = {
+        async exchange(f) {
+          const p = W.parse(f);
+          const b = p.data;
+          const reply = (body) => {
+            const n = body.length + 1;
+            const cs = body.reduce((a, x) => (a + x) & 255, 0);
+            return Uint8Array.from(
+              n < 256 ? [n, ...body, cs] : [0, n >> 8, n & 255, ...body, cs]
+            );
+          };
+          const ack = (data = []) => reply([0x12, 0xf1, p.svc | 0x40, ...data]);
+          const nak = (r) => reply([0x12, 0xf1, 0x7f, p.svc, r]);
+          const u32 = (v) => [
+            v >>> 24,
+            (v >>> 16) & 255,
+            (v >>> 8) & 255,
+            v & 255,
+          ];
+          if (p.svc === S.SECTOR_QUERY)
+            return ack(
+              u32(W.crc32(mem.subarray(be32(b, 0), be32(b, 0) + be32(b, 4))))
+            );
+          if (p.svc === S.READ) {
+            const v = mem.subarray(
+              be32(b, 0),
+              be32(b, 0) + ((b[4] << 8) | b[5])
+            );
+            return ack([...u32(W.crc32(v)), ...v]);
+          }
+          if (p.svc === S.ERASE) {
+            mem.fill(0xff, be32(b, 0), be32(b, 0) + sizes[be32(b, 0)]);
+            return ack();
+          }
+          if (p.svc === S.CHUNK || p.svc === S.CHUNKQ) {
+            const at = be32(b, 0);
+            const plain = Uint8Array.from(
+              global.nrv2b.decode(b.subarray(12), (b[4] << 8) | b[5])
+            );
+            let result = 0;
+            if (at === failAt && !failed) {
+              failed = true;
+              result = 4;
+              plain.fill(0xff, 100, 200); // these cells did not take
+            }
+            for (let i = 0; i < plain.length; i++) mem[at + i] &= plain[i];
+            if (p.svc === S.CHUNK) return result ? nak(4) : ack();
+            const told = prev;
+            prev = result;
+            const a = ack([told]);
+            if (garble && told === 4 && !garbled) {
+              garbled = true;
+              a[a.length - 1] ^= 1;
+            }
+            return a;
+          }
+          if (p.svc === S.SYNC) {
+            const a = ack([prev]);
+            prev = 0xff;
+            return a;
+          }
+          if (p.svc === S.MARKS) {
+            d.marks = true;
+            return ack();
+          }
+          if (p.svc === S.RESET) return ack();
+          throw new Error(`device: service ${p.svc}`);
+        },
+      };
+      return d;
+    };
+    const target = new Uint8Array(0x100000).fill(0xff);
+    let x = 7;
+    for (let i = 0x60000; i < 0xfff40; i++) {
+      x = (x * 1103515245 + 12345) >>> 0;
+      target[i] = i % 4096 < 3500 ? (x >>> 16) & 255 : 255;
+    }
+    const run = async (faults) => {
+      const d = device(faults);
+      const client = new W.Client(d.link);
+      client.pipelineExt = true;
+      d.error = await W.pushProgram(client, target, {}).then(
+        () => null,
+        (e) => e
+      );
+      return d;
+    };
+    const clean = await run({});
+    assert.strictEqual(clean.error, null);
+    assert(clean.marks, 'a clean push is marked valid');
+    const seen = await run({ failAt: 0x85000 });
+    assert(/read-back mismatch/.test(seen.error.message));
+    assert(!seen.marks);
+    const hidden = await run({ failAt: 0x85000, garble: true });
+    assert(
+      hidden.error &&
+        /does not read back as written/.test(hidden.error.message),
+      'the failed chunk stops the push'
+    );
+    assert(!hidden.marks, 'no valid marks over a bad chunk');
+    ok(
+      'a pipelined chunk that failed read-back, its report lost to a damaged ACK: the push stops before the valid marks'
+    );
+  }
+
   // ---- 5. detection ----
   console.log('\ndetection');
   {

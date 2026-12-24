@@ -4,7 +4,7 @@
  */
 
 /* exported ncsProfile, ncsSaveProfile, ncsFiles, ncsSaveFiles, ncsParamName,
-   ncsParamHex, ncsTraceText, ncsParseMan, ncsManEdits, ncsDownload,
+   ncsParamHex, NCS_NOT_STORED, ncsTraceText, ncsParseMan, ncsManEdits, ncsDownload,
    ncsScriptJobs, ncsReadOnlyJob, NCS_PROFILES, NCS_JOBS_KNOWN */
 
 /** Storage key for the profile. */
@@ -112,11 +112,15 @@ function ncsSaveProfile(p) {
   }
 }
 
+/** The work files while the browser will not store them. */
+let ncsFilesHeld = null;
+
 /**
  * The work files.
  * @returns {{man: string, trc: string, netto: string, log: string[]}}
  */
 function ncsFiles() {
+  if (ncsFilesHeld) return JSON.parse(ncsFilesHeld);
   try {
     const f = JSON.parse(localStorage.getItem(NCS_FILES_STORE) || 'null');
     return { man: '', trc: '', netto: '', log: [], ...(f || {}) };
@@ -126,43 +130,57 @@ function ncsFiles() {
 }
 
 /**
+ * Store the work files; they last the visit when the browser refuses.
  * @param {object} f
- * @returns {void}
+ * @returns {boolean} false when they are kept for this visit only
  */
 function ncsSaveFiles(f) {
+  f.log = (f.log || []).slice(-NCS_LOG_KEEP);
+  const text = JSON.stringify(f);
   try {
-    f.log = (f.log || []).slice(-NCS_LOG_KEEP);
-    localStorage.setItem(NCS_FILES_STORE, JSON.stringify(f));
+    localStorage.setItem(NCS_FILES_STORE, text);
+    ncsFilesHeld = null;
+    return true;
   } catch {
-    /* too big or private: they last the visit */
+    ncsFilesHeld = text;
+    return false;
   }
 }
 
+/** What to tell the user when a work file was not stored. */
+const NCS_NOT_STORED =
+  'The browser did not store it (storage full or unavailable): it is kept until this page is closed.';
+
 /**
- * The parameter name for a function's bytes, or wert_<hex> if none.
+ * The parameter name for a function's bytes; a value with no name is written
+ * raw, in a form no parameter of the function is called.
  * @param {{values?: Array<[string, string]>}} f
  * @param {string|null} hex - fieldHex form
- * @returns {string|null}
+ * @returns {string|null} null when no form is free
  */
 function ncsParamName(f, hex) {
   if (hex == null) return null;
   const h = String(hex).toLowerCase();
-  for (const [name, vh] of f.values || [])
+  const names = new Set();
+  for (const [name, vh] of f.values || []) {
     if (String(vh).toLowerCase() === h) return name;
-  return `wert_${h}`;
+    names.add(String(name).toLowerCase());
+  }
+  for (const raw of [`wert_${h}`, `0x${h}`]) if (!names.has(raw)) return raw;
+  return null;
 }
 
 /**
  * A parameter name back to the function's bytes.
  * @param {{values?: Array<[string, string]>}} f
- * @param {string} name - PSW name or wert_<hex>
+ * @param {string} name - PSW name, wert_<hex> or 0x<hex>
  * @returns {string|null}
  */
 function ncsParamHex(f, name) {
   const n = String(name).trim().toLowerCase();
   for (const [pn, vh] of f.values || [])
     if (String(pn).toLowerCase() === n) return String(vh).toLowerCase();
-  const m = /^wert_([0-9a-f]+)$/i.exec(n);
+  const m = /^(?:wert_|0x)([0-9a-f]+)$/i.exec(n);
   return m ? m[1].toLowerCase() : null;
 }
 
@@ -218,7 +236,13 @@ function ncsParseMan(text) {
  * @returns {{edits: object[], changes: object[], unknown: string[], same: string[]}}
  */
 function ncsManEdits(fns, image, man) {
-  const byName = new Map(fns.map((f) => [String(f.name).toUpperCase(), f]));
+  const byName = new Map();
+  const places = new Map();
+  for (const f of fns) {
+    const key = String(f.name).toUpperCase();
+    byName.set(key, f);
+    places.set(key, (places.get(key) || 0) + 1);
+  }
   const edits = [];
   const changes = [];
   const unknown = [];
@@ -235,8 +259,23 @@ function ncsManEdits(fns, image, man) {
       unknown.push(`${fsw}: not coding data, left alone`);
       continue;
     }
+    // One name stored in several places has a value for each.
+    if (places.get(fsw.toUpperCase()) > 1) {
+      unknown.push(
+        `${fsw}: stored in ${places.get(fsw.toUpperCase())} places with a value for each, left alone`
+      );
+      continue;
+    }
+    const problem =
+      typeof CodingEncode !== 'undefined' && CodingEncode.fieldProblem
+        ? CodingEncode.fieldProblem(f)
+        : null;
+    if (problem) {
+      unknown.push(problem);
+      continue;
+    }
     const hex = ncsParamHex(f, psw);
-    if (hex == null) {
+    if (hex == null || hex.length !== (f.byte || 1) * 2) {
       unknown.push(`${fsw}: no parameter ${psw}`);
       continue;
     }

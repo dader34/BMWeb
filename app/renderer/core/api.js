@@ -36,9 +36,12 @@ async function api(path, opts) {
  * @returns {Promise<any|null>}
  */
 async function tryApi(path, opts, container, msg = 'failed') {
+  const mine = typeof screenOwner === 'function' ? screenOwner() : () => true;
   try {
     return await api(path, opts);
   } catch (e) {
+    // A screen that was left shows nothing.
+    if (!mine()) return null;
     if (container) container.innerHTML = errorBlock(e.message);
     sbLeft.textContent = msg;
     return null;

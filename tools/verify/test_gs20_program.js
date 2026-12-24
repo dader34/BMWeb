@@ -287,6 +287,8 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
       refuseErase: !!opts.refuseErase,
       info: opts.info || null,
       busyOnce: new Set(),
+      notBlank: 0,
+      dead: false,
     };
     const frame = (status, body) => {
       const f = [0x32, body.length + 4, status, ...body];
@@ -296,6 +298,7 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
     m.wire = new W.Ds2Wire(async (out) => {
       const payload = out.slice(2);
       const cmd = payload[0];
+      if (m.dead) throw new Error('no answer');
       if (cmd === 0x00)
         return frame(0xa0, [0x37, 0x35, 0x35, 0x32, 0x37, 0x30, 0x30]);
       if (cmd === 0x05) return frame(0xa0, [0]);
@@ -343,6 +346,14 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
             0,
           ]);
         }
+        // a program of another release than the calibration: 14 until its calibration is in
+        if (opts.otherRelease && m.writes.some(([at]) => at >= 0xa0000)) {
+          const calErased = m.erased.includes(0x90000);
+          const calWritten = m.writes.some(([at]) => at < 0xa0000);
+          if (!calErased) return withSub(14);
+          if (!calWritten || opts.calibrationNeverFits)
+            return withSub(addr >= 0xa0000 ? 14 : calWritten ? 1 : 15);
+        }
         return withSub(1);
       }
       if (sub === 0x06) {
@@ -350,11 +361,25 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
         m.erased.push(addr);
         flash.fill(0xff, addr - 0x80000, addr - 0x80000 + 0x10000);
         m.busyOnce.add(addr);
+        if (opts.deadAfterErase) {
+          m.dead = true;
+          throw new Error('no answer');
+        }
         return withSub(1);
       }
       if (sub === 0x02) {
         const n = payload[5];
+        const at = addr - 0x80000;
+        // not blank: nothing programmed
+        if (flash.subarray(at, at + n).some((b) => b !== 0xff)) {
+          m.notBlank++;
+          return withSub(3);
+        }
         m.writes.push([addr, n]);
+        if (m.writes.length === opts.loseWriteAnswer) {
+          for (let i = 0; i < n; i++) flash[at + i] &= payload[6 + i];
+          throw new Error('no answer');
+        }
         for (let i = 0; i < n; i++) flash[addr - 0x80000 + i] &= payload[6 + i];
         // answers the next address and the count
         const next = addr + n;
@@ -462,6 +487,69 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
     delete global.ds2WireSession;
   }
   {
+    // a program of a new release: accepted only once its calibration is in
+    const calImage = new Uint8Array(G.GS20_CAL_LENGTH);
+    for (let i = 0; i < calImage.length; i++) calImage[i] = (i * 7 + 3) & 0xff;
+    let m = makeModule({ otherRelease: true });
+    const stages = [];
+    global.ds2WireSession = async (fn) => fn(m.wire);
+    const r = await P.gs20WriteProgram(patch, {
+      confirmed: true,
+      fast: false,
+      calibration: calImage,
+      onStage: (s) => stages.push(s),
+    });
+    assert.deepStrictEqual(
+      m.erased,
+      [0xa0000, 0xb0000, 0xc0000, 0xd0000, 0x90000]
+    );
+    assert.deepStrictEqual(
+      m.flash.subarray(0x10000, 0x20000),
+      G.gs20Checksum.correct(calImage),
+      'the calibration was written'
+    );
+    assert.ok(r.awaitsCalibration && r.calibration);
+    assert.ok(
+      stages.indexOf('checking the program with its calibration') >
+        stages.indexOf('program written; writing the calibration it waits for')
+    );
+    ok(
+      'a program of a new release with its calibration: the calibration is sent, then the program must be confirmed'
+    );
+
+    // still not confirmed after the calibration: a failure, with the program marked written
+    m = makeModule({ otherRelease: true, calibrationNeverFits: true });
+    global.ds2WireSession = async (fn) => fn(m.wire);
+    let err = null;
+    try {
+      await P.gs20WriteProgram(patch, {
+        confirmed: true,
+        fast: false,
+        calibration: calImage,
+      });
+    } catch (e) {
+      err = e;
+    }
+    assert.ok(
+      err && /did not confirm the program write.*fault 14/.test(err.message)
+    );
+    assert.strictEqual(err.programWritten, true);
+    assert.strictEqual(err.calibrationEraseStarted, true);
+
+    // no calibration supplied: 14 is the failure it was
+    m = makeModule({ otherRelease: true });
+    global.ds2WireSession = async (fn) => fn(m.wire);
+    await assert.rejects(
+      () => P.gs20WriteProgram(patch, { confirmed: true, fast: false }),
+      /calibration on the transmission is of another release/
+    );
+    assert.deepStrictEqual(m.erased, [0xa0000, 0xb0000, 0xc0000, 0xd0000]);
+    ok(
+      'sub-status 14 stays a failure without a calibration, and after one that does not settle it'
+    );
+    delete global.ds2WireSession;
+  }
+  {
     const m = makeModule({ refuseErase: true });
     const w = new P.Gs20ProgramWriter(m.wire);
     await assert.rejects(
@@ -474,6 +562,49 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
       'a refused erase (sub-status 8) leaves nothing erased'
     );
     ok('an erase answered with sub-status 8 is refused, not treated as done');
+  }
+  {
+    const m = makeModule({ deadAfterErase: true });
+    const w = new P.Gs20ProgramWriter(m.wire);
+    await assert.rejects(() => w.write(patch), /erase failed after 3 attempts/);
+    assert.strictEqual(w.erasedSectors.length, 0);
+    assert.strictEqual(w.eraseStarted, true);
+    ok(
+      'an erase that got no answer counts as started, never as nothing erased'
+    );
+  }
+  {
+    const m = makeModule({ loseWriteAnswer: 9 });
+    const notes = [];
+    const w = new P.Gs20ProgramWriter(m.wire, { note: (t) => notes.push(t) });
+    await w.write(patch);
+    assert.strictEqual(m.notBlank, 1, 'the resend was answered "not blank"');
+    assert.deepStrictEqual(
+      m.flash.subarray(0x20000, 0x60000),
+      P.gs20ProgramChecksum.corrected(patch).image
+    );
+    assert.ok(notes.some((t) => /answer was lost/.test(t)));
+    ok(
+      'a program chunk whose answer is lost is not failed as "not blank" on the resend'
+    );
+  }
+  {
+    // "not blank" with no lost answer before it is still a failure
+    const m = makeModule();
+    const w = new P.Gs20ProgramWriter(m.wire);
+    const base = m.wire._exchange;
+    let dirtied = false;
+    m.wire._exchange = async (out, comm) => {
+      if (!dirtied && out[2] === 0x07 && out[3] === 0x02) {
+        dirtied = true;
+        m.flash[((out[4] << 16) | (out[5] << 8) | out[6]) - 0x80000] = 0;
+      }
+      return base(out, comm);
+    };
+    await assert.rejects(() => w.write(patch), /flash not blank/);
+    ok(
+      'a chunk refused as "not blank" on its first sending still fails the write'
+    );
   }
   {
     const m = makeModule({ open: false });

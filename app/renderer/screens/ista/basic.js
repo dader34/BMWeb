@@ -177,6 +177,11 @@ function istaBasicLoad() {
       techDataFetchJson('typekeys.json'),
       techDataFetchJson('characteristics.json'),
     ]);
+    // A file that did not load is asked for again next time.
+    if (!roots || !typekeys || !chars) {
+      istaBasicLoading = null;
+      return null;
+    }
     istaBasicCache = istaBasicModel(roots, typekeys, chars);
     return istaBasicCache;
   })();

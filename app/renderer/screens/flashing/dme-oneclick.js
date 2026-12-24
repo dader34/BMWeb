@@ -290,6 +290,7 @@ async function fbDmeOneClickFlashTune() {
   const d = fbState.dme;
   if (!d.identified || !d.flash) return;
   if (!(await fbDmeOneClickGate('Flash Tune'))) return;
+  if (!(await fbDmeMapSwitchTuneOk('Flash Tune'))) return;
   if (!(await fbDmeOneClickConfirm('Flash Tune', 'calibration'))) return;
   await fbDmeFastFlash({
     title: 'Flash Tune',

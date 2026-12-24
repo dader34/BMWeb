@@ -250,8 +250,7 @@ function win32ButtonClass(kit) {
         (s.state & BST.pushed ? 1 : 0) |
         (disabled ? 4 : 0) |
         (focused ? 0x10 : 0);
-      // like Windows, a change of pressed or focus state is drawn as that
-      // change (ODA_SELECT, ODA_FOCUS): some programs act on it
+      // some programs act on the change being named (ODA_SELECT, ODA_FOCUS)
       const was = s.drawn;
       const action = !was
         ? 1
@@ -261,9 +260,8 @@ function win32ButtonClass(kit) {
             ? 4
             : 1;
       s.drawn = { ods: ods & 1, focus: ods & 0x10 };
-      // a page may put the program's own buttons on the look's button face
-      // (host.skinOwnerButtons: {radius}): its fills and lines are then left
-      // out, and the whole button is drawn again after a change
+      // the page may put the program's own buttons on the look's button face
+      // (host.skinOwnerButtons: {radius})
       const skin = kit.host.modern && kit.host.skinOwnerButtons;
       const face = () => {
         dc.skin = {
@@ -434,8 +432,7 @@ function win32ButtonClass(kit) {
   const click = function* (w) {
     const t = type(w);
     const s = state(w);
-    // the box sets its new state with a message to itself, which a program
-    // that wraps the control sees and may change
+    // sent as a message, so a program that wraps the control can change it
     if (t === BS.autoCheck)
       yield* kit.wm.send(w, 0xf1, s.state & BST.checked ? 0 : 1, 0);
     else if (t === BS.auto3)
@@ -463,7 +460,7 @@ function win32ButtonClass(kit) {
 
   /** Sibling windows in the same WS_GROUP run as a window. */
   const groupOf = (w) => {
-    const sib = w.parent ? [...w.parent.children].reverse() : [w];
+    const sib = w.parent ? w.parent.children : [w];
     const i = sib.indexOf(w);
     let a = i;
     while (a > 0 && !(sib[a].style & WS.group)) a--;
@@ -479,7 +476,6 @@ function win32ButtonClass(kit) {
       case WM.CREATE:
         return 0;
       case WM.PAINT:
-        return yield* kit.paint(w, wp, (hdc, dc) => paint(w, hdc, dc));
       case WM.PRINTCLIENT:
         return yield* kit.paint(w, wp, (hdc, dc) => paint(w, hdc, dc));
       case WM.ERASEBKGND:
@@ -517,7 +513,8 @@ function win32ButtonClass(kit) {
         if (w.style & BS.notify) yield* kit.notify(w, 7);
         return 0;
       case WM.LBUTTONDBLCLK:
-        if (isRadio(t) || t === BS.ownerDraw) {
+        if (t === BS.group) return 0;
+        if (t === BS.radio || t === BS.ownerDraw || w.style & BS.notify) {
           yield* kit.notify(w, 5);
           return 0;
         }
@@ -579,12 +576,7 @@ function win32ButtonClass(kit) {
         return yield* kit.def(w, msg, wp, lp);
       case WM.CHAR:
         if (wp === 0x2b || wp === 0x3d) {
-          if (
-            t === BS.check ||
-            t === BS.autoCheck ||
-            t === BS.state3 ||
-            t === BS.auto3
-          ) {
+          if (isCheck(t)) {
             s.state = (s.state & ~3) | 1;
             yield* kit.repaint(w);
             yield* kit.notify(w, 0);
@@ -602,6 +594,7 @@ function win32ButtonClass(kit) {
         return s.state & 3;
       case 0xf1: {
         // BM_SETCHECK
+        if (!isCheck(t) && !isRadio(t)) return 0;
         const v = (t === BS.state3 || t === BS.auto3 ? wp : wp ? 1 : 0) & 3;
         if ((s.state & 3) !== v) {
           s.state = (s.state & ~3) | v;

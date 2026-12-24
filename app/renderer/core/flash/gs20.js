@@ -140,6 +140,15 @@ function _gs20FlashOk(sub) {
 }
 
 /**
+ * Whether a write answer says "not blank, nothing programmed".
+ * @param {number[]} reply
+ * @returns {boolean}
+ */
+function _gs20ResendNotBlank(reply) {
+  return ds2SubStatus(reply) === 3 && reply[GS20_WRITE_COUNT_OFFSET] === 0;
+}
+
+/**
  * A flash command with a 24-bit address.
  * @param {number} sub - 0x06 erase, 0x0F status.
  * @param {number} address
@@ -181,7 +190,8 @@ function _gs20Check(abort) {
  * @param {number[]} payload
  * @param {number} timeoutMs
  * @param {string} what - The step, for the error.
- * @param {{abort?: AbortSignal, allowBusy?: boolean, allowRefused?: boolean}} [opts]
+ * @param {{abort?: AbortSignal, allowBusy?: boolean, allowRefused?: boolean, track?: {unanswered?: boolean}}} [opts] -
+ *   track.unanswered is set when a sending got no answer
  * @returns {Promise<number[]>} The answer frame.
  * @throws {Error} After the last attempt.
  */
@@ -196,8 +206,9 @@ async function _gs20Exchange(
   let last = null;
   for (let attempt = 0; attempt < GS20_RETRIES; attempt++) {
     _gs20Check(opts.abort);
+    let reply = null;
     try {
-      const reply = await wire.transfer(address, payload, timeoutMs);
+      reply = await wire.transfer(address, payload, timeoutMs);
       const status = ds2Status(reply);
       if (status === DS2_STATUS.ok) return reply;
       if (opts.allowBusy && status === DS2_STATUS.busy) return reply;
@@ -210,6 +221,7 @@ async function _gs20Exchange(
     } catch (e) {
       if (e && e.message === 'cancelled') throw e;
       last = e;
+      if (!reply && opts.track) opts.track.unanswered = true;
       if (attempt + 1 < GS20_RETRIES) await bmwSleep(GS20_RETRY_DELAY_MS);
     }
   }
@@ -576,15 +588,33 @@ class Gs20CalWriter {
         length,
         ...image.subarray(offset, offset + length),
       ];
+      const track = { unanswered: false };
       const reply = await this._exchange(
         payload,
         GS20_NORMAL_TIMEOUT_MS,
         'write',
         {
           abort: opts.abort,
+          track,
         }
       );
       const sub = ds2SubStatus(reply);
+      // A resent chunk reads "not blank" when its first sending landed: take it only on a matching read-back.
+      if (
+        track.unanswered &&
+        _gs20ResendNotBlank(reply) &&
+        (await this._holds(
+          address,
+          image.subarray(offset, offset + length),
+          opts.abort
+        ))
+      ) {
+        this._note(
+          `write at ${_gs20Hex(address)}: the answer was lost, the chunk reads back as sent`
+        );
+        offset += length;
+        continue;
+      }
       if (!_gs20FlashOk(sub)) {
         throw new Error(
           `write rejected at ${_gs20Hex(address)}: ${ds2DescribeSubStatus(sub)}`
@@ -600,6 +630,46 @@ class Gs20CalWriter {
       offset += length;
       opts.onProgress &&
         opts.onProgress(Math.round((offset * 100) / image.length));
+    }
+  }
+
+  /**
+   * Whether the calibration holds these bytes at this address.
+   * @param {number} address
+   * @param {Uint8Array} bytes
+   * @param {AbortSignal} [abort]
+   * @returns {Promise<boolean>} False also when the read fails.
+   */
+  async _holds(address, bytes, abort) {
+    try {
+      let at = 0;
+      while (at < bytes.length) {
+        // A read never crosses a 16 KB page.
+        const room = 0x4000 - ((address + at) & 0x3fff);
+        const n = Math.min(bytes.length - at, room);
+        const a = address + at;
+        const reply = await this._exchange(
+          [
+            0x06,
+            (a >>> 24) & 0xff,
+            (a >> 16) & 0xff,
+            (a >> 8) & 0xff,
+            a & 0xff,
+            n,
+          ],
+          GS20_READ_TIMEOUT_MS,
+          'read-back',
+          { abort }
+        );
+        if (reply.length !== n + 4) return false;
+        for (let i = 0; i < n; i++)
+          if (reply[3 + i] !== bytes[at + i]) return false;
+        at += n;
+      }
+      return true;
+    } catch (e) {
+      if (e && e.message === 'cancelled') throw e;
+      return false;
     }
   }
 

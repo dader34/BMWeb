@@ -15,9 +15,61 @@ const IPOF_LIT_TAG = {
   string: 's',
 };
 
+/** Types a literal takes from its context. */
+const IPOF_NUM_TYPES = new Set(['byte', 'int', 'long', 'real']);
+
+/** Operators whose result is a bool. */
+const IPOF_BOOL_OPS = new Set([
+  '==',
+  '!=',
+  '<',
+  '>',
+  '<=',
+  '>=',
+  '&&',
+  '||',
+  '^^',
+  '!',
+]);
+
+/**
+ * The type a literal is stored as.
+ * @param {{type: string, value: *}} x The literal node.
+ * @param {string|null} [want] The type its context asks for.
+ * @returns {string}
+ */
+function ipofLiteralType(x, want) {
+  if (x.type !== 'int') return x.type;
+  if (IPOF_NUM_TYPES.has(want)) return want;
+  return want === 'bool' && (x.value === 0 || x.value === 1) ? 'bool' : 'int';
+}
+
 /** Slot scopes. */
 const IPOF_SC_GLOBAL = 0;
 const IPOF_SC_LOCAL = 2;
+
+/** Procref kinds of a state machine and a state label. */
+const IPOF_REF_MACHINE = 0x42;
+const IPOF_REF_STATE = 0x43;
+
+/** Procref kind of a builtin named without a call, which does nothing. */
+const IPOF_REF_BUILTIN = 0x81;
+
+/** Proc kind -> procref kind. */
+const IPOF_REF_KIND = {
+  screen: 0x40,
+  menu: 0x41,
+  state: IPOF_REF_MACHINE,
+  func: 0x00,
+};
+
+/** The builtins that enter a machine and move to a state. */
+const IPOF_SET_MACHINE = 0x05;
+const IPOF_SET_STATE = 0x06;
+const IPOF_STATE_CALLS = new Set(['setstate', 'setstatemachine']);
+
+/** Tokens that open a section. */
+const IPOF_SECTION_OPS = new Set(['ITEM', 'LINE', 'state']);
 
 /**
  * Builds one proc's token list; finish() assigns offsets and resolves jumps.
@@ -33,8 +85,10 @@ class IpofProcEmitter {
     this.toks = [];
     this.fixups = []; // {tok, label}
     this.labels = new Map(); // label -> token index
-    this.slots = new Map(); // name -> {n, scope, ref}
-    this.base = 0; // token index the current block's jumps count from
+    this.slots = new Map(); // name -> {n, scope, ref, type}
+    this.states = new Map(); // state label -> index
+    this.base = 1; // token index the decoder counts jumps from
+    this.shift = 0; // token index the current block starts at
   }
 
   /**
@@ -73,7 +127,12 @@ class IpofProcEmitter {
    */
   jumpTo(op, l) {
     const t = this.push({ op, to: 0 });
-    this.fixups.push({ tok: t, label: l, base: this.base });
+    this.fixups.push({
+      tok: t,
+      label: l,
+      base: this.base,
+      shift: this.shift || this.base,
+    });
   }
 
   /**
@@ -83,15 +142,16 @@ class IpofProcEmitter {
    */
   static size(t) {
     if (t.op === 'ITEM' || t.op === 'LINE') {
-      // op + u16 + pad + u16 nr + label \n + keys \n + pad + u16 end
-      return 6 + t.label.length + 1 + (t.keys || '').length + 1 + 4;
+      // type + empty name + u16 id + u16 nr + label \n + keys \n + marker + u16 size
+      return 6 + t.label.length + 1 + (t.keys || '').length + 1 + 3;
     }
     if (t.op === 'state') return t.name.length + 1 + 4 + 1;
     return 4;
   }
 
   /**
-   * Assign byte offsets and resolve jump targets.
+   * Assign byte offsets and resolve jump targets. As in a decoded file, a
+   * jump inside a state counts its distance from the proc's own block.
    * @param {number} start Offset of the first token.
    * @returns {number} Offset just past the proc.
    */
@@ -106,7 +166,8 @@ class IpofProcEmitter {
     offs.push(at); // a jump past the last token
     for (const f of this.fixups) {
       const idx = this.labels.get(f.label);
-      f.tok.to = offs[idx === undefined ? this.toks.length : idx];
+      const to = offs[idx === undefined ? this.toks.length : idx];
+      f.tok.to = to - offs[f.shift] + offs[f.base];
     }
     return at;
   }
@@ -121,18 +182,26 @@ class IpofCompiler {
    * @param {Object} [opts]
    * @param {Object<string, number>} [opts.builtins] Builtin name -> number.
    * @param {string[]} [opts.imports] DLL import names, by index.
+   * @param {Object<string, Object>} [opts.protos] Prototypes by name.
+   * @param {string[]} [opts.includes] Names the script includes.
    */
   constructor(ast, opts) {
     const o = opts || {};
     this.ast = ast;
     this.builtins = o.builtins || {};
     this.imports = o.imports || [];
+    this.includes = o.includes || [];
     this.protos = o.protos || {};
+    this.protosByNumber = new Map(); // builtin number -> prototype
+    for (const name of Object.keys(this.protos)) {
+      const n = this.builtins[name];
+      if (n !== undefined && !this.protosByNumber.has(n))
+        this.protosByNumber.set(n, this.protos[name]);
+    }
     this.errors = [];
-    this.globals = new Map(); // name -> slot
+    this.globals = new Map(); // name -> {n, type}
     this.procIds = new Map(); // name -> {kind, id}
-    this.procKinds = new Map(); // name -> kind
-    this.paramModes = new Map(); // name -> ['in'|'out'|'inout', ...]
+    this.signatures = new Map(); // name -> {modes, types}
   }
 
   /**
@@ -153,14 +222,14 @@ class IpofCompiler {
     // slot 0 is reserved
     let slot = 1;
     for (const g of this.ast.globals) {
-      if (!this.globals.has(g.name)) this.globals.set(g.name, slot++);
+      if (!this.globals.has(g.name))
+        this.globals.set(g.name, { n: slot++, type: g.type });
     }
     // ids count per kind
     const nextId = {
       func: 0,
       menu: 0,
       screen: 0,
-      statemachine: 0,
       state: 0,
     };
     // on duplicate definitions the script's (last) one wins
@@ -174,9 +243,13 @@ class IpofCompiler {
     this.ast.procs = kept;
     this.procIds.clear();
     for (const p of kept) {
-      this.procIds.set(p.name, { kind: p.kind, id: nextId[p.kind]++ });
-      this.procKinds.set(p.name, p.kind);
-      this.paramModes.set(p.name, this.inferModes(p));
+      // the decoder's name for a state machine
+      const kind = p.kind === 'statemachine' ? 'state' : p.kind;
+      this.procIds.set(p.name, { kind, id: nextId[kind]++ });
+      this.signatures.set(p.name, {
+        modes: p.params.map((x) => x.mode),
+        types: p.params.map((x) => x.type),
+      });
     }
     const procs = {};
     const byid = {};
@@ -200,59 +273,9 @@ class IpofCompiler {
       ecu: this.ecu || 'script',
       procs,
       byid,
+      globals: ['void', ...[...this.globals.values()].map((g) => g.type)],
       errors: this.errors,
     };
-  }
-
-  /**
-   * A function's parameter modes; any parameter the body writes becomes `out`.
-   * @param {Object} p The proc node.
-   * @returns {string[]}
-   */
-  inferModes(p) {
-    const modes = (p.params || []).map((x) => x.mode);
-    const byName = new Map();
-    (p.params || []).forEach((x, k) => byName.set(x.name, k));
-    if (!byName.size) return modes;
-    /**
-     * @param {string} name
-     * @returns {void}
-     */
-    const markOut = (name) => {
-      const k = byName.get(name);
-      if (k !== undefined && modes[k] === 'in') modes[k] = 'out';
-    };
-    /**
-     * Mark every parameter the statements write.
-     * @param {Object[]} body
-     * @returns {void}
-     */
-    const scan = (body) => {
-      for (const s of body || []) {
-        if (!s) continue;
-        if (s.node === 'assign') markOut(s.name);
-        if (s.node === 'callstmt' || s.node === 'expr') {
-          const call = s.call || s.value;
-          const outs = (call && this.protos[call.name]) || [];
-          for (let k = 0; k < ((call && call.args) || []).length; k += 1) {
-            const a = call.args[k];
-            if (
-              a &&
-              a.node === 'name' &&
-              (outs[k] === 'out' || outs[k] === 'inout')
-            ) {
-              markOut(a.name);
-            }
-          }
-        }
-        if (s.body) scan(Array.isArray(s.body) ? s.body : [s.body]);
-        if (s.then) scan([s.then]);
-        if (s.alt) scan([s.alt]);
-      }
-    };
-    scan(p.body);
-    for (const sec of p.sections || []) scan(sec.body);
-    return modes;
   }
 
   /**
@@ -272,7 +295,6 @@ class IpofCompiler {
     const name = '__inpa_startup__';
     if (this.procIds.has(name)) return null;
     this.procIds.set(name, { kind: 'func', id: 900 });
-    this.procKinds.set(name, 'func');
     return {
       node: 'proc',
       kind: 'func',
@@ -298,27 +320,38 @@ class IpofCompiler {
         n: n++,
         scope: IPOF_SC_LOCAL,
         ref: par.mode === 'out' || par.mode === 'inout',
+        type: par.type,
       });
     }
     for (const l of p.locals) {
-      e.slots.set(l.name, { n: n++, scope: IPOF_SC_LOCAL, ref: false });
+      e.slots.set(l.name, {
+        n: n++,
+        scope: IPOF_SC_LOCAL,
+        ref: false,
+        type: l.type,
+      });
     }
+    for (const s of p.sections || [])
+      if (s.node === 'STATE') this.addState(e, s.name);
     const header = e.push({ op: 'block', dwords: 0 });
     for (const l of p.locals) {
       // initialised: a literal push; otherwise a typed decl
-      if (l.init) this.emitExpr(e, l.init, p);
+      if (l.init) this.emitExpr(e, l.init, p, l.type);
       else e.push({ op: 'decl', type: l.type });
     }
-    e.base = 0;
     const end = e.label();
     e.endLabel = end;
-    this.emitBlock(e, p.body, p);
-    for (const s of p.sections || []) this.emitSection(e, s, p);
+    if (p.kind === 'screen') {
+      // what precedes the first LINE is a section of its own
+      this.emitSection(e, { node: 'LINE', nr: 0, label: '', body: p.body }, p);
+    } else {
+      this.emitBlock(e, p.body, p);
+    }
     e.mark(end);
-    e.push({ op: 'ret' });
-    e.push({ op: 'endproc' });
-    // informational; the runtime doesn't use it
-    header.dwords = e.toks.length - 1;
+    if (p.kind === 'func') e.push({ op: 'ret' });
+    const first = e.toks.findIndex((t) => IPOF_SECTION_OPS.has(t.op));
+    header.dwords = (first < 0 ? e.toks.length : first) - 1;
+    for (const s of p.sections || []) this.emitSection(e, s, p);
   }
 
   /**
@@ -329,12 +362,12 @@ class IpofCompiler {
    * @returns {void}
    */
   emitSection(e, s, p) {
+    let exit = null;
     if (s.node === 'STATE') {
-      e.push({
-        op: 'state',
-        name: `%${s.name}`,
-        index: this.stateIndex(s.name),
-      });
+      this.emitState(e, s.name);
+      // the state block's size word, which a decoded file shows as a jump
+      exit = e.push({ op: 'jump', to: 0 });
+      e.shift = e.toks.length;
     } else {
       const t = {
         op: s.node,
@@ -344,9 +377,9 @@ class IpofCompiler {
       };
       if (s.keys) t.keys = s.keys;
       e.push(t);
+      e.base = e.toks.length;
+      e.shift = 0;
     }
-    // jumps inside count from the section header
-    e.base = e.toks.length;
     const mark = e.toks.length;
     const end = e.label();
     const outer = e.endLabel;
@@ -354,18 +387,32 @@ class IpofCompiler {
     this.emitBlock(e, s.body, p);
     e.mark(end);
     e.endLabel = outer;
-    if (s.node !== 'STATE') e.toks[mark - 1].dwords = e.toks.length - mark;
+    if (exit) {
+      e.fixups.push({ tok: exit, label: end, base: e.base, shift: e.shift });
+    } else {
+      e.toks[mark - 1].dwords = e.toks.length - mark;
+    }
   }
 
   /**
-   * The state index of a `%LABEL`.
+   * Number a state label within its machine.
+   * @param {IpofProcEmitter} e
    * @param {string} name
    * @returns {number}
    */
-  stateIndex(name) {
-    if (!this._states) this._states = new Map();
-    if (!this._states.has(name)) this._states.set(name, this._states.size);
-    return this._states.get(name);
+  addState(e, name) {
+    if (!e.states.has(name)) e.states.set(name, e.states.size);
+    return e.states.get(name);
+  }
+
+  /**
+   * Emit a state label.
+   * @param {IpofProcEmitter} e
+   * @param {string} name
+   * @returns {void}
+   */
+  emitState(e, name) {
+    e.push({ op: 'state', name: `%${name}`, index: this.addState(e, name) });
   }
 
   /**
@@ -391,11 +438,7 @@ class IpofCompiler {
       return;
     }
     if (s.node === 'label') {
-      e.push({
-        op: 'state',
-        name: `%${s.name}`,
-        index: this.stateIndex(s.name),
-      });
+      this.emitState(e, s.name);
       return;
     }
     if (s.node === 'return') {
@@ -404,8 +447,8 @@ class IpofCompiler {
       return;
     }
     if (s.node === 'assign') {
-      this.emitExpr(e, s.value, p);
       const slot = this.resolveSlot(e, s.name, s.line);
+      this.emitExpr(e, s.value, p, slot.type);
       const t = { op: 'store', n: slot.n, sc: slot.scope };
       if (slot.ref) t.ref = true;
       e.push(t);
@@ -464,13 +507,10 @@ class IpofCompiler {
   emitCall(e, c, p) {
     e.push({ op: 'frame' });
     const proc = this.procIds.get(c.name);
-    const modes =
-      proc && proc.kind === 'func'
-        ? this.paramModes.get(c.name) || []
-        : this.protos[c.name] || [];
+    const sig = this.signature(c.name);
     c.args.forEach((a, k) => {
-      const byRef = modes[k] === 'out' || modes[k] === 'inout';
-      this.emitArg(e, a, p, byRef);
+      const byRef = sig.modes[k] === 'out' || sig.modes[k] === 'inout';
+      this.emitArg(e, a, p, byRef, sig.types[k]);
     });
     if (proc && proc.kind === 'func') {
       e.push({ op: 'calluser', n: proc.id });
@@ -482,7 +522,7 @@ class IpofCompiler {
       e.push({ op: 'dllcall', n: imp });
       return;
     }
-    const n = this.builtins[c.name];
+    const n = this.builtinFor(e, c);
     if (n === undefined) {
       // never invent a builtin number
       this.error(
@@ -496,37 +536,91 @@ class IpofCompiler {
   }
 
   /**
+   * A callee's parameter modes and types.
+   * @param {string} name
+   * @returns {{modes: string[], types: string[]}} Empty lists when unknown.
+   */
+  signature(name) {
+    return (
+      this.signatures.get(name) ||
+      this.protos[name] ||
+      this.protosByNumber.get(this.builtins[name]) || { modes: [], types: [] }
+    );
+  }
+
+  /**
+   * A builtin's number. Entering a machine and moving to one of its states are
+   * two builtins, told apart by what the argument names.
+   * @param {IpofProcEmitter} e
+   * @param {Object} c The call node.
+   * @returns {number|undefined}
+   */
+  builtinFor(e, c) {
+    if (IPOF_STATE_CALLS.has(c.name) && c.args.length === 1) {
+      const ref = this.procRef(e, c.args[0]);
+      if (ref && ref.kind === IPOF_REF_STATE) return IPOF_SET_STATE;
+      if (ref && ref.kind === IPOF_REF_MACHINE) return IPOF_SET_MACHINE;
+    }
+    return this.builtins[c.name];
+  }
+
+  /**
+   * What a name refers to when it is a proc, state label or builtin, else null.
+   * @param {IpofProcEmitter} e
+   * @param {Object} a The expression node.
+   * @returns {{kind: number, n: number}|null}
+   */
+  procRef(e, a) {
+    if (a.node !== 'name' || e.slots.has(a.name) || this.globals.has(a.name))
+      return null;
+    if (e.states.has(a.name))
+      return { kind: IPOF_REF_STATE, n: e.states.get(a.name) };
+    const r = this.procIds.get(a.name);
+    if (r) return { kind: IPOF_REF_KIND[r.kind], n: r.id };
+    const n = this.builtins[a.name];
+    return n === undefined ? null : { kind: IPOF_REF_BUILTIN, n };
+  }
+
+  /**
    * Compile one call argument; a proc name becomes a procref, a by-reference
    * name its slot.
    * @param {IpofProcEmitter} e
    * @param {Object} a The argument expression.
    * @param {Object} p The enclosing proc.
+   * @param {boolean} byRef Whether the parameter is out or inout.
+   * @param {string} [type] The parameter's type.
    * @returns {void}
    */
-  emitArg(e, a, p, byRef) {
-    if (
-      a.node === 'name' &&
-      this.procIds.has(a.name) &&
-      !e.slots.has(a.name) &&
-      !this.globals.has(a.name)
-    ) {
-      const r = this.procIds.get(a.name);
-      const kind = {
-        screen: 0x40,
-        menu: 0x41,
-        state: 0x42,
-        statemachine: 0x43,
-        func: 0x00,
-      }[r.kind];
-      e.push({ op: 'procref', kind, n: r.id });
-      return;
-    }
-    if (byRef && a.node === 'name') {
+  emitArg(e, a, p, byRef, type) {
+    if (byRef && a.node === 'name' && !this.procRef(e, a)) {
       const slot = this.resolveSlot(e, a.name, a.line);
-      e.push({ op: 'procref', kind: slot.scope, n: slot.n });
+      const t = { op: 'procref', kind: slot.scope, n: slot.n };
+      if (slot.ref) t.param = true;
+      e.push(t);
       return;
     }
-    this.emitExpr(e, a, p);
+    this.emitExpr(e, a, p, type);
+  }
+
+  /**
+   * An expression's type, or null when only its context decides.
+   * @param {IpofProcEmitter} e
+   * @param {Object} x The expression node.
+   * @returns {string|null}
+   */
+  typeOf(e, x) {
+    if (x.node === 'lit') return x.type === 'int' ? null : x.type;
+    if (x.node === 'name') {
+      const slot = e.slots.get(x.name) || this.globals.get(x.name);
+      return (slot && slot.type) || null;
+    }
+    if (x.node === 'unop')
+      return IPOF_BOOL_OPS.has(x.op) ? 'bool' : this.typeOf(e, x.operand);
+    if (x.node === 'binop') {
+      if (IPOF_BOOL_OPS.has(x.op)) return 'bool';
+      return this.typeOf(e, x.left) || this.typeOf(e, x.right);
+    }
+    return null;
   }
 
   /**
@@ -534,12 +628,13 @@ class IpofCompiler {
    * @param {IpofProcEmitter} e
    * @param {string} name
    * @param {number} line For errors.
-   * @returns {{n: number, scope: number, ref: boolean}}
+   * @returns {{n: number, scope: number, ref: boolean, type?: string}}
    */
   resolveSlot(e, name, line) {
     if (e.slots.has(name)) return e.slots.get(name);
     if (this.globals.has(name)) {
-      return { n: this.globals.get(name), scope: IPOF_SC_GLOBAL, ref: false };
+      const g = this.globals.get(name);
+      return { n: g.n, scope: IPOF_SC_GLOBAL, ref: false, type: g.type };
     }
     // decompiler placeholder names (`v2`, `gb44`) get a slot of their own
     if (/^(?:g?[bylirsv])\d+$/.test(name)) {
@@ -556,27 +651,26 @@ class IpofCompiler {
    * @param {IpofProcEmitter} e
    * @param {Object} x The expression node.
    * @param {Object} p The enclosing proc.
+   * @param {string|null} [want] The type an int literal takes.
    * @returns {void}
    */
-  emitExpr(e, x, p) {
+  emitExpr(e, x, p, want) {
     if (x.node === 'lit') {
+      const type = ipofLiteralType(x, want);
       // bools are 1 / 0, as in a decoded file
-      const v = x.type === 'bool' ? (x.value ? 1 : 0) : x.value;
+      const v = type === 'bool' ? (x.value ? 1 : 0) : x.value;
       e.push({
         op: 'const',
-        n: this.constSlot(x),
-        t: IPOF_LIT_TAG[x.type],
+        n: this.constSlot(type, v),
+        t: IPOF_LIT_TAG[type],
         v,
       });
       return;
     }
     if (x.node === 'name') {
-      if (
-        !e.slots.has(x.name) &&
-        !this.globals.has(x.name) &&
-        this.procIds.has(x.name)
-      ) {
-        this.emitArg(e, x, p);
+      const ref = this.procRef(e, x);
+      if (ref) {
+        e.push({ op: 'procref', kind: ref.kind, n: ref.n });
         return;
       }
       const slot = this.resolveSlot(e, x.name, x.line);
@@ -590,14 +684,18 @@ class IpofCompiler {
       return;
     }
     if (x.node === 'binop') {
-      this.emitExpr(e, x.left, p);
-      this.emitExpr(e, x.right, p);
+      const type =
+        this.typeOf(e, x.left) ||
+        this.typeOf(e, x.right) ||
+        (IPOF_BOOL_OPS.has(x.op) ? null : want);
+      this.emitExpr(e, x.left, p, type);
+      this.emitExpr(e, x.right, p, type);
       const code = IPOF_OP_CODE[x.op];
       e.push({ op: 'binop', n: code, name: IPOF_BINOPS[code] || null });
       return;
     }
     if (x.node === 'unop') {
-      this.emitExpr(e, x.operand, p);
+      this.emitExpr(e, x.operand, p, want);
       const code = IPOF_UNOP_CODE[x.op];
       e.push({ op: 'binop', n: code, name: IPOF_BINOPS[code] || null });
       return;
@@ -606,14 +704,17 @@ class IpofCompiler {
   }
 
   /**
-   * A stable pool index per distinct literal.
-   * @param {Object} x The literal node.
+   * A stable pool index per distinct literal. The
+   * include names and one spare entry come first.
+   * @param {string} type
+   * @param {*} value
    * @returns {number}
    */
-  constSlot(x) {
+  constSlot(type, value) {
     if (!this._consts) this._consts = new Map();
-    const key = `${x.type} ${String(x.value)}`;
-    if (!this._consts.has(key)) this._consts.set(key, this._consts.size);
+    const key = `${type} ${String(value)}`;
+    if (!this._consts.has(key))
+      this._consts.set(key, this.includes.length + 1 + this._consts.size);
     return this._consts.get(key);
   }
 }

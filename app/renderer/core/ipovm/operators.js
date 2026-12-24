@@ -148,9 +148,18 @@ function negOp(a, b) {
 }
 
 /**
+ * An operand as a 32-bit integer.
+ * @param {IpoValue} v
+ * @returns {number}
+ */
+function int32(v) {
+  return Math.trunc(num(v)) | 0;
+}
+
+/**
  * Apply a `binop` token; unknown names yield null.
  * @param {string} name
- * @param {IpoValue} a - null for neg
+ * @param {IpoValue} a - null for neg and not
  * @param {IpoValue} b
  * @returns {IpoValue}
  */
@@ -182,6 +191,16 @@ function binop(name, a, b) {
       return truthy(a) || truthy(b);
     case 'neg':
       return negOp(a, b);
+    case 'not':
+      return !truthy(b);
+    case 'band':
+      return boundNum(int32(a) & int32(b), a, b);
+    case 'bor':
+      return boundNum(int32(a) | int32(b), a, b);
+    case 'bxor':
+      return boundNum(int32(a) ^ int32(b), a, b);
+    case 'xor':
+      return truthy(a) !== truthy(b);
     default:
       return null;
   }

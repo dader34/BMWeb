@@ -2,15 +2,10 @@
  * @file The runtime's `window.fetch`: site-relative paths come from the
  * hosted site (or --api), cached on disk for a day; absolute URLs pass through.
  */
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, join } from 'node:path';
-import { CACHE_MAX_AGE_MS, cacheDir } from './cache.ts';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { CACHE_MAX_AGE_MS, cacheDir, writeCached } from './cache.ts';
 
 /** The default data source. */
 export const DEFAULT_API = 'https://bmweb.danner.ink/';
@@ -35,11 +30,28 @@ const config: SiteConfig = {
   fetchImpl: (...a) => fetch(...a),
 };
 
+/** Files fetched since the settings last changed; --refresh skips them. */
+const refreshed = new Set<string>();
+
+/** Whether an out-of-date copy stood in for a failed fetch. */
+let staleUsed = false;
+
+/**
+ * The warning that old data was used, once.
+ * @returns null when none was
+ */
+export function staleNotice(): string | null {
+  if (!staleUsed) return null;
+  staleUsed = false;
+  return `bmweb: could not refresh the module data from ${config.base}; using the cached copy`;
+}
+
 /**
  * Change the site fetch settings.
  * @param opts
  */
 export function configureSite(opts: Partial<SiteConfig>): void {
+  refreshed.clear();
   if (opts.base !== undefined) config.base = normalizeBase(opts.base);
   if (opts.refresh !== undefined) config.refresh = opts.refresh;
   if (opts.env !== undefined) config.env = opts.env;
@@ -81,7 +93,7 @@ export function sitePath(input: string | URL | Request): string | null {
 }
 
 /**
- * Where a site path is cached.
+ * Where a site path is cached; each site has its own folder.
  * @param rel - site-relative
  * @param env
  * @returns
@@ -89,7 +101,11 @@ export function sitePath(input: string | URL | Request): string | null {
 export function siteCachePath(rel: string, env = config.env): string {
   // the site serves no query-dependent data
   const clean = rel.split('?')[0] as string;
-  return join(cacheDir(env), 'site', ...clean.split('/'));
+  const site =
+    config.base === DEFAULT_API
+      ? 'site'
+      : `site-${createHash('sha256').update(config.base).digest('hex').slice(0, 16)}`;
+  return join(cacheDir(env), site, ...clean.split('/'));
 }
 
 /**
@@ -103,7 +119,7 @@ export async function siteGet(
   const file = siteCachePath(rel);
   const have = existsSync(file);
   const fresh = have && Date.now() - statSync(file).mtimeMs < CACHE_MAX_AGE_MS;
-  if (have && fresh && !config.refresh)
+  if (have && fresh && (!config.refresh || refreshed.has(file)))
     return { status: 200, bytes: readFileSync(file), fromCache: true };
   let status = 0;
   let bytes: Uint8Array | null = null;
@@ -115,12 +131,14 @@ export async function siteGet(
     status = 0;
   }
   if (bytes) {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, bytes);
+    writeCached(file, bytes);
+    refreshed.add(file);
     return { status: 200, bytes, fromCache: false };
   }
-  if (have && status !== 404)
+  if (have && status !== 404) {
+    staleUsed = true;
     return { status: 200, bytes: readFileSync(file), fromCache: true };
+  }
   return { status: status || 503, bytes: null, fromCache: false };
 }
 

@@ -194,6 +194,13 @@ async function fbTcuIdentify() {
       );
   }
   if (!res) {
+    // Forget the unit's facts so no write trusts them; keep the module so a
+    // silent, part-written transmission can still be written again.
+    t.identSw = '';
+    t.identBmw = '';
+    t.hasReadPatch = false;
+    t.hasLogClear = false;
+    t.aif = {};
     fbLog(`${found}: ${lastProblem}`);
     fbSetStatus('No response from the TCU');
     await fbMessage(
@@ -871,8 +878,8 @@ async function fbTcuWriteProgram(opts = {}) {
   const reported = (t.identSw || '').trim().replace(/^0+(?=\d)/, '');
   const releaseChanges = release !== reported;
   const calibrationFollows = !!t.cal && !opts.programOnly;
+  const calRelease = calibrationFollows ? gs20Checksum.release(t.cal) : null;
   if (releaseChanges) {
-    const calRelease = calibrationFollows ? gs20Checksum.release(t.cal) : null;
     // A release change needs a calibration of the same release.
     if (!release || !calRelease || calRelease !== release) {
       fbSetStatus(
@@ -887,6 +894,16 @@ async function fbTcuWriteProgram(opts = {}) {
       );
       return;
     }
+  } else if (calibrationFollows && calRelease !== release) {
+    // Never write a calibration of another release after the program.
+    fbSetStatus(
+      "Write cancelled: the loaded calibration is not of the program's release"
+    );
+    await fbMessage(
+      `The loaded calibration is release ${calRelease || 'unknown'}; the program is release ${release || 'unknown'}. Written together they would leave the transmission with a program/data mismatch.\n\nRemove the calibration to write the program alone, or load a release-${release || '?'} calibration.`,
+      'Calibration does not match the program'
+    );
+    return;
   }
   if (
     !(await fbConfirm(
@@ -967,6 +984,7 @@ async function fbTcuWriteProgram(opts = {}) {
       erased = res.erasedSectors || 0;
       if (res.programWritten) {
         // The program is on; the calibration failed.
+        t.identSw = release;
         fbSetStatus(`Calibration write failed: ${res.status}`);
         const aftermath = res.calibrationEraseStarted
           ? '\n\nThe transmission may be holding an incomplete calibration. Its boot block and program are untouched, so it still answers and can be written again: fix the cause, then write a known-good calibration before driving.'
@@ -976,9 +994,11 @@ async function fbTcuWriteProgram(opts = {}) {
       }
       fbSetStatus(`Program write failed: ${res.status}`);
       const aftermath =
-        erased === 0
-          ? '\n\nNothing was erased or written, so the program on the transmission is unchanged.'
-          : `\n\n${erased} of 4 program sectors were erased before this failed.`;
+        erased > 0
+          ? `\n\n${erased} of 4 program sectors were erased before this failed.`
+          : res.eraseStarted
+            ? '\n\nAn erase had been sent when this failed, so part of the program on the transmission may be erased. Its boot block is untouched, so it still answers: fix the cause, then write the program again before driving.'
+            : '\n\nNothing was erased or written, so the program on the transmission is unchanged.';
       await fbMessage(res.status + aftermath, 'Write Program');
     }
   } finally {

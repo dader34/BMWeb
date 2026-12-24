@@ -59,6 +59,12 @@ const ok = (m) => {
     !REMOTE_CAR_ROUTE.test('/api/statement'),
     'state must not match a prefix'
   );
+  for (const r of [
+    'http://192.168.0.1/admin?x=/api/state',
+    '/data/x.json?y=/api/port',
+    'x/api/ecu/ms450ds0/run/FS_LESEN',
+  ])
+    assert.ok(!REMOTE_CAR_ROUTE.test(r), `not a car route: ${r}`);
 
   // ---- 2. codes are one-shot, unambiguous -------------------------------------
   const seen = new Set();
@@ -181,6 +187,61 @@ const ok = (m) => {
   // a non-car route is refused by the owner-side allowlist too
   await Remote._ownerHandle({ t: 'req', id: 'w2', path: '/api/chassis/E46' });
   assert.strictEqual(oreq.at(-1).status, 403, 'owner refuses a non-car route');
+  // an address that only carries a car route inside it is never fetched
+  Remote.access = 'rw';
+  await Remote._ownerHandle({
+    t: 'req',
+    id: 'w2b',
+    path: 'http://192.168.0.1/admin?x=/api/state',
+    init: { method: 'POST', body: 'reboot=1' },
+  });
+  assert.strictEqual(
+    oreq.at(-1).status,
+    403,
+    'owner refuses another address dressed as a car route'
+  );
+  // a job name that does not decode is refused, not left unanswered
+  await Remote._ownerHandle({
+    t: 'req',
+    id: 'w2c',
+    path: '/api/ecu/zke5/run/%E0%A4%A',
+  });
+  assert.strictEqual(oreq.at(-1).id, 'w2c', 'a bad job name gets an answer');
+  assert.strictEqual(oreq.at(-1).status, 400);
+  // only the method and a text body reach the owner's fetch
+  let passedInit = null;
+  global.window = {
+    fetch: async (url, init) => {
+      passedInit = init;
+      return new Response('{}', { status: 200 });
+    },
+  };
+  await Remote._ownerHandle({
+    t: 'req',
+    id: 'w2d',
+    path: '/api/state',
+    init: {
+      method: 'POST',
+      body: 'x',
+      mode: 'no-cors',
+      credentials: 'include',
+      headers: { 'x-evil': '1' },
+    },
+  });
+  assert.deepStrictEqual(
+    passedInit,
+    { method: 'POST', body: 'x' },
+    'the helper cannot set fetch options on the owner'
+  );
+  Remote.access = 'ro';
+  global.window = {
+    fetch: async () => {
+      throw new Error('MUST NOT FETCH');
+    },
+  };
+  // a message that is not an object is dropped
+  Remote._onMessage({ data: 'null' });
+  Remote._onMessage({ data: '5' });
   // rw + confirm on: the owner must approve; deny => refused, no fetch
   Remote.access = 'rw';
   Remote.confirmActions = true;
@@ -223,12 +284,14 @@ const ok = (m) => {
     assert.strictEqual(oreq.at(-1).status, 200, `read runs through: ${p}`);
   }
   assert.strictEqual(gateCalls, 0, 'no read of any kind prompts the owner');
-  // one approval per user action; session plumbing never asks
+  // an approval covers only the request the owner saw; plumbing never asks
   gateCalls = 0;
   const seenActions = [];
   Remote.onGate = async (j) => {
     gateCalls++;
-    seenActions.push(j.action && j.action.label);
+    seenActions.push(
+      `${j.action && j.action.label}: ${j.sgbd} ${j.job} ${j.arg}`
+    );
     return true;
   };
   const act = {
@@ -236,25 +299,35 @@ const ok = (m) => {
     label: '+10',
     jobs: ['STOP_SYSTEMCHECK_LLERH', 'START_SYSTEMCHECK_LLERH'],
   };
-  for (const job of [
-    'STOP_SYSTEMCHECK_LLERH',
-    'START_SYSTEMCHECK_LLERH',
-    'DIAGNOSE_AUFRECHT',
-  ]) {
+  const underAct = async (id, path, body) => {
     await Remote._ownerHandle({
       t: 'req',
-      id: 'act_' + job,
-      path: `/api/ecu/ms450ds0/run/${job}?arg=730`,
-      init: { method: 'POST', action: act },
+      id,
+      path,
+      init: { method: 'POST', action: act, body },
     });
-    assert.strictEqual(oreq.at(-1).status, 200, `${job} runs under the action`);
-  }
-  assert.strictEqual(gateCalls, 1, `the action asked once: ${gateCalls}`);
+    assert.strictEqual(oreq.at(-1).status, 200, `${path} runs once allowed`);
+  };
+  const START = '/api/ecu/ms450ds0/run/START_SYSTEMCHECK_LLERH';
+  await underAct('act_1', `${START}?arg=730`);
+  await underAct('act_2', `${START}?arg=730`);
+  await underAct('act_ka', '/api/ecu/ms450ds0/run/DIAGNOSE_AUFRECHT?arg=730');
+  assert.strictEqual(gateCalls, 1, `the same job asked once: ${gateCalls}`);
   assert.deepStrictEqual(
     seenActions,
-    ['+10'],
-    'the owner saw the action, not a job'
+    ['+10: ms450ds0 START_SYSTEMCHECK_LLERH 730'],
+    'the owner saw the action and its job'
   );
+  await underAct('act_job', '/api/ecu/ms450ds0/run/FS_LOESCHEN?arg=730');
+  assert.strictEqual(gateCalls, 2, 'another job under the same id asks');
+  await underAct('act_arg', `${START}?arg=9999`);
+  assert.strictEqual(gateCalls, 3, 'another argument under the same id asks');
+  await underAct('act_ecu', START.replace('ms450ds0', 'gs20') + '?arg=730');
+  assert.strictEqual(gateCalls, 4, 'another module under the same id asks');
+  await underAct('act_body', `${START}?arg=730`, '01 02');
+  assert.strictEqual(gateCalls, 5, 'another body under the same id asks');
+  await underAct('act_3', `${START}?arg=730`);
+  assert.strictEqual(gateCalls, 5, 'the allowed request still runs unasked');
   await Remote._ownerHandle({
     t: 'req',
     id: 'act_other',
@@ -264,14 +337,14 @@ const ok = (m) => {
       action: { id: 'a2', label: 'Fuel pump on', jobs: ['STEUERN_EKP'] },
     },
   });
-  assert.strictEqual(gateCalls, 2, 'a different action asks again');
+  assert.strictEqual(gateCalls, 6, 'a different action asks again');
   // plumbing on its own never asks, even untagged
   await Remote._ownerHandle({
     t: 'req',
     id: 'pl',
     path: '/api/ecu/ms450ds0/run/DIAGNOSE_AUFRECHT',
   });
-  assert.strictEqual(gateCalls, 2, 'a keep-alive never prompts');
+  assert.strictEqual(gateCalls, 6, 'a keep-alive never prompts');
   // a write request raises the awaiting flag until the owner answers; a read never
   {
     Remote.role = 'helper';
@@ -366,7 +439,7 @@ const ok = (m) => {
     path: '/api/ecu/ms450ds0/run/START_SYSTEMCHECK_LLERH?arg=740',
     init: { method: 'POST', action: act },
   });
-  assert.strictEqual(gateCalls, 3, 'a new session asks afresh');
+  assert.strictEqual(gateCalls, 7, 'a new session asks afresh');
   // a request before the owner admits is refused
   Remote.accepted = false;
   Remote._onMessage({
@@ -454,8 +527,15 @@ const ok = (m) => {
   Remote.role = 'owner';
   Remote.code = 'TESTCODE';
   await Remote._offer();
-  clearInterval(Remote.poll);
-  Remote.poll = null;
+  assert.ok(Remote.poll, 'the owner polls for the answer');
+  // once the channel is open the polling ends
+  Remote.chan.onopen();
+  assert.strictEqual(
+    Remote.poll,
+    null,
+    'no signaling poll on a linked session'
+  );
+  Remote.accepted = false;
   assert.deepStrictEqual(
     calls.map((c) => c[0]),
     ['offer'],

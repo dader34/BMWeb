@@ -58,7 +58,18 @@ const GDI_DC_STATE = [
   'pos',
   'brushOrg',
   'appClip',
+  'textAlign',
 ];
+
+/** Text alignment bits (SetTextAlign). */
+const GDI_TA = { updateCp: 1, right: 2, center: 6, bottom: 8, baseline: 24 };
+
+/** Logical units to the inch in the fixed mapping modes; y runs upwards. */
+const GDI_MAP_UNITS = { 2: 254, 3: 2540, 4: 100, 5: 1000, 6: 1440 };
+/** Mapping modes: one unit a pixel, and the two the program scales itself. */
+const GDI_MM = { text: 1, isotropic: 7, anisotropic: 8 };
+/** Dots per inch of the screen. */
+const GDI_SCREEN_DPI = 96;
 
 /** The one printer: an A4 page (millimetres) at this many dots per inch. */
 const GDI_PRINTER = { name: 'BMWeb printer', mmW: 210, mmH: 297, dpi: 150 };
@@ -213,6 +224,7 @@ class Win32Gdi {
         pos: { x: 0, y: 0 },
         brushOrg: { x: 0, y: 0 },
         appClip: null,
+        textAlign: 0,
         saved: [],
         org: { x: 0, y: 0 },
       },
@@ -350,9 +362,9 @@ class Win32Gdi {
       return (x, y) =>
         (rows[(y - oy) & 7] >> (7 - ((x - ox) & 7))) & 1 ? fg : bg;
     }
-    const bm = this.host.obj(b.bitmap, 'bitmap');
-    if (!bm) return solidColor(0);
-    const s = bm.surface;
+    // the brush's own copy; the bitmap may be gone or changed
+    const s = b.pattern;
+    if (!s) return solidColor(0);
     const fg = this.rgb(dc.textColor, 'text');
     const bg = this.rgb(dc.bkColor);
     return (x, y) => {
@@ -361,6 +373,18 @@ class Win32Gdi {
       const v = s.get(px, py);
       return s.mono ? (v ? bg : fg) : v;
     };
+  }
+
+  /**
+   * A copy of a bitmap's pixels for a pattern brush to keep.
+   * @returns {{w: number, h: number, mono: boolean, get: function(number, number): number}}
+   */
+  patternOf(surface) {
+    const { w, h } = surface;
+    const px = new Uint32Array(Math.max(w * h, 1));
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) px[y * w + x] = surface.get(x, y);
+    return { w, h, mono: !!surface.mono, get: (x, y) => px[y * w + x] };
   }
 
   /** Fill a logical rectangle with a brush (r and b exclusive). */
@@ -454,12 +478,18 @@ class Win32Gdi {
       );
     const p = this.toDev(dc, x, y);
     let px = p.x + dc.org.x;
-    const py = p.y + dc.org.y;
+    let py = p.y + dc.org.y;
     const fg = dc.skin ? dc.skin.ink : this.rgb(dc.textColor, 'text', dc);
     const widths = [];
     for (let i = 0; i < str.length; i++)
       widths.push(opts.dx ? opts.dx[i] : fonts.width(lf, str[i]));
     const total = widths.reduce((a, b) => a + b, 0);
+    // the point given is the text's left, centre or right, and its top, base line or bottom
+    const align = opts.align || 0;
+    if ((align & GDI_TA.center) === GDI_TA.center) px -= total >> 1;
+    else if (align & GDI_TA.right) px -= total;
+    if ((align & GDI_TA.baseline) === GDI_TA.baseline) py -= tm.ascent;
+    else if (align & GDI_TA.bottom) py -= tm.height;
     if (dc.bkMode === 2 && !opts.noBack && !dc.skin)
       rasterFill(
         s,
@@ -469,15 +499,15 @@ class Win32Gdi {
       );
     const x0 = px;
     const k = s.px ? RgbSurface.scale : 1;
-    // smooth glyphs blend into what is there: the same text drawn again on
-    // its own copy would thicken it, so a repeat leaves the sharper copy be
+    // the same text drawn again would thicken the smooth glyphs, so a repeat
+    // leaves the sharper copy alone
     let smooth = k > 1;
     if (smooth && dc.bkMode !== 2) {
       const stamp = [
         x0,
         py,
         str,
-        f.key || JSON.stringify(lf),
+        JSON.stringify(lf),
         fg,
         clip.map((c) => `${c.l},${c.t},${c.r},${c.b}`).join(';'),
       ].join('|');
@@ -577,7 +607,6 @@ class Win32Gdi {
     const uses = rop3Uses(code);
     const d0 = this.toSurf(dst, x, y, x + w, y + h);
     // mirrored when the two rectangles run opposite ways on their devices
-    // (a mapping mode with a negative extent turns a rectangle over)
     const turned = (dc, a, b, c, d) => {
       const p = this.toDev(dc, a, b);
       const q = this.toDev(dc, a + c, b + d);
@@ -905,10 +934,6 @@ class Win32Gdi {
 }
 
 /**
- * Install gdi32 stand-ins.
- * @param {Win32Host} host
- */
-/**
  * GetDeviceCaps for the printer.
  * @param {{w: number, h: number}} p - the page in dots
  * @param {number} i - the cap's index
@@ -933,6 +958,10 @@ function printerCaps(p, i) {
   return caps[i] || 0;
 }
 
+/**
+ * Install gdi32 stand-ins.
+ * @param {Win32Host} host
+ */
 function win32Gdi32(host) {
   const gdi = (host.gdi = new Win32Gdi(host));
   const m = host.mem;
@@ -947,6 +976,39 @@ function win32Gdi32(host) {
     const old = dc[slot];
     dc[slot] = h;
     return old;
+  };
+  /** MM_ISOTROPIC: shrink the viewport so both axes scale alike. */
+  const sameScale = (dc) => {
+    if (dc.mapMode !== GDI_MM.isotropic) return;
+    const ask = dc.vpAsked || dc.vpExt;
+    const k = Math.min(
+      Math.abs(ask.x / dc.winExt.x),
+      Math.abs(ask.y / dc.winExt.y)
+    );
+    const side = (a, w) =>
+      Math.sign(a) * Math.max(1, Math.round(Math.abs(w) * k));
+    dc.vpExt = { x: side(ask.x, dc.winExt.x), y: side(ask.y, dc.winExt.y) };
+  };
+  /** A brush that paints a copy of a bitmap, or 0. */
+  const patternBrush = (bitmap) => {
+    const bm = host.obj(bitmap, 'bitmap');
+    if (!bm) return 0;
+    return host.newHandle({
+      kind: 'brush',
+      style: 3,
+      color: 0,
+      bitmap,
+      pattern: gdi.patternOf(bm.surface),
+    });
+  };
+
+  const textExtent = (h, s, n, p) => {
+    const dc = D(h);
+    if (!dc) return 0;
+    const e = gdi.extent(dc, n ? String.fromCharCode(...m.read(s, n)) : '');
+    m.w32(p, e.cx);
+    m.w32(p + 4, e.cy);
+    return 1;
   };
 
   host.define('gdi32.dll', {
@@ -1005,7 +1067,15 @@ function win32Gdi32(host) {
         n |= 0;
         const k = n < 0 ? dc.saved.length + n : n - 1;
         if (k < 0 || k >= dc.saved.length) return 0;
-        Object.assign(dc, dc.saved[k]);
+        const st = dc.saved[k];
+        // the bitmap put back is this DC's again; the one let go is free
+        if (st.bitmap !== dc.bitmap) {
+          const now = this.obj(dc.bitmap, 'bitmap');
+          if (now && now.selectedIn === h) now.selectedIn = 0;
+          const back = this.obj(st.bitmap, 'bitmap');
+          if (back && !back.stock) back.selectedIn = h;
+        }
+        Object.assign(dc, st);
         dc.saved.length = k;
         return 1;
       },
@@ -1099,19 +1169,14 @@ function win32Gdi32(host) {
         return this.newHandle({ kind: 'brush', style: 0, color: c >>> 0 });
       },
     ],
+    CreatePatternBrush: [1, patternBrush],
     CreateBrushIndirect: [
       1,
       function (p) {
         const style = m.r32(p);
         const color = m.r32(p + 4) >>> 0;
         const hatch = m.r32(p + 8) >>> 0;
-        if (style === 3)
-          return this.newHandle({
-            kind: 'brush',
-            style: 3,
-            color,
-            bitmap: hatch,
-          });
+        if (style === 3) return patternBrush(hatch);
         return this.newHandle({
           kind: 'brush',
           style: style === 1 ? 1 : style === 2 ? 2 : 0,
@@ -1208,6 +1273,7 @@ function win32Gdi32(host) {
           case 'bitmap': {
             if (dc.type !== 'memory') return 0;
             if (
+              !o.stock &&
               o.selectedIn &&
               o.selectedIn !== h &&
               this.obj(o.selectedIn, 'dc')
@@ -1217,13 +1283,16 @@ function win32Gdi32(host) {
             const ob = this.obj(old);
             if (ob) ob.selectedIn = 0;
             dc.bitmap = obj;
-            o.selectedIn = h;
+            if (!o.stock) o.selectedIn = h;
             dc.appClip = null;
             return old;
           }
           case 'rgn':
-            dc.appClip = o.rects.map((r) => ({ ...r }));
-            return 2;
+          case 'region':
+            dc.appClip = o.rects
+              .filter((r) => r.r > r.l && r.b > r.t)
+              .map((r) => ({ ...r }));
+            return Math.min(dc.appClip.length, 2) + 1;
         }
         return 0;
       },
@@ -1233,6 +1302,13 @@ function win32Gdi32(host) {
       function (h) {
         const o = this.obj(h);
         if (!o || o.stock) return o ? 1 : 0;
+        // an object a DC still has selected is not deleted
+        for (const d of this.handles.values())
+          if (
+            d.kind === 'dc' &&
+            (d.pen === h || d.brush === h || d.font === h || d.bitmap === h)
+          )
+            return 0;
         if (o.kind === 'bitmap' && o.dibBits) this.heap.free(o.dibBits);
         this.closeHandle(h);
         return 1;
@@ -1559,10 +1635,17 @@ function win32Gdi32(host) {
         const dc = D(h);
         if (!dc) return 0;
         const old = select(dc, 'mapMode', v);
-        if (v === 1) {
+        const units = GDI_MAP_UNITS[v];
+        if (v === GDI_MM.text) {
           dc.winExt = { x: 1, y: 1 };
           dc.vpExt = { x: 1, y: 1 };
+        } else if (units) {
+          // a fixed size to the unit, y upwards
+          const dpi = dc.printer ? GDI_PRINTER.dpi : GDI_SCREEN_DPI;
+          dc.winExt = { x: units, y: units };
+          dc.vpExt = { x: dpi, y: -dpi };
         }
+        dc.vpAsked = null;
         return old;
       },
     ],
@@ -1601,7 +1684,10 @@ function win32Gdi32(host) {
         const dc = D(h);
         if (!dc) return 0;
         pt(old, dc.winExt.x, dc.winExt.y);
-        if (dc.mapMode >= 7 && x && y) dc.winExt = { x: x | 0, y: y | 0 };
+        if (dc.mapMode >= GDI_MM.isotropic && x && y) {
+          dc.winExt = { x: x | 0, y: y | 0 };
+          sameScale(dc);
+        }
         return 1;
       },
     ],
@@ -1611,7 +1697,11 @@ function win32Gdi32(host) {
         const dc = D(h);
         if (!dc) return 0;
         pt(old, dc.vpExt.x, dc.vpExt.y);
-        if (dc.mapMode >= 7 && x && y) dc.vpExt = { x: x | 0, y: y | 0 };
+        if (dc.mapMode >= GDI_MM.isotropic && x && y) {
+          dc.vpExt = { x: x | 0, y: y | 0 };
+          dc.vpAsked = { ...dc.vpExt };
+          sameScale(dc);
+        }
         return 1;
       },
     ],
@@ -2022,8 +2112,11 @@ function win32Gdi32(host) {
             hh | 0,
             ((rop >>> 0) & 0xffffff) | 0
           );
-        const fore = ((rop >>> 24) & 0xff) << 16;
-        const back = ((rop >>> 16) & 0xff) << 16;
+        const fore = rop & 0xff0000;
+        const back = ((rop >>> 24) & 0xff) << 16;
+        [x, y, w, hh, sx, sy, mx, my] = [x, y, w, hh, sx, sy, mx, my].map(
+          (v) => v | 0
+        );
         for (let yy = 0; yy < hh; yy++)
           for (let xx = 0; xx < w; xx++) {
             const bit = mask.surface.get(mx + xx, my + yy) ? 1 : 0;
@@ -2072,36 +2165,33 @@ function win32Gdi32(host) {
         const widths = dx
           ? Array.from({ length: n }, (_, i) => m.r32(dx + 4 * i))
           : null;
-        gdi.text(dc, x | 0, y | 0, str, {
-          clipRect: rc && opts & 4 ? rc : null,
-          dx: widths,
-          noBack: !!(rc && opts & 2),
-        });
+        // with TA_UPDATECP the text starts at the current position and moves it
+        const align = dc.textAlign || 0;
+        const moves = !!(align & GDI_TA.updateCp);
+        const total = gdi.text(
+          dc,
+          moves ? dc.pos.x : x | 0,
+          moves ? dc.pos.y : y | 0,
+          str,
+          {
+            clipRect: rc && opts & 4 ? rc : null,
+            dx: widths,
+            noBack: !!(rc && opts & 2),
+            align,
+          }
+        );
+        if (moves && total && (align & GDI_TA.center) !== GDI_TA.center) {
+          const by = Math.round(Math.abs((total * dc.winExt.x) / dc.vpExt.x));
+          dc.pos = {
+            x: dc.pos.x + (align & GDI_TA.right ? -by : by),
+            y: dc.pos.y,
+          };
+        }
         return 1;
       },
     ],
-    GetTextExtentPoint32A: [
-      4,
-      function (h, s, n, p) {
-        const dc = D(h);
-        if (!dc) return 0;
-        const e = gdi.extent(dc, n ? String.fromCharCode(...m.read(s, n)) : '');
-        m.w32(p, e.cx);
-        m.w32(p + 4, e.cy);
-        return 1;
-      },
-    ],
-    GetTextExtentPointA: [
-      4,
-      function (h, s, n, p) {
-        const dc = D(h);
-        if (!dc) return 0;
-        const e = gdi.extent(dc, n ? String.fromCharCode(...m.read(s, n)) : '');
-        m.w32(p, e.cx);
-        m.w32(p + 4, e.cy);
-        return 1;
-      },
-    ],
+    GetTextExtentPoint32A: [4, textExtent],
+    GetTextExtentPointA: [4, textExtent],
     GetTextMetricsA: [
       2,
       function (h, p) {

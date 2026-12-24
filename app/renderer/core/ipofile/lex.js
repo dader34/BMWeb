@@ -53,7 +53,8 @@ class IpofSyntaxError extends Error {
 }
 
 /**
- * Read a quoted string literal with backslash escapes.
+ * Read a quoted string literal. A backslash is an ordinary character, except
+ * that `\\` and `\"` stand for one backslash and a quote.
  * @param {string} src
  * @param {number} i Offset of the opening quote.
  * @param {number} line For errors.
@@ -63,9 +64,8 @@ function ipofLexString(src, i, line) {
   let s = '';
   let p = i + 1;
   while (p < src.length && src[p] !== '"') {
-    if (src[p] === '\\' && p + 1 < src.length) {
-      const c = src[p + 1];
-      s += c === 'n' ? '\n' : c === 't' ? '\t' : c;
+    if (src[p] === '\\' && (src[p + 1] === '\\' || src[p + 1] === '"')) {
+      s += src[p + 1];
       p += 2;
       continue;
     }
@@ -80,7 +80,7 @@ function ipofLexString(src, i, line) {
 /**
  * Read a numeric literal; a dot or exponent makes it a real, `0x` hex.
  * @param {string} src
- * @param {number} i Offset of the first digit.
+ * @param {number} i Offset of the first digit, or of a leading dot.
  * @returns {{value: number, real: boolean, next: number}}
  */
 function ipofLexNumber(src, i) {
@@ -108,6 +108,18 @@ function ipofLexNumber(src, i) {
   }
   const text = src.slice(i, p);
   return { value: real ? parseFloat(text) : parseInt(text, 10), real, next: p };
+}
+
+/**
+ * Replace a source's comments with spaces, keeping its line breaks.
+ * @param {string} src
+ * @returns {string}
+ */
+function ipofBlankComments(src) {
+  return String(src).replace(
+    /"(?:\\["\\]|[^"\n])*"|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+    (m) => (m[0] === '"' ? m : m.replace(/[^\n]/g, ' '))
+  );
 }
 
 /**
@@ -162,7 +174,7 @@ function ipofLex(src) {
       i = r.next;
       continue;
     }
-    if (/[0-9]/.test(c)) {
+    if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(src[i + 1] || ''))) {
       const r = ipofLexNumber(src, i);
       toks.push({
         kind: 'num',
@@ -216,6 +228,7 @@ function ipofLex(src) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     ipofLex,
+    ipofBlankComments,
     IpofSyntaxError,
     IPOF_KEYWORDS,
   };

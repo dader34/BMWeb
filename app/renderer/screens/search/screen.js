@@ -176,12 +176,16 @@ async function showJobSearch(query) {
     chassisSlot.appendChild(dd.el);
   }
 
+  /** The query the results on screen are for. */
+  let drawn = null;
+
   /**
    * Run and draw the current query.
    * @returns {void}
    */
   function render() {
     const q = jobSearchState.q;
+    drawn = q;
     if (typeof routeSetJobSearch === 'function') routeSetJobSearch(q);
     clearBtn.hidden = !q;
     if (!searchTerms(q).length) {
@@ -211,16 +215,17 @@ async function showJobSearch(query) {
   input.oninput = () => {
     jobSearchState.q = input.value;
     clearTimeout(debounce);
-    debounce = setTimeout(render, JOB_SEARCH_DEBOUNCE_MS);
+    debounce = setTimeout(() => {
+      if (_mine()) render();
+    }, JOB_SEARCH_DEBOUNCE_MS);
   };
   input.onkeydown = (ev) => {
     if (ev.key === 'Enter') {
-      // Search now if the query changed, else open the first result.
+      // Search now if the results are for another query, else open the first.
       ev.preventDefault();
       clearTimeout(debounce);
-      const before = jobSearchState.q;
       jobSearchState.q = input.value;
-      if (before !== input.value) {
+      if (drawn !== input.value) {
         render();
         return;
       }

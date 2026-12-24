@@ -15,7 +15,8 @@
   /**
    * @typedef {Object} XdfEmbed
    * Where an item's bytes live and how they are laid out.
-   * @property {number} typeflags - 0x01 signed, 0x02 little-endian, 0x04 float.
+   * @property {number} typeflags - 0x01 signed, 0x02 little-endian,
+   *   0x04 column-major table, 0x10000 float.
    * @property {number} address - Before BASEOFFSET.
    * @property {number} elementsizebits - 0 defers to DEFAULTS.
    * @property {number} rowcount
@@ -73,7 +74,8 @@
 
   const FLAG_SIGNED = 0x01;
   const FLAG_LSBFIRST = 0x02;
-  const FLAG_FLOAT = 0x04;
+  const FLAG_COLUMN_MAJOR = 0x04;
+  const FLAG_FLOAT = 0x10000;
 
   /**
    * Apply BASEOFFSET to an address.
@@ -232,7 +234,7 @@
 
   /**
    * Address of table cell (row, col).
-   * @param {XdfEmbed} embed - Z axis.
+   * @param {XdfEmbed} embed - Z axis, with its row and column counts filled in.
    * @param {number} row
    * @param {number} col
    * @returns {number|null} null when not byte-aligned.
@@ -240,11 +242,19 @@
   function tableCellAddress(embed, row, col) {
     const ele = embed.elementsizebits;
     if (ele <= 0) return null;
-    const cols = Math.max(1, embed.colcount);
-    const withinRow = embed.majorstridebits !== 0 ? embed.majorstridebits : ele;
+    // A column-major table stores each column's cells together.
+    const columnMajor = (embed.typeflags & FLAG_COLUMN_MAJOR) !== 0;
+    const lineLength = Math.max(
+      1,
+      columnMajor ? embed.rowcount : embed.colcount
+    );
+    const line = columnMajor ? col : row;
+    const within = columnMajor ? row : col;
+    const withinLine =
+      embed.majorstridebits !== 0 ? embed.majorstridebits : ele;
     const tail = embed.minorstridebits !== 0 ? embed.minorstridebits : ele;
-    const rowPitchBits = tail + (cols - 1) * withinRow;
-    const cellBits = row * rowPitchBits + col * withinRow;
+    const linePitchBits = tail + (lineLength - 1) * withinLine;
+    const cellBits = line * linePitchBits + within * withinLine;
     if (cellBits % 8 !== 0) return null;
     return embed.address + cellBits / 8;
   }
@@ -298,6 +308,16 @@
   // ---- item values ----
 
   /**
+   * The raw value to store: whole for integers, as is for floats.
+   * @param {number} value
+   * @param {ScalarSpec} spec
+   * @returns {number}
+   */
+  function rawFor(value, spec) {
+    return spec.float ? value : Math.round(value);
+  }
+
+  /**
    * A constant or axis scalar as an engineering value.
    * @param {XdfConstant|XdfAxis} item
    * @param {Uint8Array} buffer
@@ -335,10 +355,24 @@
     );
     const inv = XDF.invertLinear(item.mathEquation);
     if (!inv) return null;
-    const raw = Math.round(inv(engValue));
+    const raw = rawFor(inv(engValue), spec);
     const bytes = encodeScalar(raw, spec);
     if (!bytes) return null;
     return { address: spec.address, bytes, raw };
+  }
+
+  /**
+   * A table's row and column counts; the x and y axes fill in what Z leaves out.
+   * @param {XdfTable} table
+   * @returns {{ rows: number, cols: number }}
+   */
+  function tableSize(table) {
+    const z = table.axes.find((a) => a.id === 'z');
+    const x = table.axes.find((a) => a.id === 'x');
+    const y = table.axes.find((a) => a.id === 'y');
+    const rows = (z && z.embed.rowcount) || (y ? y.indexcount : 0) || 1;
+    const cols = (z && z.embed.colcount) || (x ? x.indexcount : 0) || 1;
+    return { rows: Math.max(1, rows), cols: Math.max(1, cols) };
   }
 
   /**
@@ -354,13 +388,14 @@
     const y = table.axes.find((a) => a.id === 'y');
     if (!z) return null;
     const embed = z.embed;
-    let rows = embed.rowcount || (y ? y.indexcount : 0) || 1;
-    let cols = embed.colcount || (x ? x.indexcount : 0) || 1;
-    if (rows < 1) rows = 1;
-    if (cols < 1) cols = 1;
+    const { rows, cols } = tableSize(table);
     const spec = resolveEmbedded(embed, header.baseOffset, header.defaults);
     // Cell addresses need BASEOFFSET applied.
-    const placed = Object.assign({}, embed, { address: spec.address });
+    const placed = Object.assign({}, embed, {
+      address: spec.address,
+      rowcount: rows,
+      colcount: cols,
+    });
     const convert = convertOrRaw(z.mathEquation);
     const cells = [];
     for (let r = 0; r < rows; r++) {
@@ -409,15 +444,20 @@
     if (!z) return null;
     const embed = z.embed;
     const spec = resolveEmbedded(embed, header.baseOffset, header.defaults);
+    const { rows, cols } = tableSize(table);
     const addr = tableCellAddress(
-      Object.assign({}, embed, { address: spec.address }),
+      Object.assign({}, embed, {
+        address: spec.address,
+        rowcount: rows,
+        colcount: cols,
+      }),
       row,
       col
     );
     if (addr === null) return null;
     const inv = XDF.invertLinear(z.mathEquation);
     if (!inv) return null;
-    const raw = Math.round(inv(engValue));
+    const raw = rawFor(inv(engValue), spec);
     const bytes = encodeScalar(raw, cellSpecAt(spec, addr));
     if (!bytes) return null;
     return { address: addr, bytes, raw };
@@ -441,7 +481,7 @@
     const inv = XDF.invertLinear(axis.mathEquation);
     if (!inv) return null;
     const addr = spec.address + index * byteWidth(spec);
-    const raw = Math.round(inv(engValue));
+    const raw = rawFor(inv(engValue), spec);
     const bytes = encodeScalar(raw, cellSpecAt(spec, addr));
     if (!bytes) return null;
     return { address: addr, bytes, raw };

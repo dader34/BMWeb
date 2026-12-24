@@ -15,8 +15,7 @@ const APPS_ROUTES = {
   'apps/wiring/vin': () =>
     typeof wiring !== 'undefined' ? wiring.showWiringVinDecoder() : null,
   'apps/parts': () => etk.showEtk(),
-  'apps/parts/vin': () =>
-    typeof showVinDecoder === 'function' ? showVinDecoder() : null,
+  'apps/parts/vin': () => etk.showVinDecoder(),
   // the Workshop page sends here when it was opened without its data folders; Back then skips it
   'apps/workshop': () => {
     history.replaceState(null, '', '#apps');
@@ -107,6 +106,19 @@ const ROUTE_FOR_SCREEN = {
 };
 
 /**
+ * A route part decoded; text that is not a valid encoding is kept as typed.
+ * @param {string} part
+ * @returns {string}
+ */
+function routeText(part) {
+  try {
+    return decodeURIComponent(part);
+  } catch (e) {
+    return part;
+  }
+}
+
+/**
  * Resolve a route (the hash without '#') to a screen opener.
  * @param {string} route - e.g. 'apps/parts/E46'.
  * @returns {(() => any)|null} null for an unknown route.
@@ -129,8 +141,8 @@ function resolveRoute(route) {
     const sgbd = c[2] ? decodeURIComponent(c[2]).toLowerCase() : null;
     const tail = c[3] ? c[3].split('/') : [];
     // An empty menu part uses the script's entry menu.
-    const menu = tail[0] ? decodeURIComponent(tail[0]) : null;
-    const screen = tail[1] ? decodeURIComponent(tail[1]) : null;
+    const menu = tail[0] ? routeText(tail[0]) : null;
+    const screen = tail[1] ? routeText(tail[1]) : null;
     if (sgbd && typeof showEcuDeep === 'function') {
       return () => showEcuDeep(chassis, sgbd, menu, screen);
     }
@@ -166,7 +178,7 @@ function resolveRoute(route) {
   // #apps/job-search/<QUERY>: the query is the whole encoded tail.
   const js = /^apps\/job-search\/(.+)$/.exec(route);
   if (js && typeof showJobSearch === 'function') {
-    const q = decodeURIComponent(js[1]);
+    const q = routeText(js[1]);
     return () => showJobSearch(q);
   }
   // #apps/service/<CHASSIS>[/<TASK>]: service functions; the task id is kept as is.
@@ -187,7 +199,8 @@ function resolveRoute(route) {
     const chassis = w[1].toUpperCase();
     const doc = w[2] ? decodeURIComponent(w[2]) : null;
     const vin = routeVinFrom(w[3]);
-    return async () => wiring.showWiring(chassis, doc, await routeVinHit(vin));
+    return async () =>
+      wiring.showWiring(chassis, doc, await routeVinHit(vin, chassis));
   }
   // #apps/tree/<CHASSIS>[/<CAR>]: the control unit tree, coloured by the car's last scan.
   const tr = /^apps\/tree\/([A-Za-z0-9]+)(?:\/([A-Za-z0-9_-]+))?$/.exec(route);
@@ -221,11 +234,11 @@ function resolveRoute(route) {
     const vin = routeVinFrom(p[4]);
     if (hg)
       return async () => {
-        const hit = await routeVinHit(vin);
+        const hit = await routeVinHit(vin, chassis);
         return etk.showEtkDeep(chassis, hg, btnr, hit ? { hit } : null);
       };
     return async () => {
-      const hit = await routeVinHit(vin);
+      const hit = await routeVinHit(vin, chassis);
       return etk.showEtkChassis(chassis, hit ? { hit } : null);
     };
   }
@@ -276,15 +289,17 @@ function routeVinFrom(code) {
 /**
  * Decode a URL VIN into the vehicle a view filters by; null opens it unfiltered.
  * @param {string|null} vin
+ * @param {string} [chassis] - the chassis the address names
  * @returns {Promise<object|null>} an EtkVinHit with `vin` set
  */
-async function routeVinHit(vin) {
+async function routeVinHit(vin, chassis) {
   if (!vin) return null;
   if (typeof etk === 'undefined') return null;
   try {
     const idx = await etk.loadVinIndex();
-    const hit = etk.decodeVin(idx, vin);
-    if (!hit) return null;
+    const hit = etk.decodeVin(idx, vin, chassis);
+    // A number other chassis use too does not filter.
+    if (!hit || hit.others) return null;
     hit.vin = vin;
     return hit;
   } catch (e) {
@@ -494,6 +509,21 @@ function installRouter() {
 }
 
 /**
+ * Replace the current history entry with a route.
+ * @param {string} route - without the '#'
+ * @returns {void}
+ */
+function routeReplace(route) {
+  _routing = true;
+  try {
+    history.replaceState(null, '', '#' + route);
+    _openRoute = route;
+  } finally {
+    _routing = false;
+  }
+}
+
+/**
  * Set the hash to a module link, #car/<CHASSIS>/<SGBD>[/<MENU>[/<SCREEN>]]; replaces.
  * @param {string|null} chassis
  * @param {string|null} sgbd
@@ -518,13 +548,7 @@ function routeSetCar(chassis, sgbd, menu, screen) {
     _openRoute = route;
     return;
   }
-  _routing = true;
-  try {
-    history.replaceState(null, '', '#' + route);
-    _openRoute = route;
-  } finally {
-    _routing = false;
-  }
+  routeReplace(route);
 }
 
 /**
@@ -539,13 +563,7 @@ function routeSetCarList(chassis) {
     _openRoute = route;
     return;
   }
-  _routing = true;
-  try {
-    history.replaceState(null, '', '#' + route);
-    _openRoute = route;
-  } finally {
-    _routing = false;
-  }
+  routeReplace(route);
 }
 
 /** The route of each page of the Flashing app. */
@@ -570,13 +588,7 @@ function routeSetFlashingPage(page) {
     _openRoute = route;
     return;
   }
-  _routing = true;
-  try {
-    history.replaceState(null, '', '#' + route);
-    _openRoute = route;
-  } finally {
-    _routing = false;
-  }
+  routeReplace(route);
 }
 
 /**
@@ -594,13 +606,7 @@ function routeSetJobSearch(q) {
     _openRoute = route;
     return;
   }
-  _routing = true;
-  try {
-    history.replaceState(null, '', '#' + route);
-    _openRoute = route;
-  } finally {
-    _routing = false;
-  }
+  routeReplace(route);
 }
 
 /**
@@ -618,13 +624,7 @@ function routeSetService(chassis) {
     _openRoute = route;
     return;
   }
-  _routing = true;
-  try {
-    history.replaceState(null, '', '#' + route);
-    _openRoute = route;
-  } finally {
-    _routing = false;
-  }
+  routeReplace(route);
 }
 
 /**
@@ -641,13 +641,7 @@ function routeSetWiringDoc(chassis, doc, vin) {
     vin
   );
   if (currentRoute() === route) return;
-  _routing = true;
-  try {
-    history.replaceState(null, '', '#' + route);
-    _openRoute = route;
-  } finally {
-    _routing = false;
-  }
+  routeReplace(route);
 }
 
 /**
@@ -661,13 +655,7 @@ function garageRouteSet(route) {
     _openRoute = route;
     return;
   }
-  _routing = true;
-  try {
-    history.replaceState(null, '', '#' + route);
-    _openRoute = route;
-  } finally {
-    _routing = false;
-  }
+  routeReplace(route);
 }
 
 /**
@@ -680,13 +668,7 @@ function routeSetDocsDoc(chassis, docId) {
   if (_routing || !chassis || !docId) return;
   const route = `apps/documents/${String(chassis).toUpperCase()}/${encodeURIComponent(docId)}`;
   if (currentRoute() === route) return;
-  _routing = true;
-  try {
-    history.replaceState(null, '', '#' + route);
-    _openRoute = route;
-  } finally {
-    _routing = false;
-  }
+  routeReplace(route);
 }
 
 /**
@@ -705,13 +687,7 @@ function routeSetEtkDiagram(chassis, hg, btnr, vin) {
     vin
   );
   if (currentRoute() === route) return;
-  _routing = true;
-  try {
-    history.replaceState(null, '', '#' + route);
-    _openRoute = route;
-  } finally {
-    _routing = false;
-  }
+  routeReplace(route);
 }
 
 /**
@@ -727,13 +703,7 @@ function routeSetFiltered(section, chassis, vin) {
   if (!code) return;
   const route = `apps/${section}/${String(chassis).toUpperCase()}/~${code}`;
   if (currentRoute() === route) return;
-  _routing = true;
-  try {
-    history.replaceState(null, '', '#' + route);
-    _openRoute = route;
-  } finally {
-    _routing = false;
-  }
+  routeReplace(route);
 }
 
 if (typeof module !== 'undefined' && module.exports) {

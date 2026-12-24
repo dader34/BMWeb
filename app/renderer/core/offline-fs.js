@@ -61,19 +61,25 @@
         if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
       };
       req.onerror = () => reject(req.error);
+      req.onblocked = () => reject(new Error('the handle store is in use'));
       req.onsuccess = () => {
         const db = req.result;
-        const tx = db.transaction(STORE, mode);
-        const st = tx.objectStore(STORE);
-        const r = fn(st);
-        tx.oncomplete = () => {
+        const fail = (e) => {
           db.close();
-          resolve(r && r.result);
+          reject(e);
         };
-        tx.onerror = () => {
-          db.close();
-          reject(tx.error);
-        };
+        try {
+          const tx = db.transaction(STORE, mode);
+          const r = fn(tx.objectStore(STORE));
+          tx.oncomplete = () => {
+            db.close();
+            resolve(r && r.result);
+          };
+          tx.onerror = () => fail(tx.error);
+          tx.onabort = () => fail(tx.error);
+        } catch (e) {
+          fail(e);
+        }
       };
     });
   }

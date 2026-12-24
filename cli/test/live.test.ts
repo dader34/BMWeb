@@ -1,8 +1,10 @@
 // The `job` command sends a write only with --yes or a y answer; plus the answer table, port list and module record.
 import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { CliError } from '../src/args.ts';
 import {
+  askYesNo,
   formatAnswer,
   jobCommand,
   openModule,
@@ -201,5 +203,55 @@ test("openModule: the car's own config row, prepared, and its script loaded", as
     );
   } finally {
     setApiImpl(null);
+  }
+});
+
+test('the job the write gate judged is the job in the request, whatever the module name holds', async () => {
+  const urls: string[] = [];
+  await jobCommand('ms450ds0/run/STEUERN_X?', 'FS_LESEN', {
+    apiFn: async (url) => {
+      urls.push(String(url));
+      return { sets: [] };
+    },
+  });
+  const m = /^\/api\/ecu\/([^/]+)\/run\/([^/?]+)/.exec(urls[0] as string);
+  assert.equal(m?.[2], 'FS_LESEN');
+});
+
+test('a question ended with Ctrl+D is a no', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const asked = askYesNo('Send it?', { input, output });
+  input.end();
+  const late = new Promise((res) => setTimeout(() => res('hung'), 1000));
+  assert.equal(await Promise.race([asked, late]), false);
+});
+
+test('a refused write is reported to the caller', async () => {
+  let refused = 0;
+  await jobCommand('ms450ds0', 'FS_LOESCHEN', {
+    apiFn: car.api,
+    confirm: async () => false,
+    onRefused: () => refused++,
+  });
+  assert.equal(refused, 1);
+});
+
+test('openModule: a whole-vehicle script not named after its chassis needs no config row', async () => {
+  const exec = compile(MODULE_SOURCE, 'probe');
+  const c = fakeCar(() => new Error('no answer'), {
+    '/api/chassis/E89': { sections: [] },
+    '/api/ecu-index.json': {},
+    '/api/ecu/e89_d_all/ir': {},
+  });
+  const R = loadRuntime();
+  const live = R.irLiveExec;
+  R.irLiveExec = async (name) => (name === 'e89_d_all' ? exec : null);
+  try {
+    const r = await openModule('E89', 'e89_d_all', c.api);
+    assert.equal(r.ecu.sgbd, 'e89_d_all');
+    assert.equal(r.ecu.kind, 'vehicle');
+  } finally {
+    R.irLiveExec = live;
   }
 });

@@ -25,6 +25,70 @@ function charToCp1252(c) {
   return i >= 0 ? 0x80 + i : -1;
 }
 
+/** Byte of a text character in program memory: raw bytes as they are, other characters as Windows-1252, '?' when it has none. */
+function winCharByte(c) {
+  if (c < 0x100) return c;
+  const b = charToCp1252(c);
+  return b < 0 ? 0x3f : b;
+}
+
+/** Windows-1252 byte in the other case; a letter with no single-byte counterpart stays. */
+function winCaseByte(b, upper) {
+  const ch = String.fromCharCode(cp1252ToChar(b));
+  const to = upper ? ch.toUpperCase() : ch.toLowerCase();
+  const v = to.length === 1 ? charToCp1252(to.charCodeAt(0)) : -1;
+  return v < 0 ? b : v;
+}
+
+/** Change the case of `n` bytes in program memory. */
+function winCaseMem(m, p, n, upper) {
+  for (let i = 0; i < n; i++) m.w8(p + i, winCaseByte(m.r8(p + i), upper));
+}
+
+/**
+ * Text as wsprintf builds it.
+ * @param {Win32Host} host
+ * @param {string} fmt
+ * @param {(i: number) => number} arg - the i-th 32-bit argument
+ * @param {boolean} wide - whether plain %s names UTF-16 text
+ * @returns {string}
+ */
+function winSprintf(host, fmt, arg, wide) {
+  let i = 0;
+  return fmt.replace(
+    /%([-#0]*)(\d+)?(?:\.(\d+))?(l|h|w)?([cCdiusSxXp%])/g,
+    (all, flags, width, prec, size, kind) => {
+      if (kind === '%') return '%';
+      const v = arg(i++);
+      let sign = '';
+      let t;
+      if (kind === 'c' || kind === 'C') {
+        // a byte character comes sign-extended from a C char
+        const w = size === 'l' || size === 'w' || (kind === 'C') !== wide;
+        t = String.fromCharCode(v & (w ? 0xffff : 0xff));
+      } else if (kind === 's' || kind === 'S') {
+        const w = size === 'l' || size === 'w' || (kind === 'S') !== wide;
+        t = (w ? host.wstr(v) : host.str(v)) ?? '(null)';
+        if (prec !== undefined) t = t.slice(0, Number(prec));
+      } else {
+        if (kind === 'd' || kind === 'i') {
+          t = String(Math.abs(v | 0));
+          if ((v | 0) < 0) sign = '-';
+        } else if (kind === 'u') t = String(v >>> 0);
+        else t = (v >>> 0).toString(16);
+        if (kind === 'X') t = t.toUpperCase();
+        if (prec !== undefined) t = t.padStart(Number(prec), '0');
+        if (flags.includes('#') && (kind === 'x' || kind === 'X'))
+          sign = kind === 'x' ? '0x' : '0X';
+      }
+      const w = Number(width || 0);
+      if (flags.includes('-')) return (sign + t).padEnd(w);
+      if (flags.includes('0')) return sign + t.padStart(w - sign.length, '0');
+      return (sign + t).padStart(w);
+    }
+  );
+}
+
 const WIN_ERR = {
   success: 0,
   fileNotFound: 2,
@@ -37,9 +101,15 @@ const WIN_ERR = {
   alreadyExists: 183,
   invalidParameter: 87,
   moreData: 234,
+  dirNotEmpty: 145,
+  noUnicodeTranslation: 1113,
 };
 
 const WIN_INVALID = -1;
+/** Access bits that let a file be written: GENERIC_WRITE, GENERIC_ALL, MAXIMUM_ALLOWED, write and append data. */
+const WIN_FILE_WRITE_ACCESS = 0x40000000 | 0x10000000 | 0x02000000 | 0x6;
+/** The UTF-8 code page. */
+const WIN_CP_UTF8 = 65001;
 
 /** en-US locale answers by LOCALE_* number. */
 const WIN_LOCALE = (() => {
@@ -292,6 +362,7 @@ function win32Kernel32(host) {
       return fail(0xb7, host.shareHandle(old));
     }
     const obj = make();
+    obj.name = name;
     host.namedObjects.set(name, obj);
     return ok(host.newHandle(obj));
   };
@@ -365,8 +436,9 @@ function win32Kernel32(host) {
       data: data.slice(),
       size: data.length,
       pos: 0,
-      write: !!(access & 0x40000000),
-      dirty: disp !== 3 && disp !== 4,
+      write: !!(access & WIN_FILE_WRITE_ACCESS),
+      // a file made or emptied here is on the disk at once
+      dirty: disp !== 3 && !(disp === 4 && node),
     };
     if (f.dirty) files.writeFile(full, f.data.subarray(0, 0));
     setErr(err);
@@ -718,7 +790,25 @@ function win32Kernel32(host) {
     MultiByteToWideChar: [
       6,
       function (cp, flags, src, n, dst, size) {
-        const len = (n | 0) < 0 ? this.str(src).length + 1 : n;
+        let len = n;
+        if ((n | 0) < 0) for (len = 1; m.r8(src + len - 1);) len++;
+        if (cp === WIN_CP_UTF8) {
+          // MB_ERR_INVALID_CHARS refuses a broken sequence
+          let text;
+          try {
+            text = new TextDecoder('utf-8', {
+              ignoreBOM: true,
+              fatal: !!(flags & 8),
+            }).decode(m.read(src, len));
+          } catch {
+            return fail(WIN_ERR.noUnicodeTranslation);
+          }
+          if (!size) return text.length;
+          if (size < text.length) return fail(WIN_ERR.insufficientBuffer);
+          for (let i = 0; i < text.length; i++)
+            m.w16(dst + 2 * i, text.charCodeAt(i));
+          return text.length;
+        }
         if (!size) return len;
         if (size < len) return fail(WIN_ERR.insufficientBuffer);
         for (let i = 0; i < len; i++)
@@ -729,7 +819,18 @@ function win32Kernel32(host) {
     WideCharToMultiByte: [
       8,
       function (cp, flags, src, n, dst, size, defChar, usedDef) {
-        const len = (n | 0) < 0 ? this.wstr(src).length + 1 : n;
+        let len = n;
+        if ((n | 0) < 0) for (len = 1; m.r16(src + 2 * len - 2);) len++;
+        if (cp === WIN_CP_UTF8) {
+          let text = '';
+          for (let i = 0; i < len; i++)
+            text += String.fromCharCode(m.r16(src + 2 * i));
+          const bytes = new TextEncoder().encode(text);
+          if (!size) return bytes.length;
+          if (size < bytes.length) return fail(WIN_ERR.insufficientBuffer);
+          m.write(dst, bytes);
+          return bytes.length;
+        }
         if (!size) return len;
         if (size < len) return fail(WIN_ERR.insufficientBuffer);
         let used = 0;
@@ -798,8 +899,14 @@ function win32Kernel32(host) {
         b |= 0;
         c |= 0;
         if (!c) return -1;
-        const q = (a * b) / c;
-        const r = Math.sign(q) * Math.floor(Math.abs(q) + 0.5);
+        // the product needs 64 bits; halves round away from zero
+        const p = BigInt(a) * BigInt(b);
+        const d = BigInt(c);
+        const neg = p < 0n !== d < 0n;
+        const ap = p < 0n ? -p : p;
+        const ad = d < 0n ? -d : d;
+        const q = (2n * ap + ad) / (2n * ad);
+        const r = Number(neg ? -q : q);
         return r > 0x7fffffff || r < -0x80000000 ? -1 : r;
       },
     ],
@@ -821,6 +928,14 @@ function win32Kernel32(host) {
         return 1;
       },
     ],
+    LocalFileTimeToFileTime: [
+      2,
+      (src, dst) => {
+        const off = BigInt(-new Date().getTimezoneOffset()) * 600000000n;
+        put64(dst, get64(src) - off);
+        return 1;
+      },
+    ],
     FileTimeToDosDateTime: [
       3,
       (ft, date, time) => {
@@ -831,8 +946,7 @@ function win32Kernel32(host) {
         return 1;
       },
     ],
-    // really waits, so timers fall due while the program sleeps, unless
-    // onSleep(ms) returns true: it has passed the time itself
+    // really waits, so timers fall due, unless onSleep(ms) has passed the time itself
     Sleep: [
       1,
       function* (ms) {
@@ -850,9 +964,11 @@ function win32Kernel32(host) {
     CreateMutexA: [
       3,
       function (sa, owner, name) {
+        // a new mutex asked for as owned belongs to the calling thread
+        const mine = owner && this.threads ? this.threads.current : null;
         return named(
           name ? this.str(name) : '',
-          () => ({ kind: 'mutex' }),
+          () => ({ kind: 'mutex', owner: mine, count: mine ? 1 : 0 }),
           'mutex'
         );
       },
@@ -894,6 +1010,8 @@ function win32Kernel32(host) {
           return 0;
         }
         if (o.kind === 'thread') return o.done ? 0 : 258;
+        // one thread: a wait cannot block, but it takes a count that is there
+        if (o.kind === 'semaphore' && o.count > 0) o.count--;
         return 0;
       },
     ],
@@ -911,6 +1029,13 @@ function win32Kernel32(host) {
         if (!o) return fail(WIN_ERR.invalidHandle);
         if (o.kind === 'file') this.flushFile(o);
         this.closeHandle(h);
+        // a named object goes with its last handle
+        if (
+          o.name !== undefined &&
+          this.namedObjects.get(o.name) === o &&
+          ![...this.handles.values()].includes(o)
+        )
+          this.namedObjects.delete(o.name);
         return 1;
       },
     ],
@@ -982,6 +1107,11 @@ function win32Kernel32(host) {
           if (wrotep) m.w32(wrotep, n);
           return 1;
         }
+        // a file not opened for writing is not written
+        if (!f.write) {
+          if (wrotep) m.w32(wrotep, 0);
+          return fail(WIN_ERR.accessDenied);
+        }
         const end = f.pos + n;
         if (end > f.data.length) {
           const grown = new Uint8Array(Math.max(end, f.data.length * 2, 256));
@@ -1021,6 +1151,8 @@ function win32Kernel32(host) {
           grown.set(f.data.subarray(0, f.size));
           f.data = grown;
         }
+        // bytes cut off read as zero if the file grows again
+        if (f.pos < f.size) f.data.fill(0, f.pos, f.size);
         f.size = f.pos;
         f.dirty = true;
         return ok(1);
@@ -1052,8 +1184,16 @@ function win32Kernel32(host) {
     FindFirstFileA: [
       2,
       function (pattern, data) {
-        const found = files.find(this.str(pattern));
-        if (!found.length) return fail(WIN_ERR.fileNotFound, WIN_INVALID);
+        const text = this.str(pattern);
+        const found = files.find(text);
+        // nothing found in a folder that is not there is a missing path
+        if (!found.length)
+          return fail(
+            files.parentExists(files.full(text))
+              ? WIN_ERR.fileNotFound
+              : WIN_ERR.pathNotFound,
+            WIN_INVALID
+          );
         writeFind(data, found[0]);
         return ok(this.newHandle({ kind: 'find', found, i: 1 }));
       },
@@ -1103,9 +1243,16 @@ function win32Kernel32(host) {
     RemoveDirectoryA: [
       1,
       function (p) {
-        return files.remove(this.str(p), true)
-          ? ok(1)
-          : fail(WIN_ERR.fileNotFound);
+        const s = this.str(p);
+        if (files.remove(s, true)) return ok(1);
+        const n = files.get(s);
+        // only an empty folder is removed
+        if (n && n.dir) return fail(WIN_ERR.dirNotEmpty);
+        return fail(
+          files.parentExists(files.full(s))
+            ? WIN_ERR.fileNotFound
+            : WIN_ERR.pathNotFound
+        );
       },
     ],
     DeleteFileA: [
@@ -1263,6 +1410,10 @@ if (typeof module !== 'undefined' && module.exports)
     winFileTime,
     cp1252ToChar,
     charToCp1252,
+    winCharByte,
+    winCaseByte,
+    winCaseMem,
+    winSprintf,
     WIN_ERR,
     WIN_LOCALE,
   };

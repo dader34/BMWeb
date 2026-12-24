@@ -71,6 +71,138 @@ class Halt(Exception):
 # scope 0 is globals; 2 and 3 are the proc's own frame slots
 GLOBAL, LOCAL, LOCAL3 = 0, 2, 3
 
+# most reference hops _ref_target follows
+REF_MAX_HOPS = 8
+
+# names for builtins the disassembler leaves numbered
+BUILTIN_CANON = {
+    "builtin_07": "callstatemachine",
+    "builtin_08": "returnstatemachine",
+    "builtin_0b": "setjobstatus",
+    "builtin_1b": "delay",
+    "builtin_4f": "ftextclear",
+    "builtin_50": "clearrect",
+    "builtin_92": "SPSInit",
+    "builtin_94": "SPSLeseVonSPS",
+    "builtin_95": "SPSSendeAnSPS",
+    "builtin_97": "ApiJobFsLesenFAB",
+    "builtin_98": "ApiResultFsLesenFAB",
+    "builtin_99": "ELDIOpenStartDialog",
+    "builtin_a1": "setitemrepeat",
+}
+
+# where each builtin takes a reference to write its answer through
+BUILTIN_OUT_ARGS = {
+    "INPAapiResultText": (0,),
+    "INPAapiResultInt": (0,),
+    "INPAapiResultAnalog": (0,),
+    "INPAapiResultDigital": (0,),
+    "INPAapiResultSets": (0,),
+    "INP1apiResultText": (0, 1),
+    "INP1apiResultInt": (0, 1),
+    "INP1apiResultSets": (0, 1),
+    "INP1apiResultBinary": (0,),
+    "builtin_74": (0, 1),
+    "INP1apiErrorCode": (0,),
+    "INP1apiErrorText": (0,),
+    "GetBinaryDataString": (0, 1),
+    "StrArrayCreate": (0, 1),
+    "StrArrayRead": (2,),
+    "builtin_90": (1,),
+    "strlen": (0,),
+    "midstr": (0,),
+    "inttostring": (1,),
+    "realtostring": (2,),
+    "formatnum": (1,),
+    "stringtoreal": (1,),
+    "builtin_21": (1,),
+    "builtin_22": (1, 2, 3, 4),
+    "builtin_23": (0,),
+    "builtin_26": (1,),
+    "bytetoint": (1,),
+    "inttolong": (1,),
+    "longtoreal": (1,),
+    "getdate": (0,),
+    "gettime": (0,),
+    "getinputstate": (0,),
+    "fileread": (0, 1),
+    "printfile": (0,),
+    "builtin_15": (2,),
+    "builtin_16": (2,),
+    "builtin_0a": (1,),
+}
+
+
+def _is_ref(x):
+    """Is x a procref: ("ref", kind, id, frame)?"""
+    return isinstance(x, tuple) and len(x) == 4 and x[0] == "ref"
+
+
+def builtin_name(t):
+    """The builtin name a `call` token dispatches on."""
+    raw = t.get("name") or ("builtin_%02x" % t["n"])
+    return BUILTIN_CANON.get(raw, raw)
+
+
+def init_locals(toks):
+    """The locals a proc declares with a start value, as (position counted
+    from the first local, value): each is a constant left on the stack at
+    proc entry, in declaration order with the unset ones."""
+    i = 1 if toks and toks[0]["op"] == "block" else 0
+    lead = []
+    while i < len(toks) and toks[i]["op"] in ("decl", "const"):
+        lead.append(toks[i])
+        i += 1
+    # the first statement takes the constants it needs off the end
+    depth = taken = 0
+    while i < len(toks):
+        t = toks[i]
+        op = t["op"]
+        if op == "binop":
+            pops = 1 if t.get("name") in ("neg", "not") else 2
+        elif op in ("store", "jz"):
+            pops = 1
+        elif op in ("const", "var", "procref"):
+            pops = 0
+        else:
+            break
+        if depth < pops:
+            taken += pops - depth
+            depth = 0
+        else:
+            depth -= pops
+        if op != "binop" and pops:
+            break
+        depth += 1
+        i += 1
+    kept = len(lead) - min(taken, len(lead))
+    return [(k, lead[k].get("v")) for k in range(kept)
+            if lead[k]["op"] == "const"]
+
+
+def call_arg_tokens(toks, i):
+    """The token index of each whole argument of the call at `i` (-1 for an
+    expression), or None when the arguments cannot be told apart."""
+    j = i - 1
+    while j >= 0 and toks[j]["op"] != "frame":
+        j -= 1
+    if j < 0:
+        return None
+    args = []
+    for k in range(j + 1, i):
+        op = toks[k]["op"]
+        if op in ("var", "const", "procref"):
+            args.append(k)
+        elif op == "binop":
+            if toks[k].get("name") not in ("neg", "not") and args:
+                args.pop()
+            if args:
+                args.pop()
+            args.append(-1)
+        else:
+            return None
+    return args
+
 
 def _base(key):
     """A result key without its _WERT/_EINH/_TEXT/_EINHEIT suffix."""
@@ -140,6 +272,9 @@ class VM:
         self.fh = None           # the one open file handle
         self.strArrays = {}      # handle -> {index: text}
         self._arrN = 0
+        self.frame = None
+        self._ref_params = {}    # function name -> by-reference parameters
+        self._fwd_args = {}      # id(toks) -> var tokens handed on by reference
         # highest global slot this file touches
         self._maxglobal = 0
         for toks in self.procs.values():
@@ -181,6 +316,10 @@ class VM:
         return item
 
     def _exec(self, toks, frame, start_at=0, stop_at=None):
+        # locals with a start value follow the arguments
+        first = len(frame)
+        for at, v in init_locals(toks):
+            frame[first + at] = v
         # the frame a builtin's destination ref writes into
         prev_frame, self.frame = getattr(self, "frame", None), frame
         try:
@@ -213,12 +352,19 @@ class VM:
                 stack.append(t.get("v"))
             elif op == "var":
                 val = self._read(t, frame)
+                # a by-reference parameter handed on stays a reference
+                if i in self._forwarded_ref_args(toks):
+                    raw = self._raw_slot(t, frame)
+                    if _is_ref(raw):
+                        val = raw
                 # an unset slot still identifies itself to a later draw
                 if val is None:
                     val = _Slot(t.get("sc", 0), t["n"])
                 stack.append(val)
             elif op == "procref":
-                stack.append(("ref", t.get("kind"), t["n"]))
+                # a local ref keeps the frame it was taken in
+                stack.append(("ref", t.get("kind"), t["n"],
+                              frame if t.get("kind") == 2 else None))
             elif op == "store":
                 val = stack.pop() if stack else None
                 # An item's first literal store to a global selects the record
@@ -240,8 +386,9 @@ class VM:
                 self._write(t, frame, val)
             elif op == "binop":
                 b = stack.pop() if stack else None
-                # neg is unary
-                a = None if t.get("name") == "neg" else (stack.pop() if stack else None)
+                # neg and not are unary
+                a = None if t.get("name") in ("neg", "not") \
+                    else (stack.pop() if stack else None)
                 # record keys used only in comparisons
                 if t.get("name") in ("eq", "ne", "lt", "gt", "le", "ge"):
                     for x in (a, b):
@@ -285,26 +432,23 @@ class VM:
                 if name and name in self.procs:
                     # If the callee leaves an out-ref unbound, carry an input's
                     # key onto it (conversion helpers).
-                    in_key = next((x.key for x in stack
+                    outs = [x for x in stack if _is_ref(x)]
+                    # an in-out argument's own key counts as carried in
+                    held = []
+                    for ref in outs:
+                        _, n, slots = self._ref_target(ref, frame)
+                        held.append(slots.get(n))
+                    in_key = next((x.key for x in stack + held
                                    if isinstance(x, _Bound) and x.key), None)
-                    outs = [x for x in stack if isinstance(x, tuple)
-                            and len(x) == 3 and x[0] == "ref"]
                     self._exec(self.procs[name], dict(enumerate(stack)))
                     if in_key:
                         for ref in outs:
-                            dsc = LOCAL if ref[1] == 2 and \
-                                getattr(self, "frame", None) is not None \
-                                else GLOBAL
-                            cur = (self.globals.get(ref[2]) if dsc == GLOBAL
-                                   else self.frame.get(ref[2]))
+                            dsc, n, slots = self._ref_target(ref, self.frame)
+                            cur = slots.get(n)
                             if isinstance(cur, _Bound) and cur.key:
                                 continue          # callee bound it itself
-                            val = _Bound(_Slot(dsc, ref[2]), "0", in_key)
-                            self.binds[(dsc, ref[2])] = in_key
-                            if dsc == GLOBAL:
-                                self.globals[ref[2]] = val
-                            elif self.frame is not None:
-                                self.frame[ref[2]] = val
+                            self.binds[(dsc, n)] = in_key
+                            slots[n] = _Bound(_Slot(dsc, n), "0", in_key)
                 stack = []
             elif op == "state":
                 # a state label is a yield: record it and stop
@@ -343,30 +487,104 @@ class VM:
                         self.out.reads.append(v)
                     break
 
-    def _read(self, t, frame):
-        sc = t.get("sc", GLOBAL)
-        if sc == GLOBAL:
+    def _raw_slot(self, t, frame):
+        """A slot's raw content, a reference included."""
+        if t.get("sc", GLOBAL) == GLOBAL:
             return self.globals.get(t["n"])
-        return frame.get(t["n"])
+        return frame.get(t["n"]) if frame is not None else None
+
+    def _read(self, t, frame):
+        """A `var` token's value, following a reference."""
+        v = self._raw_slot(t, frame)
+        if _is_ref(v):
+            _, n, slots = self._ref_target(v, frame)
+            v = slots.get(n)
+        return v
+
+    def _ref_target(self, ref, frame):
+        """Where a reference points, following chained references: (scope,
+        slot, the dict holding it)."""
+        cur, slots, dsc, n = ref, None, GLOBAL, 0
+        for _ in range(REF_MAX_HOPS):
+            if not _is_ref(cur):
+                break
+            owner = None
+            if cur[1] == 2:
+                owner = cur[3] if cur[3] is not None else frame
+            if owner is not None:
+                dsc, slots = LOCAL, owner
+            else:
+                dsc, slots = GLOBAL, self.globals
+            n = cur[2]
+            nxt = slots.get(n)
+            if not _is_ref(nxt):
+                break
+            cur = nxt
+        return dsc, n, (slots if slots is not None else self.globals)
+
+    def _ref_params_of(self, fid):
+        """The parameters a user function takes by reference: those it reads
+        or writes through, or passes on by reference. None when unknown."""
+        name = self.byid.get(("func", fid))
+        toks = self.procs.get(name) if name else None
+        if not toks:
+            return None
+        if name in self._ref_params:
+            return self._ref_params[name]
+        params = set()
+        for t in toks:
+            if t["op"] in ("var", "store") and t.get("ref") \
+                    and t.get("sc", GLOBAL) != GLOBAL:
+                params.add(t["n"])
+        # set before the scan below, which may come back here
+        self._ref_params[name] = params
+        for i in self._forwarded_ref_args(toks):
+            params.add(toks[i]["n"])
+        return params
+
+    def _forwarded_ref_args(self, toks):
+        """The `var` tokens that hand a by-reference parameter on to a callee
+        that writes through it, as token indices."""
+        got = self._fwd_args.get(id(toks))
+        if got is not None:
+            return got
+        out = set()
+        for i, t in enumerate(toks):
+            if t["op"] == "call":
+                positions = BUILTIN_OUT_ARGS.get(t.get("name")
+                                                 or builtin_name(t))
+            elif t["op"] == "calluser":
+                positions = self._ref_params_of(t["n"])
+            else:
+                continue
+            if not positions:
+                continue
+            args = call_arg_tokens(toks, i)
+            if not args:
+                continue
+            for pos in positions:
+                if pos < len(args) and args[pos] >= 0:
+                    a = toks[args[pos]]
+                    if a["op"] == "var" and not a.get("ref") \
+                            and a.get("sc", GLOBAL) != GLOBAL:
+                        out.add(args[pos])
+        self._fwd_args[id(toks)] = out
+        return out
 
     def _write(self, t, frame, val):
         # a store through an out-parameter writes the caller's slot
         if t.get("ref"):
             src = frame.get(t["n"]) if t.get("sc", GLOBAL) != GLOBAL \
                 else self.globals.get(t["n"])
-            if isinstance(src, tuple) and len(src) == 3 and src[0] == "ref":
-                dsc = LOCAL if src[1] == 2 and frame is not None else GLOBAL
-                n = src[2]
+            if _is_ref(src):
+                dsc, n, slots = self._ref_target(src, frame)
                 # take the value's binding, or clear the stale one
                 key = val.key if isinstance(val, _Bound) and val.key else None
                 if key:
                     self.binds[(dsc, n)] = key
                 else:
                     self.binds.pop((dsc, n), None)
-                if dsc == GLOBAL:
-                    self.globals[n] = val
-                elif frame is not None:
-                    frame[n] = val
+                slots[n] = val
                 return
         sc = t.get("sc", GLOBAL)
         if sc == GLOBAL:
@@ -377,7 +595,7 @@ class VM:
     # ----------------------------------------------------------- builtins --
 
     def _builtin(self, t, stack, cur_item):
-        name = t.get("name") or ("builtin_%02x" % t["n"])
+        name = builtin_name(t)
         self.out.calls.append(name)
         fn = _BUILTINS.get(name)
         if fn:
@@ -385,7 +603,7 @@ class VM:
 
     def target(self, ref, kind_name):
         """Resolve a procref pushed onto the stack to a proc name."""
-        if isinstance(ref, tuple) and ref[0] == "ref":
+        if _is_ref(ref):
             return self.byid.get((kind_name, ref[2]))
         return None
 
@@ -405,6 +623,12 @@ def _num(v):
         return float(str(v))
     except (TypeError, ValueError):
         return 0
+
+
+def _int32(v):
+    """An operand as a signed 32-bit integer."""
+    n = int(_num(v)) & 0xFFFFFFFF
+    return n - 0x100000000 if n & 0x80000000 else n
 
 
 def _carry(a, b):
@@ -475,6 +699,16 @@ def _binop(name, a, b):
         return _truthy(a) and _truthy(b)
     if name == "or":
         return _truthy(a) or _truthy(b)
+    if name == "not":
+        return not _truthy(b)
+    if name == "band":
+        return _bound_num(_int32(a) & _int32(b), a, b)
+    if name == "bor":
+        return _bound_num(_int32(a) | _int32(b), a, b)
+    if name == "bxor":
+        return _bound_num(_int32(a) ^ _int32(b), a, b)
+    if name == "xor":
+        return _truthy(a) != _truthy(b)
     if name == "neg":
         # unary minus on a number, else boolean not
         x = b if a is None else a
@@ -600,25 +834,18 @@ def _b_result(vm, stack, item, integer=False):
     # INPAapiResult*(dest ref, KEY, index, default)
     key = next((x for x in stack if isinstance(x, str)), None)
     val = vm.host.result(key, integer=integer) if key else ""
-    refs = [x for x in stack if isinstance(x, tuple)
-            and len(x) == 3 and x[0] == "ref"]
+    refs = [x for x in stack if _is_ref(x)]
     if len(refs) >= 2:
         # two-ref form (->ok, ->value, KEY, ...): first ref is a success flag
         _store_out(vm, [refs[0]], 1)
     dest = refs[-1] if refs else None
     if dest is not None:
-        sc = 2 if dest[1] == 2 else 0
+        sc, n, slots = vm._ref_target(dest, vm.frame)
         if key:
             # the key travels on the value, since scratch slots are reused
-            val = _Bound(_Slot(sc, dest[2]),
-                         "" if val is None else str(val), key)
-            vm.binds[(sc, dest[2])] = key
-        vm.globals[("ref", dest[2])] = val
-        # also write where a later `var` reads
-        if sc == GLOBAL:
-            vm.globals[dest[2]] = val
-        elif vm.frame is not None:
-            vm.frame[dest[2]] = val
+            val = _Bound(_Slot(sc, n), "" if val is None else str(val), key)
+            vm.binds[(sc, n)] = key
+        slots[n] = val
     if key:
         vm.globals["__lastkey__"] = key
         # record every read, drawn or not
@@ -636,8 +863,7 @@ def _b_errortext(vm, stack, item):
 
 def _b_resultsets(vm, stack, item):
     """INP1apiResultSets(->ok, ->count): one result set offline."""
-    refs = [x for x in stack if isinstance(x, tuple)
-            and len(x) == 3 and x[0] == "ref"]
+    refs = [x for x in stack if _is_ref(x)]
     if len(refs) >= 2:
         _store_out(vm, [refs[0]], 1)
     _store_out(vm, [refs[-1]] if refs else [], 1)
@@ -645,8 +871,7 @@ def _b_resultsets(vm, stack, item):
 
 def _b_strarraycreate(vm, stack, item):
     """StrArrayCreate(->ok, ->handle): a new string array."""
-    refs = [x for x in stack if isinstance(x, tuple)
-            and len(x) == 3 and x[0] == "ref"]
+    refs = [x for x in stack if _is_ref(x)]
     vm._arrN += 1
     vm.strArrays[vm._arrN] = {}
     if len(refs) >= 2:
@@ -667,8 +892,7 @@ def _b_strarraywrite(vm, stack, item):
 def _b_strarrayread(vm, stack, item):
     """StrArrayRead(handle, index, ->dest); the word keeps the index's key and
     carries the whole table as `amap`."""
-    vals = [x for x in stack if not (isinstance(x, tuple)
-            and len(x) == 3 and x[0] == "ref")]
+    vals = [x for x in stack if not (_is_ref(x))]
     arr = vm.strArrays.get(int(_num(vals[0])), {}) if vals else {}
     text = arr.get(int(_num(vals[1])), "") if len(vals) > 1 else ""
     out = _Bound(None, text, _keyed(stack))
@@ -692,8 +916,7 @@ def _b_result_binary(vm, stack, item):
 
 def _b_getbinarydatastring(vm, stack, item):
     """GetBinaryDataString(->dst, ->src): dst gets src's key or the pending one."""
-    refs = [x for x in stack if isinstance(x, tuple)
-            and len(x) == 3 and x[0] == "ref"]
+    refs = [x for x in stack if _is_ref(x)]
     if len(refs) < 2:
         return
     dst, src = refs[0], refs[1]
@@ -839,8 +1062,7 @@ def _keyed(stack):
 
 def _out_ref(stack):
     """The out-parameter ref a builtin writes through, or None."""
-    return next((x for x in stack if isinstance(x, tuple)
-                 and len(x) == 3 and x[0] == "ref"), None)
+    return next((x for x in stack if _is_ref(x)), None)
 
 
 def _store_out(vm, stack, val, key=None):
@@ -848,9 +1070,7 @@ def _store_out(vm, stack, val, key=None):
     dest = _out_ref(stack)
     if dest is None:
         return None
-    # the ref's kind gives the scope (2 = frame)
-    sc = LOCAL if dest[1] == 2 and vm.frame is not None else GLOBAL
-    n = dest[2]
+    sc, n, slots = vm._ref_target(dest, vm.frame)
     if key is not None:
         amap = getattr(val, "amap", None)
         val = _Bound(_Slot(sc, n), "" if val is None else str(val), key)
@@ -861,7 +1081,7 @@ def _store_out(vm, stack, val, key=None):
         if val not in ("", None) or vm.globals.get(n) is not True:
             vm.globals[n] = val
     else:
-        vm.frame[n] = val
+        slots[n] = val
     return n
 
 
@@ -936,8 +1156,7 @@ def _b_input(vm, stack, item):
     if item is not None and prompts:
         have = item.setdefault("prompt", [])
         have += [p for p in prompts if p not in have]
-    for ref in [x for x in stack if isinstance(x, tuple)
-                and len(x) == 3 and x[0] == "ref"]:
+    for ref in [x for x in stack if _is_ref(x)]:
         _store_out(vm, [ref], "0")
     # later job arguments come from user input, so _b_job records none
     vm.input_fed = True
@@ -970,8 +1189,7 @@ def _b_hexconvert(vm, stack, item):
         v = int(str(src).strip() or "0", 16)
     except (TypeError, ValueError):
         v = 0
-    refs = [x for x in stack if isinstance(x, tuple)
-            and len(x) == 3 and x[0] == "ref"]
+    refs = [x for x in stack if _is_ref(x)]
     parts = [(v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF, (v >> 24) & 0xFF]
     for ref, val in zip(refs, parts):
         _store_out(vm, [ref], val)
@@ -1012,8 +1230,7 @@ def _b_getapistring(vm, stack, item):
 def _b_inputdigital(vm, stack, item):
     """The yes/no dialog, answered yes so the key's job path runs."""
     _b_input(vm, stack, item)
-    for ref in [x for x in stack if isinstance(x, tuple)
-                and len(x) == 3 and x[0] == "ref"]:
+    for ref in [x for x in stack if _is_ref(x)]:
         _store_out(vm, [ref], 1)
 
 
@@ -1103,8 +1320,7 @@ def _b_deselect(vm, stack, item):
 def _b_setstate(vm, stack, item):
     """setstate(<state proc>): run the machine until its first yield; the job
     it fires is this key's job. Each machine is entered once."""
-    ref = next((x for x in stack if isinstance(x, tuple) and x[1] in (66, 67)),
-               None)
+    ref = next((x for x in stack if _is_ref(x) and x[1] in (66, 67)), None)
     if ref is None:
         return
     name = vm.byid.get(("state", ref[2]))

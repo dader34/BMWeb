@@ -7,12 +7,19 @@
  *
  *   GATEWAY=ws://127.0.0.1:6802 CAR=127.0.0.1 WRITES=passed node gateway/tests/release-smoke.mjs
  *
- * CAR is the address the engine connects to; WRITES is what the gateway must
- * do with a write on that connection: "passed" or "refused".
+ * CAR is the address the engine connects to (the simulator answers on
+ * another address than 127.0.0.1 only when started with --host); WRITES is
+ * what the gateway must do with a write on that connection: "passed" or "refused".
  */
+import { writeOutcome } from './write-outcome.mjs';
+
 const GATEWAY = process.env.GATEWAY || 'ws://127.0.0.1:6802';
 const CAR = process.env.CAR || '127.0.0.1';
 const WRITES = process.env.WRITES || 'passed';
+if (WRITES !== 'passed' && WRITES !== 'refused') {
+  console.error(`WRITES=${WRITES}: expected "passed" or "refused"`);
+  process.exit(2);
+}
 /** The simulator's planning data, as the engine names it. */
 const PROJECT = process.env.PROJECT || 'F020_26_07_530_V_004_000_000';
 const SERIES = process.env.SERIES || 'F020';
@@ -182,19 +189,14 @@ if (id) {
   );
   // an empty vehicle order: the gateway's answer is what is checked, the engine rejects it
   const write = await psdz('POST', `/vcm/writefa/${id}`, {}, 2 * MINUTE);
-  const refused = String(write.error || '').startsWith('refused');
-  if (WRITES === 'refused')
-    check(
-      'a write is refused',
-      refused,
-      write.error || `status ${write.status}`
-    );
-  else
-    check(
-      'a write to this car is passed to the engine',
-      !refused,
-      write.error || `status ${write.status}`
-    );
+  const outcome = writeOutcome(write);
+  check(
+    WRITES === 'refused'
+      ? 'a write is refused'
+      : 'a write to this car is passed to the engine, which answers it',
+    outcome === WRITES,
+    `${outcome}: ${write.error || `status ${write.status}`}`
+  );
   await psdz('POST', `/connection/close/${id}`, null, MINUTE);
 }
 

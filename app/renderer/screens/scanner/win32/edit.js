@@ -15,6 +15,7 @@ const ES = {
   password: 0x20,
   readOnly: 0x800,
   number: 0x2000,
+  wantReturn: 0x1000,
 };
 /** Notification codes sent to the parent. */
 const EN = { setFocus: 0x100, killFocus: 0x200, change: 0x300, update: 0x400 };
@@ -130,7 +131,8 @@ function winRtfText(rtf) {
     if (c === '\r' || c === '\n') continue;
     put(c);
   }
-  return { text: text.replace(/(\r\n)+$/, ''), colors };
+  text = text.replace(/(\r\n)+$/, '');
+  return { text, colors: colors.slice(0, text.length) };
 }
 
 /**
@@ -158,6 +160,10 @@ function win32EditClass(kit) {
       colors: null,
       ink: -1,
       back: -1,
+      // what a rich edit tells its parent of (ENM_*)
+      mask: 0,
+      // the rich edit's version, 0 for a plain edit
+      rich: 0,
     });
   const shown = (w, s) => (ed(w).pass ? ed(w).pass.repeat(s.length) : s);
   /** Lines as {start, text}; a one-line box has one. */
@@ -243,12 +249,24 @@ function win32EditClass(kit) {
     const e = ed(w);
     return [Math.min(e.caret, e.anchor), Math.max(e.caret, e.anchor)];
   };
+  /** Text in the case the box's style asks for. */
   const fit = (w, s) => {
-    let t = s;
-    if (w.style & ES.upper) t = t.toUpperCase();
-    if (w.style & ES.lower) t = t.toLowerCase();
-    if (w.style & ES.number) t = t.replace(/[^0-9]/g, '');
+    if (!(w.style & (ES.upper | ES.lower))) return s;
+    let t = '';
+    for (const c of s) {
+      const b = winCharByte(c.charCodeAt(0));
+      const to = winCaseByte(b, !!(w.style & ES.upper));
+      t += to === b ? c : String.fromCharCode(cp1252ToChar(to));
+    }
     return t;
+  };
+  /** Tell the parent of a change: EN_UPDATE before it shows, EN_CHANGE after. Yields. */
+  const changed = function* (w, code) {
+    const { mask, rich } = ed(w);
+    // version 2.0 always tells of EN_UPDATE
+    if (code === EN.update ? rich === 1 && !(mask & 2) : rich && !(mask & 1))
+      return;
+    yield* kit.notify(w, code);
   };
   /** Replace the selection; tells the parent unless `quiet`. Yields. */
   const replace = function* (w, s, quiet) {
@@ -261,15 +279,21 @@ function win32EditClass(kit) {
     if (ins.length > room) ins = ins.slice(0, Math.max(0, room));
     if (e.colors || e.ink >= 0) {
       if (!e.colors) e.colors = new Array(t.length).fill(-1);
-      e.colors.splice(a, b - a, ...new Array(ins.length).fill(e.ink));
+      e.colors = e.colors
+        .slice(0, a)
+        .concat(new Array(ins.length).fill(e.ink), e.colors.slice(b));
     }
     w.text = t.slice(0, a) + ins + t.slice(b);
     e.caret = e.anchor = a + ins.length;
     e.modified = true;
     place(w);
-    if (!quiet) yield* kit.notify(w, EN.update);
+    if (!quiet) yield* changed(w, EN.update);
     yield* kit.repaint(w);
-    if (!quiet) yield* kit.notify(w, EN.change);
+    if (!quiet) yield* changed(w, EN.change);
+  };
+  /** Delete what is selected, if anything is. Yields. */
+  const erase = function* (w) {
+    if (ed(w).caret !== ed(w).anchor) yield* replace(w, '');
   };
   const copy = (w) => {
     const [a, b] = sel(w);
@@ -278,14 +302,13 @@ function win32EditClass(kit) {
     host.clipboard.data.clear();
     host.clipboard.data.set(
       1,
-      Uint8Array.from(
-        [...text].map((c) => charToCp1252(c.charCodeAt(0)) & 0xff).concat(0)
-      )
+      Uint8Array.from(text + '\0', (c) => winCharByte(c.charCodeAt(0)))
     );
     host.clipboard.seq++;
     if (host.onClipboard) host.onClipboard(host.clipboard);
   };
-  const pasted = () => {
+  /** The clipboard's text; a one-line box gets its lines joined by spaces. */
+  const pasted = (w) => {
     const d = host.clipboard.data.get(1);
     if (!d) return '';
     let s = '';
@@ -293,7 +316,7 @@ function win32EditClass(kit) {
       if (!b) break;
       s += String.fromCharCode(cp1252ToChar(b));
     }
-    return s;
+    return multi(w) ? s : s.replace(/[\r\n]+/g, ' ');
   };
   /** Widest line in pixels, kept until the text changes. */
   const widest = (w) => {
@@ -435,8 +458,16 @@ function win32EditClass(kit) {
         }
       case WM.ERASEBKGND:
         return 1;
-      case WM.GETDLGCODE:
-        return 0x89 | (multi(w) ? 4 : 0);
+      case WM.GETDLGCODE: {
+        if (!multi(w)) return 0x89;
+        // in a dialog, Tab, Esc and Enter without ES_WANTRETURN are the dialog's
+        const vk = lp && m.r32(lp + 4) === WM.KEYDOWN ? wp : 0;
+        const theirs =
+          vk === 0x09 ||
+          vk === 0x1b ||
+          (vk === 0x0d && !(w.style & ES.wantReturn));
+        return theirs && !(wm.keys[0x11] & 0x80) ? 0x89 : 0x8d;
+      }
       case WM.SETFONT:
         w.font = wp;
         place(w);
@@ -455,8 +486,10 @@ function win32EditClass(kit) {
         e.modified = false;
         place(w);
         yield* kit.repaint(w);
-        yield* kit.notify(w, EN.update);
-        yield* kit.notify(w, EN.change);
+        if (!multi(w) || e.rich) {
+          yield* changed(w, EN.update);
+          yield* changed(w, EN.change);
+        }
         return r;
       }
       case WM.SETFOCUS:
@@ -590,12 +623,8 @@ function win32EditClass(kit) {
         if (readOnly(w)) return 0;
         if (wp === 24) {
           copy(w);
-          yield* replace(w, '');
-        } else if (wp === 22)
-          yield* replace(
-            w,
-            multi(w) ? pasted() : pasted().replace(/[\r\n]+/g, ' ')
-          );
+          yield* erase(w);
+        } else if (wp === 22) yield* replace(w, pasted(w));
         else if (wp === 8) {
           if (e.caret === e.anchor && e.caret > 0)
             e.caret -=
@@ -603,7 +632,10 @@ function win32EditClass(kit) {
           if (e.caret !== e.anchor) yield* replace(w, '');
         } else if (wp === 13) {
           if (multi(w)) yield* replace(w, '\r\n');
-        } else if (wp >= 32)
+        } else if (
+          wp >= 32 &&
+          !(w.style & ES.number && (wp < 0x30 || wp > 0x39))
+        )
           yield* replace(w, String.fromCharCode(cp1252ToChar(wp & 0xff)));
         return 0;
       }
@@ -611,13 +643,13 @@ function win32EditClass(kit) {
         return (copy(w), 1);
       case WM.CUT:
         copy(w);
-        if (!readOnly(w)) yield* replace(w, '');
+        if (!readOnly(w)) yield* erase(w);
         return 1;
       case WM.PASTE:
-        if (!readOnly(w)) yield* replace(w, pasted());
+        if (!readOnly(w)) yield* replace(w, pasted(w));
         return 1;
       case WM.CLEAR:
-        if (!readOnly(w)) yield* replace(w, '');
+        if (!readOnly(w)) yield* erase(w);
         return 1;
       case 0xb0: {
         // EM_GETSEL
@@ -685,9 +717,14 @@ function win32EditClass(kit) {
       case 0xc1: {
         // EM_LINELENGTH
         const L = lines(w);
-        return (wp | 0) < 0
-          ? 0
-          : L[lineOf(L, Math.min(wp, text.length))].text.length;
+        if ((wp | 0) !== -1)
+          return wp > text.length ? 0 : L[lineOf(L, wp)].text.length;
+        if (!multi(w)) return text.length;
+        // what is not selected on the lines the selection touches
+        const [a, b] = sel(w);
+        const from = L[lineOf(L, a)];
+        const to = L[lineOf(L, b)];
+        return a - from.start + Math.max(0, to.start + to.text.length - b);
       }
       case 0xc2: // EM_REPLACESEL
         yield* replace(w, lp ? host.str(lp) : '', false);
@@ -695,10 +732,11 @@ function win32EditClass(kit) {
       case 0xc4: {
         // EM_GETLINE
         const L = lines(w);
-        if (wp >= L.length) return 0;
-        const t = L[wp].text.slice(0, m.r16(lp));
+        const line = L[multi(w) ? wp : 0];
+        const t = line ? line.text.slice(0, m.r16(lp)) : '';
+        if (!t && e.rich) m.w8(lp, 0);
         for (let i = 0; i < t.length; i++)
-          m.w8(lp + i, charToCp1252(t.charCodeAt(i)));
+          m.w8(lp + i, winCharByte(t.charCodeAt(i)));
         return t.length;
       }
       case 0xc5: // EM_LIMITTEXT
@@ -711,7 +749,7 @@ function win32EditClass(kit) {
       case 0xc9: // EM_LINEFROMCHAR
         return lineOf(
           lines(w),
-          (wp | 0) < 0 ? e.caret : Math.min(wp, text.length)
+          (wp | 0) === -1 ? sel(w)[0] : Math.min(wp, text.length)
         );
       case 0xcc:
         e.pass = wp ? String.fromCharCode(wp) : '';
@@ -746,22 +784,27 @@ function win32EditClass(kit) {
         }
         host.heap.free(buf);
         host.heap.free(got);
-        const raw = String.fromCharCode(...bytes.map((x) => cp1252ToChar(x)));
+        const raw = bytes
+          .map((x) => String.fromCharCode(cp1252ToChar(x)))
+          .join('');
         const doc =
           wp & 2 || raw.startsWith('{\\rtf')
             ? winRtfText(raw)
             : { text: raw, colors: null };
         if (wp & 0x8000) {
+          const [a, b] = sel(w);
           const keep = e.colors;
           e.colors =
             keep || (doc.colors ? new Array(text.length).fill(-1) : null);
           if (e.colors)
-            e.colors.splice(
-              sel(w)[0],
-              sel(w)[1] - sel(w)[0],
-              ...(doc.colors || new Array(doc.text.length).fill(-1))
-            );
-          w.text = text.slice(0, sel(w)[0]) + doc.text + text.slice(sel(w)[1]);
+            e.colors = e.colors
+              .slice(0, a)
+              .concat(
+                doc.colors || new Array(doc.text.length).fill(-1),
+                e.colors.slice(b)
+              );
+          w.text = text.slice(0, a) + doc.text + text.slice(b);
+          e.caret = e.anchor = a + doc.text.length;
         } else {
           w.text = doc.text;
           e.colors = doc.colors;
@@ -776,9 +819,7 @@ function win32EditClass(kit) {
         const cookie = m.r32(lp);
         const fn = m.r32(lp + 8) >>> 0;
         const part = wp & 0x8000 ? text.slice(sel(w)[0], sel(w)[1]) : text;
-        const plain = [...part].map(
-          (c) => charToCp1252(c.charCodeAt(0)) & 0xff
-        );
+        const plain = [...part].map((c) => winCharByte(c.charCodeAt(0)));
         let bytes = plain;
         if (wp & 2) {
           const rtf = [
@@ -819,8 +860,14 @@ function win32EditClass(kit) {
         host.heap.free(put);
         return at;
       }
-      case 0x445:
-        return 0;
+      case 0x43b:
+        return e.mask;
+      case 0x445: {
+        // EM_SETEVENTMASK
+        const old = e.mask;
+        e.mask = lp >>> 0;
+        return old;
+      }
       case 0x446: // EM_SETOLECALLBACK
         return 1;
       case 0x43c: {
@@ -859,11 +906,13 @@ function win32EditClass(kit) {
   kit.register('Edit', 0x88, proc);
   // rich text: the same box, loadable under its usual library and class names
   // it paints through its own DC whatever DC WM_PAINT names
-  const richProc = function* (w, msg, wp, lp) {
-    return yield* proc(w, msg, msg === WM.PAINT ? 0 : wp, lp);
-  };
-  for (const name of ['RICHEDIT', 'RichEdit20A'])
-    kit.register(name, 0x88, richProc);
+  const richProc = (version) =>
+    function* (w, msg, wp, lp) {
+      ed(w).rich = version;
+      return yield* proc(w, msg, msg === WM.PAINT ? 0 : wp, lp);
+    };
+  kit.register('RICHEDIT', 0x88, richProc(1));
+  kit.register('RichEdit20A', 0x88, richProc(2));
   if (host.addModule)
     for (const lib of ['riched32.dll', 'riched20.dll']) host.addModule(lib);
 }

@@ -676,6 +676,74 @@ const ax = (t, id) => t.axes.find((a) => a.id === id);
   );
 }
 
+// ---- (l) column-major tables, float cells, counts taken from the axes ----
+{
+  const xml = `<XDFFORMAT version="1.60"><XDFHEADER><deftitle>t</deftitle></XDFHEADER>
+  <XDFTABLE uniqueid="0x1"><title>ColMajor</title>
+    <XDFAXIS id="x"><indexcount>3</indexcount><MATH equation="X"/></XDFAXIS>
+    <XDFAXIS id="y"><indexcount>2</indexcount><MATH equation="X"/></XDFAXIS>
+    <XDFAXIS id="z"><EMBEDDEDDATA mmedtypeflags="0x04" mmedaddress="0x10" mmedelementsizebits="8" mmedrowcount="2" mmedcolcount="3" /><MATH equation="X"/></XDFAXIS>
+  </XDFTABLE>
+  <XDFTABLE uniqueid="0x2"><title>AxisCounts</title>
+    <XDFAXIS id="x"><indexcount>3</indexcount><MATH equation="X"/></XDFAXIS>
+    <XDFAXIS id="y"><indexcount>2</indexcount><MATH equation="X"/></XDFAXIS>
+    <XDFAXIS id="z"><EMBEDDEDDATA mmedaddress="0x10" mmedelementsizebits="8" /><MATH equation="X"/></XDFAXIS>
+  </XDFTABLE>
+  <XDFCONSTANT uniqueid="0x3"><title>Float</title>
+    <EMBEDDEDDATA mmedtypeflags="0x10000" mmedaddress="0x20" mmedelementsizebits="32" /><MATH equation="X*2"/>
+  </XDFCONSTANT>
+</XDFFORMAT>`;
+  const d = XDF.parseXdf(xml);
+  const bin = new Uint8Array(64);
+  // stored column by column: (r0c0, r1c0, r0c1, r1c1, r0c2, r1c2)
+  [10, 20, 11, 21, 12, 22].forEach((v, i) => (bin[0x10 + i] = v));
+  const cm = XDF.decodeTable(d.items[0], bin, d.header);
+  ok(
+    JSON.stringify(cm.cells) === '[[10,11,12],[20,21,22]]',
+    `column-major 8-bit table reads by column: ${JSON.stringify(cm.cells)}`
+  );
+  const w = XDF.encodeTableCell(d.items[0], d.header, 1, 2, 99);
+  ok(
+    w && w.address === 0x15 && w.bytes.length === 1 && w.bytes[0] === 99,
+    'column-major cell (1,2) is written at its own byte'
+  );
+  // every cell written back unchanged lands on its own byte
+  const copy = bin.slice();
+  for (let r = 0; r < 2; r++)
+    for (let c = 0; c < 3; c++) {
+      const e = XDF.encodeTableCell(d.items[0], d.header, r, c, cm.cells[r][c]);
+      copy.set(e.bytes, e.address);
+    }
+  ok(
+    copy.every((b, i) => b === bin[i]),
+    'column-major table written back unchanged leaves the image alone'
+  );
+
+  const ac = XDF.decodeTable(d.items[1], bin, d.header);
+  ok(
+    JSON.stringify(ac.cells) === '[[10,20,11],[21,12,22]]',
+    `row pitch uses the x-axis count when Z omits it: ${JSON.stringify(ac.cells)}`
+  );
+  const aw = XDF.encodeTableCell(d.items[1], d.header, 1, 0, 5);
+  ok(
+    aw &&
+      aw.address === 0x13 &&
+      aw.address === XDF.tableCellAddress(ac.embed, 1, 0),
+    'a cell is written where it was read when Z omits its counts'
+  );
+
+  new DataView(bin.buffer).setFloat32(0x20, 1.25, false);
+  ok(
+    XDF.decodeConstant(d.items[2], bin, d.header) === 2.5,
+    'typeflag 0x10000 reads a float'
+  );
+  const fw = XDF.encodeConstant(d.items[2], 2.5, d.header);
+  ok(
+    fw && new DataView(fw.bytes.buffer).getFloat32(0, false) === 1.25,
+    'a float written back unchanged keeps its fraction'
+  );
+}
+
 // ---- report ----
 if (fails.length) {
   console.error(`xdf: ${fails.length} FAILED`);

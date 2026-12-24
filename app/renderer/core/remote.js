@@ -7,10 +7,11 @@
 
 /**
  * Car routes forwarded to the owner; everything else is answered locally.
+ * Matched from the start of the path, so no other address can pass as one.
  * @type {RegExp}
  */
 const REMOTE_CAR_ROUTE =
-  /\/api\/(ecu\/[^/]+\/(run|clear|write|flash)\/|port\b|state\b|flash\/)/;
+  /^\/api\/(ecu\/[^/]+\/(run|clear|write|flash)\/|port\b|state\b|flash\/)/;
 /**
  * A whole flashing operation run by the owner (window.flashOperations).
  * Always asks the owner.
@@ -43,8 +44,9 @@ function remoteVersion() {
 }
 
 /**
- * The user action a helper tags a job with, so the owner approves it once.
- * Helper-supplied: it may only reuse consent already given, never grant it.
+ * The user action a helper tags a job with, shown to the owner in the prompt.
+ * Helper-supplied: it may only reuse consent already given for the same
+ * request, never grant it.
  * @typedef {Object} RemoteAction
  * @property {string} id - Up to 64 chars.
  * @property {string} label - Up to 80 chars.
@@ -99,7 +101,7 @@ const Remote = {
   awaiting: 0, // helper: outstanding awaited requests
   onAccept: null, // owner admits a helper: (info) -> Promise<bool>
   peerInfo: null, // {ip, ua, at} for the admit prompt
-  approved: new Map(), // action id -> {label, at}
+  approved: new Map(), // action id + request -> {label, at}
 
   /**
    * The signaling base URL, from the beta report endpoint; '' when unset.
@@ -204,12 +206,18 @@ const Remote = {
     const opM = REMOTE_OPERATION_ROUTE.exec(rel);
     if (opM) return this._ownerOperation(msg, opM[1], reply);
 
-    const runM = /\/api\/ecu\/([^/]+)\/(run|clear|write|flash)\/([^/?]+)/.exec(
+    const runM = /^\/api\/ecu\/([^/]+)\/(run|clear|write|flash)\/([^/?]+)/.exec(
       rel
     );
     const sgbd = runM ? runM[1] : '';
     const verb = runM ? runM[2] : /\/(port|state)\b/.test(rel) ? 'read' : '';
-    const job = runM ? decodeURIComponent(runM[3]) : '';
+    let job;
+    try {
+      job = runM ? decodeURIComponent(runM[3]) : '';
+    } catch {
+      this.log(`refused (bad job name): ${rel.slice(0, 80)}`);
+      return reply(400, { error: 'remote: bad job name' });
+    }
     // Writes: clear/write/flash routes, write jobs and actuators. Never pass an
     // empty job name to isWriteJob (it denies by default).
     const isRunFamily = !!runM;
@@ -229,9 +237,10 @@ const Remote = {
       return reply(403, { error: 'remote: this session is read-only' });
     }
 
-    // (3) Writes wait for the owner's approval, given once per user action
-    // (one key press may send several jobs) until it expires.
+    // (3) Writes wait for the owner's approval. An approval covers only the
+    // request the owner saw, repeated under the same action, until it expires.
     const act = this._actionOf(msg);
+    const approvalKey = act ? this._approvalKey(act, msg) : '';
     const plumbing = isRunFamily && REMOTE_PLUMBING.test(job);
     if (
       dangerous &&
@@ -239,7 +248,7 @@ const Remote = {
       this.confirmActions &&
       typeof this.onGate === 'function'
     ) {
-      const under = act && this._approvedAction(act.id);
+      const under = act && this._approvedAction(approvalKey);
       if (under) {
         this.log(`under your approval "${under.label}": ${sgbd} ${job}`);
       } else {
@@ -261,15 +270,23 @@ const Remote = {
             error: 'remote: the car owner declined this action',
           });
         }
-        if (act) this._approveAction(act);
+        if (act) this._approveAction(approvalKey, act);
       }
     }
 
     this.log(`job ${sgbd || ''} ${job || verb} · running…`);
     const t0 = Date.now();
     let status, body;
+    // Only the method and a text body go to the owner's own fetch.
+    const sent = msg.init && typeof msg.init === 'object' ? msg.init : null;
+    const init = sent
+      ? {
+          method: String(sent.method || 'GET'),
+          body: typeof sent.body === 'string' ? sent.body : undefined,
+        }
+      : undefined;
     try {
-      const res = await window.fetch(rel, msg.init || undefined);
+      const res = await window.fetch(rel, init);
       status = res.status;
       body = await res.json().catch(() => ({}));
       if (runM || verb === 'read') {
@@ -422,26 +439,44 @@ const Remote = {
   },
 
   /**
-   * The owner's unexpired approval of an action, or null.
-   * @param {string} id
+   * What an approval is bound to: the action and the exact request (module,
+   * job, arguments, method and body).
+   * @param {RemoteAction} act
+   * @param {RemoteMessage} msg
+   * @returns {string}
+   */
+  _approvalKey(act, msg) {
+    const init = msg.init && typeof msg.init === 'object' ? msg.init : {};
+    return JSON.stringify([
+      act.id,
+      String(msg.path || ''),
+      String(init.method || 'GET').toUpperCase(),
+      typeof init.body === 'string' ? init.body : '',
+    ]);
+  },
+
+  /**
+   * The owner's unexpired approval of a request, or null.
+   * @param {string} key - from _approvalKey
    * @returns {{label: string, at: number}|null}
    */
-  _approvedAction(id) {
-    const a = this.approved.get(id);
+  _approvedAction(key) {
+    const a = this.approved.get(key);
     if (!a) return null;
     if (Date.now() - a.at > REMOTE_APPROVAL_MS) {
-      this.approved.delete(id);
+      this.approved.delete(key);
       return null;
     }
     return a;
   },
   /**
-   * Record the owner's approval of an action.
+   * Record the owner's approval of a request.
+   * @param {string} key - from _approvalKey
    * @param {RemoteAction} act
    * @returns {void}
    */
-  _approveAction(act) {
-    this.approved.set(act.id, { label: act.label, at: Date.now() });
+  _approveAction(key, act) {
+    this.approved.set(key, { label: act.label, at: Date.now() });
   },
 
   /**
@@ -545,6 +580,7 @@ const Remote = {
       const id = `${++this.seq}`;
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        settle();
         reject(new Error('remote timeout: the owner did not answer'));
       }, 60000);
       this.pending.set(id, {
@@ -777,10 +813,8 @@ const Remote = {
     } catch {
       return;
     }
-    if (msg && msg.t === 'part') {
-      msg = this._joinPart(msg);
-      if (!msg) return;
-    }
+    if (msg && msg.t === 'part') msg = this._joinPart(msg);
+    if (!msg || typeof msg !== 'object') return;
     if (this.role === 'owner') {
       // Refuse every request until the owner admits the helper.
       if (msg.t === 'hello') {
@@ -906,6 +940,11 @@ const Remote = {
   _wire(chan) {
     this.chan = chan;
     chan.onopen = () => {
+      // Linked: signaling has nothing more to deliver.
+      if (this.poll) {
+        clearInterval(this.poll);
+        this.poll = null;
+      }
       if (this.role === 'owner') {
         // not live until the owner admits the helper
         this.accepted = false;
@@ -1033,9 +1072,10 @@ const Remote = {
     this.poll = setInterval(async () => {
       if (pc !== this.pc) return;
       const r = await this.sig('poll', { want: 'answer' }).catch(() => null);
+      if (pc !== this.pc) return; // ended while the poll was out
       if (r && r.answer && !answered) {
         answered = true;
-        await this.pc.setRemoteDescription(r.answer);
+        await pc.setRemoteDescription(r.answer);
         this.log('helper joined. Negotiating');
         // older clients trickle
         await this._drainIce('helperIce');

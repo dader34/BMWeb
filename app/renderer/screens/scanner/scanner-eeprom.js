@@ -4,9 +4,10 @@
  * commands exist only on the PA Soft cable.
  *
  * - Every write is read back and compared.
+ * - Check the unit is still the scanned one before a write (scannerEepromSameUnit).
  */
 
-/* exported SCANNER_EEPROM, scannerZkeVariant, scannerLcmVariant, scannerLcmGroup, scannerEepromCan, scannerHexQuery, scannerHexFind, scannerEepromPlan, scannerEepromRead, scannerEepromWrite, scannerHexEditor */
+/* exported SCANNER_EEPROM, scannerZkeVariant, scannerLcmVariant, scannerLcmGroup, scannerEepromCan, scannerHexQuery, scannerHexFind, scannerEepromPlan, scannerEepromRead, scannerEepromSameUnit, scannerEepromWrite, scannerHexEditor */
 
 /** The ZKE's EEPROM range per variant. */
 const SCANNER_EEPROM = {
@@ -283,12 +284,98 @@ function scannerEepromPlan(m, variant, raw) {
  */
 
 /**
+ * How many data bytes a DS2 answer really carries: address, length, status
+ * and checksum taken off.
+ * @param {number[]} r
+ * @returns {number}
+ */
+const scannerDataBytes = (r) => Math.min(r[1], r.length) - 4;
+
+/**
  * The error for a cancel; `at` is the offset reached.
  * @param {number} at
- * @returns {Error & {stopped: boolean, at: number}}
+ * @param {number} [refused] - bytes or blocks a write had refused so far
+ * @returns {Error & {stopped: boolean, at: number, refused: number}}
  */
-function scannerStopped(at) {
-  return Object.assign(new Error('stopped'), { stopped: true, at });
+function scannerStopped(at, refused = 0) {
+  return Object.assign(new Error('stopped'), { stopped: true, at, refused });
+}
+
+/**
+ * The error for a write that broke off at offset `at`, whose own byte may
+ * or may not be written.
+ * @param {ScannerModule} m
+ * @param {number} at
+ * @param {number} refused - bytes or blocks refused so far
+ * @param {any} [cause] - the cable's error, none for silence
+ * @returns {Error & {broke: boolean, at: number, refused: number}}
+ */
+function scannerBroke(m, at, refused, cause) {
+  const why = (cause && cause.message) || `Connection error with ${m.name}`;
+  return Object.assign(new Error(why), { broke: true, at, refused });
+}
+
+/**
+ * Send one write; silence or a cable error ends the whole write.
+ * @param {ScannerModule} m
+ * @param {number} at - offset written
+ * @param {number} refused - bytes or blocks refused so far
+ * @param {() => Promise<number[]|null>} send
+ * @returns {Promise<number[]>} the answer
+ */
+async function scannerWriteStep(m, at, refused, send) {
+  let r;
+  try {
+    r = await send();
+  } catch (e) {
+    throw scannerBroke(m, at, refused, e);
+  }
+  if (!r || !r.length) throw scannerBroke(m, at, refused);
+  return r;
+}
+
+/**
+ * Read back what was written; `unread` marks an error here, after the write.
+ * @template T
+ * @param {() => Promise<T>} read
+ * @returns {Promise<T>}
+ */
+async function scannerReadBack(read) {
+  try {
+    return await read();
+  } catch (e) {
+    throw Object.assign(new Error((e && e.message) || String(e)), {
+      unread: true,
+    });
+  }
+}
+
+/**
+ * Identify the unit again and compare with the scan; throws unless it is
+ * the same one.
+ * @param {ScannerEepromLink} link
+ * @param {ScannerModule} m
+ * @param {number[]|null} raw - ident answer of the scan
+ * @returns {Promise<void>}
+ */
+async function scannerEepromSameUnit(link, m, raw) {
+  // status and data, without the checksum
+  const part = (r) => Array.from(r.slice(2, r[1] - 1)).join(' ');
+  let r = null;
+  let why = '';
+  try {
+    r = await link.ds2(m.address, [0x00]);
+  } catch (e) {
+    why = ` (${(e && e.message) || e})`;
+  }
+  if (!r || !r.length)
+    throw new Error(
+      `${m.name} did not answer the identification${why}. Nothing was written.`
+    );
+  if (!raw || r[2] !== 0xa0 || part(r) !== part(raw))
+    throw new Error(
+      `This is not the ${m.name} that was scanned. Nothing was written. Scan the car again.`
+    );
 }
 
 /**
@@ -327,7 +414,12 @@ async function scannerEepromRead(link, m, plan, progress, cancelled, report) {
       throw new Error(
         `${m.name} refused the read at ${a.toString(16).toUpperCase()}`
       );
-    out.set(r.slice(3, 3 + Math.min(0x10, plan.size - at)), at);
+    const want = Math.min(0x10, plan.size - at);
+    if (scannerDataBytes(r) < want)
+      throw new Error(
+        `${m.name} answered the read at ${a.toString(16).toUpperCase()} with too few bytes`
+      );
+    out.set(r.slice(3, 3 + want), at);
   }
   return out;
 }
@@ -364,7 +456,7 @@ async function scannerLcmRead(link, m, plan, progress, cancelled, report) {
   };
   const block = async (hi, lo, at) => {
     const r = await word(READ, [hi, lo & 0xff]);
-    if (r[1] !== 0x24 || !ok(r)) return false;
+    if (r[1] !== 0x24 || !ok(r) || scannerDataBytes(r) < BLOCK) return false;
     out.set(r.slice(3, 3 + Math.min(BLOCK, plan.size - at)), at);
     return true;
   };
@@ -390,7 +482,7 @@ async function scannerLcmRead(link, m, plan, progress, cancelled, report) {
       (v >= 0x2c && v <= 0x2f) ||
       (plan.di === 0x30 && [0x35, 0x36, 0x37, 0x05].includes(plan.ci)) ||
       plan.di === 0x40;
-    if (!ok(id)) {
+    if (!ok(id) || scannerDataBytes(id) < 12) {
       at += 12;
       complete = false;
     } else if (short) {
@@ -453,27 +545,28 @@ async function scannerLcmWrite(link, m, plan, data, progress, cancelled) {
     // Never written: the first byte in one group, 13 bytes in another.
     if (group20 && at === 0) continue;
     if (group30 && at >= 0x19 && at <= 0x25) continue;
-    if (cancelled && cancelled()) throw scannerStopped(at);
+    if (cancelled && cancelled()) throw scannerStopped(at, refused.length);
     const a = plan.base + at;
     if (progress) progress(a, false);
-    const r = await link.word(WRITE, m.address, [
-      (a >> 8) & 0xff,
-      a & 0xff,
-      data[at],
-    ]);
-    if (!r) throw new Error(`Connection error with ${m.name}`);
+    const r = await scannerWriteStep(m, at, refused.length, () =>
+      link.word(WRITE, m.address, [(a >> 8) & 0xff, a & 0xff, data[at]])
+    );
     if (r[2] !== 0xa0) refused.push(at);
   }
   if (!changed) return { refused, differ: [], back: now, identical: true };
   // Never cancel the read back.
-  const back = await scannerLcmRead(link, m, plan, reading);
+  const back = await scannerReadBack(() =>
+    scannerLcmRead(link, m, plan, reading)
+  );
   const differ = [];
   for (let i = 0; i < plan.size; i++) if (back[i] !== data[i]) differ.push(i);
   return { refused, differ, back, identical: false };
 }
 
 /**
- * Write the whole range from `data`, then read it back.
+ * Write the whole range from `data`, then read it back. Throws with `at`
+ * when it is stopped (`stopped`) or the unit falls silent (`broke`), and
+ * with `unread` when only the read back failed.
  * @param {ScannerEepromLink} link
  * @param {ScannerModule} m
  * @param {ReturnType<typeof scannerEepromPlan>} plan
@@ -492,45 +585,42 @@ async function scannerEepromWrite(link, m, plan, data, progress, cancelled) {
     );
   if (plan.lcm)
     return scannerLcmWrite(link, m, plan, data, progress, cancelled);
+  if (!plan.ds2 && !link.word)
+    throw new Error(
+      `this ${m.name} variant is written with a command only the PA Soft cable knows`
+    );
   const refused = [];
   const step = plan.byteWrite ? 1 : 0x10;
   for (let at = 0; at < plan.size; at += step) {
-    if (cancelled && cancelled()) throw scannerStopped(at);
+    if (cancelled && cancelled()) throw scannerStopped(at, refused.length);
     const a = plan.base + at;
     const hi = (a >> 8) & 0xff;
     const lo = a & 0xff;
     if (progress) progress(a, false);
     let r = null;
     for (let tries = 0; tries < 2; tries++) {
-      if (plan.ds2) r = await link.ds2(m.address, [0x07, hi, lo, data[at]]);
-      else if (link.word)
-        r = plan.byteWrite
-          ? await link.word(plan.writeWord, m.address, [hi, lo, data[at]])
-          : await link.word(plan.writeWord, m.address, [
-              hi,
-              lo,
-              0x10,
-              ...data.slice(at, at + 0x10),
-            ]);
-      else
-        throw new Error(
-          `this ${m.name} variant is written with a command only the PA Soft cable knows`
+      r = await scannerWriteStep(m, at, refused.length, () => {
+        if (plan.ds2) return link.ds2(m.address, [0x07, hi, lo, data[at]]);
+        return link.word(
+          plan.writeWord,
+          m.address,
+          plan.byteWrite
+            ? [hi, lo, data[at]]
+            : [hi, lo, 0x10, ...data.slice(at, at + 0x10)]
         );
+      });
       // A1 is busy: retry once.
-      if (r && r[2] === 0xa1 && tries === 0) {
+      if (r[2] === 0xa1 && tries === 0) {
         await link.sleep(1300);
         continue;
       }
       break;
     }
-    if (!r || r[2] !== 0xa0) refused.push(at);
+    if (r[2] !== 0xa0) refused.push(at);
   }
   // Never cancel the read back.
-  const back = await scannerEepromRead(
-    link,
-    m,
-    plan,
-    progress && ((a) => progress(a, true))
+  const back = await scannerReadBack(() =>
+    scannerEepromRead(link, m, plan, progress && ((a) => progress(a, true)))
   );
   const differ = [];
   for (let i = 0; i < plan.size; i++) if (back[i] !== data[i]) differ.push(i);
@@ -754,6 +844,7 @@ if (typeof module !== 'undefined' && module.exports) {
     scannerEepromCan,
     scannerEepromPlan,
     scannerEepromRead,
+    scannerEepromSameUnit,
     scannerEepromWrite,
     scannerHexQuery,
     scannerHexFind,

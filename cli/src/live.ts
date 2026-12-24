@@ -151,9 +151,11 @@ export async function askYesNo(
   const output = io.output || process.stderr;
   if (!io.input && !process.stdin.isTTY) return false;
   const rl = createInterface({ input, output });
-  const answer = await new Promise<string>((res) =>
-    rl.question(`${question} [y/N] `, res)
-  );
+  const answer = await new Promise<string>((res) => {
+    rl.question(`${question} [y/N] `, res);
+    // Ctrl+D or Ctrl+C: no answer
+    rl.on('close', () => res(''));
+  });
   rl.close();
   return /^y(es)?$/i.test(answer.trim());
 }
@@ -165,6 +167,8 @@ export interface JobOptions {
   json?: boolean;
   /** how consent is asked; default askYesNo */
   confirm?: (question: string) => Promise<boolean>;
+  /** called when a write was not sent */
+  onRefused?: () => void;
   /** the engine client (tests pass a fake) */
   apiFn?: ApiFn;
   /** only these result names, any case (empty: all) */
@@ -219,10 +223,12 @@ export async function jobCommand(
     const ok = await ask(
       `${name} on ${target} is a write (it changes the module or drives something). Send it?`
     );
-    if (!ok)
+    if (!ok) {
+      opts.onRefused?.();
       return [
         `${name} on ${target}: not sent (a write needs --yes or a y answer)`,
       ];
+    }
   }
   const api = opts.apiFn || (runtimeGlobals().api as ApiFn);
   const q =
@@ -231,9 +237,10 @@ export async function jobCommand(
       : '';
   let d: JobAnswer;
   try {
-    d = (await api(`/api/ecu/${target}/run/${encodeURIComponent(name)}${q}`, {
-      method: 'POST',
-    })) as JobAnswer;
+    d = (await api(
+      `/api/ecu/${encodeURIComponent(target)}/run/${encodeURIComponent(name)}${q}`,
+      { method: 'POST' }
+    )) as JobAnswer;
   } catch (e) {
     const m = String((e as Error).message || e);
     throw new CliError(
@@ -295,6 +302,20 @@ export function valueText(v: unknown): string {
   return String(v);
 }
 
+/** The whole-vehicle script name per chassis. */
+export const VEHICLE_SCRIPTS: Record<string, string> = {
+  E46: 'e46',
+  E53: 'e53',
+  E65: 'e65',
+  E83: 'e83',
+  E85: 'e85',
+  E87: 'e87',
+  E89: 'e89_d_all',
+  E90: 'e90',
+  R50: 'r50',
+  R56: 'r56_all',
+};
+
 /** A module row of a chassis config. */
 interface ConfigEcu {
   code?: string;
@@ -305,8 +326,8 @@ interface ConfigEcu {
 }
 
 /**
- * Look up a module in the chassis config and prepare it; the chassis id itself
- * names the whole-vehicle script.
+ * Look up a module in the chassis config and prepare it; the chassis id or its
+ * script's name means the whole-vehicle script.
  * @param chassis
  * @param sgbd - SGBD or INPA code, any case
  * @param api
@@ -320,7 +341,7 @@ export async function openModule(
   const cid = chassis.toUpperCase();
   const want = sgbd.toLowerCase();
   let ecu: EcuRecord;
-  if (want === cid.toLowerCase()) {
+  if (want === cid.toLowerCase() || want === VEHICLE_SCRIPTS[cid]) {
     ecu = {
       code: cid,
       sgbd: want,

@@ -27,8 +27,15 @@ function bStrlen(vm, stack) {
  */
 function bMidstr(vm, stack) {
   const strs = stack.filter((x) => isPlainStr(x) || isBound(x)).map(asStr);
-  const ints = allInts(stack);
-  const src = strs.length ? strs[strs.length - 1] : '';
+  const first = liveInt(vm, stack, 2);
+  const count = liveInt(vm, stack, 3);
+  const byPosition = first != null && count != null;
+  const ints = byPosition ? [first, count] : allInts(stack);
+  const src = byPosition
+    ? asStr(stack[1])
+    : strs.length
+      ? strs[strs.length - 1]
+      : '';
   const a = ints.length ? ints[0] : 0;
   const n = ints.length > 1 ? ints[1] : src.length;
   storeOut(
@@ -39,8 +46,75 @@ function bMidstr(vm, stack) {
   );
 }
 
+/** A real-number format, "<width>.<decimals>", read as scanf "%d.%d" does. */
+const IPO_REAL_FMT_RE = /^\s*([+-]?\d+)\.\s*([+-]?\d+)/;
+
+/** Most decimals toFixed() accepts. */
+const IPO_MAX_DECIMALS = 20;
+
+/** Decimals printf prints when a format names none. */
+const IPO_PRINTF_DECIMALS = 6;
+
 /**
- * inttostring / realtostring / formatnum(src, ->dst): the number as integer text.
+ * The width and decimals a real-number format names.
+ * @param {string} fmt - realtostring's or analogout's format argument
+ * @returns {{width: number, decimals: number}|null} null: the default format
+ */
+function ipoRealFormat(fmt) {
+  const m = IPO_REAL_FMT_RE.exec(String(fmt));
+  if (!m || Number(m[1]) < 0 || Number(m[2]) < 0) return null;
+  return {
+    width: Number(m[1]),
+    decimals: Math.min(IPO_MAX_DECIMALS, Number(m[2])),
+  };
+}
+
+/**
+ * A real as realtostring prints it: printf "%<width>.<decimals>lf", or
+ * "%lf" for any format that is not "<width>.<decimals>".
+ * @param {number} v
+ * @param {string} fmt
+ * @returns {string}
+ */
+function ipoRealText(v, fmt) {
+  const spec = ipoRealFormat(fmt);
+  if (!spec) return v.toFixed(IPO_PRINTF_DECIMALS);
+  return v.toFixed(spec.decimals).padStart(spec.width, ' ');
+}
+
+/**
+ * A real as printf "%lg" prints it: six significant digits, no trailing zeros.
+ * @param {number} v
+ * @returns {string}
+ */
+function ipoPrintfG(v) {
+  if (!Number.isFinite(v)) return String(v);
+  if (v === 0) return '0';
+  const [mant, expText] = v.toExponential(IPO_PRINTF_DECIMALS - 1).split('e');
+  const exp = Number(expText);
+  const trim = (t) => (t.includes('.') ? t.replace(/\.?0+$/, '') : t);
+  if (exp < -4 || exp >= IPO_PRINTF_DECIMALS) {
+    const digits = String(Math.abs(exp)).padStart(3, '0');
+    return `${trim(mant)}e${exp < 0 ? '-' : '+'}${digits}`;
+  }
+  return trim(v.toFixed(IPO_PRINTF_DECIMALS - 1 - exp));
+}
+
+/**
+ * realtostring(r, fmt, ->s): live, the real in fmt; integer text offline.
+ * @type {IpoBuiltin}
+ */
+function bRealtostring(vm, stack) {
+  if (!vm.wireJobs || stack.length < 3) {
+    bInttostring(vm, stack);
+    return;
+  }
+  const text = ipoRealText(argNum(stack[0]), asStr(stack[1]));
+  storeOut(vm, stack, text, keyed(stack));
+}
+
+/**
+ * inttostring / formatnum(src, ->dst): the number as integer text.
  * @type {IpoBuiltin}
  */
 function bInttostring(vm, stack) {
@@ -133,6 +207,10 @@ if (typeof module !== 'undefined' && module.exports) {
     bStrlen,
     bMidstr,
     bInttostring,
+    ipoRealFormat,
+    ipoRealText,
+    ipoPrintfG,
+    bRealtostring,
     bIntwiden,
     bStringtoreal,
     bStringtoint,

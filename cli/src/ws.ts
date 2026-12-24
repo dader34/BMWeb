@@ -17,6 +17,12 @@ const OP_CLOSE = 0x8;
 const OP_PING = 0x9;
 const OP_PONG = 0xa;
 
+/** How long a connect waits for the handshake answer, ms. */
+const HANDSHAKE_MS = 10000;
+
+/** How long a stopping server waits for its sockets to end, ms. */
+const STOP_MS = 500;
+
 /** Largest message either end will assemble, in bytes. */
 const MAX_MESSAGE = 1 << 20;
 
@@ -50,6 +56,8 @@ export class WsConnection {
   private closing = false;
   /** onClose has fired */
   private closed = false;
+  /** the peer broke the protocol; nothing more is read */
+  private broken = false;
 
   /**
    * @param socket - the open TCP socket, past the handshake
@@ -124,7 +132,7 @@ export class WsConnection {
    * @param payload
    */
   private send(op: number, payload: Buffer): void {
-    if (this.socket.destroyed) return;
+    if (this.socket.destroyed || this.socket.writableEnded) return;
     this.socket.write(encodeFrame(op, payload, this.masked));
   }
 
@@ -133,18 +141,18 @@ export class WsConnection {
    * @param chunk
    */
   private feed(chunk: Buffer): void {
+    if (this.broken) return;
     this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
     for (;;) {
       const frame = decodeFrame(this.buf, !this.masked);
       if (frame === null) return; // not a whole frame yet
       if (frame instanceof Error) {
-        this.handlers.onError?.(frame);
-        this.close(1002, frame.message);
+        this.fail(frame.message);
         return;
       }
       this.buf = this.buf.subarray(frame.size);
       this.handle(frame.fin, frame.op, frame.payload);
-      if (this.closed) return;
+      if (this.closed || this.broken) return;
     }
   }
 
@@ -167,6 +175,8 @@ export class WsConnection {
       this.finish(code, reason);
       return;
     }
+    // this end has said it is closing
+    if (this.closing) return;
     if (op === OP_TEXT || op === OP_BINARY) {
       if (this.frags.length) {
         this.fail('a new message started before the last one finished');
@@ -202,6 +212,7 @@ export class WsConnection {
    * @param why
    */
   private fail(why: string): void {
+    this.broken = true;
     this.handlers.onError?.(new Error(why));
     this.close(1002, why);
   }
@@ -355,8 +366,13 @@ export async function listenWs(
   onClient: (client: WsClient) => void
 ): Promise<WsServer> {
   const conns = new Set<WsConnection>();
+  const sockets = new Set<Socket>();
   const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
     socket.setNoDelay(true);
+    // a peer that dropped off the network is noticed and let go
+    socket.setKeepAlive(true, 10000);
     let head = Buffer.alloc(0);
     /**
      * Collect the request head, then upgrade or refuse.
@@ -375,10 +391,10 @@ export async function listenWs(
       const key = /\r\nsec-websocket-key:[ \t]*(\S+)/i.exec(req)?.[1];
       const upgrade = /\r\nupgrade:[ \t]*websocket/i.test(req);
       if (!key || !upgrade || !/^GET /i.test(req)) {
+        const body = 'this port serves a WebSocket gateway, not HTTP\n';
         socket.end(
           'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n' +
-            'Content-Length: 46\r\n\r\n' +
-            'this port serves a WebSocket gateway, not HTTP\n'
+            `Content-Length: ${body.length}\r\n\r\n${body}`
         );
         return;
       }
@@ -415,7 +431,11 @@ export async function listenWs(
     raw: server,
     close: async () => {
       for (const c of conns) c.close(CLOSE_NORMAL, 'the gateway is stopping');
+      const late = setTimeout(() => {
+        for (const s of sockets) s.destroy();
+      }, STOP_MS);
       await new Promise<void>((res) => server.close(() => res()));
+      clearTimeout(late);
     },
   };
 }
@@ -423,9 +443,13 @@ export async function listenWs(
 /**
  * Open a WebSocket connection to a ws:// URL.
  * @param url
+ * @param timeoutMs - how long to wait for the handshake answer
  * @returns the connection, after the handshake
  */
-export async function connectWs(url: string): Promise<WsConnection> {
+export async function connectWs(
+  url: string,
+  timeoutMs = HANDSHAKE_MS
+): Promise<WsConnection> {
   const u = new URL(url);
   if (u.protocol !== 'ws:')
     throw new Error(
@@ -433,7 +457,9 @@ export async function connectWs(url: string): Promise<WsConnection> {
     );
   const port = Number(u.port || 80);
   const key = randomBytes(16).toString('base64');
-  const socket = connect({ host: u.hostname, port });
+  // connect() takes an IPv6 address without its brackets
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  const socket = connect({ host, port });
   socket.setNoDelay(true);
   return new Promise<WsConnection>((res, rej) => {
     /**
@@ -441,10 +467,18 @@ export async function connectWs(url: string): Promise<WsConnection> {
      * @param e
      */
     const fail = (e: Error): void => {
+      clearTimeout(timer);
       socket.destroy();
       rej(e);
     };
+    const shut = (): void =>
+      fail(new Error(`${url}: the connection closed before the handshake`));
+    const timer = setTimeout(
+      () => fail(new Error(`${url}: no handshake answer in ${timeoutMs} ms`)),
+      timeoutMs
+    );
     socket.once('error', fail);
+    socket.once('close', shut);
     socket.once('connect', () => {
       socket.write(
         `GET ${u.pathname || '/'}${u.search} HTTP/1.1\r\n` +
@@ -484,7 +518,9 @@ export async function connectWs(url: string): Promise<WsConnection> {
           fail(new Error(`${url}: the handshake answer did not match the key`));
           return;
         }
+        clearTimeout(timer);
         socket.off('error', fail);
+        socket.off('close', shut);
         const rest = head.subarray(end + 4);
         const conn = new WsConnection(socket, true);
         // replay a tick later, once the caller has set handlers

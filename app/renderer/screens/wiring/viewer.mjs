@@ -293,12 +293,7 @@ export function wiringBindTouch(zoom, stage) {
  */
 export function wiringBindMouse(zoom, stage) {
   let mouseDrag = null;
-  stage.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return;
-    mouseDrag = { x: e.clientX, y: e.clientY, vx: zoom.cur.x, vy: zoom.cur.y };
-    stage.classList.add('grabbing');
-  });
-  window.addEventListener('mousemove', (e) => {
+  const onMove = (e) => {
     if (!mouseDrag) return;
     zoom.touched = true;
     const { k } = zoom.metrics();
@@ -306,12 +301,20 @@ export function wiringBindMouse(zoom, stage) {
       mouseDrag.vx - (e.clientX - mouseDrag.x) * k,
       mouseDrag.vy - (e.clientY - mouseDrag.y) * k
     );
-  });
-  window.addEventListener('mouseup', () => {
-    if (mouseDrag) {
-      mouseDrag = null;
-      stage.classList.remove('grabbing');
-    }
+  };
+  const onUp = () => {
+    mouseDrag = null;
+    stage.classList.remove('grabbing');
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+  };
+  stage.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    mouseDrag = { x: e.clientX, y: e.clientY, vx: zoom.cur.x, vy: zoom.cur.y };
+    stage.classList.add('grabbing');
+    // on the window only while dragging
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   });
 }
 

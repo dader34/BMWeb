@@ -169,6 +169,12 @@ function ecuTreeScanStart(chassis, hooks, deps) {
       if (hooks && hooks.onProgress)
         hooks.onProgress(D.report(p.wireReads, []), '');
     };
+    // cancelled while the script started: read nothing
+    tick();
+    if (cancelled) {
+      await p.leaveModule();
+      throw new Error('cancelled');
+    }
     const timer = setInterval(tick, ECU_TREE_SCAN_TICK_MS);
     try {
       await p.press(key.nr);

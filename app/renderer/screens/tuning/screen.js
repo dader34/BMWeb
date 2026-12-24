@@ -215,7 +215,7 @@ async function tnOnXdfChosen(ed, file) {
  * @param {TuningEditor} ed
  * @param {number} address
  * @param {Uint8Array} bytes
- * @returns {boolean} false when outside the image
+ * @returns {boolean} false when outside the image, or not yet read from the ECU
  */
 function tnWriteBytes(ed, address, bytes) {
   if (
@@ -224,6 +224,14 @@ function tnWriteBytes(ed, address, bytes) {
     address + bytes.length > tuningState.bin.length
   )
     return false;
+  if (
+    typeof tnLiveUnread === 'function' &&
+    tnLiveUnread(address, bytes.length)
+  ) {
+    ed.els.status.textContent = TN_LIVE_UNREAD;
+    tnLiveReadFirst(address, bytes.length);
+    return false;
+  }
   for (let i = 0; i < bytes.length; i++)
     tuningState.bin[address + i] = bytes[i];
   tnRecountChanges();
@@ -344,8 +352,9 @@ function tnMount(host, backAction) {
   ed.hex = createHexView(els, {
     onByteClick: (off, opts) => tnOpenItemAt(ed, off, opts),
     regionAt: tnRegionAt,
-    onWriteByte: (off, val) => tnWriteBytes(ed, off, new Uint8Array([val])),
-    onWriteBytes: (off, buf) => tnWriteBytes(ed, off, buf),
+    onWriteByte: (off, val) =>
+      tnRecordEdit(ed, 'hex edit', off, new Uint8Array([val])),
+    onWriteBytes: (off, buf) => tnRecordEdit(ed, 'hex edit', off, buf),
     nearestMapped: tnNearestMapped,
     ownerAt: tnOwnerTitleAt,
   });

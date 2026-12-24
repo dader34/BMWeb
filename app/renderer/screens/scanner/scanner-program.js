@@ -1189,7 +1189,7 @@ class ScannerProgram {
     );
     // saved as shown, in the program's own code page
     const bytes = Uint8Array.from(
-      [...text].map((c) => charToCp1252(c.charCodeAt(0)) & 0xff)
+      [...text].map((c) => winCharByte(c.charCodeAt(0)))
     );
     return {
       title: name,

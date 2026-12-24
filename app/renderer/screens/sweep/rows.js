@@ -16,24 +16,28 @@
 /**
  * @typedef {object} SweepScreen
  * @property {HTMLElement} out - results panel
- * @property {() => boolean} alive - true while this run owns the bus
+ * @property {() => boolean} alive - true while this run owns the bus and its
+ *   screen is showing
  * @property {() => void} leave - cancel and go back
  */
 
 /**
- * Block the sweep with a notice when no cable is connected.
+ * Block the sweep with a notice when no cable is connected, or silently when
+ * another screen opened meanwhile.
  * @param {string} id - chassis id
  * @param {string} title
  * @param {() => void} leave
  * @returns {Promise<boolean>} true when blocked
  */
 async function sweepNeedsCable(id, title, leave) {
+  const mine = screenOwner();
   let port = null;
   try {
     ({ port } = await api('/api/port'));
   } catch {
     /* treated as none */
   }
+  if (!mine()) return true;
   if (port) return false;
   setCrumbs([
     { label: 'Vehicles', fn: showChassis },
@@ -66,7 +70,7 @@ async function sweepNeedsCable(id, title, leave) {
  * @returns {SweepScreen}
  */
 function sweepScreen(id, title, subtitle) {
-  const alive = claimSweep();
+  const running = claimSweep();
   const leave = () => {
     cancelSweep();
     showSections(id);
@@ -76,6 +80,8 @@ function sweepScreen(id, title, subtitle) {
     { label: dispChassis(id), fn: leave },
     { label: title },
   ]);
+  const mine = screenOwner();
+  const alive = () => running() && mine();
   view.innerHTML = head('Whole vehicle', title, subtitle);
   const out = document.createElement('div');
   out.className = 'results-panel';
@@ -189,7 +195,11 @@ async function clearModule(f) {
   const st = f.row.querySelector('.quick-status');
   st.innerHTML = '<span class="quick-clearing">clearing…</span>';
   try {
-    await api(`/api/ecu/${f.ecu.sgbd}/run/FS_LOESCHEN`, { method: 'POST' });
+    const cleared = await api(`/api/ecu/${f.ecu.sgbd}/run/FS_LOESCHEN`, {
+      method: 'POST',
+    });
+    const refused = jobRefusal(cleared);
+    if (refused) throw new Error(`FS_LOESCHEN: ${refused}`);
     // trust the re-read, not the clear
     st.innerHTML = '<span class="quick-clearing">re-reading…</span>';
     let remaining = null;
@@ -208,12 +218,18 @@ async function clearModule(f) {
       st.appendChild(back);
       return;
     }
+    if (remaining === null) {
+      // unconfirmed: the row keeps its faults
+      setRowFaultStatus(f);
+      const unsure = document.createElement('span');
+      unsure.className = 'quick-clear-fail';
+      unsure.textContent = ' clear sent · re-read failed';
+      st.appendChild(unsure);
+      return;
+    }
     f.row.classList.remove('has-faults');
     f.row.classList.add('clean');
-    st.innerHTML =
-      remaining === null
-        ? '<span class="quick-cleared">cleared (re-read failed)</span>'
-        : '<span class="quick-cleared">cleared · re-read clean</span>';
+    st.innerHTML = '<span class="quick-cleared">cleared · re-read clean</span>';
     if (f.row.nextElementSibling?.classList.contains('quick-detail'))
       f.row.nextElementSibling.remove();
   } catch (e) {

@@ -179,6 +179,11 @@ async function tnSaveBin(ed, fresh = false) {
 
   // Live: read the ECU's tune first, then come back with `fresh`.
   const liveNow = typeof tnLive !== 'undefined' && tnLive.armed;
+  if (!fresh && liveNow && tnLive.staged.size + tnLive.pending.size) {
+    els.status.textContent =
+      'not saved: apply or undo the edits still waiting for the ECU first';
+    return;
+  }
   const blank = typeof tnLiveBlankImage === 'function' && tnLiveBlankImage();
   if (!fresh && (liveNow || blank) && typeof tnOpenReadTune === 'function') {
     tnOpenReadTune(ed, () => {

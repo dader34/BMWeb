@@ -223,7 +223,12 @@ function pickFile() {
     input.onchange = async () => {
       const file = input.files[0];
       if (!file) return chosen(null);
-      picked = new Uint8Array(await file.arrayBuffer());
+      try {
+        picked = new Uint8Array(await file.arrayBuffer());
+      } catch {
+        // a file that cannot be read counts as none chosen
+        return chosen(null);
+      }
       chosen(file.name);
     };
     input.click();

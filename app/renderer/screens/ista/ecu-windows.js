@@ -1,6 +1,6 @@
 /** @file ISTA shell: its route, wrapped screens, and the windows for one control unit. */
 
-/* exported istaRouteStamp, istaOpen, istaBottomBar, istaTreeBind, istaLoadSlots, istaTestLiveState, istaTestLive, istaOpenEcuWindow, istaTestPlan, istaDiagFetch, istaDiagBodies, istaOpenDiagDoc, istaTechDataFilter, istaOpenBasic, istaOpenStoredScan */
+/* exported istaTestFaults, istaSlotAtBox, istaRouteStamp, istaOpen, istaBottomBar, istaTreeBind, istaLoadSlots, istaTestLiveState, istaTestLive, istaOpenEcuWindow, istaTestPlan, istaDiagFetch, istaDiagBodies, istaOpenDiagDoc, istaTechDataFilter, istaOpenBasic, istaOpenStoredScan */
 
 // ---- entry point ----
 
@@ -121,6 +121,26 @@ function istaRealChromeBars(sub) {
 }
 
 /**
+ * The slot a bus map box stands for; names repeat, so the address decides.
+ * @param {object[]} slots - from istaSlots
+ * @param {string} key - the box's "<name>@<addr>", or a bare name
+ * @returns {object|null}
+ */
+function istaSlotAtBox(slots, key) {
+  const at = String(key).lastIndexOf('@');
+  const name = at > 0 ? String(key).slice(0, at) : String(key);
+  const addr = at > 0 ? String(key).slice(at + 1) : null;
+  return (
+    (slots || []).find(
+      (x) =>
+        x.box &&
+        x.box.name === name &&
+        (addr == null || String(x.box.addr) === addr)
+    ) || null
+  );
+}
+
+/**
  * Make bus map boxes show details on hover and select on click.
  * @param {IstaSlot[]} slots - the car's slots
  * @param {string} chassis - the chassis id
@@ -142,12 +162,7 @@ function istaTreeBind(slots, chassis, onPick) {
     const at = key.lastIndexOf('@');
     const name = at > 0 ? key.slice(0, at) : key;
     const addr = at > 0 ? key.slice(at + 1) : '';
-    const slot =
-      (slots || []).find(
-        (x) =>
-          (x.box && x.box.name === name && String(x.box.addr) === addr) ||
-          (x.box && x.box.name === name)
-      ) || null;
+    const slot = istaSlotAtBox(slots, key);
     const box = {
       name,
       addr: slot && slot.box ? slot.box.addr : addr,
@@ -207,19 +222,35 @@ async function istaLoadSlots(chassis, car) {
     car && typeof garageScans === 'function' ? garageScans(car.id) : [];
   let faults = (scans.find((x) => x.kind === 'faults') || {}).report || null;
   let ident = (scans.find((x) => x.kind === 'ident') || {}).report || null;
-  const now = istaTestLive() || istaTestDone;
+  // Only this vehicle's own test counts.
+  const vehicle = istaVehicleKey(car, chassis);
+  const mine = (t) => (t && t.vehicle === vehicle ? t : null);
+  const live = mine(istaTestLive());
+  const now = live || mine(istaTestDone);
   if (now) {
     ident = now.ident || ident;
     faults = now.faults || faults;
   }
   // While a test runs, draw only what it has heard.
-  if (istaTestLive()) {
-    ident = istaTestLive().ident || null;
-    faults = istaTestLive().faults || null;
+  if (live) {
+    ident = live.ident || null;
+    faults = live.faults || null;
   }
   return typeof istaSlots === 'function'
     ? istaSlots(cfg, faults, ident, tree)
     : [];
+}
+
+/**
+ * The faults the running or last vehicle test read on this vehicle.
+ * @param {string} chassis - the chassis id
+ * @param {object|null} car - the picked GarageCar
+ * @returns {object|null} a report
+ */
+function istaTestFaults(chassis, car) {
+  const vehicle = istaVehicleKey(car, chassis);
+  const now = istaTestLive() || istaTestDone;
+  return (now && now.vehicle === vehicle && now.faults) || null;
 }
 
 /** @type {{ident: object|null, faults: object|null}|null} */

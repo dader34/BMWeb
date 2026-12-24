@@ -443,13 +443,27 @@ class Win32Menus {
     }
   }
 
-  /** @private Open a popup window for a menu at a screen point. Yields. */
-  *openPopup(hmenu, x, y, owner, flags = 0, avoid = null) {
+  /**
+   * @private Open a popup window for a menu at a screen point. Yields.
+   * @param {number} hmenu
+   * @param {number} x
+   * @param {number} y
+   * @param {Win32Window} owner
+   * @param {number} [flags] - TPM_*
+   * @param {{l: number} | null} [avoid] - open left of this instead of past the screen
+   * @param {number} [pos] - position of the item that opens it
+   */
+  *openPopup(hmenu, x, y, owner, flags = 0, avoid = null, pos = 0) {
     const wm = this.wm;
     const mn = this.menu(hmenu);
     if (!mn) return null;
     if (owner && !(flags & 0x80))
-      yield* wm.send(owner, WM.INITMENUPOPUP, hmenu, 0);
+      yield* wm.send(
+        owner,
+        WM.INITMENUPOPUP,
+        hmenu,
+        (pos & 0xffff) | (owner.sysMenu === hmenu ? 0x10000 : 0)
+      );
     // once the program has set the menu up, the page may add items of its own
     if (owner && this.host.onMenuOpen) this.host.onMenuOpen(owner);
     const lay = yield* this.measure(mn, owner);
@@ -550,10 +564,14 @@ class Win32Menus {
       s.barIndex = index;
       s.open = false;
       const L = this.barLayout(s.barWin, this.user.layout(s.barWin).menu);
-      const b = L[index];
+      const b = L.find((o) => o.index === index);
       this.repaintBar(s.barWin);
       if (!b) return;
-      if (b.item.sub && !(b.item.state & (MF.grayed | MF.disabled))) {
+      if (
+        s.dropped &&
+        b.item.sub &&
+        !(b.item.state & (MF.grayed | MF.disabled))
+      ) {
         s.open = true;
         this.repaintBar(s.barWin);
         const o = wm.origin(s.barWin);
@@ -562,7 +580,9 @@ class Win32Menus {
           o.x + b.rc.l,
           o.y + b.rc.b + 1,
           owner,
-          0
+          0,
+          null,
+          index
         );
         if (pw) {
           s.popups.push(pw);
@@ -591,7 +611,8 @@ class Win32Menus {
         o.y + row.rc.t - 3,
         owner,
         0,
-        { l: o.x + 3 }
+        { l: o.x + 3 },
+        index
       );
       if (sub) s.popups.push(sub);
       return sub;
@@ -669,7 +690,10 @@ class Win32Menus {
                 !s.justOpened
               )
                 return 'done';
-              else if (
+              else if (msg.msg === WM.LBUTTONDOWN && !s.dropped) {
+                s.dropped = true;
+                yield* openBar(hit.index, false);
+              } else if (
                 msg.msg === WM.LBUTTONUP &&
                 !hit.item.sub &&
                 !(hit.item.state & (MF.grayed | MF.disabled))
@@ -715,6 +739,11 @@ class Win32Menus {
             );
             return true;
           }
+          if (s.bar && !pw && (vk === 0x26 || vk === 0x28)) {
+            s.dropped = true;
+            yield* openBar(s.barIndex, true);
+            return true;
+          }
           if (vk === 0x27) {
             if (
               pw &&
@@ -750,8 +779,10 @@ class Win32Menus {
                 result = { id: it.id, sys: !!pw.ctl.sys };
                 return 'done';
               }
-            } else if (s.bar && !s.popups.length)
+            } else if (s.bar && !s.popups.length) {
+              s.dropped = true;
               yield* openBar(s.barIndex, true);
+            }
             return true;
           }
           return true;
@@ -780,7 +811,10 @@ class Win32Menus {
             const k = items.findIndex(
               (it) => !this.barHidden(it) && this.mnemonic(it) === ch
             );
-            if (k >= 0) yield* openBar(k, true);
+            if (k >= 0) {
+              s.dropped = true;
+              yield* openBar(k, true);
+            }
           }
           return true;
         }
@@ -790,6 +824,8 @@ class Win32Menus {
     );
     yield* closeFrom(0);
     this.session = null;
+    // letting go of the Alt that left the menu does not come back to it
+    wm.altAlone = false;
     if (s.bar) this.repaintBar(s.barWin);
     yield* wm.setCapture(null);
     yield* wm.send(owner, WM.MENUSELECT, 0xffff0000, 0);
@@ -841,6 +877,7 @@ class Win32Menus {
       owner: w,
       flags: 0,
       justOpened: true,
+      dropped: true,
       pressed: true,
     });
     // the page takes the commands of items it added
@@ -865,7 +902,8 @@ class Win32Menus {
     const top = this.wm.topLevel(w);
     if (!top.menu) return;
     const items = this.menu(top.menu).items;
-    let index = 0;
+    // without a letter the first item is only highlighted
+    let index = items.length ? this.barStep(items, -1, 1) : 0;
     if (ch) {
       index = items.findIndex(
         (it) =>
@@ -885,6 +923,7 @@ class Win32Menus {
       owner: top,
       flags: 0,
       keyboard: true,
+      dropped: !!ch,
       pressed: false,
     });
     if (
@@ -1011,14 +1050,9 @@ function win32MenuApis(host) {
         if (!(flags & (MF.separator | MF.bitmap | MF.ownerDraw)))
           it.text = p ? this.str(p) : '';
         else if (flags & MF.ownerDraw) it.data = p;
-        let index = mn.items.length;
-        if (flags & MF.byPosition)
-          index = pos === 0xffffffff ? mn.items.length : pos;
-        else {
-          const f = menus.find(h, pos, false);
-          if (f && f.menu === mn) index = f.index;
-        }
-        insertAt(mn, index, it);
+        const f = flags & MF.byPosition ? null : menus.find(h, pos, false);
+        if (f) insertAt(f.menu, f.index, it);
+        else insertAt(mn, flags & MF.byPosition ? pos : -1, it);
         changed(h);
         return 1;
       },
@@ -1030,13 +1064,9 @@ function win32MenuApis(host) {
         if (!mn) return 0;
         const it = { type: 0, state: 0, id: 0, sub: 0, text: '', data: 0 };
         applyMii(it, readMii(p));
-        let index = mn.items.length;
-        if (byPos) index = item === 0xffffffff ? mn.items.length : item;
-        else {
-          const f = menus.find(h, item, false);
-          if (f && f.menu === mn) index = f.index;
-        }
-        insertAt(mn, index, it);
+        const f = byPos ? null : menus.find(h, item, false);
+        if (f) insertAt(f.menu, f.index, it);
+        else insertAt(mn, byPos ? item : -1, it);
         changed(h);
         return 1;
       },

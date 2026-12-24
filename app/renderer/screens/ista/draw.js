@@ -89,6 +89,7 @@ async function istaDrawPage(s, host) {
     )
       return;
     const draw = () => {
+      if (!host.isConnected) return [];
       const rows = istaPageFaultMemory(host, {
         car,
         filter: istaState.faultFilter || '',
@@ -255,9 +256,9 @@ async function istaDrawPage(s, host) {
       );
       return;
     }
-    const src = istaServiceSource(cfg, index, chassis, (hit) => {
-      if (typeof serviceRunHit === 'function') serviceRunHit(hit, chassis);
-    });
+    const src = istaServiceSource(cfg, index, chassis, (hit) =>
+      istaRunService(hit, chassis)
+    );
     istaBrowse(host, src, 'service', { emptyTitle: 'Service Functions' });
     return;
   }
@@ -695,8 +696,10 @@ async function istaDrawPage(s, host) {
     if (!host.isConnected) return;
     const codes = (got && got.codes) || [];
     // Save the codes on the car for later rule checks.
-    if (car && codes.length && typeof garageUpdateCar === 'function')
-      garageUpdateCar(car.id, { sa: istaOrderWords(got) });
+    if (codes.length) {
+      await istaSaveEquipment(car, chassis, istaOrderWords(got));
+      if (!host.isConnected) return;
+    }
     const date = car && car.prod ? Number(String(car.prod).padEnd(8, '0')) : 0;
     const names =
       typeof VehicleIdentity === 'object' &&
@@ -721,6 +724,18 @@ async function istaDrawPage(s, host) {
     });
     return;
   }
+}
+
+/**
+ * Run a service routine, and close its row so coming back does not run it again.
+ * @param {object} hit - the routine's service index entry
+ * @param {string} chassis
+ * @returns {void}
+ */
+function istaRunService(hit, chassis) {
+  const state = istaState.browse && istaState.browse.service;
+  if (state) state.doc = null;
+  if (typeof serviceRunHit === 'function') serviceRunHit(hit, chassis);
 }
 
 /**
@@ -756,7 +771,10 @@ async function istaOpenOperation(car, vin) {
       );
       if (!etk) {
         if (typeof toast === 'function')
-          toast(`No vehicle in the parts index matches ${v}`);
+          toast(
+            `The parts index has no single vehicle for ${v}. ` +
+              `Add the car in the Garage first.`
+          );
         return;
       }
       if (typeof garageAddCar === 'function')
@@ -792,20 +810,8 @@ function istaPaintStates(slots) {
   if (typeof document === 'undefined') return;
   const host = document.getElementById('view');
   if (!host) return;
-  const find = (key) => {
-    const at = String(key).lastIndexOf('@');
-    const name = at > 0 ? String(key).slice(0, at) : String(key);
-    const addr = at > 0 ? String(key).slice(at + 1) : '';
-    return (
-      (slots || []).find(
-        (x) =>
-          (x.box && x.box.name === name && String(x.box.addr) === addr) ||
-          (x.box && x.box.name === name)
-      ) || null
-    );
-  };
   host.querySelectorAll('.tree-box').forEach((el) => {
-    const slot = find(el.getAttribute('data-key') || '');
+    const slot = istaSlotAtBox(slots, el.getAttribute('data-key') || '');
     const state = (slot && slot.state) || 'unread';
     for (const c of ['ok', 'faults', 'silent', 'unread'])
       el.classList.toggle(`tree-${c}`, c === state);
@@ -855,6 +861,12 @@ async function showIsta(tab, sub, sub3, carId) {
   if (typeof cancelSweep === 'function') cancelSweep();
   if (!istaState.car && !istaState.chassis) istaRestoreCar(carId);
   else if (carId) istaRestoreCar(carId);
+  else if (istaState.car && typeof garageCar === 'function') {
+    // Pick up what other screens saved on the car.
+    const now = garageCar(istaState.car.id);
+    if (now && now.vin !== istaState.car.vin) istaSetCar(now);
+    else if (now) istaState.car = now;
+  }
   istaState.tab = istaTab(tab) ? tab : ISTA_HOME_TAB;
   const firstSub = (istaFirstSub(istaState.tab) || {}).id || null;
   istaState.sub = istaSub(istaState.tab, sub) ? sub : firstSub;

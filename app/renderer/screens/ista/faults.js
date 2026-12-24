@@ -9,6 +9,17 @@
    istaEnvFind istaFaultKm */
 
 /**
+ * A reading's whole kilometres as bare digits.
+ * @param {unknown} v - such as "183 432 km" or "123456.50 km"
+ * @returns {string}
+ */
+function istaKmDigits(v) {
+  return String(v)
+    .replace(/[.,]\d{1,2}(?!\d)/, '')
+    .replace(/[^0-9]/g, '');
+}
+
+/**
  * The odometer reading a fault was stored at, or ''.
  * @param {object} c - the wire fault row
  * @param {Array<[string, string]>} pairs - its ambient rows, if any
@@ -18,12 +29,15 @@ function istaFaultKm(c, pairs) {
   for (const k of ['F_UW_KM', 'F_KM_STAND', 'F_KM']) {
     const v = c && c[k];
     if (v == null || String(v).trim() === '') continue;
-    const digits = String(v).replace(/[^0-9]/g, '');
+    const digits = istaKmDigits(v);
     if (digits) return digits;
   }
   // Else match the freeze-frame label.
-  const env = istaEnvFind(pairs, /km|mileage|kilometer|laufleistung/i);
-  return env ? String(env).replace(/[^0-9]/g, '') : '';
+  const env = istaEnvFind(
+    pairs,
+    /km(?!\s*\/\s*h)|mileage|kilometer|laufleistung/i
+  );
+  return env ? istaKmDigits(env) : '';
 }
 
 /**
@@ -91,6 +105,18 @@ function istaNewestScan(car) {
 }
 
 /**
+ * Why the fault table is empty.
+ * @param {object|null} scan - the newest stored scan
+ * @returns {string}
+ */
+function istaNoFaultsText(scan) {
+  return scan && scan.kind === 'faults'
+    ? 'The last vehicle test found no stored faults.'
+    : 'No fault memory has been read on this vehicle yet. Run Start ' +
+        'vehicle test on Vehicle details or the Control unit list.';
+}
+
+/**
  * Troubleshooting / Fault memory.
  * @param {HTMLElement} host
  * @param {object} ctx - the shell's hooks
@@ -125,9 +151,7 @@ function istaPageFaultMemory(host, ctx) {
     `</tr></thead><tbody>${body}</tbody></table>` +
     (rows.length
       ? ''
-      : `<div class="irvin-empty">No fault memory has been read on this ` +
-        `vehicle yet. Run Start vehicle test on Vehicle details or the ` +
-        `Control unit list.</div>`);
+      : `<div class="irvin-empty">${esc(istaNoFaultsText(scan))}</div>`);
 
   host.querySelectorAll('tbody tr[data-i]').forEach((tr) => {
     tr.onclick = () => {

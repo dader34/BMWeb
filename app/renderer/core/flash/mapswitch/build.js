@@ -441,6 +441,8 @@ const mapSwitch = {
     ) {
       return 'This program is not one the map switch supports.';
     }
+    if (sitesBuild && !msSitesMatchPair(flash, mpc))
+      return 'These Flash and MPC images are not from the same map-switch build. Use the two files that were built together.';
     if (mapSwitch.isAlreadyPatched(mpc)) return null;
     for (let i = MAPSWITCH_FREE_START; i < MAPSWITCH_FREE_END; i++) {
       if (mpc[i] !== 0xff)
@@ -617,6 +619,16 @@ function msBuildSites(result, map1, maps, version) {
 function msBuild(flash, mpc, map1, maps, version) {
   const blocked = mapSwitch.blockedReason(flash, mpc);
   if (blocked) throw new Error(blocked);
+  // The earlier build's rewritten code reads cannot be told from stock ones, so cannot be put back.
+  if (
+    version.gen >= MS_SITE_GEN &&
+    mapSwitch.isAlreadyPatched(mpc) &&
+    msUpperSites(flash, mpc).length === 0 &&
+    msSensorSitesState(mpc) === 'rewritten'
+  )
+    throw new Error(
+      'This pair carries an earlier map switch that changed the program in a way that cannot be undone. Build the map switch on the stock Flash and MPC files instead.'
+    );
   const result = {
     flash: Uint8Array.from(flash),
     mpc: Uint8Array.from(mpc),
@@ -682,11 +694,7 @@ function msBuild(flash, mpc, map1, maps, version) {
     );
   const differs = (cal) => {
     for (let i = 0; i < MAPSWITCH_CAL_LENGTH; i++)
-      if (
-        current1[i] !== cal[i] &&
-        !(i >= MS_CAL_TEST_SUM_OFFSET && i < MS_CAL_TEST_SUM_OFFSET + 8)
-      )
-        return true;
+      if (current1[i] !== cal[i] && !msIsMap1Sum(i)) return true;
     return false;
   };
   if (!msMulti(version)) {

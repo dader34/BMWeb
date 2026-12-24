@@ -22,6 +22,8 @@ const FPU_C3 = 0x4000;
 const FPU_CC = FPU_C0 | FPU_C1 | FPU_C2 | FPU_C3;
 /** Stack fault. */
 const FPU_SF = 0x40;
+/** Exponent of 2^63, from which sine, cosine and tangent take no operand. */
+const FPU_TRIG_EXP = 0x3fff + 63;
 
 class X86Fpu {
   /** @param {X86Cpu} cpu */
@@ -344,6 +346,86 @@ class X86Fpu {
     this.sw |= FX_PE;
     return fxFromNumber(r);
   }
+
+  /** The default NaN, with the invalid-operation flag. */
+  invalid(what) {
+    return this.result(FxMath.invalid(), what);
+  }
+
+  /**
+   * The answer to NaN and unsupported operands, or null for any other.
+   * @param {string} what - the instruction
+   * @param {{s: number, e: number, m: bigint}} a
+   * @param {{s: number, e: number, m: bigint}} [b]
+   */
+  notNumber(what, a, b) {
+    if (fxIsUnnormal(a) || (b && fxIsUnnormal(b))) return this.invalid(what);
+    if (fxIsNaN(a) || (b && fxIsNaN(b)))
+      return this.result(FxMath.nan(a, b), what);
+    return null;
+  }
+
+  /** Sine, cosine or tangent of an operand in range. */
+  trig(v, f, what) {
+    const odd = this.notNumber(what, v);
+    if (odd) return odd;
+    return fxIsInf(v) ? this.invalid(what) : this.viaDouble(v, f);
+  }
+
+  /** Set C2 to whether st(0) is out of range for sine, cosine and tangent. */
+  trigRange() {
+    const v = this.get(0);
+    const out = v.e >= FPU_TRIG_EXP && v.e !== 0x7fff;
+    this.sw = (this.sw & ~FPU_C2) | (out ? FPU_C2 : 0);
+    return !out;
+  }
+
+  /**
+   * y * log2(x), or y * log2(x + 1).
+   * @param {{s: number, e: number, m: bigint}} x
+   * @param {{s: number, e: number, m: bigint}} y
+   * @param {boolean} plusOne
+   */
+  yLog2(x, y, plusOne) {
+    const what = plusOne ? 'fyl2xp1' : 'fyl2x';
+    const odd = this.notNumber(what, x, y);
+    if (odd) return odd;
+    // the sign of the logarithm; it is infinite for infinity and log2(0)
+    const side = fxCompare(x, plusOne ? FX_ZERO : FX_ONE);
+    const pole = !plusOne && fxIsZero(x);
+    const infinite = pole || fxIsInf(x);
+    const negative = plusOne
+      ? fxCompare(x, fx(1, FX_ONE.e, FX_ONE.m)) < 0
+      : x.s === 1 && !pole;
+    if (negative || (fxIsInf(y) && side === 0) || (fxIsZero(y) && infinite))
+      return this.invalid(what);
+    const s = y.s ^ (side < 0 ? 1 : 0);
+    if (infinite || fxIsInf(y))
+      return this.result(
+        {
+          r: fx(s, 0x7fff, INT_BIT),
+          flags: pole && !fxIsInf(y) ? FX_ZE : 0,
+          up: false,
+        },
+        what
+      );
+    if (side === 0) return fx(plusOne ? y.s ^ x.s : y.s, 0, 0n);
+    if (fxIsZero(y)) return fx(s, 0, 0n);
+    const n = fxToNumber(x);
+    let log = Math.log2(plusOne ? 1 + n : n);
+    if (!plusOne && !Number.isFinite(log)) {
+      // past a double's range: the exponent and the significand apart
+      const u = fxUnpack(x);
+      log = u.exp + Math.log2(Number(u.m));
+    }
+    this.sw |= FX_PE;
+    const r = fxToNumber(y) * log;
+    if (Number.isFinite(r)) return fxFromNumber(r);
+    return this.result(
+      new FxMath(FMT_X, this.rc).mul(y, fxFromNumber(log)),
+      what
+    );
+  }
 }
 
 // ---- decoder -----------------------------------------------------------------------
@@ -551,35 +633,39 @@ function x86FpuD9F(d, reg, i) {
   const F = (c) => c.fpu;
   switch (n) {
     case 0:
-      return (c) =>
-        F(c).set(
-          0,
-          F(c).viaDouble(F(c).get(0), (x) => Math.pow(2, x) - 1)
-        );
-    case 1:
       return (c) => {
         const f = F(c);
-        const y = fxToNumber(f.get(1));
+        const v = f.get(0);
         f.set(
-          1,
-          f.viaDouble(f.get(0), (x) => y * Math.log2(x))
+          0,
+          f.notNumber('f2xm1', v) || f.viaDouble(v, (x) => Math.pow(2, x) - 1)
         );
+      };
+    case 1:
+    case 9:
+      return (c) => {
+        const f = F(c);
+        f.set(1, f.yLog2(f.get(0), f.get(1), n === 9));
         f.pop();
       };
     case 2:
       return (c) => {
         const f = F(c);
-        f.set(0, f.viaDouble(f.get(0), Math.tan));
-        f.push(FX_ONE);
-        f.sw &= ~FPU_C2;
+        if (!f.trigRange()) return;
+        const r = f.trig(f.get(0), Math.tan, 'fptan');
+        f.set(0, r);
+        // a NaN fills both registers
+        f.push(fxIsNaN(r) ? r : FX_ONE);
       };
     case 3:
       return (c) => {
         const f = F(c);
-        const x = fxToNumber(f.get(0));
+        const v = f.get(0);
+        const w = f.get(1);
         f.set(
           1,
-          f.viaDouble(f.get(1), (y) => Math.atan2(y, x))
+          f.notNumber('fpatan', v, w) ||
+            f.viaDouble(w, (y) => Math.atan2(y, fxToNumber(v)))
         );
         f.pop();
       };
@@ -593,9 +679,10 @@ function x86FpuD9F(d, reg, i) {
           f.push(v);
           return;
         }
-        if (fxIsNaN(v) || fxIsInf(v)) {
-          f.set(0, fxIsInf(v) ? fx(0, 0x7fff, INT_BIT) : v);
-          f.push(v);
+        const odd = f.notNumber('fxtract', v);
+        if (odd || fxIsInf(v)) {
+          f.set(0, odd || fx(0, 0x7fff, INT_BIT));
+          f.push(odd || v);
           return;
         }
         // normalise denormals, then split exponent and significand
@@ -631,16 +718,6 @@ function x86FpuD9F(d, reg, i) {
         F(c).top = (F(c).top + 1) & 7;
         F(c).sw &= ~FPU_C1;
       };
-    case 9:
-      return (c) => {
-        const f = F(c);
-        const y = fxToNumber(f.get(1));
-        f.set(
-          1,
-          f.viaDouble(f.get(0), (x) => y * Math.log2(1 + x))
-        );
-        f.pop();
-      };
     case 10:
       return (c) => {
         const f = F(c);
@@ -649,10 +726,10 @@ function x86FpuD9F(d, reg, i) {
     case 11:
       return (c) => {
         const f = F(c);
+        if (!f.trigRange()) return;
         const v = f.get(0);
-        f.set(0, f.viaDouble(v, Math.sin));
-        f.push(f.viaDouble(v, Math.cos));
-        f.sw &= ~FPU_C2;
+        f.set(0, f.trig(v, Math.sin, 'fsincos'));
+        f.push(f.trig(v, Math.cos, 'fsincos'));
       };
     case 12:
       return (c) => {
@@ -669,13 +746,13 @@ function x86FpuD9F(d, reg, i) {
       };
     case 14:
       return (c) => {
-        F(c).set(0, F(c).viaDouble(F(c).get(0), Math.sin));
-        F(c).sw &= ~FPU_C2;
+        const f = F(c);
+        if (f.trigRange()) f.set(0, f.trig(f.get(0), Math.sin, 'fsin'));
       };
     default:
       return (c) => {
-        F(c).set(0, F(c).viaDouble(F(c).get(0), Math.cos));
-        F(c).sw &= ~FPU_C2;
+        const f = F(c);
+        if (f.trigRange()) f.set(0, f.trig(f.get(0), Math.cos, 'fcos'));
       };
   }
 }
@@ -726,7 +803,11 @@ function x86FpuMem(d, op, reg, ea) {
         case 5:
           return (c) => (F(c).cw = c.mem.r16(ea(c)));
         case 6:
-          return (c) => F(c).storeEnv(ea(c));
+          return (c) => {
+            F(c).storeEnv(ea(c));
+            // fnstenv masks every exception after the store
+            F(c).cw |= 0x3f;
+          };
         case 7:
           return (c) => c.mem.w16(ea(c), F(c).cw);
       }

@@ -51,11 +51,22 @@ OTHER_DIR = "other"
 
 
 # Read/write classifier; keep in step with app/renderer/core/bestvm/write-guard.js.
+_WRITE_VERB = re.compile(
+    r"(SCHREIB|STEUERN|SETZEN|LOESCH|WRITE|CLEAR|TEACH|ANLERN|VORGEB"
+    r"|^_?(?:SET|START|STOP)(?:_|$))",
+    re.I,
+)
+_WRITE_NAME = re.compile(
+    r"^(CBS_ZUSTAND_NEUFAHRZEUG|STATUS_AUTOINIT|STATUS_ECU_CONNECTIONS"
+    r"|STATUS_IDR_L_SUPPL_EXP_NO_01|STATUS_LVDS_CID_FRONT_(?:KWP|UDS)"
+    r"|STATUS_VERDAMPF_MIN_ANHEBUNG)$",
+    re.I,
+)
 _READ_TOKEN = re.compile(
     r"(LESEN|_LES\b|\bLES_|READ|STATUS|IDENT|ANZEIGE|ABFRAG|ANZAHL|ZUSTAND|GET_)",
     re.I,
 )
-_CONFIG_READ_TOKEN = re.compile(r"CONFIG", re.I)
+_CONFIG_READ_TOKEN = re.compile(r"(?:\b|_)CONFIG(?:_BLOCK\d+)?$", re.I)
 _WRITE_TOKEN = re.compile(
     r"(SCHREIB|STEUERN|_SETZEN|SETZEN|LOESCH|FLASH|PROGRAMMIER|(?:\b|_)START"
     r"|(?:\b|_)STOP|RESET|CODIER|WRITE|\bSET\b|DOWNLOAD|UPLOAD|ABGLEICH"
@@ -63,12 +74,14 @@ _WRITE_TOKEN = re.compile(
     r"|AKTIVIER|DEAKTIVIER|TILGUNG|ANLERN|TEACH|CLEAR)",
     re.I,
 )
-_INFO_READ_TOKEN = re.compile(r"(?:\b|_)INFO", re.I)
+_INFO_READ_TOKEN = re.compile(r"(?:\b|_)INFO(?:RMATION)?(?:\b|_)", re.I)
 
 
 def job_writes(name):
     """Whether a job must be treated as a write; unknown names count as writes."""
     n = str(name or "")
+    if _WRITE_VERB.search(n) or _WRITE_NAME.search(n):
+        return True
     if _READ_TOKEN.search(n):
         return False
     if _CONFIG_READ_TOKEN.search(n) and not _WRITE_TOKEN.search(n):
