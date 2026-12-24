@@ -1179,7 +1179,7 @@ async function fbIdentify() {
 function fbBootModule() {
   const m = fbState.module;
   if (m === 'ms43' && fbState.ms43.identified) return m;
-  if (m === 'ms42' && fbState.ms42.identified && !fbMs42Held()) return m;
+  if (m === 'ms42' && fbState.ms42.identified) return m;
   return null;
 }
 
@@ -1189,7 +1189,7 @@ function fbRefreshAll() {
   fbEls['dme-panel'].hidden = fbState.module !== 'dme';
   fbEls['tcu-panel'].hidden = fbState.module !== 'tcu';
   fbEls['ms43-panel'].hidden = fbState.module !== 'ms43';
-  fbEls['ms42-panel'].hidden = fbState.module !== 'ms42' || fbMs42Held();
+  fbEls['ms42-panel'].hidden = fbState.module !== 'ms42';
   fbDmeRefresh();
   fbTcuRefresh();
   fbMs43Refresh();
