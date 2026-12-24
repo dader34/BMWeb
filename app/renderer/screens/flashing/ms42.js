@@ -1,8 +1,8 @@
 // MS42 side of the DME in Flashing: found by Identify's DME sweep, then read
 // and written the stock way (as WinKFP does) or through the fast flasher
-// started in RAM, as the "Use the fast flasher" setting says. Tester access only.
+// started in RAM, as the "Use the fast flasher" setting says.
 // A tune is the 64 KB sector at 0x40000; a 32 KB file is its upper half.
-/* exported fbMs42Held, fbMs42FreshState, fbMs42PanelHtml, fbMs42Wire, fbMs42Refresh, fbMs42Found, fbMs42SweepBootBlock, fbMs42Guard, fbMs42ReadIsn, fbMs42WriteIsn, fbMs42Virginize, fbMs42SyncEws, fbMs42ReadEeprom, fbMs42BootPark, fbMs42BootRead */
+/* exported fbMs42FreshState, fbMs42PanelHtml, fbMs42Wire, fbMs42Refresh, fbMs42Found, fbMs42SweepBootBlock, fbMs42Guard, fbMs42ReadIsn, fbMs42WriteIsn, fbMs42Virginize, fbMs42SyncEws, fbMs42ReadEeprom, fbMs42BootPark, fbMs42BootRead */
 
 /** SGBD the MS42 identifies through. */
 const FB_MS42_SGBD = 'ms420ds0';
@@ -10,20 +10,14 @@ const FB_MS42_FULL = 0x80000;
 const FB_MS42_CAL = 0x40000;
 const FB_MS42_CAL_LEN = 0x10000;
 
-/**
- * Whether the MS42's tools are held back: they need tester access.
- * @returns {boolean}
- */
-function fbMs42Held() {
-  return !(typeof testerOn === 'function' && testerOn());
-}
-
 /** @returns {Object} A fresh MS42 state. */
 function fbMs42FreshState() {
   return {
     identified: false,
     ident: { hwRef: '', swRef: '', vin: '' },
     fullBin: false,
+    /** Whether the boot block is answering although the program is complete. */
+    inBootBlock: false,
     /** Whether this DME's fast flasher unlock is known here. */
     unlocked: false,
     /** The loaded file: a 64 KB tune, or the whole 512 KB flash with Full Binary. */
@@ -80,7 +74,7 @@ function fbMs42Refresh() {
   const m = fbState.ms42;
   if (!m || !fbEls['ms42-panel']) return;
   const full = m.fullBin;
-  const off = !m.identified || fbMs42Held();
+  const off = !m.identified;
   fbEls['ms42-read'].disabled = off;
   fbEls['ms42-fullbin'].disabled = off;
   fbEls['ms42-fullbin'].checked = full;
@@ -119,7 +113,7 @@ async function fbMs42ReadIsn() {
  * @param {() => Promise<void>} fn
  */
 async function fbMs42Guard(title, fn) {
-  if (fbState.running || fbMs42Held()) return;
+  if (fbState.running) return;
   if (!(await fbEnsureCable())) return;
   fbBusy(true);
   try {
@@ -132,6 +126,18 @@ async function fbMs42Guard(title, fn) {
     fbProgress(0);
     fbRefreshAll();
   }
+}
+
+/**
+ * Whether the boot block is answering for a DME whose program is complete,
+ * as it does after a stock flash until the ignition is cycled.
+ * @param {string} software - the software the DME identified with
+ * @returns {Promise<boolean>}
+ */
+async function fbMs42InBootBlock(software) {
+  const index = await ms42Stock.read(ms42Fast.SOFTWARE_AT, 2);
+  // The running program reports its own index; the boot block reports something else.
+  return !!software && String.fromCharCode(...index) !== software;
 }
 
 /**
@@ -153,11 +159,22 @@ async function fbMs42Found(sgbd) {
   m.ident = { hwRef: info.hwRef, swRef: info.swRef, vin: info.vin };
   m.identified = info.type === 'MS42';
   if (m.identified) {
-    fbSetEcuBox(`MS42  ${info.swRef || ''}  ·  ${info.vin || 'no VIN'}`);
+    m.inBootBlock = await fbMs42InBootBlock(info.swRef).catch(() => false);
+    fbSetEcuBox(
+      m.inBootBlock
+        ? `MS42  ·  programming mode  ·  ${info.vin || 'no VIN'}`
+        : `MS42  ${info.swRef || ''}  ·  ${info.vin || 'no VIN'}`
+    );
     fbSetStatus('Identified an MS42');
     fbLog(
-      `MS42 identified: hardware ${info.hwRef}, software ${info.swRef || 'not read'}`
+      m.inBootBlock
+        ? `MS42 identified: hardware ${info.hwRef}, in programming mode`
+        : `MS42 identified: hardware ${info.hwRef}, software ${info.swRef || 'not read'}`
     );
+    if (m.inBootBlock)
+      fbLog(
+        'The DME is still in programming mode after a flash. Switch the ignition off and on to start its program.'
+      );
     await fbMs42ReadUnlocked().catch((e) =>
       fbLog(`Fast flasher not available: ${e.message}`)
     );
@@ -220,7 +237,6 @@ async function fbMs42SweepBootBlock() {
 /** Finds this DME's fast flasher unlock, reading and keeping it when new. Reads only. */
 async function fbMs42ReadUnlocked() {
   const m = fbState.ms42;
-  if (fbMs42Held()) return;
   const serial = await ms42Stock.read(ms42Fast.SERIAL_AT, ms42Fast.SERIAL_LEN);
   m.unlocked = ms42Fast.unlockKnown(serial);
   if (!m.unlocked) {
@@ -675,7 +691,9 @@ async function fbMs42StockFlash(full) {
     });
     success = true;
     flashLog.outcome('ok');
-    fbSetStatus('Flash successful');
+    fbSetStatus(
+      'Flash successful. Switch the ignition off and on to start the program.'
+    );
   } catch (e) {
     flashLog.outcome('failed');
     fbSetStatus(`Flash failed: ${(e && e.message) || e}`);

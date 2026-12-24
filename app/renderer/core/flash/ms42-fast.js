@@ -116,6 +116,8 @@ function m42IsnStored(a, b) {
   return Uint8Array.from([a, b, ~a & 0xff, b, a, ~b & 0xff]);
 }
 
+/** The program's two-character software index, which the running program reports as its software. */
+const M42_SOFTWARE_AT = 0x50030;
 const M42_SERIAL_AT = 0x3f64;
 const M42_SERIAL_LEN = 12;
 /** A DME's own reply and unlock bytes, 4 each; the stock read job hides them. */
@@ -782,6 +784,7 @@ const ms42Fast = {
   ISN_SECTOR_LEN: M42_ISN_SECTOR_LEN,
   ISN_AREA: M42_ISN_AREA,
   isnSectorBlocked: m42IsnSectorBlocked,
+  SOFTWARE_AT: M42_SOFTWARE_AT,
   SERIAL_AT: M42_SERIAL_AT,
   SERIAL_LEN: M42_SERIAL_LEN,
   unlockKnown: m42UnlockKnown,

@@ -36,10 +36,7 @@ function fbFastWire() {
 /** Whether the rail offers the page: an identified MS45, MS43 or MS42, or the dev UI. */
 function fbFastAvailable() {
   if (fbState.module === 'ms42')
-    return (
-      !fbMs42Held() &&
-      !!(fbState.ms42 && fbState.ms42.identified && fbState.ms42.unlocked)
-    );
+    return !!(fbState.ms42 && fbState.ms42.identified && fbState.ms42.unlocked);
   if (fbState.module === 'ms43')
     return !!(fbState.ms43 && fbState.ms43.identified && fbState.ms43.unlocked);
   if (fbDevUi()) return true;

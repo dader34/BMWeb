@@ -6,8 +6,7 @@
 
 /** Whether the rail offers the page: an identified MS45, or the dev UI. */
 function fbIsnAvailable() {
-  if (fbState.module === 'ms42')
-    return !fbMs42Held() && !!fbState.ms42.identified;
+  if (fbState.module === 'ms42') return !!fbState.ms42.identified;
   if (fbDevUi()) return true;
   if (fbState.module === 'ms43') return !!fbState.ms43.identified;
   const d = fbState.dme;
