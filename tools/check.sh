@@ -106,6 +106,10 @@ run node tools/verify/test_push_resume.js
 run node tools/verify/test_fast_line_errors.js
 run node tools/verify/test_fast_read_resume.js
 run node tools/verify/test_ms43_fast.js
+run node tools/verify/test_ms42_fast.js
+run node tools/verify/test_ms42_checksum.js
+run node tools/verify/test_ms43_boot_mode.js
+run node tools/verify/test_ms42_boot_mode.js
 run node tools/verify/test_enet_port.js
 run node tools/verify/test_winkfp_ms45.js
 
@@ -132,10 +136,15 @@ run node tools/verify/test_livetune_adapt.js
 run node tools/verify/test_livetune_link.js
 run node tools/verify/test_livetune_span.js
 run node tools/verify/test_livetune_faults.js
+run node tools/verify/test_livetune_edits.js
 run node tools/verify/test_logging_comfort.js
 run node tools/verify/test_logging.js
 run node tools/verify/test_tuning_comfort.js
+run node tools/verify/test_tuning_edits.js
+run node tools/verify/test_tuning_editor.js
+run node tools/verify/test_tuning_roundtrip.js
 run node tools/verify/test_logging_replay.js
+run node tools/verify/test_logging_screen.js
 run node tools/verify/test_logging_tracer.js
 run node tools/verify/test_flash_logview.js
 run node tools/verify/test_faults_page.js
@@ -146,17 +155,26 @@ run node tools/verify/test_scanner_files.js
 run node tools/verify/test_scanner_carinfo.js
 run node tools/verify/test_scanner_faults.js
 run node tools/verify/test_scanner_scan.js
+run node tools/verify/test_scanner_screen.js
 run node tools/verify/test_recovery.js
 run node tools/verify/test_scanner_unit.js
 run node tools/verify/test_win32_ediabas_text.js
+run node tools/verify/test_win32_standins.js
+run node tools/verify/test_win32_system.js
+run node tools/verify/test_win32_gdi.js
+run node tools/verify/test_win32_controls.js
+run node tools/verify/test_win32_windows.js
 run node tools/verify/test_scanner_eeprom.js
 run node tools/verify/test_scanner_lcm.js
 run node tools/verify/test_scanner_algorithm.js
 run node tools/verify/test_scanner_bluetooth.js
 run node tools/verify/test_x86_scanner.js
 run node tools/verify/test_x86_aot.js
+run node tools/verify/test_x86_ops.js
+run node tools/verify/test_tis_program.js
 run node tools/verify/test_scanner_tyre.js
 run node tools/verify/test_tool32_boot.js
+run node tools/verify/test_tool32_screen.js
 run node tools/verify/test_shell_globals.js
 
 section "== Engine protection builder: byte-identical to the emulator-tested build, gates, config =="
@@ -202,9 +220,11 @@ run node tools/verify/test_fault_code.js
 
 section "== export ships every variant a group can identify, not just the menu =="
 run python3 tools/verify/test_export_gate.py
+run python3 tools/verify/test_export_vehicle_scripts.py
 
 section "== coding encode is the exact inverse of decode (round-trip + Mod-36) =="
 run node tools/verify/test_coding_encode.js
+run node tools/verify/test_coding_masks.js
 
 section "== write gate: staged changes never reach the wire (safety) =="
 run node tools/verify/test_write_gate.js
@@ -213,6 +233,7 @@ section "== coding write dispatcher: per-family sequence, gate, prove-by-re-read
 run node tools/verify/test_coding_write.js
 run node tools/verify/test_coding_block.js
 run node tools/verify/test_coding_image.js
+run node tools/verify/test_coding_replay.js
 
 section "== ZCS: validation, format, parse, SA code extraction, FA/ZCS filtering =="
 run node tools/verify/test_coding_zcs.js
@@ -240,6 +261,8 @@ run node tools/verify/test_ncs.js
 run node tools/verify/test_coding_labels.js
 run node tools/verify/test_ncs_factory.js
 run node tools/verify/test_ncs_slots.js
+run node tools/verify/test_ncs_roundtrip.js
+run node tools/verify/test_ncs_screen.js
 run node tools/verify/test_ncs_jobs.js
 
 section "== ZCS_SCHREIBEN / ZCS_LOESCHEN: BMW's cluster script writes the key (and only it) =="
@@ -283,6 +306,13 @@ run node tools/verify/test_service_functions.js
 
 section "== live .IPO runtime: entry, keys, screens, machines, scriptchange =="
 run node tools/verify/test_ipo_runtime.js
+run node tools/verify/test_ipo_confirm.js
+run node tools/verify/test_ipo_open.js
+run node tools/verify/test_ipo_vm_live.js
+run python3 tools/verify/test_ipo_vm_offline.py
+run node tools/verify/test_ipo_leave.js
+# the JS and Python VMs emit the same on shipped scripts
+needs "$SGDAT" run node tools/verify/ipovm_diff.js
 run node tools/verify/test_items.js
 
 section "== .IPO reader: a dropped script decodes to the same tokens the exporter ships =="
@@ -293,6 +323,7 @@ run node tools/verify/test_ipo_encode.js
 
 section "== INPA source compiler: decompile, recompile, and drive the car the same way =="
 run node tools/verify/test_ips_compile.js
+run node tools/verify/test_ipo_compile_source.js
 
 section "== guided procedures: suspend on every job, honour waits, resolve segment jumps =="
 run node tools/verify/test_guided.js
@@ -304,6 +335,13 @@ section "== the wire: framing, checksums, port settings, sessions =="
 run node tools/verify/test_transport.js
 run node tools/verify/test_port_label.js
 run node tools/verify/test_read_pending.js
+run node tools/verify/test_wire_carry.js
+run node tools/verify/test_job_replay.js
+run node tools/verify/test_comm_session.js
+run node tools/verify/test_job_clock.js
+run node tools/verify/test_job_wire_errors.js
+run node tools/verify/test_run_route.js
+run node tools/verify/test_connect_failure.js
 run node tools/verify/test_reopen_closed_port.js
 
 section "== write guard holds =="
@@ -314,9 +352,20 @@ run node tools/verify/test_commpars.js
 
 section "== remote session seam: car routes wait for the owner, never go local =="
 run node tools/verify/test_remote.js
+run node tools/verify/test_sw_reload_lock.js
 
 section "== beta journal: VINs scrubbed, ring bounded, report shape =="
 run node tools/verify/test_journal.js
+run node tools/verify/test_shell.js
+run node tools/verify/test_dialogs.js
+run node tools/verify/test_identity_reads.js
+run node tools/verify/test_screen_ownership.mjs
+run node tools/verify/test_ista_module_window.js
+run node tools/verify/test_ista_connected_car.js
+run node tools/verify/test_load_retry.mjs
+run node tools/verify/test_workshop_worker.mjs
+run node tools/verify/test_bsys_files.mjs
+run node tools/verify/test_build_scripts.mjs
 
 section "== the feedback prompt: when it asks, what it sends, and the collector that shelves it =="
 run node tools/verify/test_feedback.js
@@ -335,7 +384,11 @@ run node tools/verify/test_tree_scan.js
 section "== navigation: a deep link to a variant, a screen that lost its turn, the job search =="
 run node tools/verify/test_deep_link_variant.js
 run node tools/verify/test_screen_owner.js
+run node tools/verify/test_try_api.js
 run node tools/verify/test_search.js
+run node tools/verify/test_search_box.js
+run node tools/verify/test_lookup_search.js
+run node tools/verify/test_script_runner.js
 
 section "== Garage: saved cars, scan history, comparing two reads =="
 run node tools/verify/test_garage.js

@@ -6,7 +6,7 @@
  *   raw send. Frames to it are scrambled with a rolling key.
  * - Only the read-only command words in PASOFT_CMD are used.
  * - Handshake: DTR pulse, 27-byte hello, then A77A to hello[1] with the
- *      cable key (opts.license). The adapter answers 77 07 77 07 77 07 70;
+ *   cable key (opts.license). The adapter answers 77 07 77 07 77 07 70.
  */
 /* exported PasoftCable, pasoftCable, pasoftBusRefusal, PasoftUsbPort, PASOFT_USB, PASOFT_CMD, PASOFT_LICENSE, pasoftParseKey, pasoftFrame, pasoftScramble, pasoftDecodeHello, pasoftNeed, pasoftChecksumOk, ftdiStripStatus, ftdiBaudValue, ftdiLineValue */
 
@@ -479,11 +479,13 @@ class PasoftUsbPort {
       await this._sleep(100);
       await this._ctrl(FTDI_REQ.modemCtrl, 0x0100); // DTR off
       const raw = await this._readBytes(PASOFT_HELLO_LEN);
-      const hello = raw && pasoftDecodeHello(raw);
+      const hello = pasoftDecodeHello(raw);
       if (!hello) {
         lastError =
           'no hello after DTR pulse' +
-          (raw ? '' : ' (heard ' + this._rx.length + ' byte(s))');
+          (raw.length < PASOFT_HELLO_LEN
+            ? ' (heard ' + raw.length + ' byte(s))'
+            : '');
         continue;
       }
       await this._sleep(PASOFT_HELLO_GAP_MS);
@@ -585,15 +587,15 @@ class PasoftUsbPort {
   }
 
   /**
-   * Read n bytes.
+   * Read n bytes, or the fewer that came before a timeout.
    * @param {number} n
-   * @returns {Promise<Uint8Array|null>} null on a timeout.
+   * @returns {Promise<Uint8Array>}
    */
   async _readBytes(n) {
     const out = new Uint8Array(n);
     for (let i = 0; i < n; i++) {
       const b = await this._readByte();
-      if (b < 0) return null;
+      if (b < 0) return out.subarray(0, i);
       out[i] = b;
     }
     return out;

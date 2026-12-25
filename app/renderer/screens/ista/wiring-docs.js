@@ -49,13 +49,10 @@ async function istaWiringFetch(rel) {
 async function istaWiringIndex(chassis) {
   const code = String(chassis || '').toUpperCase();
   if (!code) return null;
-  if (istaWiringIndexes.has(code)) return istaWiringIndexes.get(code);
-  const out = await istaProbe(async () => {
+  return istaLoadKept(istaWiringIndexes, code, async () => {
     const r = await istaWiringFetch(`${code}/index.json`);
     return r ? r.json() : null;
   });
-  istaWiringIndexes.set(code, out || null);
-  return out || null;
 }
 
 /**
@@ -115,14 +112,10 @@ async function istaWiringDocHtml(chassis, id) {
     );
   }
   const key = `${code}/${row.shard}`;
-  if (!istaWiringBodies.has(key)) {
-    const body = await istaProbe(async () => {
-      const r = await istaWiringFetch(`${code}/body/${row.shard}.json`);
-      return r ? r.json() : null;
-    });
-    istaWiringBodies.set(key, body || null);
-  }
-  const shard = istaWiringBodies.get(key);
+  const shard = await istaLoadKept(istaWiringBodies, key, async () => {
+    const r = await istaWiringFetch(`${code}/body/${row.shard}.json`);
+    return r ? r.json() : null;
+  });
   const blocks = shard && shard[String(row.id)];
   if (!blocks || !blocks.length) return null;
   return (

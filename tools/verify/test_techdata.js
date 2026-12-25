@@ -243,6 +243,47 @@ const T = loadClassic('screens/techdata/');
         : null;
 
   (async () => {
+    // a load that failed is asked for again
+    const online = global.hfFetchFirst;
+    global.hfFetchFirst = async () => null;
+    const offline = await T.techDataCarKeys({ vin: 'WBAET37010ABC1234' });
+    assert.strictEqual(offline.ids.size, 0);
+    assert.strictEqual(await T.techDataIndex(), null);
+    const shelf = [
+      { id: 1, cls: 'torque', mainGroup: '11', title: 'Belt', rule: null },
+      {
+        id: 2,
+        cls: 'torque',
+        mainGroup: '11',
+        title: 'Belt M54',
+        rule: { op: 'eq', root: 1, val: 901 },
+      },
+    ];
+    global.hfFetchFirst = async (rel) =>
+      rel.includes('index.json') ? { docs: shelf } : online(rel);
+    assert.strictEqual((await T.techDataIndex()).docs.length, 2);
+    ok('a failed load is asked for again');
+
+    // the hit list follows the car and Show all
+    const st = T.techDataState;
+    st.query = 'belt';
+    st.from = 'search';
+    await T.techDataRescope({ vin: 'WBAET37010ABC1234' }, 'E46');
+    T.techDataRefreshHits();
+    assert.strictEqual(st.hits.length, 2);
+    st.open = shelf[1];
+    await T.techDataRescope({ chassis: 'E90' }, 'E90');
+    T.techDataRefreshHits();
+    assert.strictEqual(st.hits.length, 1);
+    assert.strictEqual(st.open, null);
+    st.all = true;
+    await T.techDataRescope({ chassis: 'E90' }, 'E90');
+    T.techDataRefreshHits();
+    assert.strictEqual(st.hits.length, 2);
+    Object.assign(st, { all: false, query: '', from: null, hits: [] });
+    global.hfFetchFirst = online;
+    ok('hits are rebuilt for the vehicle on screen');
+
     // VIN chars 4-7 are the type key
     const exact = await T.techDataCarKeys({ vin: 'WBAET37010ABC1234' });
     assert.strictEqual(exact.exact, true, 'a VIN gives the exact build');
@@ -473,17 +514,53 @@ const T = loadClassic('screens/techdata/');
     );
     ok('the SA leaf answers as SaLaPaExpression does');
 
-    // a missing date is false
-    assert.strictEqual(leaf({ op: 'date', cmp: 'ge', ym: 200109 }, v3), true);
+    // a car without a build date leaves date leaves undecided
+    const from0109 = { op: 'date', cmp: 'ge', ym: 200109 };
+    const undated = { ...v3, ym: undefined, built: undefined };
+    assert.strictEqual(leaf(from0109, v3), true);
+    assert.strictEqual(leaf(from0109, undated), null);
+    assert.strictEqual(leaf({ op: 'mfd', cmp: 'lt', ticks: 0 }, undated), null);
+    const picked = await techDataVehicleFacts({ chassis: 'E46' }, 'E46');
+    const split = (cmp) => ({
+      op: 'and',
+      kids: [
+        { op: 'eq', root: 1, val: 900 },
+        { op: 'date', cmp, ym: 200109 },
+      ],
+    });
     assert.strictEqual(
-      leaf({ op: 'date', cmp: 'ge', ym: 200109 }, { ...v3, ym: undefined }),
-      false
+      techDataFilter(
+        [
+          { id: 'from', rule: split('ge') },
+          { id: 'until', rule: split('lt') },
+        ],
+        ids,
+        picked
+      ).length,
+      2,
+      'a car without a build date lost its dated documents'
     );
-    assert.strictEqual(
-      leaf({ op: 'mfd', cmp: 'lt', ticks: 0 }, { ...v3, built: undefined }),
-      false
-    );
-    ok('a date leaf without a model year is false, as DateExpression says');
+    ok('a date leaf is undecided for a car without a build date');
+
+    // a year alone decides what the whole year agrees on
+    assert.deepStrictEqual(techDataCarFacts({ prod: '2003' }), { year: 2003 });
+    const y2003 = { ...undated, year: 2003 };
+    const date = (cmp, ym) => leaf({ op: 'date', cmp, ym }, y2003);
+    assert.strictEqual(date('ge', 200109), true);
+    assert.strictEqual(date('ge', 200403), false);
+    assert.strictEqual(date('ge', 200306), null);
+    assert.strictEqual(date('lt', 200301), false);
+    assert.strictEqual(date('lt', 200401), true);
+    assert.strictEqual(date('eq', 200306), null);
+    assert.strictEqual(date('eq', 200206), false);
+    assert.strictEqual(date('ne', 200206), true);
+    const mfd = (cmp, y, m, d) =>
+      leaf({ op: 'mfd', cmp, ticks: techDataDateTicks(y, m, d) }, y2003);
+    assert.strictEqual(mfd('ge', 2003, 1, 1), true);
+    assert.strictEqual(mfd('ge', 2003, 1, 2), null);
+    assert.strictEqual(mfd('le', 2003, 12, 31), true);
+    assert.strictEqual(mfd('gt', 2003, 12, 31), false);
+    ok('a build year alone decides a date leaf when the whole year agrees');
 
     assert.strictEqual(
       leaf({ op: 'country', val: 7001 }, { ...v3, country: 'US' }),

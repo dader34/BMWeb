@@ -37,9 +37,12 @@ function win32ComboBoxClass(kit) {
       hover: -1,
       edit: null,
       fixing: false,
+      inside: false,
     });
   /** 1 simple, 2 editable with a drop, 3 a drop of fixed choices. */
   const kind = (w) => w.style & 3 || 1;
+  /** Whether items are text; an owner-drawn box without strings keeps numbers. */
+  const strings = (w) => !(w.style & 0x30) || !!(w.style & 0x200);
   const fontH = (w) =>
     host.fonts.metrics(host.obj(kit.font(w), 'font').lf).height;
   const boxH = (w) => fontH(w) + 8;
@@ -72,19 +75,21 @@ function win32ComboBoxClass(kit) {
         : ''
       : w.text || '';
   };
+  /** Put text in the edit field, the caret at its start. Yields. */
+  const fill = function* (w, text) {
+    const { edit } = cb(w);
+    w.text = text;
+    if (!edit) return;
+    edit.text = text;
+    if (edit.ed) edit.ed.caret = edit.ed.anchor = edit.ed.scroll = 0;
+    yield* kit.repaint(edit);
+  };
   /** Show a choice in the box; with `told`, tell the parent. Yields. */
   const choose = function* (w, i, told) {
     const s = cb(w);
     s.sel = i >= 0 && i < s.items.length ? i : -1;
-    if (kind(w) !== 3 && s.sel >= 0) {
-      w.text = s.items[s.sel].text;
-      if (s.edit) {
-        s.edit.text = w.text;
-        if (s.edit.ed)
-          s.edit.ed.caret = s.edit.ed.anchor = s.edit.ed.scroll = 0;
-        yield* kit.repaint(s.edit);
-      }
-    }
+    if (kind(w) !== 3)
+      yield* fill(w, s.sel >= 0 ? s.items[s.sel].text || '' : '');
     yield* kit.repaint(w);
     if (told) yield* kit.notify(w, CBN.selChange);
   };
@@ -132,7 +137,7 @@ function win32ComboBoxClass(kit) {
     if (s.list) return;
     const box = yield* listOf(w);
     if (!box) return;
-    // the owner may size the list while told it drops, so it learns which window that is first
+    // the owner may size the list while told it drops
     yield* introduce(w, box);
     yield* kit.notify(w, CBN.dropDown);
     const r = listRect(w);
@@ -214,16 +219,38 @@ function win32ComboBoxClass(kit) {
       noBack: true,
     });
   };
-  const find = (w, from, text, exact) => {
+  /** The first row after `from` whose text starts with (or is) the string at `lp`. */
+  const find = (w, from, lp, exact) => {
     const s = cb(w);
-    const want = text.toLowerCase();
+    const want = strings(w) ? host.str(lp).toLowerCase() : '';
     const n = s.items.length;
     for (let k = 1; k <= n; k++) {
       const i = ((((from | 0) + k) % n) + n) % n;
+      if (!strings(w)) {
+        if (s.items[i].data === lp >>> 0) return i;
+        continue;
+      }
       const t = s.items[i].text.toLowerCase();
       if (exact ? t === want : t.startsWith(want)) return i;
     }
     return -1;
+  };
+
+  /** The focus came into the box or its edit field. Yields. */
+  const enter = function* (w) {
+    const s = cb(w);
+    if (s.inside) return;
+    s.inside = true;
+    yield* kit.notify(w, CBN.setFocus);
+  };
+  /** The focus left the box and its edit field. Yields. */
+  const leave = function* (w) {
+    const s = cb(w);
+    if (s.list) yield* close(w, -1);
+    yield* kit.repaint(w);
+    if (!s.inside) return;
+    s.inside = false;
+    yield* kit.notify(w, CBN.killFocus);
   };
 
   kit.register('ComboLBox', 0x808, function* (w, msg, wp, lp) {
@@ -326,34 +353,45 @@ function win32ComboBoxClass(kit) {
         yield* kit.repaint(w);
         return 0;
       case WM.SETTEXT: {
+        if (kind(w) === 3) return -1;
         const r = yield* kit.def(w, msg, wp, lp);
-        if (s.edit) {
-          s.edit.text = w.text || '';
-          yield* kit.repaint(s.edit);
-        }
+        yield* fill(w, w.text || '');
         yield* kit.repaint(w);
         return r;
       }
-      case WM.COMMAND:
-        // the child box's text is ours
-        if (s.edit && lp >>> 0 === s.edit.hwnd && wp >>> 16 === 0x300) {
+      case WM.GETTEXT:
+        return wp ? host.putStr(lp, shownText(w), wp) : 0;
+      case WM.GETTEXTLENGTH:
+        return shownText(w).length;
+      case WM.CUT:
+      case WM.COPY:
+      case WM.PASTE:
+      case WM.CLEAR:
+        return s.edit ? yield* wm.send(s.edit, msg, wp, lp) : 0;
+      case WM.COMMAND: {
+        if (!s.edit || lp >>> 0 !== s.edit.hwnd) return 0;
+        const code = wp >>> 16;
+        if (code === EN.change) {
+          // the child box's text is ours
           w.text = s.edit.text || '';
           yield* kit.notify(w, CBN.editChange);
-        }
+        } else if (code === EN.setFocus) yield* enter(w);
+        else if (code === EN.killFocus && wm.focus !== w) yield* leave(w);
         return 0;
+      }
       case WM.SETFOCUS:
         if (s.edit) yield* wm.setFocus(s.edit);
-        else yield* kit.repaint(w);
-        yield* kit.notify(w, CBN.setFocus);
+        else {
+          yield* kit.repaint(w);
+          yield* enter(w);
+        }
         return 0;
       case WM.KILLFOCUS:
-        if (s.list) yield* close(w, -1);
-        yield* kit.repaint(w);
-        yield* kit.notify(w, CBN.killFocus);
+        if (!s.edit || wp >>> 0 !== s.edit.hwnd) yield* leave(w);
         return 0;
       case WM.CAPTURECHANGED:
         if (s.list) {
-          // the owner letting go after its own click keeps the list down; another window taking the mouse closes it
+          // another window taking the mouse closes the list; the owner letting go of it does not
           if (!lp) yield* wm.setCapture(w);
           else if (lp >>> 0 !== w.hwnd) yield* close(w, -1);
         }
@@ -412,18 +450,17 @@ function win32ComboBoxClass(kit) {
       case 0x143: // CB_ADDSTRING
       case 0x14a: {
         // CB_INSERTSTRING
-        const text = lp ? host.str(lp) : '';
-        let i =
-          msg === 0x14a && (wp | 0) >= 0
-            ? Math.min(wp, s.items.length)
-            : s.items.length;
-        if (msg === 0x143 && w.style & 0x100) {
+        if (msg === 0x14a && (wp | 0) !== -1 && wp > s.items.length) return -1;
+        const text = strings(w) && lp ? host.str(lp) : '';
+        const data = strings(w) ? 0 : lp >>> 0;
+        let i = msg === 0x14a && (wp | 0) !== -1 ? wp : s.items.length;
+        if (msg === 0x143 && w.style & 0x100 && strings(w)) {
           i = s.items.findIndex(
             (x) => x.text.toLowerCase() > text.toLowerCase()
           );
           if (i < 0) i = s.items.length;
         }
-        s.items.splice(i, 0, { text, data: 0 });
+        s.items.splice(i, 0, { text, data });
         if (s.sel >= i) s.sel++;
         return i;
       }
@@ -439,23 +476,24 @@ function win32ComboBoxClass(kit) {
       case 0x147:
         return s.sel;
       case 0x148: // CB_GETLBTEXT
-        return s.items[wp] ? host.putStr(lp, s.items[wp].text, 0x10000) : -1;
+        if (!s.items[wp]) return -1;
+        if (strings(w)) return host.putStr(lp, s.items[wp].text, 0x10000);
+        m.w32(lp, s.items[wp].data);
+        return 4;
       case 0x149:
-        return s.items[wp] ? s.items[wp].text.length : -1;
+        if (!s.items[wp]) return -1;
+        return strings(w) ? s.items[wp].text.length : 4;
       case 0x14b: // CB_RESETCONTENT
         s.items = [];
         s.sel = -1;
-        if (kind(w) !== 3) w.text = '';
-        if (s.edit) s.edit.text = '';
+        if (kind(w) !== 3) yield* fill(w, '');
         yield* kit.repaint(w);
         return 0;
       case 0x14c: // CB_FINDSTRING
       case 0x14d: // CB_SELECTSTRING
       case 0x158: {
         // CB_FINDSTRINGEXACT
-        const i = s.items.length
-          ? find(w, wp | 0, host.str(lp), msg === 0x158)
-          : -1;
+        const i = s.items.length ? find(w, wp | 0, lp, msg === 0x158) : -1;
         if (msg === 0x14d && i >= 0) yield* choose(w, i, false);
         return i;
       }
@@ -488,14 +526,10 @@ function win32ComboBoxClass(kit) {
         return w.w;
       case 0x140: // CB_GETEDITSEL
       case 0x142: // CB_SETEDITSEL
-        return s.edit
-          ? yield* wm.send(
-              s.edit,
-              msg === 0x140 ? 0xb0 : 0xb1,
-              msg === 0x140 ? wp : lp & 0xffff,
-              msg === 0x140 ? lp : lp >>> 16
-            )
-          : -1;
+        if (!s.edit) return -1;
+        if (msg === 0x140) return yield* wm.send(s.edit, 0xb0, wp, lp);
+        // each half may be -1
+        return yield* wm.send(s.edit, 0xb1, (lp << 16) >> 16, lp >> 16);
       case 0x141: // CB_LIMITTEXT
         if (s.edit) yield* wm.send(s.edit, 0xc5, wp, 0);
         return 1;

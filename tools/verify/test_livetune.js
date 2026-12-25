@@ -1095,6 +1095,52 @@ async function fill(lt, offset, length, value) {
     ok('a DME on an earlier build is refused with its version');
   }
 
+  // 15b. a close the line sends twice: the client follows what the DME holds
+  {
+    const dme = makeDme2();
+    let twice = false;
+    const lt = new LiveTune(async (data) => {
+      const r = await dme.send(data);
+      if (twice && data[0] === 0x2c && data[2] === 0x0c) {
+        twice = false;
+        return dme.send(data);
+      }
+      return r;
+    });
+    await lt.ping();
+    await lt.adopt();
+    const t = [];
+    for (let i = 0; i < 4; i++) {
+      t.push(await lt.open(0x1000 + i * 0x100, 4));
+      await lt.sync(t[i], Uint8Array.of(i, i, i, 0x40 + i), 1);
+    }
+    twice = true;
+    let err = null;
+    try {
+      await lt.closeOne(t[1]);
+    } catch (e) {
+      err = e;
+    }
+    assert(
+      err instanceof LtError && /closed 1 more live table/.test(err.message),
+      'the extra close is reported'
+    );
+    assert.strictEqual(dme.count, 2);
+    assert.strictEqual(lt.tables.length, 2, 'only the tables the DME holds');
+    const held = await lt.descriptors();
+    for (const x of lt.tables) {
+      const d = held.find((h) => h.offset === x.offset);
+      assert(d && d.slot === x.slot, 'each tracked table is in its real slot');
+    }
+    // a write lands in the table it is meant for
+    const kept = lt.tables[0];
+    await lt.sync(kept, Uint8Array.of(9, 9, 9, 9), 1);
+    assert.strictEqual(dme.lookup(kept.offset, 3), 9);
+    ok(
+      'a close sent twice: tracking follows the DME and the lost table is reported'
+    );
+  }
+
   // 16. no pool overlaps the DME's request buffer or value-list store
   {
     for (const [lo, hi] of LT_POOLS)

@@ -248,8 +248,9 @@ async function scanCoding(chassisId, host, saCodes) {
         saCodes && saCodes.car && saCodes.car.fa
           ? String(saCodes.car.fa.raw || '')
           : '',
-      // two scripts: the user decides unless equipment settled it
-      decided: scripts.length === 1,
+      // two scripts: the user decides unless equipment settled it;
+      // a coding file that could not be told from its slot's others stays unwritten
+      decided: got.source.decided !== false && scripts.length === 1,
       choices,
     };
     cache.sources.set(k, source);

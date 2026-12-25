@@ -497,3 +497,103 @@ test('a long viewer scrolls: arrows, pages, Home/End, and a new view starts at t
   ui.paint(p);
   assert.equal(ui.scrollView('down'), false, 'no viewer: the key is not taken');
 });
+
+test('pickList: Down on an empty match, then a cleared filter, still picks the first row', async () => {
+  const term = fakeTerminal();
+  const ui = new TuiUi(term, loadRuntime());
+  const options = [
+    { value: 'a', label: 'Alpha' },
+    { value: 'b', label: 'Beta' },
+  ];
+  const pick = ui.pickList('Pick', options);
+  term.press('z');
+  term.press('', { name: 'down' });
+  term.press('', { name: 'backspace' });
+  term.press('', { name: 'return' });
+  assert.deepEqual(await pick, ['a']);
+});
+
+test('pickList: a long row is cut to the terminal, so the frame keeps its lines', async () => {
+  const term = fakeTerminal();
+  const ui = new TuiUi(term, loadRuntime());
+  const pick = ui.pickList('Pick', [
+    { value: 'a', label: 'Alpha' },
+    { value: 'b', label: 'B'.repeat(70), meta: 'M'.repeat(70) },
+  ]);
+  const longest = Math.max(
+    ...term.out
+      .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+      .split('\r\n')
+      .map((l) => l.replace(/\r/g, '').length)
+  );
+  assert.ok(longest <= term.columns, `${longest} columns`);
+  term.press('', { name: 'escape' });
+  await pick;
+});
+
+test('quit while the script is still starting leaves, and runs its exit job', async () => {
+  const exec = compile(
+    MODULE_SOURCE.replace(
+      'setmenutitle("Probe");',
+      'INPAapiJob(g_sgbd, "IDENT", "", ""); setmenutitle("Probe");'
+    ),
+    'probe'
+  );
+  const c = car();
+  let answer: (() => void) | null = null;
+  const term = fakeTerminal();
+  const run = tuiCommand('E46', 'probe', {
+    noBus: true,
+    apiFn: async (url, init) => {
+      if (/IDENT/.test(String(url)))
+        await new Promise<void>((res) => (answer = res));
+      return c.api(url, init);
+    },
+    exec,
+    ecu: probeEcu(),
+    term,
+  });
+  await waitFor(() => !!answer, 'the entry job');
+  term.press('q');
+  (answer as unknown as () => void)();
+  const r = await run;
+  assert.ok(
+    r.log.some((l) => l.job === 'DIAGNOSE_ENDE'),
+    'inpaexit ran'
+  );
+});
+
+test('Esc with nothing running does not stop the next guided run', async () => {
+  const term = fakeTerminal();
+  const c = car();
+  const exec = compile(MODULE_SOURCE, 'probe');
+  const seen: TuiUi[] = [];
+  const attach = TuiUi.prototype.attach;
+  TuiUi.prototype.attach = function (p) {
+    seen.push(this);
+    attach.call(this, p);
+  };
+  try {
+    const run = tuiCommand('E46', 'probe', {
+      noBus: true,
+      apiFn: c.api,
+      exec,
+      ecu: probeEcu(),
+      term,
+    });
+    await waitFor(() => /F1 Ident/.test(term.out), 'the root menu');
+    term.press('1');
+    await new Promise((res) => setTimeout(res, 50));
+    term.press('', { name: 'escape' });
+    await new Promise((res) => setTimeout(res, 50));
+    const go = await seen[0]!.machineTick(
+      null as never,
+      { name: '%X' } as never
+    );
+    assert.equal(go, 'tick');
+    term.press('q');
+    await run;
+  } finally {
+    TuiUi.prototype.attach = attach;
+  }
+});

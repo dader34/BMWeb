@@ -687,8 +687,15 @@ const I = loadClassic('screens/ista/');
   const { istaCarBits } = I;
   // the formatters the Garage uses; the shell must go through them so a date
   // reads the same in both places
-  global.etkYearMonth = (p) => `${p.slice(0, 4)}-${p.slice(4, 6)}`;
-  global.bodyLabel = (b) => ({ LIM: 'Saloon', TOU: 'Touring' })[b] || b;
+  global.etk = {
+    etkYearMonth: (p) => `${p.slice(0, 4)}-${p.slice(4, 6)}`,
+    bodyLabel: (b) => ({ LIM: 'Saloon', TOU: 'Touring' })[b] || b,
+  };
+  assert.strictEqual(
+    istaCarBits({ model: '330i', body: 'TOU', prod: '2002' }),
+    '330i · Touring · 2002',
+    'a year alone is shown as the year'
+  );
 
   assert.strictEqual(istaCarBits(null), '', 'no car, no line');
   assert.strictEqual(istaCarBits({}), '', 'nothing known, no line');
@@ -2325,7 +2332,7 @@ const I = loadClassic('screens/ista/');
   // the order's SA codes the equipment page read stay on the Garage record,
   // where the validity rules' SA leaves read them without a cable
   assert.ok(
-    screen.includes('garageUpdateCar(car.id, { sa: istaOrderWords(got) })'),
+    screen.includes('istaSaveEquipment(car, chassis, istaOrderWords(got))'),
     'the shell equipment page keeps the order words'
   );
   // hasSA searches the order's SA codes, E words and HO words alike

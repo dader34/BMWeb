@@ -32,6 +32,9 @@ const VT = {
 const DISP_E_TYPEMISMATCH = 0x80020005 | 0;
 const DISP_E_OVERFLOW = 0x8002000a | 0;
 const DISP_E_BADINDEX = 0x8002000b | 0;
+/** Largest single-precision and currency values. */
+const R4_MAX = 3.4028234663852886e38;
+const CY_MAX = 2 ** 63 / 10000;
 
 /**
  * Install oleaut32 stand-ins.
@@ -152,17 +155,22 @@ function win32OleAut32(host) {
       if (src.vt === VT.bool)
         return { v: flags & 2 ? (x ? 'True' : 'False') : x ? '-1' : '0' };
       if (src.vt === VT.date) {
-        const d = new Date(Date.UTC(1899, 11, 30) + Math.round(x * 86400000));
+        // whole days are signed; the time of day is always added on
+        const frac = Math.abs(x % 1);
+        const days = Math.trunc(x) + frac;
+        const d = new Date(
+          Date.UTC(1899, 11, 30) + Math.round(days * 86400000)
+        );
         const st = winSystemTime(d, true);
         const date = `${st.month}/${st.day}/${st.year}`;
-        const frac = Math.abs(x % 1);
         if (!frac) return { v: date };
         const h12 = st.hour % 12 || 12;
         const time = `${h12}:${String(st.min).padStart(2, '0')}:${String(st.sec).padStart(2, '0')} ${st.hour < 12 ? 'AM' : 'PM'}`;
         return { v: Math.trunc(x) ? `${date} ${time}` : time };
       }
       if (src.raw) return DISP_E_TYPEMISMATCH;
-      return { v: numText(x) };
+      // a single-precision value has seven significant digits
+      return { v: numText(src.vt === VT.r4 ? Number(x.toPrecision(7)) : x) };
     }
     if (src.vt === VT.bstr) {
       const t = x.trim();
@@ -180,9 +188,16 @@ function win32OleAut32(host) {
     } else if (src.vt === VT.empty) x = 0;
     if (src.raw) return DISP_E_TYPEMISMATCH;
     if (vt === VT.bool) return { v: x ? -1 : 0 };
+    if (vt === VT.r4 && Math.abs(x) > R4_MAX && Number.isFinite(x))
+      return DISP_E_OVERFLOW;
     if (vt === VT.r4 || vt === VT.r8 || vt === VT.date) return { v: x };
-    if (vt === VT.cy) return { v: Math.round(x * 10000) / 10000 };
-    if (vt === VT.i8) return { v: Math.round(x) };
+    // a value that does not fit the type is refused
+    if (vt === VT.cy)
+      return Math.abs(x) <= CY_MAX
+        ? { v: Math.round(x * 10000) / 10000 }
+        : DISP_E_OVERFLOW;
+    if (vt === VT.i8)
+      return Math.abs(x) < 2 ** 63 ? { v: Math.round(x) } : DISP_E_OVERFLOW;
     const r = ranges[vt];
     if (!r) return DISP_E_TYPEMISMATCH;
     // banker's rounding, as the conversion functions round
@@ -237,18 +252,21 @@ function win32OleAut32(host) {
   const clearVar = (p) => {
     const vt = m.r16(p);
     if (vt === VT.bstr) bstrFree(m.r32(p + 8) >>> 0);
+    else if (vt & VT.array && !(vt & VT.byref)) saFree(m.r32(p + 8) >>> 0);
     m.fill(p, 16, 0);
     return 0;
   };
 
   const copyVar = (dst, src) => {
-    if (dst !== src) clearVar(dst);
+    if (dst === src) return 0;
+    clearVar(dst);
     const vt = m.r16(src);
     m.write(dst, m.read(src, 16));
     if (vt === VT.bstr) {
       const b = m.r32(src + 8) >>> 0;
       m.w32(dst + 8, b ? bstrAlloc(b, (m.r32(b - 4) >>> 0) >> 1) : 0);
-    }
+    } else if (vt & VT.array && !(vt & VT.byref))
+      m.w32(dst + 8, saCopy(m.r32(src + 8) >>> 0));
     return 0;
   };
 
@@ -296,7 +314,84 @@ function win32OleAut32(host) {
     return off * (m.r32(psa + 4) >>> 0);
   };
 
+  const saCount = (psa) => saDims(psa).reduce((n, d) => n * d.count, 1);
+  /** A copy of a safe array with its own strings and values; 0 for none. */
+  const saCopy = (psa) => {
+    if (!psa) return 0;
+    const head = 16 + 8 * m.r16(psa);
+    const size = m.r32(psa + 4) >>> 0;
+    const n = saCount(psa);
+    const feat = m.r16(psa + 2);
+    const copy = heap.alloc(head);
+    m.write(copy, m.read(psa, head));
+    m.w32(copy + 8, 0);
+    const from = m.r32(psa + 12) >>> 0;
+    const to = heap.alloc(Math.max(n * size, 1));
+    m.fill(to, Math.max(n * size, 1), 0);
+    m.w32(copy + 12, to);
+    for (let i = 0; i < n; i++) {
+      const a = from + i * size;
+      if (feat & 0x800) copyVar(to + i * size, a);
+      else if (feat & 0x100) {
+        const b = m.r32(a) >>> 0;
+        m.w32(to + 4 * i, b ? bstrAlloc(b, (m.r32(b - 4) >>> 0) >> 1) : 0);
+      } else m.write(to + i * size, m.read(a, size));
+    }
+    return copy;
+  };
+  /** Free a safe array, its strings and its values. */
+  const saFree = (psa) => {
+    if (!psa) return;
+    const size = m.r32(psa + 4) >>> 0;
+    const n = saCount(psa);
+    const feat = m.r16(psa + 2);
+    const data = m.r32(psa + 12) >>> 0;
+    for (let i = 0; i < n; i++) {
+      if (feat & 0x800) clearVar(data + i * size);
+      else if (feat & 0x100) bstrFree(m.r32(data + 4 * i) >>> 0);
+    }
+    heap.free(data);
+    heap.free(psa);
+  };
+  /** Copy a value, following a reference to what it points at. */
+  const copyInd = (d, s) => {
+    const vt = m.r16(s);
+    if (!(vt & VT.byref)) return copyVar(d, s);
+    const at = m.r32(s + 8) >>> 0;
+    // a reference to a whole value copies that value, itself followed
+    if ((vt & ~VT.byref) === VT.variant) return copyInd(d, at);
+    if (vt & VT.array) {
+      const copy = saCopy(m.r32(at) >>> 0);
+      clearVar(d);
+      m.w16(d, vt & ~VT.byref);
+      m.w32(d + 8, copy);
+      return 0;
+    }
+    const val = readVar(s);
+    clearVar(d);
+    writeVar(d, vt & ~VT.byref, val.v);
+    return 0;
+  };
+  const changeType = (d, s, lcid, flags, vt) => {
+    const src = readVar(s);
+    if (vt === src.vt && !(m.r16(s) & VT.byref)) return copyVar(d, s);
+    const r = convert(src, vt, flags);
+    if (typeof r === 'number') return r;
+    clearVar(d);
+    writeVar(d, vt, r.v);
+    return 0;
+  };
+
   host.define('oleaut32.dll', {
+    SysAllocString: [
+      1,
+      (s) => {
+        if (!s) return 0;
+        let n = 0;
+        while (m.r16(s + 2 * n)) n++;
+        return bstrAlloc(s, n);
+      },
+    ],
     SysAllocStringLen: [2, (s, len) => bstrAlloc(s, len)],
     SysFreeString: [
       1,
@@ -323,29 +418,9 @@ function win32OleAut32(host) {
     ],
     VariantClear: [1, (p) => clearVar(p)],
     VariantCopy: [2, (d, s) => copyVar(d, s)],
-    VariantCopyInd: [
-      2,
-      (d, s) => {
-        const vt = m.r16(s);
-        if (!(vt & VT.byref)) return copyVar(d, s);
-        const val = readVar(s);
-        writeVar(d, vt & ~VT.byref, val.v);
-        return 0;
-      },
-    ],
-    VariantChangeTypeEx: [
-      5,
-      (d, s, lcid, flags, vt) => {
-        const src = readVar(s);
-        if (vt === src.vt && !(m.r16(s) & VT.byref)) return copyVar(d, s);
-        const r = convert(src, vt, flags);
-        if (typeof r === 'number') return r;
-        if (d === s) clearVar(d);
-        else clearVar(d);
-        writeVar(d, vt, r.v);
-        return 0;
-      },
-    ],
+    VariantCopyInd: [2, (d, s) => copyInd(d, s)],
+    VariantChangeTypeEx: [5, changeType],
+    VariantChangeType: [4, (d, s, flags, vt) => changeType(d, s, 0, flags, vt)],
     SafeArrayCreate: [
       3,
       (vt, n, bounds) => {

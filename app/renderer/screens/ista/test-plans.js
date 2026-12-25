@@ -12,13 +12,24 @@
 async function istaClearPicked(row, after) {
   if (!row || !row.sgbd) return;
   if (typeof clearModule !== 'function') return;
+  const scan = istaNewestScan(istaState.car);
+  // clearModule reports into a status row; this page shows it as a toast.
+  const line = document.createElement('div');
+  line.innerHTML = '<span class="quick-status"></span>';
+  const status = line.querySelector('.quick-status');
   await istaProbe(() =>
     clearModule({
-      ecu: { sgbd: row.sgbd },
-      label: row.module || row.sgbd,
-      codes: [],
+      ecu: { sgbd: row.sgbd, label: row.module || row.sgbd },
+      codes: istaFaultRows(scan && scan.report)
+        .filter((r) => r.sgbd === row.sgbd)
+        .map((r) => r.raw),
+      row: line,
     })
   );
+  const failed = status.querySelector('.quick-clear-fail');
+  const said = String((failed || status).textContent || '').trim();
+  if (said && typeof toast === 'function')
+    toast(`${row.module || row.sgbd}: ${said}`);
   if (typeof after === 'function') after();
 }
 
@@ -313,7 +324,7 @@ function istaAblRunner(car, chassis, vehicleText) {
       let sgbd = spec.sgbd;
       if (!sgbd && spec.group && typeof webResolveVariant === 'function')
         sgbd = await istaProbe(() => webResolveVariant(spec.group));
-      if (!sgbd) return null;
+      if (!sgbd || spec.expired) return null;
       const q = spec.argText ? `?arg=${encodeURIComponent(spec.argText)}` : '';
       // Confirm every activation (DIAGNOSE_ENDE drives nothing).
       const write =
@@ -325,6 +336,7 @@ function istaAblRunner(car, chassis, vehicleText) {
         (typeof confirmActuators !== 'function' || confirmActuators()) &&
         typeof confirmDialog === 'function'
       ) {
+        spec.asking = true;
         const okGo = await confirmDialog({
           title: `${spec.job} commands ${sgbd}`,
           body:
@@ -333,6 +345,7 @@ function istaAblRunner(car, chassis, vehicleText) {
           confirmLabel: 'Trigger',
           danger: true,
         });
+        spec.asking = false;
         if (!okGo) return { refused: true, job: spec.job, sgbd };
       }
       // Return a failed job's reason, not null.
@@ -354,10 +367,14 @@ function istaAblRunner(car, chassis, vehicleText) {
       typeof istaAblLoad === 'function'
         ? istaAblLoad(identifier, chassis)
         : null,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     vehicleText: vehicleText || null,
     native: {
-      // Fault lists come from the stored scan, not the car.
-      submodule: async ({ seed }) => istaAblFaultList(seed, car),
+      // Fault lists come from the stored scan; other libraries run themselves.
+      submodule: async ({ identifier, seed }) =>
+        /FSLISTE/i.test(String(identifier || ''))
+          ? istaAblFaultList(seed, car)
+          : null,
       faultList: async ({ vars }) => istaAblFaultList(vars, car),
     },
   };

@@ -757,10 +757,10 @@ async function _runWithHold(fn) {
   } catch (e) {
     wakeLock = null;
   }
-  // Reacquire the wake lock when the tab is shown again.
+  // Reacquire the wake lock when the tab is shown again; hiding the tab releases it.
   const onVisible = () => {
     if (
-      wakeLock === null &&
+      (wakeLock === null || wakeLock.released) &&
       typeof document !== 'undefined' &&
       document.visibilityState === 'visible' &&
       typeof navigator !== 'undefined' &&

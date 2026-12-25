@@ -219,6 +219,7 @@ export async function showWiringChassis() {
   host.appendChild(grid);
 
   const ids = await wiringChassisList();
+  if (!_mine()) return;
   wait.remove();
   if (!ids.length) {
     host.appendChild(wiringAbsentNote());
@@ -230,9 +231,7 @@ export async function showWiringChassis() {
     )
   );
   if (!classic) stagger(grid, 22);
-  if (!_mine()) return;
   dom.sbRight.textContent = `${ids.length} chassis`;
-  if (!_mine()) return;
   setActions([
     ...ids.slice(0, WIRING_PICKER_HOTKEYS).map((id, i) => ({
       key: String(i + 1),

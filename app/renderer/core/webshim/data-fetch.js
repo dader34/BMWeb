@@ -5,7 +5,7 @@
 /* exported webFetchJson, webFetchGz, loadSharedTables, HF_MIRRORS, HF_FILES_MIRRORS, hfFolderMirrors, hfUrls, hfFetchFirst, hfFetchPack, istaBundle, istaBundleFile, dataPackedFolder */
 
 /**
- * Fetch a JSON file, or null on any failure.
+ * Fetch a JSON file, or null when missing or not JSON. Rejects when the network fails.
  * @param {string} path
  * @returns {Promise<any|null>}
  */
@@ -15,23 +15,33 @@ async function webFetchJson(path) {
 }
 
 /**
+ * Fetch a gzipped or plain JSON file, or null when the site has none.
+ * @param {string} path
+ * @returns {Promise<any|null>}
+ * @throws {Error} When the network fails or the file cannot be read.
+ */
+async function fetchGzJson(path) {
+  const r = await fetch(path);
+  if (!r.ok) return null;
+  const buf = new Uint8Array(await r.arrayBuffer());
+  const isGz = buf.length > 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+  if (isGz && typeof fflate === 'undefined') {
+    throw new Error('fflate decompression library not loaded');
+  }
+  const text = new TextDecoder('utf-8').decode(
+    isGz ? fflate.gunzipSync(buf) : buf
+  );
+  return JSON.parse(text);
+}
+
+/**
  * Fetch a gzipped or plain JSON file, or null on any failure.
  * @param {string} path
  * @returns {Promise<any|null>}
  */
 async function webFetchGz(path) {
   try {
-    const r = await fetch(path);
-    if (!r.ok) return null;
-    const buf = new Uint8Array(await r.arrayBuffer());
-    const isGz = buf.length > 2 && buf[0] === 0x1f && buf[1] === 0x8b;
-    if (isGz && typeof fflate === 'undefined') {
-      throw new Error('fflate decompression library not loaded');
-    }
-    const text = new TextDecoder('utf-8').decode(
-      isGz ? fflate.gunzipSync(buf) : buf
-    );
-    return JSON.parse(text);
+    return await fetchGzJson(path);
   } catch {
     return null;
   }
@@ -49,9 +59,12 @@ let sharedTablesPromise = null;
  */
 function loadSharedTables() {
   if (!sharedTablesPromise) {
-    sharedTablesPromise = webFetchGz('data/groups/shared-tables.json.gz')
+    sharedTablesPromise = fetchGzJson('data/groups/shared-tables.json.gz')
       .then((t) => (t && typeof t === 'object' ? t : {}))
-      .catch(() => ({}));
+      .catch(() => {
+        sharedTablesPromise = null; // retry next time
+        return {};
+      });
   }
   return sharedTablesPromise;
 }
@@ -90,6 +103,7 @@ function hfFolderMirrors(mirrors, folder) {
  * Every URL one dataset file might be at: the local copy first, then each mirror.
  * @param {string} rel - path under the dataset root
  * @param {string} [localPrefix] - local path when not 'data/' + rel
+ * @param {string[]} [mirrors] - default HF_MIRRORS
  * @returns {string[]}
  */
 function hfUrls(rel, localPrefix, mirrors) {

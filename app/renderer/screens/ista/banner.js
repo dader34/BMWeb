@@ -150,7 +150,8 @@ async function istaBannerSync() {
   const bv = document.getElementById('ista-kl30-v');
   const i = document.getElementById('ista-kl15');
   const iv = document.getElementById('ista-kl15-v');
-  if (!b || !bv || !i || !iv) return;
+  // The ISTA layout has no lamps, only the values.
+  if (!bv || !iv) return;
   let st = { battery: null, ignition: null, connected: false };
   try {
     st = await api('/api/state');
@@ -158,12 +159,12 @@ async function istaBannerSync() {
     /* lamps stay unknown */
   }
   // The banner may have been redrawn meanwhile.
-  if (!document.getElementById('ista-kl30')) return;
+  if (document.getElementById('ista-kl30-v') !== bv) return;
   const known = !!st.connected;
   const batOn = st.battery != null;
   const ignOn = st.ignition === true;
-  b.className = 'ista-kl-led' + (known && batOn ? ' on' : '');
-  i.className = 'ista-kl-led' + (known && ignOn ? ' on' : '');
+  if (b) b.className = 'ista-kl-led' + (known && batOn ? ' on' : '');
+  if (i) i.className = 'ista-kl-led' + (known && ignOn ? ' on' : '');
   if (!known) {
     bv.textContent = '--';
     iv.textContent = '--';

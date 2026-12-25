@@ -1,23 +1,13 @@
 /**
  * @file The description part of an ECU description file, both ways.
  *
- * Tool32 shows a job's comment, arguments and results, and the tables of a
- * file, by reading the file itself: a helper library (XTRACT32) tells it
- * where the description text and the tables are, then it reads those bytes.
- * BMWeb has the same information as exported data but not the files, so:
- *
- * - `tool32PrgFile` writes a file in the same layout that holds only the
- *   description text and the tables.
- * - `win32Xtract32` is that helper library: it answers from any file in
- *   the layout, a written one or an original.
- *
- * Layout (little-endian): the name `@EDIABAS OBJECT` at 0; at 0x84 the
- * offset of the table list, at 0x90 that of the description. The table
- * list is a count and 0x50 bytes per table: name (0x40), offset of its
- * cells, 0, columns, rows below the heading. Cells are zero-ended strings,
- * heading row first. The description is its length and then text lines
- * (`JOBNAME:`, `RESULT:`...) ended by a line feed. Everything from 0xa0 on
- * except the description's length is stored XOR 0xf7.
+ * - `tool32PrgFile` writes a file that holds only the description text and
+ *   the tables, from BMWeb's exported data.
+ * - `win32Xtract32` stands in for the XTRACT32 library, which tells Tool32
+ *   where those parts are in a file.
+ * - The description is its length and then text lines; table cells are
+ *   zero-ended strings, heading row first. Everything after the heading
+ *   except the description's length is stored under PRG_MASK.
  */
 /* exported tool32PrgFile, tool32Describe, win32Xtract32 */
 
@@ -46,12 +36,7 @@ const XTRACT_RESULT = { ok: 0, notObject: 0x66, noFile: 0x67, noTable: 400 };
  * @returns {number[]}
  */
 function prgChars(s) {
-  const out = [];
-  for (const ch of String(s)) {
-    const c = ch.codePointAt(0);
-    out.push(c < 0x100 ? c : 0x3f);
-  }
-  return out;
+  return Array.from(String(s), (ch) => winCharByte(ch.codePointAt(0)));
 }
 
 /**

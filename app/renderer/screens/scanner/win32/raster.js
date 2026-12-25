@@ -636,11 +636,9 @@ class DibSurface {
 }
 
 /**
- * Carry a surface's sharper copy along a plain copy, as the pixels went.
- * A DIB section keeps it beside its own pixels with the colour each pixel
- * had then; on the way out, a change the program made to those pixels is
- * read as one colour mapping per channel and made to the sharper copy too.
- * When the change is no such mapping, the sharper copy is dropped.
+ * Carry a surface's sharper copy along a plain copy. Changes the program made
+ * to a DIB section's pixels are applied to it as one colour mapping per
+ * channel; when they are no such mapping, the sharper copy is dropped.
  */
 function rasterFineCarry(dst, l, t, r, b, src, sx, sy) {
   const k = RgbSurface.scale;

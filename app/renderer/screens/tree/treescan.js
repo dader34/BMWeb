@@ -163,12 +163,14 @@ function ecuTreeWalkStart(chassis, hooks, deps) {
       const t = targets[i];
       const at = `${i + 1}/${targets.length}`;
       tick(`${at} ${t.label} (${t.group})`);
+      if (cancelled) break;
       let sgbd;
       try {
         sgbd = await D.resolve(t.group);
       } catch (e) {
         sgbd = null;
       }
+      if (cancelled) break;
       if (!sgbd) {
         reads.push({
           target: t.group,
@@ -192,13 +194,15 @@ function ecuTreeWalkStart(chassis, hooks, deps) {
         });
         continue;
       }
+      if (cancelled) break;
       const { job, arg } = pick;
       try {
         const d = await D.run(sgbd, job, arg);
         reads.push({
           target: t.group,
           variant: sgbd,
-          job,
+          // the report looks for the plain fault read
+          job: 'FS_LESEN',
           arg: arg || null,
           sets: (d && d.sets) || [],
         });
@@ -208,7 +212,7 @@ function ecuTreeWalkStart(chassis, hooks, deps) {
         reads.push({
           target: t.group,
           variant: sgbd,
-          job,
+          job: 'FS_LESEN',
           arg: arg || null,
           error: String((e && e.message) || e),
         });
@@ -216,7 +220,7 @@ function ecuTreeWalkStart(chassis, hooks, deps) {
       tick('');
     }
     // All failing means no cable, not a car of silent modules.
-    if (!answered && reads.length && reads.every((r) => r.error))
+    if (!cancelled && !answered && reads.length && reads.every((r) => r.error))
       throw new Error('No adapter connected');
     return { report: D.report(reads, []), lines: [], cancelled };
   })();

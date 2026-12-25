@@ -51,6 +51,7 @@ for (const f of [
   'screens/repair/data.js',
   'screens/repair/render.js',
   'screens/repair/browser.js',
+  'screens/repair/screen.js',
 ]) {
   vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, {
     filename: f,
@@ -457,6 +458,67 @@ const IDX = {
   );
   assert.strictEqual(await narrow(null, null, 'E46'), null);
   ok('the repair index narrows to the car by its own rules');
+
+  // ---- the kept state follows the vehicle ----
+  {
+    const state = vm.runInContext('repairState', ctx);
+    const docs = (...ids) => ({
+      docs: ids.map((id) => ({ id, g: '11', s: '21', title: `belt ${id}` })),
+    });
+    const both = docs(1, 2);
+    ctx.repairStateFor(both, 'E46');
+    state.query = 'belt';
+    state.browse.path = ['11'];
+    state.browse.doc = both.docs[1];
+    state.foundDoc = both.docs[0];
+    ctx.repairStateFor(both, 'E46');
+    assert.strictEqual(state.found.length, 2);
+    assert.strictEqual(state.browse.doc.id, 2);
+    ctx.repairStateFor(docs(1), 'E46');
+    assert.strictEqual(state.browse.hits.length, 1);
+    assert.strictEqual(state.browse.doc, null, 'not a document of this car');
+    assert.strictEqual(state.foundDoc.id, 1);
+    ctx.repairStateFor(docs(7), 'E39');
+    assert.strictEqual(state.browse.path, null);
+    assert.strictEqual(state.foundDoc, null);
+    assert.strictEqual(state.found.length, 1);
+    assert.strictEqual(state.found[0].id, 7);
+    ok('lists and open documents follow the vehicle');
+  }
+
+  // ---- overlapping and failed index loads ----
+  {
+    const waiting = new Map();
+    let down = false;
+    ctx.webRealFetch = (url) => {
+      const chassis = /repair\/(\w+)\/index/.exec(url)[1];
+      if (down) return Promise.reject(new Error('offline'));
+      return new Promise((r) =>
+        waiting.set(chassis, () =>
+          r({
+            ok: true,
+            json: async () => ({ docs: [{ id: chassis }] }),
+          })
+        )
+      );
+    };
+    const slow = ctx.repairIndex('E46');
+    const quick = ctx.repairIndex('E39');
+    waiting.get('E39')();
+    assert.strictEqual((await quick).docs[0].id, 'E39');
+    waiting.get('E46')();
+    assert.strictEqual((await slow).docs[0].id, 'E46');
+    assert.strictEqual((await ctx.repairIndex('E39')).docs[0].id, 'E39');
+    ok('a slow index does not replace the next chassis');
+    down = true;
+    assert.strictEqual(await ctx.repairIndex('E60'), null);
+    down = false;
+    const again = ctx.repairIndex('E60');
+    await new Promise((r) => setImmediate(r));
+    waiting.get('E60')();
+    assert.strictEqual((await again).docs[0].id, 'E60');
+    ok('a failed index is asked for again');
+  }
   console.log(`test_repair: ${passed} checks passed`);
 })().catch((e) => {
   console.error(e);

@@ -162,9 +162,8 @@ export function wiringVinDescription(hit) {
     hit.model,
     hit.body ? bodyLabel(hit.body) : '',
     hit.motor,
-    hit.prod
-      ? `${String(hit.prod).slice(0, 4)}-${String(hit.prod).slice(4, 6)}`
-      : '',
+    // a build date may be just the year
+    String(hit.prod || '').replace(/^(\d{4})(\d{2}).*$/, '$1-$2'),
   ]
     .filter(Boolean)
     .join(' · ');

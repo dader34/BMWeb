@@ -5,7 +5,7 @@
 
 /* exported ncsDummyRows, ncsDummyMan, ncsDummyVariant, ncsDummyEditor,
    ncsBindDummy */
-/* global ncsFiles, ncsSaveFiles, ncsParseMan, ncsParamHex, ncsDownload,
+/* global ncsFiles, ncsSaveFiles, NCS_NOT_STORED, ncsParseMan, ncsParamHex, ncsDownload,
    datLabel, datI18n, moduleFunctions, ncsSlots, ncsDatenFile */
 
 /**
@@ -170,7 +170,7 @@ function ncsDummyEditor(win, desc, rows, unknown, origin, canCode) {
     const optText = (o) =>
       o.label
         ? `${o.label}  (${o.name})`
-        : `${o.name}${o.hex && !/^wert_/i.test(o.name) ? `  = ${o.hex}` : ''}`;
+        : `${o.name}${o.hex && !/^(wert_|0x)/i.test(o.name) ? `  = ${o.hex}` : ''}`;
 
     const trs = rows.map((r) => {
       const tr = document.createElement('tr');
@@ -376,7 +376,7 @@ function ncsBindDummy(ctx, actions) {
     if (!result) return;
     const f = ncsFiles();
     f.man = result.man.text;
-    ncsSaveFiles(f);
+    const stored = ncsSaveFiles(f);
     log(
       `TRACE EDITOR ${desc.mod.umrsg || desc.mod.sgbd}: ${result.man.count} change(s) to FSW_PSW.MAN`
     );
@@ -391,7 +391,8 @@ function ncsBindDummy(ctx, actions) {
       `FSW_PSW.MAN: ${result.man.count} change${result.man.count === 1 ? '' : 's'} for ${String(desc.mod.umrsg || desc.mod.sgbd).toUpperCase()}.`,
       sameModule
         ? 'Code the control unit with Execute job (SG_CODIEREN).'
-        : 'Read the control unit (Process ECU), then Execute job (SG_CODIEREN).'
+        : 'Read the control unit (Process ECU), then Execute job (SG_CODIEREN).',
+      ...(stored ? [] : [NCS_NOT_STORED])
     );
   }
 

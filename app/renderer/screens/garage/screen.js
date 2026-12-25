@@ -55,11 +55,11 @@ function garageCarBits(car) {
       ? dispChassis(car.chassis)
       : car.chassis || '';
   const date =
-    car.prod && typeof etkYearMonth === 'function'
-      ? etkYearMonth(String(car.prod))
-      : '';
+    String(car.prod || '').length >= 6 && typeof etk !== 'undefined'
+      ? etk.etkYearMonth(String(car.prod))
+      : String(car.prod || '');
   const body =
-    car.body && typeof bodyLabel === 'function' ? bodyLabel(car.body) : '';
+    car.body && typeof etk !== 'undefined' ? etk.bodyLabel(car.body) : '';
   return [disp, body, car.motor, date].filter(Boolean).join(' · ');
 }
 
@@ -175,11 +175,11 @@ function garageCarCard(car) {
  * @returns {void}
  */
 function showGarageAdd() {
-  if (typeof showVinDecoder !== 'function') {
+  if (typeof etk === 'undefined') {
     showGarageAddChassis();
     return;
   }
-  showVinDecoder({
+  etk.showVinDecoder({
     eyebrow: 'Garage',
     title: 'Add a Vehicle',
     subtitle:

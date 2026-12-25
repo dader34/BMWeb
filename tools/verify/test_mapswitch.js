@@ -786,20 +786,15 @@ const notInstalled = {
   assert.ok(from4.wasUpdated && mapSwitch.isCurrentVersion(from4.mpc));
   assert.deepStrictEqual(from4.mpc, fresh6.mpc);
   assert.deepStrictEqual(from4.flash, fresh6.flash);
-  const from5 = mapSwitch.build(
-    three.flash,
-    three.mpc,
-    null,
-    [map2, map3],
-    'dsc',
-    2
-  );
-  assert.ok(from5.wasUpdated && mapSwitch.isCurrentVersion(from5.mpc));
-  const back5 = mapSwitch.storedMaps(from5.flash, from5.mpc);
-  assert.ok(sameCal(back5[0], map2) && sameCal(back5[1], map3));
   ok(
-    'generation 4 and 5 builds are recognised as earlier and replaced by the current one'
+    'a generation 4 build is recognised as earlier and replaced by the current one, byte for byte'
   );
+  // generation 5 rewrote code reads that cannot be told from stock ones
+  assert.throws(
+    () => mapSwitch.build(three.flash, three.mpc, null, [map2, map3], 'dsc', 2),
+    /cannot be undone.*stock Flash and MPC/
+  );
+  ok('a generation 5 pair is refused as the base of a current build');
 
   // room, generation 5: a map costs its r2 blocks (11 KB) plus what differs
   const same = mapSwitch._layout(map1, [map1, map1, map1, map1, map1, map1]);
@@ -1060,6 +1055,23 @@ const notInstalled = {
       b2.log.some((l) => /stock instructions put back at the 6/.test(l))
     );
     assert.ok(sameCal(mapSwitch.storedMaps(b2.flash, b2.mpc)[0], mB));
+    // the Flash of one build with the MPC of another is refused
+    assert.strictEqual(mapSwitch.blockedReason(b.flash, b.mpc), null);
+    assert.strictEqual(mapSwitch.blockedReason(b2.flash, b2.mpc), null);
+    for (const [f, m] of [
+      [b.flash, b2.mpc],
+      [b2.flash, b.mpc],
+    ]) {
+      assert.match(
+        mapSwitch.blockedReason(f, m),
+        /not from the same map-switch build/
+      );
+      assert.throws(
+        () => mapSwitch.build(f, m, null, [mB, mB], 'dsc', 4),
+        /not from the same map-switch build/
+      );
+    }
+    ok('a Flash and an MPC of two different builds are refused as a pair');
     // a value read in a way no stub can take over is reported, and stays map 1's
     const mpcF = Uint8Array.from(mpc);
     w32(mpcF, SYN_CODE + 40, 0xc0220a54); // lfs f1, 0xA54(r2) -> 0x8A44 in place of the blr
@@ -1078,6 +1090,39 @@ const notInstalled = {
     ok(
       'load sites: found by the scan, patched with a stub and a values table each, read back, restored when no longer needed, the unswitchable told'
     );
+  }
+
+  // the calibration CRC word is map 1's on every map: the DME sums map 1
+  {
+    const { flash, mpc } = syntheticPair();
+    const mpcC = Uint8Array.from(mpc);
+    w32(mpcC, SYN_CODE + 40, 0x3d80ffe4); // lis r12, 0xFFE4
+    w32(mpcC, SYN_CODE + 44, 0x818c0100); // lwz r12, 0x100(r12) -> the CRC word
+    for (let k = 48; k <= 64; k += 4) w32(mpcC, SYN_CODE + k, 0x4e800020);
+    assert.strictEqual(
+      mapSwitch._scanSites(flash, mpcC).sites.get(0x100)[0].at,
+      SYN_CODE + 44,
+      'the scan sees the load of the CRC word'
+    );
+    const map1 = flash.slice(0x40000, 0x5d000);
+    const mC = Uint8Array.from(map1);
+    for (let i = 0x100; i < 0x104; i++) mC[i] ^= 0xa5; // its own CRC
+    mC[0x8a3c] ^= 0xff;
+    const b = mapSwitch.build(flash, mpcC, null, [mC], 'dsc', 4);
+    assert.strictEqual(
+      r32(b.mpc, SYN_CODE + 44),
+      0x818c0100,
+      'the CRC load is left as it was'
+    );
+    assert.notStrictEqual(r32(b.mpc, SYN_CODE + 4), 0xa1620a4c);
+    const dir = mapSwitch._readSites(b.flash.subarray(mapSwitch._SITES));
+    assert.ok(!dir.scalars.some((x) => x.offset < 0x104 && x.offset >= 0xfd));
+    assert.strictEqual(
+      r16(b.flash, mapSwitch._HEADER + 0x400 + 2),
+      0xffff,
+      'the chunk holding the CRC word is not stored'
+    );
+    ok("the calibration CRC word is never switched: every map reads map 1's");
   }
 
   const fewer = syntheticPair();

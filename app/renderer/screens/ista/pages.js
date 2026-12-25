@@ -262,9 +262,7 @@ function istaDetailColumns(car, etk, read) {
         : '';
   // Same formatting as the header line.
   const asc = (v) => (typeof istaAscii === 'function' ? istaAscii(v) : v);
-  const body = asc(
-    typeof bodyLabel === 'function' ? bodyLabel(e.body || c.body) : e.body
-  );
+  const body = asc(istaBodyLabel(e.body || c.body));
   const series =
     typeof istaSeries === 'function'
       ? istaSeries(e.model || c.model || '')

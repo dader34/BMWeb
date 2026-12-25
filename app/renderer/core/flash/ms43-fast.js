@@ -4,9 +4,10 @@
  * erases and writes flash through them at 125000 baud. Nothing is installed.
  * The DME side is built by ms43-emu tools/ffbody.py.
  *
- * - Send the unlock bytes only when the DME's first unlock reply is a known boot block.
+ * - Send unlock bytes only for a DME whose unlock is known and whose boot code is the known one.
  * - Never erase or write below 0x10000 (the boot block), except the ISN sector through writeIsnSector.
  * - A write keeps the program and calibration end marks, or the DME will not start.
+ * - Never restart the DME while an ISN sector rewrite is open: the sector holds boot code.
  */
 /* exported ms43Fast */
 
@@ -38,6 +39,27 @@ const M43_MARKS = {
 
 const M43_READ_CHUNK = 2048;
 const M43_WRITE_CHUNK = 240;
+/** The sector that ends in the program's end mark; the boot block starts no program without it. */
+const M43_MARK_SECTOR = 0x60000;
+const M43_FLASH_END = 0x80000;
+
+/**
+ * The order to rewrite sectors from `start` to the end of flash.
+ * The end-mark sector is erased first and written last, so a write cut
+ * short leaves the DME answering from its boot block.
+ * @param {number} start - a sector start, 0x10000 or above
+ * @returns {Array<{at: number, erase: boolean, write: boolean}>}
+ */
+function m43WriteOrder(start) {
+  const steps = [];
+  const held = start <= M43_MARK_SECTOR;
+  if (held) steps.push({ at: M43_MARK_SECTOR, erase: true, write: false });
+  for (let at = start; at < M43_FLASH_END; at += M43_SECTOR)
+    if (!held || at !== M43_MARK_SECTOR)
+      steps.push({ at, erase: true, write: true });
+  if (held) steps.push({ at: M43_MARK_SECTOR, erase: false, write: true });
+  return steps;
+}
 const M43_VERIFY_CHUNK = 0x8000;
 /** Largest internal-RAM write per frame. */
 const M43_IRAM_FRAME = 0x76;
@@ -47,15 +69,85 @@ const M43_TOKEN_AT = 0x3fe8;
 const M43_TOKEN_LEN = 6;
 const M43_HELLO = [0x34, 0x33, 0x51, 0x46]; // '43QF'
 
-/** Boot blocks whose unlock bytes are known: first unlock reply -> unlock bytes. */
+/** DMEs whose unlock is built in: serial, the service request's reply, unlock bytes. */
 const M43_KNOWN_BOOT = [
-  { reply: [0xb4, 0x77, 0x4d, 0xc0], unlock: [0x54, 0x23, 0x7d, 0xb2] },
+  {
+    serial: '303030343237323233373337',
+    reply: [0xb4, 0x77, 0x4d, 0xc0],
+    unlock: [0x54, 0x23, 0x7d, 0xb2],
+  },
+];
+/** The DME's serial number in its boot block, 12 characters; reads give it out. */
+const M43_SERIAL_AT = 0x3f64;
+const M43_SERIAL_LEN = 12;
+/** A DME's own reply and unlock bytes, 4 each; the stock read job hides them. */
+const M43_UNLOCK_AT = 0x3f5c;
+/** The boot code the loader is built for: its length from 0 and its SHA-256. */
+const M43_BOOT_CODE_LEN = 0x3c40;
+const M43_BOOT_CODE_SHA256 =
+  '5929ad95c316b944c28e340319d0aa5faa7aa89fa46fd367e423a9cb2abe3d10';
+/** Bytes per stock read while checking the boot code. */
+const M43_BOOT_READ = 0x78;
+/** The program's measurement telegram job: define, read and clear. */
+const M43_TELEGRAM = 0x0b;
+/** Bytes one telegram read returns. */
+const M43_TELEGRAM_CELLS = 8;
+
+const m43Be32 = (v) => [
+  (v >>> 24) & 255,
+  (v >> 16) & 255,
+  (v >> 8) & 255,
+  v & 255,
 ];
 
 /** The unlock opens about 9 s after the DME's last reset. */
 const M43_GATE_MS = 10000;
 /** When this page last reset the DME, ms. */
 let m43LastReset = 0;
+
+// ---- open ISN sector rewrite ----
+// - Keep the image from the erase until verify passes, and rewrite only from it.
+const M43_REWRITE_KEY = 'bmweb-ms43-isn-rewrite-open';
+const M43_REWRITE_TRIES = 3;
+/** undefined until loaded from storage; null when none is open. */
+let m43Rewrite;
+
+/** The sector image of the open rewrite, or null. @returns {Uint8Array|null} */
+function m43RewriteOpen() {
+  if (m43Rewrite !== undefined) return m43Rewrite;
+  m43Rewrite = null;
+  try {
+    const raw = atob(localStorage.getItem(M43_REWRITE_KEY) || '');
+    if (raw.length === M43_ISN_SECTOR_LEN)
+      m43Rewrite = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  } catch (e) {
+    // no storage or bad record
+  }
+  return m43Rewrite;
+}
+
+/** Record the sector as it will be written; call right before its erase. */
+function m43RewriteBegin(data) {
+  m43Rewrite = Uint8Array.from(data);
+  try {
+    localStorage.setItem(
+      M43_REWRITE_KEY,
+      btoa(Array.from(data, (b) => String.fromCharCode(b)).join(''))
+    );
+  } catch (e) {
+    // storage unavailable: kept in memory only
+  }
+}
+
+/** Close the open rewrite record. */
+function m43RewriteEnd() {
+  m43Rewrite = null;
+  try {
+    localStorage.removeItem(M43_REWRITE_KEY);
+  } catch (e) {
+    // nothing was stored
+  }
+}
 
 const M43_NAK = {
   1: 'that area may not be written',
@@ -126,12 +218,118 @@ function m43HasMark(flash, at) {
 }
 
 class Ms43Nak extends Error {}
+/** The DME's unlock is not known here: it has to be read once first. */
+class Ms43NoUnlock extends Error {}
+
+/** Settings key of the unlocks read from DMEs: [{reply, unlock}] as hex. */
+const M43_UNLOCKS_KEY = 'ms43Unlocks';
+const m43Hex8 = (a) =>
+  Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('');
+const m43Unhex = (t) =>
+  (String(t).match(/[0-9a-f]{2}/gi) || []).map((x) => parseInt(x, 16));
+
+/** @returns {Array<{serial: string, reply: number[], unlock: number[]}>} The saved unlocks. */
+function m43SavedUnlocks() {
+  if (typeof Settings === 'undefined') return [];
+  const list = Settings.get(M43_UNLOCKS_KEY, []);
+  return (Array.isArray(list) ? list : [])
+    .map((u) => ({
+      serial: String(u.serial || ''),
+      reply: m43Unhex(u.reply),
+      unlock: m43Unhex(u.unlock),
+    }))
+    .filter((u) => u.reply.length === 4 && u.unlock.length === 4);
+}
+
+/**
+ * Keeps a DME's unlock for later sessions.
+ * @param {{serial: string, reply: number[], unlock: number[]}} pair
+ */
+function m43SaveUnlock(pair) {
+  if (typeof Settings === 'undefined') return;
+  const reply = m43Hex8(pair.reply);
+  const rest = (Settings.get(M43_UNLOCKS_KEY, []) || []).filter(
+    (u) => u.reply !== reply
+  );
+  Settings.set(M43_UNLOCKS_KEY, [
+    ...rest,
+    { serial: pair.serial || '', reply, unlock: m43Hex8(pair.unlock) },
+  ]);
+}
+
+/**
+ * Whether the unlock of the DME with this serial is known here.
+ * @param {ArrayLike<number>} serial - the 12 bytes at M43_SERIAL_AT
+ * @returns {boolean}
+ */
+function m43UnlockKnown(serial) {
+  const hex = m43Hex8(serial);
+  return [...M43_KNOWN_BOOT, ...m43SavedUnlocks()].some(
+    (u) => u.serial === hex
+  );
+}
+
+/**
+ * Reads bytes through the DME's measurement telegram, which also shows the
+ * boot block bytes a stock read returns as FF. Reads only.
+ * @param {{ask: (payload: number[]) => Promise<?ArrayLike<number>>}} io
+ * @param {number} at - chip offset
+ * @param {number} n - at most M43_TELEGRAM_CELLS
+ * @returns {Promise<?number[]>} null when the DME refuses the telegram
+ */
+async function m43ReadCells(io, at, n) {
+  const cells = [];
+  for (let i = 0; i < n; i++) cells.push(0x00, ...m43Be32(at + i));
+  if (!(await io.ask([M43_TELEGRAM, 0x01, n, ...cells]))) return null;
+  let got;
+  try {
+    got = await io.ask([M43_TELEGRAM, 0x00]);
+  } finally {
+    await io.ask([M43_TELEGRAM, 0xff]);
+  }
+  return got && got.length === n ? Array.from(got) : null;
+}
+
+/**
+ * The DME's own unlock, read through its measurement telegram. Checks the
+ * boot code first. Reads only.
+ * @param {{read: (at: number, n: number) => Promise<ArrayLike<number>>,
+ *   ask: (payload: number[]) => Promise<?ArrayLike<number>>}} io - a stock
+ *   read of boot block bytes, and a request whose answer is its data bytes
+ *   or null when refused
+ * @param {(text: string) => void} [step]
+ * @returns {Promise<?{serial: string, reply: number[], unlock: number[]}>} null when the DME gives none
+ */
+async function m43ReadUnlock(io, step = () => {}) {
+  const got = await m43ReadCells(io, M43_UNLOCK_AT, M43_TELEGRAM_CELLS);
+  if (!got || got.every((b) => b === 0xff)) return null;
+  step('Checking the boot code');
+  const code = new Uint8Array(M43_BOOT_CODE_LEN);
+  for (let at = 0; at < code.length; at += M43_BOOT_READ) {
+    const n = Math.min(M43_BOOT_READ, code.length - at);
+    code.set(await io.read(at, n), at);
+    step(
+      `Checking the boot code ${Math.floor(((at + n) * 100) / code.length)}%`
+    );
+  }
+  const sum = new Uint8Array(await crypto.subtle.digest('SHA-256', code));
+  if (m43Hex8(sum) !== M43_BOOT_CODE_SHA256)
+    throw new Error(
+      "This DME's boot code is not the one the fast flasher is built for, so it was left alone."
+    );
+  const serial = m43Hex8(await io.read(M43_SERIAL_AT, M43_SERIAL_LEN));
+  return { serial, reply: got.slice(0, 4), unlock: got.slice(4, 8) };
+}
 
 /**
  * The fast flasher over the browser's cable (Web Serial or a gateway).
  * @param {object} bus - webBus
- * @param {{onStep?: (text: string) => void, onEnter?: (share: number) => void}} [opts] -
- *   onEnter: how far starting the flasher has got, 0 to 1
+ * @param {{onStep?: (text: string) => void, onEnter?: (share: number) => void,
+ *   onTrace?: (text: string) => void,
+ *   unlocks?: () => Array<{reply: number[], unlock: number[]}>,
+ *   onUnlock?: (pair: {reply: number[], unlock: number[]}) => void}} [opts] -
+ *   onEnter: how far starting the flasher has got, 0 to 1; unlocks and
+ *   onUnlock replace the saved unlocks in Settings
  */
 function m43Link(bus, opts = {}) {
   const step = opts.onStep || (() => {});
@@ -150,6 +348,9 @@ function m43Link(bus, opts = {}) {
     await bus.reopen({ baudRate, dataBits: 8, stopBits: 1, parity: 'even' });
     rx = [];
   };
+
+  /** What the session is doing, for error messages. */
+  let phase = 'starting';
 
   /** Read until `done(rx)` gives a length, after the echo of `sent`. */
   async function collect(sent, timeoutMs, total) {
@@ -172,12 +373,13 @@ function m43Link(bus, opts = {}) {
         }
       }
       if (Date.now() >= deadline) {
+        const got = rx.length ? hex(rx.slice(0, 24)) : 'nothing';
         const what = echo
-          ? 'no echo from the cable'
+          ? `no echo from the cable (received ${got})`
           : rx.length
-            ? `an incomplete answer: ${hex(rx.slice(0, 24))}`
+            ? `an incomplete answer: ${got}`
             : 'no answer';
-        throw new Error(`MS43: ${what}`);
+        throw new Error(`MS43: ${what}, while ${phase}`);
       }
       const { value, done } = await bus.readSome(deadline);
       if (done) throw new Error('MS43: the port closed');
@@ -185,12 +387,27 @@ function m43Link(bus, opts = {}) {
     }
   }
 
+  const trace = opts.onTrace || (() => {});
+  const head = (a) => hex(a.slice(0, 12)) + (a.length > 12 ? ' ..' : '');
+
+  /** Sends a frame and collects its answer, tracing both. */
+  async function exchange(f, timeoutMs, total) {
+    rx = [];
+    await bus.writer.write(f);
+    try {
+      const r = await collect(f, timeoutMs, total);
+      trace(`${head(Array.from(f))}  ->  ${head(r)}`);
+      return r;
+    } catch (e) {
+      trace(`${head(Array.from(f))}  ->  ${e.message}`);
+      throw e;
+    }
+  }
+
   /** A stock DS2 job: status byte and data. */
   async function ds2(payload, timeoutMs = 1500) {
     const f = m43Frame(payload);
-    rx = [];
-    await bus.writer.write(f);
-    const r = await collect(f, timeoutMs, (b) => (b.length >= 2 ? b[1] : 0));
+    const r = await exchange(f, timeoutMs, (b) => (b.length >= 2 ? b[1] : 0));
     return { status: r[2], data: r.slice(3, r.length - 1), raw: r };
   }
 
@@ -206,9 +423,7 @@ function m43Link(bus, opts = {}) {
   /** A flasher service; the reply payload after the ACK byte. */
   async function svc(payload, timeoutMs = 2000) {
     const f = m43Frame(payload);
-    rx = [];
-    await bus.writer.write(f);
-    const r = await collect(f, timeoutMs, (b) =>
+    const r = await exchange(f, timeoutMs, (b) =>
       wide
         ? b.length >= 4 && b[1] === 0
           ? (b[2] << 8) | b[3]
@@ -247,9 +462,15 @@ function m43Link(bus, opts = {}) {
 
   /** Sends WRITE frames; the callers check the address. */
   async function send(off, data, o = {}) {
+    // Erase on its own: the DME cannot take data while a sector erases.
+    if (o.eraseFirst) {
+      phase = 'erasing a sector';
+      await svc([M43_SVC.ERASE, ...m43Be24(off)], 30000);
+    }
+    phase = 'writing flash';
     for (let at = 0; at < data.length; at += M43_WRITE_CHUNK) {
       const k = data.subarray(at, at + M43_WRITE_CHUNK);
-      const len = k.length | (o.eraseFirst && at === 0 ? 0x8000 : 0);
+      const len = k.length;
       await svc(
         [
           M43_SVC.WRITE,
@@ -258,10 +479,74 @@ function m43Link(bus, opts = {}) {
           ...k,
           ...m43Be16(m43Sum16(k)),
         ],
-        o.eraseFirst && at === 0 ? 15000 : 3000
+        3000
       );
       if (o.onBytes) o.onBytes(at + k.length);
     }
+  }
+
+  /** Read flash. @param {number} off @param {number} n @param {(done: number) => void} [onBytes] */
+  async function read(off, n, onBytes) {
+    const out = new Uint8Array(n);
+    phase = 'reading flash';
+    for (let at = 0; at < n; at += M43_READ_CHUNK) {
+      const k = Math.min(M43_READ_CHUNK, n - at);
+      const r = await svc(
+        [M43_SVC.READ, ...m43Be24(off + at), ...m43Be16(k)],
+        3000
+      );
+      if (r.length !== k) throw new Error('MS43: a read came back short');
+      out.set(r, at);
+      if (onBytes) onBytes(at + k);
+    }
+    return out;
+  }
+
+  /** Check flash against data by its word sum. */
+  async function verify(off, data) {
+    for (let at = 0; at < data.length; at += M43_VERIFY_CHUNK) {
+      const k = data.subarray(at, at + M43_VERIFY_CHUNK);
+      await svc(
+        [
+          M43_SVC.VERIFY,
+          ...m43Be24(off + at),
+          ...m43Be16(k.length),
+          ...m43Be16(m43Sum16(k)),
+        ],
+        5000
+      );
+    }
+  }
+
+  /**
+   * Erase and write the whole ISN sector from the kept image until it verifies.
+   * @throws {Error} With `rewriteOpen` set when the sector is left part-written.
+   */
+  async function rewriteIsnSector(image, onBytes) {
+    m43RewriteBegin(image);
+    let last = null;
+    for (let attempt = 1; attempt <= M43_REWRITE_TRIES; attempt++) {
+      try {
+        await send(0, image, {
+          eraseFirst: true,
+          onBytes: (n) => onBytes && onBytes(n, image.length),
+        });
+        await verify(0, image);
+        m43RewriteEnd();
+        return;
+      } catch (e) {
+        last = e;
+        step(
+          `The ISN sector write did not finish (${e.message}); try ${attempt} of ${M43_REWRITE_TRIES}`
+        );
+      }
+    }
+    throw Object.assign(
+      new Error(
+        `The DME's ISN sector, which also holds its boot code, is only part-written (${last.message}). The DME was not restarted and waits in the flasher: keep the ignition on and run the same write again; it finishes from the image it kept.`
+      ),
+      { rewriteOpen: true }
+    );
   }
 
   return {
@@ -270,6 +555,34 @@ function m43Link(bus, opts = {}) {
      * @param {object} blob - ms43FastBlob
      */
     async enter(blob) {
+      // A flasher left running holds a part-written ISN sector: finish that first.
+      if (m43RewriteOpen()) {
+        step('Looking for the flasher left running');
+        await reopen(M43_FAST_BAUD);
+        wide = true;
+        let hello = null;
+        try {
+          hello = await svc([M43_SVC.HELLO, 0, 0, 0], 1000);
+        } catch (e) {
+          // not running: the DME is entered from its own software below
+        }
+        if (hello && M43_HELLO.every((b, i) => hello[i] === b)) {
+          const image = m43RewriteOpen();
+          // Flash only clears bits: this DME's part-written sector still holds every 1 of its image.
+          const chip = await read(0, image.length);
+          if (!chip.every((b, i) => (b & image[i]) === image[i]))
+            throw Object.assign(
+              new Error(
+                "A DME is waiting in the fast flasher, but the ISN sector image kept from the interrupted write is not this DME's. Nothing was written and the DME was not restarted."
+              ),
+              { rewriteOpen: true }
+            );
+          step('Finishing the interrupted ISN sector write');
+          await rewriteIsnSector(image);
+          entered(1);
+          return { version: hello[4], resumed: true };
+        }
+      }
       await reopen(M43_BAUD);
       wide = false;
       const gateIn = m43LastReset + M43_GATE_MS - Date.now();
@@ -279,6 +592,7 @@ function m43Link(bus, opts = {}) {
         );
         await sleep(gateIn);
       }
+      phase = 'reading the DME before the unlock';
       step('Reading the DME token');
       let token = null;
       for (let i = 0; !token; i++) {
@@ -289,6 +603,30 @@ function m43Link(bus, opts = {}) {
           await sleep(1000);
         }
       }
+      // Before the service request: nothing may come between it and the unlock.
+      const known = [...M43_KNOWN_BOOT, ...(opts.unlocks || m43SavedUnlocks)()];
+      const serial = await job06(M43_SERIAL_AT, M43_SERIAL_LEN);
+      const own = known.some((k) => k.serial === m43Hex8(serial))
+        ? null
+        : await m43ReadUnlock(
+            {
+              read: job06,
+              ask: async (p) => {
+                const r = await ds2(p);
+                return r.status === 0xa0 ? r.data : null;
+              },
+            },
+            step
+          );
+      if (
+        own &&
+        !known.some((k) => k.reply.every((b, i) => own.reply[i] === b))
+      ) {
+        known.push(own);
+        (opts.onUnlock || m43SaveUnlock)(own);
+        step("Kept this DME's fast flasher unlock");
+      }
+      phase = 'asking for service mode';
       let fc = null;
       for (let attempt = 1; attempt <= 2 && !fc; attempt++) {
         const r = await ds2([0x90, 0xfc, 0, 0, 0]).catch(() => null);
@@ -303,17 +641,17 @@ function m43Link(bus, opts = {}) {
           await sleep(M43_GATE_MS);
         }
       }
-      const boot = M43_KNOWN_BOOT.find((k) =>
-        k.reply.every((b, i) => fc[i] === b)
-      );
+      const boot = known.find((k) => k.reply.every((b, i) => fc[i] === b));
       if (!boot)
-        throw new Error(
-          `This DME's boot block (${hex(fc)}) is not one the fast flasher knows, so it was left alone.`
+        throw new Ms43NoUnlock(
+          `The fast flasher's unlock for this DME (${hex(fc)}) is not known yet, so it was left alone.`
         );
+      phase = 'sending the unlock';
       const unlock = await ds2([0x90, ...boot.unlock]);
       if (unlock.status !== 0xa0)
         throw new Error('The DME refused the service unlock');
       entered(0.2);
+      phase = 'writing the loader to RAM';
       step('Uploading the loader');
       // Magic 'MT', a nonzero record, the token, 'MT': what the call checks.
       const mt = [0x4d, 0x54];
@@ -346,6 +684,7 @@ function m43Link(bus, opts = {}) {
         entered(0.2 + (0.3 * (i + M43_IRAM_FRAME)) / loader.length);
       }
       await blind([0x53, 0xfc, 0, 0, 0, 0, 0, 0, 0, 0, 0], 300);
+      phase = 'sending the flasher to the loader';
       step('Uploading the flasher');
       const flasher = m43Hex(blob.flasher);
       for (let i = 0; i < flasher.length; i += M43_WRITE_CHUNK) {
@@ -360,38 +699,43 @@ function m43Link(bus, opts = {}) {
       }
       await blind([M43_SVC.RESET, ...m43Be24(blob.flasherAt)], 200);
       wide = true;
+      phase = 'greeting the flasher at 9600 baud';
       const hello = await svc([M43_SVC.HELLO, 0, 0, 0]);
       if (!M43_HELLO.every((b, i) => hello[i] === b))
         throw new Error(`MS43: the flasher did not start (${hex(hello)})`);
+      phase = 'asking for 125000 baud';
       await svc([M43_SVC.SET_BAUD, 0, 0, 0, M43_FAST_BG]);
       await reopen(M43_FAST_BAUD);
+      phase = 'greeting the flasher at 125000 baud';
       await svc([M43_SVC.HELLO, 0, 0, 0]);
+      phase = 'checking that the flasher reads flash';
+      const seen = await svc(
+        [M43_SVC.READ, ...m43Be24(M43_TOKEN_AT), ...m43Be16(M43_TOKEN_LEN)],
+        3000
+      );
+      if (!token.every((b, i) => seen[i] === b))
+        throw new Error(
+          `MS43: the flasher does not read this DME's flash (${hex(seen)}), so nothing was read or written`
+        );
+      phase = 'running at 125000 baud';
+      // The kept image is done with once a DME holds it whole; another DME's is kept.
+      const kept = m43RewriteOpen();
+      if (kept) {
+        const chip = await read(0, kept.length);
+        if (chip.every((b, i) => b === kept[i])) m43RewriteEnd();
+      }
       entered(1);
       step(`Fast flasher running at ${M43_FAST_BAUD} baud`);
       return { version: hello[4] };
     },
 
-    /** Read flash. @param {number} off @param {number} n @param {(done: number) => void} [onBytes] */
-    async read(off, n, onBytes) {
-      const out = new Uint8Array(n);
-      for (let at = 0; at < n; at += M43_READ_CHUNK) {
-        const k = Math.min(M43_READ_CHUNK, n - at);
-        const r = await svc(
-          [M43_SVC.READ, ...m43Be24(off + at), ...m43Be16(k)],
-          3000
-        );
-        if (r.length !== k) throw new Error('MS43: a read came back short');
-        out.set(r, at);
-        if (onBytes) onBytes(at + k);
-      }
-      return out;
-    },
+    read,
 
     /** Erase the 64 KB sector at `off`. */
     async erase(off) {
       if (off < M43_BOOT_END)
         throw new Error('MS43: the boot block is never erased');
-      await svc([M43_SVC.ERASE, ...m43Be24(off)], 15000);
+      await svc([M43_SVC.ERASE, ...m43Be24(off)], 30000);
     },
 
     /**
@@ -428,41 +772,27 @@ function m43Link(bus, opts = {}) {
       }
       if (lo < 0) return false;
       if (erase) {
-        await send(0, next, {
-          eraseFirst: true,
-          onBytes: (n) => onBytes && onBytes(n, next.length),
-        });
-      } else {
-        lo &= ~1;
-        hi = (hi + 2) & ~1;
-        await send(lo, next.subarray(lo, hi), {
-          onBytes: (n) => onBytes && onBytes(n, hi - lo),
-        });
+        await rewriteIsnSector(next, onBytes);
+        return true;
       }
-      await this.verify(0, next);
-      return erase;
+      lo &= ~1;
+      hi = (hi + 2) & ~1;
+      await send(lo, next.subarray(lo, hi), {
+        onBytes: (n) => onBytes && onBytes(n, hi - lo),
+      });
+      await verify(0, next);
+      return false;
     },
 
-    /** Check flash against data by its word sum. */
-    async verify(off, data) {
-      for (let at = 0; at < data.length; at += M43_VERIFY_CHUNK) {
-        const k = data.subarray(at, at + M43_VERIFY_CHUNK);
-        await svc(
-          [
-            M43_SVC.VERIFY,
-            ...m43Be24(off + at),
-            ...m43Be16(k.length),
-            ...m43Be16(m43Sum16(k)),
-          ],
-          5000
-        );
-      }
-    },
+    verify,
 
     /** Restart the DME's own software and hand the cable back. */
     async leave() {
       try {
-        if (wide) {
+        // Never restart a DME whose ISN sector is part-written.
+        if (wide && m43RewriteOpen())
+          step('The DME stays in the flasher: its ISN sector is part-written');
+        else if (wide) {
           await svc([M43_SVC.RESET, 0, 0, 0], 1500);
           m43LastReset = Date.now();
         }
@@ -511,6 +841,8 @@ function m43Find(hay, needle) {
 }
 
 const ms43Fast = {
+  readCells: m43ReadCells,
+  writeOrder: m43WriteOrder,
   PROGRAM: M43_PROGRAM,
   PROGRAM_LEN: M43_PROGRAM_LEN,
   CAL: M43_CAL,
@@ -528,6 +860,14 @@ const ms43Fast = {
   frame: m43Frame,
   hasMark: m43HasMark,
   link: m43Link,
+  rewriteOpen: m43RewriteOpen,
+  SVC: M43_SVC,
+  NoUnlock: Ms43NoUnlock,
+  SERIAL_AT: M43_SERIAL_AT,
+  SERIAL_LEN: M43_SERIAL_LEN,
+  unlockKnown: m43UnlockKnown,
+  readUnlock: m43ReadUnlock,
+  saveUnlock: m43SaveUnlock,
   Nak: Ms43Nak,
 };
 

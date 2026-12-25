@@ -33,6 +33,13 @@ const ODBC = {
   nts: -3,
   nullData: -1,
 };
+/** SQLSTATE of a text cut to its buffer, and the message with it. */
+const ODBC_CUT = {
+  state: '01004',
+  text: '[BMWeb][SQLite] String data, right truncated',
+};
+/** A quoted text or name in SQL; a doubled quote stays inside. */
+const ODBC_QUOTED = /('(?:[^']|'')*'|"(?:[^"]|"")*")/;
 
 /**
  * Install odbc32.dll and odbccp32.dll.
@@ -62,13 +69,27 @@ function win32Odbc(host, opts) {
     if (n === ODBC.nts || n < 0) return host.str(p);
     return decoder.decode(m.read(p, n));
   };
+  /** The object behind a handle; a new call on it drops its last error. */
+  const use = (h) => {
+    const o = handles.get(h);
+    if (o) o.err = null;
+    return o;
+  };
+  /** A size argument's 16 bits, signed. */
+  const s16 = (v) => (v << 16) >> 16;
   const seqs = new Map();
+  /** Change the SQL outside its quoted parts. */
+  const outsideQuotes = (sql, change) =>
+    sql
+      .split(ODBC_QUOTED)
+      .map((part, i) => (i % 2 ? part : change(part)))
+      .join('');
   /** Oracle SQL to SQLite. */
   const translate = (sql) => {
-    let s = sql.replace(/\s+/g, ' ').trim();
+    let s = outsideQuotes(sql, (p) => p.replace(/\s+/g, ' ')).trim();
     const seq = /^SELECT (\w+)\.NEXTVAL FROM DUAL$/i.exec(s);
     if (seq) return { seq: seq[1].toUpperCase() };
-    s = s.replace(/\bFROM DUAL\b/gi, '');
+    s = outsideQuotes(s, (p) => p.replace(/\bFROM DUAL\b/gi, ''));
     // the program's work tables live for the session only
     const made = /^CREATE TABLE (\w+)/i.exec(s);
     if (made)
@@ -84,7 +105,10 @@ function win32Odbc(host, opts) {
     return ODBC.error;
   };
 
-  /** Write one value into a bound column buffer. */
+  /**
+   * Write one value into a bound column buffer.
+   * @returns {boolean|undefined} true when a text was cut to its buffer
+   */
   const putValue = (b, v) => {
     if (v === null || v === undefined) {
       if (b.len) m.w32(b.len, ODBC.nullData);
@@ -100,7 +124,7 @@ function win32Odbc(host, opts) {
           m.w8(b.ptr + k, 0);
         }
         if (b.len) m.w32(b.len, bytes.length);
-        return;
+        return bytes.length >= b.max;
       }
       case 4: // SQL_C_LONG
       case -16:
@@ -234,8 +258,11 @@ function win32Odbc(host, opts) {
   const fetch = (o) => {
     if (!o.rows || o.at >= o.rows.length) return ODBC.noData;
     const row = o.rows[o.at++];
-    for (const [col, b] of o.binds) putValue(b, row[col - 1]);
-    return ODBC.ok;
+    let cut = false;
+    for (const [col, b] of o.binds) if (putValue(b, row[col - 1])) cut = true;
+    if (!cut) return ODBC.ok;
+    o.err = ODBC_CUT;
+    return ODBC.info;
   };
 
   host.define('odbc32.dll', {
@@ -258,7 +285,7 @@ function win32Odbc(host, opts) {
     '#4': [
       6,
       (h, col, type, ptr, max, len) => {
-        const o = handles.get(h);
+        const o = use(h);
         if (!o) return ODBC.invalid;
         if (ptr) o.binds.set(col, { type: (type << 16) >> 16, ptr, max, len });
         else o.binds.delete(col);
@@ -288,19 +315,22 @@ function win32Odbc(host, opts) {
       (env, dbc, stmt, state, native, msg, max, plen) => {
         const o = handles.get(stmt) || handles.get(dbc) || handles.get(env);
         if (!o || !o.err) return ODBC.noData;
+        const size = s16(max);
+        if (size < 0) return ODBC.error;
+        const { text } = o.err;
         host.putStr(state, o.err.state, 6);
         if (native) m.w32(native, 1);
-        if (msg) host.putStr(msg, o.err.text, max);
-        if (plen) m.w16(plen, o.err.text.length);
+        if (msg) host.putStr(msg, text, size);
+        if (plen) m.w16(plen, text.length);
         o.err = null;
-        return ODBC.ok;
+        return msg && text.length >= size ? ODBC.info : ODBC.ok;
       },
     ],
     // SQLExecDirect
     '#11': [
       3,
       function* (h, sql, n) {
-        const o = handles.get(h);
+        const o = use(h);
         if (!o) return ODBC.invalid;
         o.sql = sqlStr(sql, n);
         return yield* execute(o);
@@ -310,7 +340,7 @@ function win32Odbc(host, opts) {
     '#12': [
       1,
       function* (h) {
-        const o = handles.get(h);
+        const o = use(h);
         return o ? yield* execute(o) : ODBC.invalid;
       },
     ],
@@ -318,7 +348,7 @@ function win32Odbc(host, opts) {
     '#13': [
       1,
       (h) => {
-        const o = handles.get(h);
+        const o = use(h);
         return o ? fetch(o) : ODBC.invalid;
       },
     ],
@@ -330,7 +360,7 @@ function win32Odbc(host, opts) {
     '#16': [
       2,
       (h, opt) => {
-        const o = handles.get(h);
+        const o = use(h);
         if (!o) return ODBC.invalid;
         // close, drop, unbind, reset parameters
         if (opt === 0) o.rows = null;
@@ -344,7 +374,7 @@ function win32Odbc(host, opts) {
     '#19': [
       3,
       (h, sql, n) => {
-        const o = handles.get(h);
+        const o = use(h);
         if (!o) return ODBC.invalid;
         o.sql = sqlStr(sql, n);
         o.rows = null;
@@ -356,6 +386,7 @@ function win32Odbc(host, opts) {
       5,
       (h, type, ptr, max, plen) => {
         log('ODBC GetInfo ' + type);
+        const o = use(h);
         const text = {
           6: 'BMWEB.DLL',
           7: '02.50.0000',
@@ -364,8 +395,13 @@ function win32Odbc(host, opts) {
           10: '02.50',
         }[type];
         if (text !== undefined) {
-          if (ptr) host.putStr(ptr, text, max);
+          const size = s16(max);
+          if (ptr) host.putStr(ptr, text, size);
           if (plen) m.w16(plen, text.length);
+          if (ptr && text.length >= size) {
+            if (o) o.err = ODBC_CUT;
+            return ODBC.info;
+          }
         } else {
           if (ptr && max >= 4) m.w32(ptr, 0);
           else if (ptr) m.w16(ptr, 0);
@@ -383,11 +419,13 @@ function win32Odbc(host, opts) {
     '#59': [
       5,
       (h, kind, irow, pcrow, status) => {
-        const o = handles.get(h);
+        const o = use(h);
         if (!o) return ODBC.invalid;
         const r = fetch(o);
-        if (pcrow) m.w32(pcrow, r === ODBC.ok ? 1 : 0);
-        if (status && r === ODBC.ok) m.w16(status, 0);
+        const got = r === ODBC.ok || r === ODBC.info;
+        if (pcrow) m.w32(pcrow, got ? 1 : 0);
+        // a cut text is no change to the row's status here
+        if (status && got) m.w16(status, 0);
         return r;
       },
     ],
@@ -395,7 +433,7 @@ function win32Odbc(host, opts) {
     '#72': [
       10,
       (h, i, io, ctype, stype, size, scale, ptr, max, len) => {
-        const o = handles.get(h);
+        const o = use(h);
         if (!o) return ODBC.invalid;
         o.params.set(i, { ctype: (ctype << 16) >> 16, ptr, max, len });
         return ODBC.ok;

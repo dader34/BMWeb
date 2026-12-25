@@ -1,8 +1,7 @@
 /**
- * @file Answers the EDIABAS jobs Tool32 asks for from what BMWeb knows of
- * an ECU description file: the jobs EDIABAS answers itself (the job list,
- * comments, arguments, results and tables of a file) are put together from
- * the exported description, every other job runs in BMWeb's own EDIABAS.
+ * @file Answers the EDIABAS jobs Tool32 asks for. Jobs about an ECU
+ * description file (its jobs, comments, arguments, results and tables) are
+ * answered from the exported description; the rest run in BMWeb's EDIABAS.
  */
 /* exported tool32JobRunner */
 
@@ -147,8 +146,7 @@ function tool32JobRunner(backend) {
   return async (call) => {
     const sgbd = call.ecu.trim().replace(/\.(prg|grp)$/i, '');
     const job = call.job.trim().toUpperCase();
-    // Tool32 starts with a job on a file that cannot exist, to learn the
-    // interface is alive from the error it gets back
+    // Tool32 asks for a file that cannot exist and expects this error back
     if (!/^[A-Z0-9_]+$/i.test(sgbd)) throw notFound('');
     const system = { OBJECT: sgbd.toLowerCase(), VARIANTE: sgbd.toUpperCase() };
     if (own[job]) return { system, ...(await own[job](sgbd, call.para)) };

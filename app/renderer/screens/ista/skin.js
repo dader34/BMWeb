@@ -101,9 +101,7 @@ function istaRealVehicleLine(car, etk) {
   const prod = String(e.prod || c.prod || '');
   const year = prod.length >= 4 ? prod.slice(0, 4) : '';
   const month = prod.length >= 6 ? prod.slice(4, 6) : '';
-  const body = istaAscii(
-    typeof bodyLabel === 'function' ? bodyLabel(e.body || c.body) : e.body
-  );
+  const body = istaAscii(istaBodyLabel(e.body || c.body));
   const series = istaSeries(e.model || c.model || '');
   const chassis = String(e.chassis || c.chassis || '').toUpperCase();
   const gear = istaGearbox(e, c);

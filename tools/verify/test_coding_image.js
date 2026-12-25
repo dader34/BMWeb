@@ -727,6 +727,29 @@ const freshMem = () => {
       !noSrc.ok && /A_X is not shipped/.test(noSrc.err),
       'nor one with no source, and the reason is passed on'
     );
+
+    // a function stored in two places is not written with one value
+    calls.length = 0;
+    fns.push(edits[0].rule);
+    const twice = await page.treeWriteModule(mod, edits, state);
+    fns.pop();
+    ok(
+      !twice.ok && /stored in 2 places/.test(twice.err) && !calls.length,
+      `nor a function stored in two places, and nothing is sent (${twice.err})`
+    );
+
+    // a change staged while the write runs stays staged
+    const s2 = state.get(key);
+    const sent = s2.current === '01' ? '00' : '01';
+    s2.staged = sent;
+    const again = page.treeStagedEdits([mod], state).get(K);
+    s2.staged = s2.current; // the user picks again mid-write
+    const later = s2.staged;
+    const r2 = await page.treeWriteModule(mod, again, state);
+    ok(
+      r2.ok && s2.current === sent && s2.staged === later,
+      'a value staged during a write is still staged afterwards'
+    );
   }
 
   console.log(`\ncoding image: ${pass} passed, ${fail} failed`);

@@ -13,6 +13,8 @@ const AIF_LOG_LEN = AIF_LOG_END - AIF_LOG_START; // 0x4CC
 const AIF_SECTOR = 0x8000; // the boot sector the log ends in
 const AIF_SECTOR_LEN = AIF_LOG_END - AIF_SECTOR; // 0x18000 = 24 x 4 KB
 const AIF_CHUNK = 0x1000;
+/** The flasher's read-back mismatch refusal. */
+const AIF_NAK_NOT_BLANK = 4;
 
 // The page's fastFlashWire, or required when loaded as a module.
 const aifWire =
@@ -49,7 +51,12 @@ async function aifLadderArm(client, log) {
       'every AIF marker slot on this DME is spent; nothing was written'
     );
   if (mk === M.FRESH) {
-    await client.aifArm();
+    try {
+      await client.aifArm();
+    } catch (e) {
+      // A resent ARM is refused when the first one landed: the read decides.
+      if (!(e instanceof aifWire.Nak)) throw e;
+    }
     mk = await client.aifRead();
     if (mk !== M.ARMED) throw new Error('the AIF marker did not arm');
   } else if (mk !== M.ARMED) {
@@ -65,7 +72,12 @@ async function aifLadderArm(client, log) {
  * @returns {Promise<void>}
  */
 async function aifLadderDone(client) {
-  await client.aifDone();
+  try {
+    await client.aifDone();
+  } catch (e) {
+    // A resent DONE is refused when the first one landed: the read decides.
+    if (!(e instanceof aifWire.Nak)) throw e;
+  }
   if ((await client.aifRead()) === aifWire.MARK.ARMED)
     throw new Error('the AIF marker is still armed after the commit');
 }
@@ -112,8 +124,10 @@ async function aifRewriteSector(client, base, data, cb, what, pct0, pct1) {
   try {
     await client.erase(base);
   } catch (e) {
-    // A NAK erased nothing; an unanswered erase may have run, so stays open.
-    if (e instanceof aifWire.Nak) aifWire.rewriteEnd();
+    // A refusal erased nothing. A sector that did not read blank afterwards, or
+    // an unanswered erase, may have been erased: the record stays open.
+    if (e instanceof aifWire.Nak && e.reason !== AIF_NAK_NOT_BLANK)
+      aifWire.rewriteEnd();
     throw e;
   }
   const blank = crc(new Uint8Array(data.length).fill(0xff)) >>> 0;

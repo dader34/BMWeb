@@ -170,7 +170,7 @@ function* programWorkFiles(host, o) {
         onEdit: (text) => {
           host.files.writeFile(
             path,
-            Uint8Array.from(text, (c) => charToCp1252(c.charCodeAt(0)) & 0xff)
+            Uint8Array.from(text, (c) => winCharByte(c.charCodeAt(0)))
           );
           refill();
         },

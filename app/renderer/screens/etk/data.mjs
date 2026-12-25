@@ -78,6 +78,8 @@ import {
  * @property {EtkTree} tree
  * @property {Map<string, Uint8Array>} files - by path ("img/319345.jpg"); empty when packed
  * @property {Set<string>} [images] - packed build: picture names
+ * @property {boolean} [hasLines] - the line validity file is merged in
+ * @property {boolean} [hasRules] - the line filter rules are merged in
  */
 
 /**
@@ -170,7 +172,7 @@ export async function etkFetchFirst(rel) {
  */
 export async function loadEtk(chassisId, onProgress) {
   const id = chassisId.toUpperCase();
-  if (ETK_CACHE.has(id)) return ETK_CACHE.get(id);
+  if (ETK_CACHE.has(id)) return etkMergeSides(id, ETK_CACHE.get(id));
   let bytes;
   /** @type {Set<string>|null} */
   let images = null;
@@ -205,23 +207,68 @@ export async function loadEtk(chassisId, onProgress) {
     tree = JSON.parse(new TextDecoder().decode(unzipped['tree.json']));
     files = new Map(Object.entries(unzipped));
   }
-  // Optional line validity file.
-  if (typeof etkMergeLines === 'function') {
-    const side = await loadEtkLines(id);
-    if (side) etkMergeLines(tree, side);
-  }
-  // Optional line filter rules file.
-  if (typeof etkRulesMerge === 'function') {
-    const side = await loadEtkRules(id);
-    if (side) etkRulesMerge(tree, side);
-  }
   const data = { tree, files };
   if (images) data.images = images;
   ETK_CACHE.set(id, data);
+  return etkMergeSides(id, data);
+}
+
+/**
+ * Merge the optional line files into a chassis's archive, each once; one that
+ * did not load is tried again on a later call.
+ * @param {string} id - upper-case chassis
+ * @param {EtkBundle} data
+ * @returns {Promise<EtkBundle>} the same archive
+ */
+async function etkMergeSides(id, data) {
+  if (!data.hasLines && typeof etkMergeLines === 'function') {
+    const side = await loadEtkLines(id);
+    if (side && !data.hasLines) {
+      etkMergeLines(data.tree, side);
+      data.hasLines = true;
+    }
+  }
+  if (!data.hasRules && typeof etkRulesMerge === 'function') {
+    const side = await loadEtkRules(id);
+    if (side && !data.hasRules) {
+      etkRulesMerge(data.tree, side);
+      data.hasRules = true;
+    }
+  }
   return data;
 }
 
-/** @type {Map<string, Promise<object|null>>} */
+/** How long a load that gave nothing is kept before it is tried again, in ms. */
+const ETK_MISS_HOLD_MS = 15000;
+
+/**
+ * Load an optional file once per key; a load that gave nothing is tried
+ * again after a while.
+ * @param {Map<string, {missed: number, got: Promise<*>}>} cache
+ * @param {string} key
+ * @param {() => Promise<*>} load - gives null, or throws, when there is nothing
+ * @returns {Promise<*>} null when there is nothing
+ */
+function etkLoadKept(cache, key, load) {
+  const kept = cache.get(key);
+  if (kept && (!kept.missed || Date.now() - kept.missed < ETK_MISS_HOLD_MS))
+    return kept.got;
+  const rec = { missed: 0, got: null };
+  rec.got = Promise.resolve()
+    .then(load)
+    .then(
+      (v) => (v == null ? null : v),
+      () => null
+    )
+    .then((v) => {
+      if (v === null) rec.missed = Date.now();
+      return v;
+    });
+  cache.set(key, rec);
+  return rec.got;
+}
+
+/** @type {Map<string, object>} */
 const ETK_LINES_CACHE = new Map();
 
 /**
@@ -231,18 +278,15 @@ const ETK_LINES_CACHE = new Map();
  */
 function loadEtkLines(chassisId) {
   const id = String(chassisId || '').toUpperCase();
-  if (ETK_LINES_CACHE.has(id)) return ETK_LINES_CACHE.get(id);
-  const p = hfFetchFirst(`${id}.lines.json.gz`, {
-    as: 'gzjson',
-    local: `data/etk/${id}.lines.json.gz`,
-  })
-    .then((data) => (data && data.ln ? data : null))
-    .catch(() => null);
-  ETK_LINES_CACHE.set(id, p);
-  return p;
+  return etkLoadKept(ETK_LINES_CACHE, id, () =>
+    hfFetchFirst(`${id}.lines.json.gz`, {
+      as: 'gzjson',
+      local: `data/etk/${id}.lines.json.gz`,
+    }).then((data) => (data && data.ln ? data : null))
+  );
 }
 
-/** @type {Map<string, Promise<object|null>>} */
+/** @type {Map<string, object>} */
 const ETK_RULES_CACHE_FILES = new Map();
 
 /**
@@ -252,18 +296,15 @@ const ETK_RULES_CACHE_FILES = new Map();
  */
 function loadEtkRules(chassisId) {
   const id = String(chassisId || '').toUpperCase();
-  if (ETK_RULES_CACHE_FILES.has(id)) return ETK_RULES_CACHE_FILES.get(id);
-  const p = hfFetchFirst(`${id}.rules.json.gz`, {
-    as: 'gzjson',
-    local: `data/etk/${id}.rules.json.gz`,
-  })
-    .then((data) => (data && data.dg ? data : null))
-    .catch(() => null);
-  ETK_RULES_CACHE_FILES.set(id, p);
-  return p;
+  return etkLoadKept(ETK_RULES_CACHE_FILES, id, () =>
+    hfFetchFirst(`${id}.rules.json.gz`, {
+      as: 'gzjson',
+      local: `data/etk/${id}.rules.json.gz`,
+    }).then((data) => (data && data.dg ? data : null))
+  );
 }
 
-/** @type {Map<string, Promise<EtkHotspotFile|null>>} */
+/** @type {Map<string, object>} */
 const ETK_HS_CACHE = new Map();
 
 /**
@@ -273,15 +314,12 @@ const ETK_HS_CACHE = new Map();
  */
 export function loadEtkHotspots(chassisId) {
   const id = String(chassisId || '').toUpperCase();
-  if (ETK_HS_CACHE.has(id)) return ETK_HS_CACHE.get(id);
-  const p = hfFetchFirst(`${id}.hs.json.gz`, {
-    as: 'gzjson',
-    local: `data/etk/${id}.hs.json.gz`,
-  })
-    .then((data) => (data && data.bt ? data : null))
-    .catch(() => null);
-  ETK_HS_CACHE.set(id, p);
-  return p;
+  return etkLoadKept(ETK_HS_CACHE, id, () =>
+    hfFetchFirst(`${id}.hs.json.gz`, {
+      as: 'gzjson',
+      local: `data/etk/${id}.hs.json.gz`,
+    }).then((data) => (data && data.bt ? data : null))
+  );
 }
 
 /**
@@ -336,7 +374,9 @@ export async function etkChassisList() {
     }
   };
   const idx = (await tryIndex(true)) || (await tryIndex(false));
-  etkChassisIds = Array.isArray(idx) ? idx.slice().sort() : [];
+  // Not remembered on failure, so the next visit tries again.
+  if (!Array.isArray(idx)) return [];
+  etkChassisIds = idx.slice().sort();
   return etkChassisIds;
 }
 
@@ -363,19 +403,26 @@ let etkThumbs = null;
 
 let etkThumbsBase = '';
 
+/** @type {Map<string, object>} the photo index file, under 'thumbs' */
+const ETK_THUMBS_FILE = new Map();
+
 /**
  * Load and cache the car photo index; empty when missing.
  * @returns {Promise<Record<string, string>>}
  */
 export async function loadEtkThumbs() {
   if (etkThumbs) return etkThumbs;
-  const hit = await etkFetchFirst('thumbs/thumbs.json');
-  if (hit) {
-    etkThumbs = await hit.resp.json();
-    etkThumbsBase = hit.url.replace(/thumbs\.json$/, '');
-    return etkThumbs;
-  }
-  etkThumbs = {};
+  const got = await etkLoadKept(ETK_THUMBS_FILE, 'thumbs', async () => {
+    const hit = await etkFetchFirst('thumbs/thumbs.json');
+    if (!hit) return null;
+    return {
+      names: await hit.resp.json(),
+      base: String(hit.url || '').replace(/thumbs\.json$/, ''),
+    };
+  });
+  if (!got) return {};
+  etkThumbs = got.names;
+  etkThumbsBase = got.base;
   return etkThumbs;
 }
 

@@ -325,15 +325,19 @@ const A4_IDENT = String([0xa4, 4, 0]);
     typeof wctx.window.webResolveVariant === 'function'
   );
 
-  // stub the bus after load
+  // stub the wire after load: the request arrives with its checksum
+  const stubWire = (fn) => {
+    wctx.window.webBus.ensureConfig = async () => {};
+    wctx.window.webBus.exchangeRaw = async (framed) => fn(framed.slice(0, -1));
+  };
   let answer = null;
   let exchanges = 0;
-  wctx.window.webBus.exchange = async (out) => {
+  stubWire(async (out) => {
     exchanges++;
     if (String(out) === String([0xa4, 4, 0]) && answer) return answer;
     const e = new Error('IFH-0009: no answer from ECU (timeout)');
     throw e;
-  };
+  });
 
   (async () => {
     answer = [0xa4, 0x0c, 0xa0, 0, 0, 0, 0, 0, 0x00, 0x09, 0, 0x01];
@@ -367,7 +371,7 @@ const A4_IDENT = String([0xa4, 4, 0]);
       0x00, 0x00, 0x00, 0x11, 0x31, 0x43, 0x20, 0x03, 0x09, 0x03, 0x04, 0x00,
       0x0d, 0x91, 0xff, 0xff, 0xff, 0x02, 0x03, 0x01, 0xff, 0xff, 0xff, 0x8c,
     ];
-    wctx.window.webBus.exchange = async (out) => {
+    stubWire(async (out) => {
       const a = Array.from(out);
       tried.push(a.map((b) => b.toString(16).padStart(2, '0')).join(' '));
       // answer only the KWP2000* ident
@@ -377,8 +381,13 @@ const A4_IDENT = String([0xa4, 4, 0]);
       const e = new Error('no answer from ECU (timeout)');
       e.ifh = 'IFH-0009';
       throw e;
-    };
-    const v5 = await wctx.window.webResolveVariant('d_0012');
+    });
+    const resolving = wctx.window.webResolveVariant('d_0012');
+    // queued while the probe runs: it must wait for the whole probe
+    await new Promise((r) => setTimeout(r, 0));
+    const other = wctx.withBusLock(() => tried.push('another job'));
+    const v5 = await resolving;
+    await other;
     check(
       'd_0012 walks past its silent DS2 probe and resolves the MS45' +
         ` (tried ${tried.length} telegrams)`,
@@ -388,12 +397,16 @@ const A4_IDENT = String([0xa4, 4, 0]);
       'and it really did have to skip a silent probe first',
       tried.length >= 2 && /^12 04 00/.test(tried[0])
     );
+    check(
+      "another job's telegrams wait until the probe has finished",
+      tried.indexOf('another job') === tried.length - 1
+    );
 
-    wctx.window.webBus.exchange = async () => {
+    stubWire(async () => {
       const e = new Error('no answer from ECU (timeout)');
       e.ifh = 'IFH-0009';
       throw e;
-    };
+    });
     const v6 = await wctx.window.webResolveVariant('d_0070');
     check('an address that answers NOTHING is still absent', v6 === null);
 

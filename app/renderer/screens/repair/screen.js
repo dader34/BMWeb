@@ -21,6 +21,8 @@ const REPAIR_VIEWS = [
  * @type {object}
  */
 const repairState = {
+  /** Chassis the state belongs to */
+  chassis: null,
   view: 'product-structure',
   query: '',
   scopes: { structures: true, title: true, document: false, number: false },
@@ -56,6 +58,30 @@ function repairStamp() {
     open ? String(open.id) : null
   );
   history.replaceState(null, '', '#' + route);
+}
+
+/**
+ * Fit the kept state to the index about to be shown: another chassis starts
+ * afresh, another car on the same one gets its own lists.
+ * @param {object} idx
+ * @param {string} chassis
+ * @returns {void}
+ */
+function repairStateFor(idx, chassis) {
+  const b = repairState.browse;
+  if (repairState.chassis !== chassis) {
+    repairState.chassis = chassis;
+    repairBodyReady = false;
+    repairBodyTried = false;
+    b.path = b.doc = repairState.foundDoc = null;
+    b.open.clear();
+  }
+  const same = (d) => (d ? repairFindDoc(idx, d.id) : null);
+  b.loading = null;
+  b.hits = repairDocsUnder(idx, b.path);
+  b.doc = same(b.doc);
+  repairState.found = repairSearch(idx, repairState.query, repairState.scopes);
+  repairState.foundDoc = same(repairState.foundDoc);
 }
 
 /**
@@ -169,6 +195,7 @@ async function showRepair(host, car, chassis, view) {
       `to add it.</div>`;
     return;
   }
+  repairStateFor(idx, code);
   const src = repairSource(idx, code);
 
   // A deep link may name a view and a document; an explicit view wins.
@@ -286,7 +313,14 @@ async function showRepair(host, car, chassis, view) {
     if (!repairBodyReady && !repairBodyTried) {
       repairBodyTried = true;
       repairBodyIndex(chassis).then((ok) => {
+        if (repairState.chassis !== code) return;
         repairBodyReady = ok;
+        if (ok && repairState.scopes.document)
+          repairState.found = repairSearch(
+            idx,
+            repairState.query,
+            repairState.scopes
+          );
         if (body.isConnected) paint();
       });
     }
@@ -325,6 +359,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     REPAIR_VIEWS,
     repairState,
+    repairStateFor,
     repairSource,
     repairSearchFormHtml,
     showRepair,

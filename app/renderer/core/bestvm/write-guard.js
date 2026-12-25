@@ -2,13 +2,36 @@
  * @file Classifies an SGBD job as a write (changes the ECU) or a read, by
  * its name. The VM's write guard and the UI's confirm prompts use it.
  *
- * Rules in order: a read token means read; else a write token means write;
- * else INFO means read; else treat it as a write.
- * When in doubt, add a write token, not a read one.
+ * Rules in order: a write verb or a listed name means write; else a read
+ * token means read; else a write token means write; else INFO means read;
+ * else treat it as a write.
+ * When in doubt, add a write verb or token, not a read one.
  */
 
 /**
- * Strong read tokens; any one makes the job a read.
+ * Verbs that act on the ECU; any one makes the job a write, whatever else
+ * the name holds.
+ * @type {RegExp}
+ */
+const WRITE_VERB = new RegExp(
+  '(SCHREIB|STEUERN|SETZEN|LOESCH|WRITE|CLEAR|TEACH|ANLERN|VORGEB' +
+    '|^_?(?:SET|START|STOP)(?:_|$))',
+  'i'
+);
+
+/**
+ * Jobs that write though their names read like reads.
+ * @type {RegExp}
+ */
+const WRITE_NAME = new RegExp(
+  '^(CBS_ZUSTAND_NEUFAHRZEUG|STATUS_AUTOINIT|STATUS_ECU_CONNECTIONS' +
+    '|STATUS_IDR_L_SUPPL_EXP_NO_01|STATUS_LVDS_CID_FRONT_(?:KWP|UDS)' +
+    '|STATUS_VERDAMPF_MIN_ANHEBUNG)$',
+  'i'
+);
+
+/**
+ * Read tokens; one makes the job a read when no write verb is in the name.
  * @type {RegExp}
  */
 const READ_TOKEN = new RegExp(
@@ -18,13 +41,14 @@ const READ_TOKEN = new RegExp(
 );
 
 /**
- * CONFIG means read only when no write token is in the name.
+ * CONFIG as the last word (or before BLOCKn) means read, when no write token
+ * is in the name.
  * @type {RegExp}
  */
-const CONFIG_READ_TOKEN = new RegExp('CONFIG', 'i');
+const CONFIG_READ_TOKEN = new RegExp('(?:\\b|_)CONFIG(?:_BLOCK\\d+)?$', 'i');
 
 /**
- * Write verbs.
+ * Write verbs, and nouns that mean a write unless a read token is present.
  * @type {RegExp}
  */
 const WRITE_TOKEN = new RegExp(
@@ -39,7 +63,7 @@ const WRITE_TOKEN = new RegExp(
  * Weak read token, checked after the write tokens.
  * @type {RegExp}
  */
-const INFO_READ_TOKEN = new RegExp('(?:\\b|_)INFO', 'i');
+const INFO_READ_TOKEN = new RegExp('(?:\\b|_)INFO(?:RMATION)?(?:\\b|_)', 'i');
 
 /**
  * True when a job must be treated as a write (including unrecognised names).
@@ -48,6 +72,7 @@ const INFO_READ_TOKEN = new RegExp('(?:\\b|_)INFO', 'i');
  */
 function isWriteJob(name) {
   const n = String(name || '');
+  if (WRITE_VERB.test(n) || WRITE_NAME.test(n)) return true;
   if (READ_TOKEN.test(n)) return false;
   if (CONFIG_READ_TOKEN.test(n) && !WRITE_TOKEN.test(n)) return false;
   if (WRITE_TOKEN.test(n)) return true;
@@ -62,6 +87,7 @@ function isWriteJob(name) {
  */
 function isNamedWriteJob(name) {
   const n = String(name || '');
+  if (WRITE_VERB.test(n) || WRITE_NAME.test(n)) return true;
   if (READ_TOKEN.test(n)) return false;
   if (CONFIG_READ_TOKEN.test(n) && !WRITE_TOKEN.test(n)) return false;
   return WRITE_TOKEN.test(n);
@@ -71,6 +97,8 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     isWriteJob,
     isNamedWriteJob,
+    WRITE_VERB,
+    WRITE_NAME,
     READ_TOKEN,
     CONFIG_READ_TOKEN,
     WRITE_TOKEN,

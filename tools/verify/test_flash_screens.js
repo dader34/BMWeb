@@ -119,10 +119,10 @@ function scope(extra = {}) {
     );
     ok('a finished write is followed by the re-identify and the fault clear');
   }
-  {
+  for (const layout of ['blocks', 'chunks']) {
     // map switch warning declined
     const c = scope();
-    c.fbState.dme.carMapLayout = 'blocks';
+    c.fbState.dme.carMapLayout = layout;
     c.fbState.dme.carMapCount = 3;
     c.fbConfirm = async (...a) => {
       c.calls.push(['confirm', ...a]);
@@ -144,7 +144,7 @@ function scope(extra = {}) {
       'and History is told it was cancelled, not left to read the words'
     );
     ok(
-      'a write declined at the map switch warning: no identify, no fault clear, the words of a cancelled write'
+      `a write declined at the map switch warning (${layout}): no identify, no fault clear, the words of a cancelled write`
     );
   }
   {
@@ -259,6 +259,11 @@ function scope(extra = {}) {
     c.fbDmeFastFlashProgram = async (o) => {
       program = o;
     };
+    vm.runInContext(screen('dme-flash.js'), c);
+    c.fbDmePrepareTuneCal = async (o) => {
+      prepOpts = o;
+      throw new Error('not a calibration');
+    };
     vm.runInContext(screen('dme-oneclick.js'), c);
     await vm.runInContext('fbDmeOneClickFlashTune()', c);
     assert.ok(spec && spec.confirmed === true && spec.what === 'calibration');
@@ -272,6 +277,57 @@ function scope(extra = {}) {
     );
     ok(
       'Flash Tune: the tune is prepared, by a plain read, before the entry -- a bad file never fires the DME'
+    );
+
+    // a car with the map switch: the fast tune writes ask what Flash Tune asks
+    for (const layout of ['blocks', 'chunks']) {
+      c.fbState.dme.carMapLayout = layout;
+      c.fbState.dme.carMapCount = 2;
+      const asked = [];
+      const confirmWas = c.fbConfirm;
+      c.fbConfirm = async (text) => {
+        asked.push(text);
+        return false;
+      };
+      spec = null;
+      await vm.runInContext('fbDmeOneClickFlashTune()', c);
+      assert.ok(
+        asked.length === 1 && /changes maps 2 and up/.test(asked[0]),
+        'one-click Flash Tune asks about the other maps first'
+      );
+      assert.strictEqual(spec, null, 'a no starts nothing');
+      c.fbConfirm = confirmWas;
+
+      const f = scope({ fastFlashWire: {}, fastFlasher: {} });
+      f.fbState.dme.carMapLayout = layout;
+      f.fbState.dme.carMapCount = 2;
+      vm.runInContext(screen('dme-flash.js'), f);
+      vm.runInContext(screen('dme-fast.js'), f);
+      const started = [];
+      f.fbDmeFastFlasherAvailable = async () => true;
+      f.fbDmeFastFlash = async (x) => {
+        started.push(x);
+      };
+      const askedFast = [];
+      let answer = false;
+      f.fbConfirm = async (text) => {
+        askedFast.push(text);
+        return answer;
+      };
+      await vm.runInContext('fbDmeFastFlashTune()', f);
+      assert.ok(
+        askedFast.length === 1 && /changes maps 2 and up/.test(askedFast[0]),
+        'Fast Flash Tune asks about the other maps first'
+      );
+      assert.strictEqual(started.length, 0, 'a no starts nothing');
+      answer = true;
+      await vm.runInContext('fbDmeFastFlashTune()', f);
+      assert.strictEqual(started.length, 1, 'a yes goes on');
+    }
+    c.fbState.dme.carMapLayout = null;
+    c.fbState.dme.carMapCount = 0;
+    ok(
+      'the fast tune writes ask about maps 2 and up on a car with the map switch'
     );
 
     await vm.runInContext('fbDmeOneClickFlashProgram()', c);
@@ -409,6 +465,294 @@ function scope(extra = {}) {
     F.fbFaults.scan = false;
     ok(
       'Clear Faults: the live scan rests while the question is up and resumes after'
+    );
+  }
+
+  // ---- identify another DME ----
+  console.log('\nidentify');
+  {
+    const c = scope();
+    vm.runInContext(screen('dme.js'), c);
+    const d = c.fbState.dme;
+    d.ews = true;
+    d.protect = null;
+    const before = { vin: 'WBATEST', hwRef: '0044570' };
+    vm.runInContext('fbDmeDropFilesOfAnotherDme', c)(before, {
+      vin: 'WBATEST',
+      hwRef: '0044570',
+    });
+    assert.ok(d.flash && d.mpc && d.ews, 'the same DME keeps its files');
+    vm.runInContext('fbDmeDropFilesOfAnotherDme', c)(before, {
+      vin: '',
+      hwRef: '0044570',
+    });
+    assert.ok(d.flash && d.ews, 'an unread VIN is not another DME');
+    vm.runInContext('fbDmeDropFilesOfAnotherDme', c)(before, {
+      vin: 'WBAOTHER',
+      hwRef: '0044570',
+    });
+    assert.strictEqual(d.flash, null);
+    assert.strictEqual(d.mpc, null);
+    assert.strictEqual(d.ews, false);
+    assert.strictEqual(d.protect, undefined);
+    ok('files and options loaded for one DME are not kept for another');
+  }
+
+  // ---- a DME answering from a flasher ----
+  {
+    // the boot sector tail a flasher READ returns: hardware number, then the log
+    const HW_AT = 0x1f9f4;
+    const tailOf = (hw, vin) => {
+      const t = new Uint8Array(0x20000 - HW_AT).fill(0xff);
+      for (let i = 0; i < hw.length; i++) t[i] = hw.charCodeAt(i);
+      const slot = 0x1fb34 - HW_AT;
+      t[slot] = 0x01;
+      for (let i = 0; i < 7; i++) t[slot + 1 + i] = vin.charCodeAt(10 + i);
+      for (let i = 0; i < 10; i++) t[slot + 0x33 + i] = vin.charCodeAt(i);
+      return t;
+    };
+    const run = async ({ stamp, tail, before, readFails }) => {
+      const reads = [];
+      const c = scope({
+        webBus: {},
+        webClaimBus: async () => ({ release() {} }),
+        fastFlasher: {
+          VERSION: 30,
+          parseDetection: () => ({ version: 30, flags: 0, ready: true }),
+        },
+        fastFlashWire: {
+          webLink: () => ({
+            resume: async () => stamp,
+            leave: async () => {},
+          }),
+          Client: class {
+            async read(off, len) {
+              reads.push([off, len]);
+              if (readFails) throw new Error('no reply');
+              return tail;
+            }
+          },
+        },
+        bl: { MAGIC: 'MS45BL', HW_AT, isLateInstaller: () => false },
+        fbDmeSetFastLive: () => {},
+        fbSetEcuBox: (t) => (c.ecuBox = t),
+        fbRefreshAll: () => {},
+        fbLocalhost: () => false,
+      });
+      vm.runInContext(`${screen('aif-editor.js')}\n;${screen('dme.js')}`, c);
+      const d = c.fbState.dme;
+      Object.assign(d, vm.runInContext('fbDmeFreshState()', c), {
+        flash: new Uint8Array(4),
+        mpc: new Uint8Array(4),
+        ews: true,
+        carMapSwitch: 'current',
+      });
+      Object.assign(d.ident, before);
+      const answered = await vm.runInContext(
+        'fbDmeIdentifyThroughFlasher()',
+        c
+      );
+      return { c, d, answered, reads };
+    };
+    const stampOf = (magic) =>
+      Uint8Array.from([...Buffer.from(magic), 15, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const car = { vin: 'WBAEV31010KL12345', hwRef: '0044570', progRef: 'P1' };
+
+    let r = await run({
+      stamp: stampOf('MS45BL'),
+      tail: tailOf('0044570', 'WBAEV31010KL12345'),
+      before: car,
+    });
+    assert.strictEqual(
+      r.answered,
+      true,
+      'the bootloader is taken as a flasher'
+    );
+    assert.ok(r.d.identified && r.d.ident.inFlasher);
+    assert.strictEqual(r.d.bootLoader.version, 15);
+    assert.ok(r.d.fastFlasher.ready && r.d.fastFlasher.bootLoader === 15);
+    assert.deepStrictEqual(r.reads, [[HW_AT, 0x20000 - HW_AT]]);
+    assert.ok(r.d.flash && r.d.ews, 'the same DME keeps its files');
+    assert.strictEqual(r.d.ident.progRef, 'P1');
+    ok('a DME in its installed bootloader is identified, files kept to resume');
+
+    r = await run({
+      stamp: stampOf('MS45QF'),
+      tail: tailOf('0044560', 'WBAOTHER01KL99999'),
+      before: car,
+    });
+    assert.strictEqual(r.d.ident.hwRef, '0044560');
+    assert.strictEqual(r.d.ident.type, 'MS45.0');
+    assert.strictEqual(r.d.ident.vin, 'WBAOTHER01KL99999');
+    assert.strictEqual(r.d.ident.progRef, '');
+    assert.strictEqual(r.d.flash, null, "the other DME's files are unloaded");
+    assert.strictEqual(r.d.ews, false);
+    assert.strictEqual(r.d.carMapSwitch, null);
+
+    r = await run({
+      stamp: stampOf('MS45QF'),
+      tail: tailOf('0044570', 'WBAEV31010KL12345'),
+      before: {},
+    });
+    assert.strictEqual(r.d.ident.hwRef, '0044570');
+    assert.strictEqual(r.d.ident.type, 'MS45.1');
+    assert.ok(r.d.flash, 'nothing identified before: the files stay');
+
+    r = await run({ stamp: stampOf('MS45QF'), readFails: true, before: car });
+    assert.strictEqual(r.d.ident.hwRef, '', 'no hardware number is made up');
+    assert.strictEqual(r.d.ident.vin, '');
+    assert.strictEqual(r.d.flash, null, 'an unconfirmed DME keeps no files');
+    assert.ok(r.d.identified && r.d.ident.inFlasher, 'still reachable');
+    ok(
+      "a DME found in a flasher is named from its own boot sector; another DME's identity and files are not kept"
+    );
+
+    const c = scope({ fbDevUi: () => false, fbMs43Held: () => false });
+    vm.runInContext(screen('fast-page.js'), c);
+    c.fbState.module = 'dme';
+    c.fbDmeIsMs45 = () => false;
+    c.fbState.dme.ident = { hwRef: '', inFlasher: true };
+    assert.strictEqual(vm.runInContext('fbFastAvailable()', c), true);
+    c.fbState.dme.ident = { hwRef: '1234567' };
+    assert.strictEqual(vm.runInContext('fbFastAvailable()', c), false);
+    ok('the fast flasher page stays open for a DME in its flasher');
+  }
+
+  // ---- 6. transmission page ----
+  console.log('\ntransmission');
+  {
+    const core = (name) =>
+      fs.readFileSync(
+        path.join(__dirname, '../../app/renderer/core/flash', name),
+        'utf8'
+      );
+    const gs = vm.createContext({ console, setTimeout, Uint8Array });
+    vm.runInContext(
+      `${core('gs20.js')}\n;${core('gs20-program.js')}\n;globalThis.O = { gs20Checksum, gs20ProgramRelease, gs20ProgramChecksum, gs20ProgramHasReadPatch, gs20NoUpshift };`,
+      gs
+    );
+    const tcuScope = (extra = {}) => {
+      const calls = [];
+      const el = () => ({ classList: { add() {}, remove() {} } });
+      const c = vm.createContext({
+        console,
+        calls,
+        setTimeout: (f) => setImmediate(f),
+        Uint8Array,
+        ...gs.O,
+        GS20_CAL_ADDRESS: 0x90000,
+        FB_AIF_SLOTS: 14,
+        fbEls: new Proxy({}, { get: (t, k) => t[k] || (t[k] = el()) }),
+        fbState: { running: false },
+        fbDevUi: () => false,
+        testerOn: () => false,
+        fbSetStatus: () => {},
+        fbLog: () => {},
+        fbSetEcuBox: () => {},
+        fbProgress: () => {},
+        fbFlashingBar: () => {},
+        fbSetStatusInPlace: () => {},
+        fbSetStage: () => {},
+        fbOptionsRefreshSummary: () => {},
+        fbRefreshAll: () => {},
+        fbDescribeError: (e) => e.message,
+        fbConfirm: async () => (calls.push('confirm'), true),
+        fbConfirmAck: async () => (calls.push('ack'), false),
+        fbMessage: async () => calls.push('message'),
+        fbFlashRun: async () => (
+          calls.push('flash'),
+          extra.res || { ok: true }
+        ),
+        fbSessionStart: async () => {},
+        fbSessionStop: async () => {},
+        fbFaultsClearAfterFlash: async () => {},
+        flashLog: { note() {}, attach() {} },
+        webDropSession: () => {},
+        ...extra,
+      });
+      vm.runInContext(
+        `${screen('tcu.js').replace(/if \(typeof module[\s\S]*$/, '')}\n;globalThis.T = { fbTcuFreshState, fbTcuWriteProgram, fbTcuWriteCal, fbTcuIdentify, fbTcuRefresh };`,
+        c
+      );
+      return c;
+    };
+    // an image whose tail names its release
+    const image = (length, text) => {
+      const b = new Uint8Array(length);
+      const at = length - (length === 0x10000 ? 0x14 : 0x80);
+      for (let i = 0; i < text.length; i++) b[at + i] = text.charCodeAt(i);
+      return b;
+    };
+    const cal = (release) => image(0x10000, `G2210_00${release}C0ER10`);
+    const program = (release) => image(0x40000, `G2210_00${release}C0`);
+
+    let c = tcuScope();
+    c.fbState.tcu = {
+      ...c.T.fbTcuFreshState(),
+      sgbd: 'gs20',
+      identSw: '90',
+      cal: cal('57'),
+      program: program('90'),
+    };
+    await c.T.fbTcuWriteProgram();
+    assert.ok(
+      !c.calls.includes('flash') && !c.calls.includes('confirm'),
+      'a calibration of another release does not follow the program'
+    );
+    c.calls.length = 0;
+    c.fbState.tcu.cal = cal('90');
+    await c.T.fbTcuWriteProgram();
+    assert.deepStrictEqual(c.calls.slice(0, 2), ['confirm', 'flash']);
+    ok('Write Program: refuses a following calibration of another release');
+
+    c = tcuScope({
+      res: { ok: false, programWritten: true, calibrationEraseStarted: true },
+    });
+    c.fbState.tcu = {
+      ...c.T.fbTcuFreshState(),
+      sgbd: 'gs20',
+      identSw: '57',
+      cal: cal('90'),
+      program: program('90'),
+    };
+    await c.T.fbTcuWriteProgram();
+    assert.strictEqual(c.fbState.tcu.identSw, '90');
+    c.calls.length = 0;
+    c.fbState.tcu.cal = cal('57');
+    await c.T.fbTcuWriteCal();
+    assert.deepStrictEqual(c.calls, ['ack'], 'the old release now warns');
+    ok('program on, calibration failed: later checks use the new release');
+
+    c = tcuScope({
+      webRunJob: async () => {
+        throw new Error('no answer');
+      },
+    });
+    c.fbState.tcu = {
+      ...c.T.fbTcuFreshState(),
+      sgbd: 'gs20',
+      identSw: '90',
+      identBmw: '7552700',
+      hasReadPatch: true,
+      cal: cal('90'),
+    };
+    await c.T.fbTcuIdentify();
+    c.T.fbTcuRefresh();
+    assert.strictEqual(c.fbState.tcu.sgbd, 'gs20', 'the page stays usable');
+    assert.strictEqual(c.fbState.tcu.identSw, '');
+    assert.strictEqual(c.fbState.tcu.identBmw, '');
+    assert.strictEqual(c.fbState.tcu.hasReadPatch, false);
+    assert.strictEqual(c.fbEls['tcu-read-full'].disabled, true);
+    // the release-90 calibration no longer counts as this transmission's
+    c.calls.length = 0;
+    await c.T.fbTcuWriteCal();
+    assert.deepStrictEqual(
+      c.calls.filter((x) => x === 'ack' || x === 'flash'),
+      ['ack'],
+      'the write asks for the mismatch acknowledgement and stops without it'
+    );
+    ok(
+      'a failed Identify forgets what the transmission reported; a write then needs the unknown-transmission acknowledgement'
     );
   }
 

@@ -1,7 +1,6 @@
 /**
- * @file More of user32 and gdi32, for programs made of real Windows files:
- * the calls Microsoft's own runtime libraries and controls make that the
- * scanner program never did.
+ * @file The user32 and gdi32 calls that Microsoft's runtime libraries and
+ * controls make beyond the base set, for programs made of real Windows files.
  *
  * Installed after user32.js and gdi32.js; where both define a call, this
  * one wins.
@@ -217,10 +216,6 @@ function win32UserMore(host) {
       (hatch, color) =>
         host.newHandle({ kind: 'brush', style: 2, color: color >>> 0, hatch }),
     ],
-    CreatePatternBrush: [
-      1,
-      (bitmap) => host.newHandle({ kind: 'brush', style: 3, color: 0, bitmap }),
-    ],
     GetTextColor: [1, (h) => (D(h) ? D(h).textColor : -1)],
     GetBkColor: [1, (h) => (D(h) ? D(h).bkColor : -1)],
     GetBkMode: [1, (h) => (D(h) ? D(h).bkMode : 0)],
@@ -241,90 +236,6 @@ function win32UserMore(host) {
     SetTextCharacterExtra: [2, () => 0],
     SetTextJustification: [3, () => 1],
     SetPolyFillMode: [2, () => 1],
-    GetViewportExtEx: [
-      2,
-      (h, p) => (D(h) ? (point(p, D(h).vpExt.x, D(h).vpExt.y), 1) : 0),
-    ],
-    GetWindowExtEx: [
-      2,
-      (h, p) => (D(h) ? (point(p, D(h).winExt.x, D(h).winExt.y), 1) : 0),
-    ],
-    GetViewportOrgEx: [
-      2,
-      (h, p) => (D(h) ? (point(p, D(h).vpOrg.x, D(h).vpOrg.y), 1) : 0),
-    ],
-    OffsetViewportOrgEx: [
-      4,
-      (h, dx, dy, old) => {
-        const dc = D(h);
-        if (!dc) return 0;
-        point(old, dc.vpOrg.x, dc.vpOrg.y);
-        dc.vpOrg = { x: dc.vpOrg.x + (dx | 0), y: dc.vpOrg.y + (dy | 0) };
-        return 1;
-      },
-    ],
-    OffsetWindowOrgEx: [
-      4,
-      (h, dx, dy, old) => {
-        const dc = D(h);
-        if (!dc) return 0;
-        point(old, dc.winOrg.x, dc.winOrg.y);
-        dc.winOrg = { x: dc.winOrg.x + (dx | 0), y: dc.winOrg.y + (dy | 0) };
-        return 1;
-      },
-    ],
-    ScaleViewportExtEx: [
-      6,
-      (h, xn, xd, yn, yd, old) => {
-        const dc = D(h);
-        if (!dc) return 0;
-        point(old, dc.vpExt.x, dc.vpExt.y);
-        if (dc.mapMode >= 7)
-          dc.vpExt = {
-            x: Math.trunc((dc.vpExt.x * (xn | 0)) / (xd | 0)) || 1,
-            y: Math.trunc((dc.vpExt.y * (yn | 0)) / (yd | 0)) || 1,
-          };
-        return 1;
-      },
-    ],
-    ScaleWindowExtEx: [
-      6,
-      (h, xn, xd, yn, yd, old) => {
-        const dc = D(h);
-        if (!dc) return 0;
-        point(old, dc.winExt.x, dc.winExt.y);
-        if (dc.mapMode >= 7)
-          dc.winExt = {
-            x: Math.trunc((dc.winExt.x * (xn | 0)) / (xd | 0)) || 1,
-            y: Math.trunc((dc.winExt.y * (yn | 0)) / (yd | 0)) || 1,
-          };
-        return 1;
-      },
-    ],
-    LPtoDP: [
-      3,
-      (h, p, n) => {
-        const dc = D(h);
-        if (!dc) return 0;
-        for (let i = 0; i < n; i++) {
-          const q = gdi.toDev(dc, m.r32(p + 8 * i), m.r32(p + 8 * i + 4));
-          point(p + 8 * i, q.x, q.y);
-        }
-        return 1;
-      },
-    ],
-    DPtoLP: [
-      3,
-      (h, p, n) => {
-        const dc = D(h);
-        if (!dc) return 0;
-        for (let i = 0; i < n; i++) {
-          const q = gdi.toLog(dc, m.r32(p + 8 * i), m.r32(p + 8 * i + 4));
-          point(p + 8 * i, q.x, q.y);
-        }
-        return 1;
-      },
-    ],
     TextOutA: [
       5,
       function (h, x, y, s, n) {
@@ -343,7 +254,7 @@ function win32UserMore(host) {
       (h, n, buf) => {
         const dc = D(h);
         const f = dc && host.obj(dc.font, 'font');
-        const name = (f && (f.face || f.name)) || 'MS Sans Serif';
+        const name = f ? f.lf.face : 'MS Sans Serif';
         if (!buf) return name.length + 1;
         return host.putStr(buf, name, n);
       },
@@ -428,7 +339,8 @@ function win32UserMore(host) {
         else if (mode === 2) out = [...A, ...rgnMinus(B, A)];
         else if (mode === 3) out = [...rgnMinus(A, B), ...rgnMinus(B, A)];
         else if (mode === 4) out = rgnMinus(A, B);
-        else out = A;
+        else if (mode === 5) out = A;
+        else return 0;
         d.rects = out.map((r) => ({ ...r }));
         return rgnKind(d.rects);
       },
@@ -476,35 +388,6 @@ function win32UserMore(host) {
       (h, p) => {
         const o = host.obj(h, 'rgn');
         return o && rgnAndRect(o.rects, rect(p)).length ? 1 : 0;
-      },
-    ],
-    SelectClipRgn: [
-      2,
-      (h, rgn) => {
-        const dc = D(h);
-        if (!dc) return 0;
-        const o = rgn ? host.obj(rgn, 'rgn') : null;
-        dc.appClip = o ? o.rects.map((r) => ({ ...r })) : null;
-        return o ? rgnKind(o.rects) : 2;
-      },
-    ],
-    ExtSelectClipRgn: [
-      3,
-      (h, rgn, mode) => {
-        const dc = D(h);
-        if (!dc) return 0;
-        const o = rgn ? host.obj(rgn, 'rgn') : null;
-        if (!o) {
-          if (mode === 5) dc.appClip = null;
-          return 2;
-        }
-        const B = o.rects;
-        const A = dc.appClip;
-        if (mode === 5 || !A) dc.appClip = B.map((r) => ({ ...r }));
-        else if (mode === 1) dc.appClip = rgnAnd(A, B);
-        else if (mode === 2) dc.appClip = [...A, ...rgnMinus(B, A)];
-        else if (mode === 4) dc.appClip = rgnMinus(A, B);
-        return rgnKind(dc.appClip);
       },
     ],
     GetClipRgn: [
@@ -576,22 +459,26 @@ function win32UserMore(host) {
     SetDIBitsToDevice: [
       12,
       function (h, xd, yd, w, hh, xs, ys, start, lines, bits, bmi, usage) {
-        return dibBlit.call(
-          this,
-          h,
-          xd,
-          yd,
-          w,
-          hh,
-          xs,
-          ys,
-          w,
-          hh,
-          bits,
-          bmi,
-          usage,
-          0xcc0020
-        );
+        const dc = D(h);
+        if (!dc || !bits || !bmi) return 0;
+        const info = gdi.readBmi(bmi, usage, dc);
+        const rows = Math.abs(info.h);
+        const n = Math.max(0, Math.min(lines, rows - start));
+        // the lines given and the source rectangle, as rows of the picture
+        const first = info.h < 0 ? start : rows - start - n;
+        const top = info.h < 0 ? ys | 0 : rows - (ys | 0) - (hh | 0);
+        const t = Math.max(top, first);
+        const b = Math.min(top + (hh | 0), first + n);
+        if (b <= t) return n;
+        const bm = gdi.newBitmap(Math.max(info.w, 1), rows, false);
+        gdi.dibToSurface(info, bits, host.obj(bm).surface, start, n);
+        const mdc = gdi.newDC({ type: 'memory', ref: h });
+        gapi('SelectObject').call(this, mdc, bm);
+        const at = (yd | 0) + t - top;
+        gapi('BitBlt').call(this, h, xd, at, w, b - t, mdc, xs, t, 0xcc0020);
+        gapi('DeleteDC').call(this, mdc);
+        gapi('DeleteObject').call(this, bm);
+        return n;
       },
     ],
     SetDIBits: [
@@ -617,56 +504,61 @@ function win32UserMore(host) {
       function* (p) {
         const text = m.r32(p + 12) >>> 0;
         const caption = m.r32(p + 16) >>> 0;
-        if (host.onMessageBox) {
-          const r = host.onMessageBox(
-            text > 0xffff ? host.str(text, 0x10000) : `#${text}`,
-            caption > 0xffff ? host.str(caption) : '',
+        // both may be the number of a string in the program's table
+        const made = [];
+        const textAt = (at) => {
+          if (!at || at > 0xffff) return at;
+          const buf = this.heap.alloc(1024);
+          made.push(buf);
+          api('LoadStringA').call(this, m.r32(p + 8) >>> 0, at, buf, 1024);
+          return buf;
+        };
+        const textP = textAt(text);
+        const captionP = textAt(caption);
+        let r = 0;
+        if (host.onMessageBox)
+          r = host.onMessageBox(
+            textP ? host.str(textP, 0x10000) : '',
+            captionP ? host.str(captionP) : 'Error',
             m.r32(p + 20) >>> 0
           );
-          if (r) return r;
-        }
-        return yield* api('MessageBoxA').call(
-          this,
-          m.r32(p + 4) >>> 0,
-          text > 0xffff ? text : 0,
-          caption > 0xffff ? caption : 0,
-          m.r32(p + 20) & ~0x80
-        );
+        if (!r)
+          r = yield* api('MessageBoxA').call(
+            this,
+            m.r32(p + 4) >>> 0,
+            textP,
+            captionP,
+            m.r32(p + 20) & ~0x80,
+            true
+          );
+        made.forEach((buf) => this.heap.free(buf));
+        return r;
       },
     ],
   });
 
   // ---- characters
-  const up1 = (b) => {
-    const ch = String.fromCharCode(cp1252ToChar(b)).toUpperCase();
-    const v = ch.length === 1 ? charToCp1252(ch.charCodeAt(0)) : -1;
-    return v < 0 ? b : v;
-  };
-  const lo1 = (b) => {
-    const ch = String.fromCharCode(cp1252ToChar(b)).toLowerCase();
-    const v = ch.length === 1 ? charToCp1252(ch.charCodeAt(0)) : -1;
-    return v < 0 ? b : v;
-  };
-  const mapA = (p, f) => {
-    if (p < 0x10000) return f(p & 0xff);
-    for (let a = p, b; (b = m.r8(a)); a++) m.w8(a, f(b));
+  const caseA = (p, upper) => {
+    if (p < 0x10000) return winCaseByte(p & 0xff, upper);
+    winCaseMem(m, p, host.str(p).length, upper);
     return p;
   };
+  /** One UTF-16 character in the other case; a longer counterpart is not used. */
+  const caseChar = (c, f) => {
+    const t = f(String.fromCharCode(c));
+    return t.length === 1 ? t.charCodeAt(0) : c;
+  };
   const mapW = (p, n, f) => {
-    for (let i = 0; i < n; i++) {
-      const t = f(String.fromCharCode(m.r16(p + 2 * i)));
-      if (t.length === 1) m.w16(p + 2 * i, t.charCodeAt(0));
-    }
+    for (let i = 0; i < n; i++) m.w16(p + 2 * i, caseChar(m.r16(p + 2 * i), f));
     return n;
   };
   host.define('user32.dll', {
-    CharUpperA: [1, (p) => mapA(p, up1)],
-    CharLowerA: [1, (p) => mapA(p, lo1)],
+    CharUpperA: [1, (p) => caseA(p, true)],
+    CharLowerA: [1, (p) => caseA(p, false)],
     CharUpperW: [
       1,
       (p) => {
-        if (p < 0x10000)
-          return String.fromCharCode(p).toUpperCase().charCodeAt(0);
+        if (p < 0x10000) return caseChar(p, (c) => c.toUpperCase());
         mapW(p, host.wstr(p).length, (c) => c.toUpperCase());
         return p;
       },
@@ -674,8 +566,7 @@ function win32UserMore(host) {
     CharLowerW: [
       1,
       (p) => {
-        if (p < 0x10000)
-          return String.fromCharCode(p).toLowerCase().charCodeAt(0);
+        if (p < 0x10000) return caseChar(p, (c) => c.toLowerCase());
         mapW(p, host.wstr(p).length, (c) => c.toLowerCase());
         return p;
       },
@@ -692,19 +583,17 @@ function win32UserMore(host) {
       1,
       (c) => (/[\p{L}\p{N}]/u.test(String.fromCharCode(c & 0xffff)) ? 1 : 0),
     ],
-    IsCharUpperA: [1, (c) => (lo1(c & 0xff) !== (c & 0xff) ? 1 : 0)],
-    IsCharLowerA: [1, (c) => (up1(c & 0xff) !== (c & 0xff) ? 1 : 0)],
-    OemToCharBuffA: [
-      3,
-      (src, dst, n) => {
-        m.move(dst, src, n);
-        return 1;
-      },
+    IsCharUpperA: [
+      1,
+      (c) => (winCaseByte(c & 0xff, false) !== (c & 0xff) ? 1 : 0),
+    ],
+    IsCharLowerA: [
+      1,
+      (c) => (winCaseByte(c & 0xff, true) !== (c & 0xff) ? 1 : 0),
     ],
   });
   // ---- windows and messages
-  const wm_ = wm;
-  const W = (h) => wm_.win(h);
+  const W = (h) => wm.win(h);
   const putMsg = (p, q) => {
     m.w32(p, q.hwnd);
     m.w32(p + 4, q.msg);
@@ -715,6 +604,33 @@ function win32UserMore(host) {
     m.w32(p + 24, q.pt.y);
   };
   const helpIds = new Map();
+  // US keyboard: digits and OEM keys with their plain and shifted characters
+  const KEYS = [
+    ...[...')!@#$%^&*('].map((s, i) => [0x30 + i, String(i), s]),
+    ...[
+      [0xba, ';', ':'],
+      [0xbb, '=', '+'],
+      [0xbc, ',', '<'],
+      [0xbd, '-', '_'],
+      [0xbe, '.', '>'],
+      [0xbf, '/', '?'],
+      [0xc0, '`', '~'],
+      [0xdb, '[', '{'],
+      [0xdc, '\\', '|'],
+      [0xdd, ']', '}'],
+      [0xde, "'", '"'],
+    ],
+  ];
+  /** The key for a character, with 1 in the high byte for Shift and 2 for Ctrl; -1 for none. */
+  const keyFor = (c) => {
+    const ch = String.fromCharCode(c);
+    if (/[a-z]/.test(ch)) return c - 0x20;
+    if (/[A-Z]/.test(ch)) return 0x100 | c;
+    if ([8, 9, 0x0d, 0x1b, 0x20].includes(c)) return c;
+    if (c && c < 0x1b) return 0x200 | (c + 0x40);
+    const k = KEYS.find(([, plain, shifted]) => ch === plain || ch === shifted);
+    return k ? k[0] | (ch === k[2] ? 0x100 : 0) : -1;
+  };
   /** Region of a window still to paint, in its client coordinates. */
   const updateRects = (w) => (w.upd || []).map((r) => ({ ...r }));
   host.define('user32.dll', {
@@ -722,10 +638,14 @@ function win32UserMore(host) {
       4,
       function* (p, h, lo, hi) {
         for (;;) {
-          const q = yield* wm_.take(h, lo, hi, true);
+          if (h && h !== 0xffffffff && !W(h)) {
+            this.lastError = 1400;
+            return -1;
+          }
+          const q = yield* wm.take(h, lo, hi, true);
           if (q) {
             putMsg(p, q);
-            for (const hk of wm_.hooks.filter((x) => x.type === 3))
+            for (const hk of wm.hooks.filter((x) => x.type === 3))
               yield this.callback(hk.proc, [0, 1, p]);
             return q.msg === 0x12 ? 0 : 1;
           }
@@ -740,38 +660,16 @@ function win32UserMore(host) {
             });
             return 0;
           }
-          yield wm_.waitAny();
+          yield wm.waitAny();
         }
       },
     ],
-    GetQueueStatus: [0 + 1, () => 0],
-    MsgWaitForMultipleObjects: [
-      5,
-      function* (n, handles, all, ms) {
-        const q = yield* wm_.take(0, 0, 0, false);
-        if (q) return n;
-        if (!ms) return 0x102;
-        if (ms >>> 0 === 0xffffffff) {
-          yield wm_.waitAny();
-          return n;
-        }
-        // nothing came in the time given: the caller hears that it ran out
-        let late = false;
-        const timer = setTimeout(() => {
-          late = true;
-          wm_.wake();
-        }, ms >>> 0);
-        yield wm_.waitAny();
-        clearTimeout(timer);
-        if (late && !(yield* wm_.take(0, 0, 0, false))) return 0x102;
-        return n;
-      },
-    ],
+    GetQueueStatus: [1, () => 0],
     WaitForInputIdle: [2, () => 0],
     PostThreadMessageA: [
       4,
       (thread, msg, wp, lp) => {
-        wm_.post(0, msg, wp, lp);
+        wm.post(0, msg, wp, lp);
         return 1;
       },
     ],
@@ -789,7 +687,7 @@ function win32UserMore(host) {
       function* (h, x, y, cx, cy, repaint) {
         const w = W(h);
         if (!w) return err(1400);
-        yield* wm_.setPos(
+        yield* wm.setPos(
           w,
           0,
           x | 0,
@@ -806,7 +704,7 @@ function win32UserMore(host) {
       function* (h) {
         const w = W(h);
         if (!w) return err(1400);
-        yield* wm_.setPos(w, 0, 0, 0, 0, 0, SWP.noMove | SWP.noSize);
+        yield* wm.setPos(w, 0, 0, 0, 0, 0, SWP.noMove | SWP.noSize);
         return 1;
       },
     ],
@@ -814,24 +712,24 @@ function win32UserMore(host) {
       2,
       (h, np) => {
         const w = W(h);
-        const to = np ? W(np) : wm_.desktop;
+        const to = np ? W(np) : wm.desktop;
         if (!w || !to) return 0;
         const old = w.parent;
         const i = old.children.indexOf(w);
         if (i >= 0) old.children.splice(i, 1);
         w.parent = to;
         to.children.unshift(w);
-        wm_.changed();
-        wm_.invalidate(to, null, true, true);
-        if (old !== wm_.desktop) wm_.invalidate(old, null, true, true);
-        return old === wm_.desktop ? 0 : old.hwnd;
+        wm.changed();
+        wm.invalidate(to, null, true, true);
+        if (old !== wm.desktop) wm.invalidate(old, null, true, true);
+        return old === wm.desktop ? 0 : old.hwnd;
       },
     ],
     GetWindowTextLengthA: [
       1,
       function* (h) {
         const w = W(h);
-        return w ? yield* wm_.send(w, WM.GETTEXTLENGTH, 0, 0) : 0;
+        return w ? yield* wm.send(w, WM.GETTEXTLENGTH, 0, 0) : 0;
       },
     ],
     AdjustWindowRect: [
@@ -858,18 +756,22 @@ function win32UserMore(host) {
         const w = W(h);
         if (!w) return 0;
         const o = rgn ? host.obj(rgn, 'rgn') : null;
-        if (!o) wm_.invalidate(w, null, !!erase, !(w.style & WS.clipChildren));
+        if (!o) wm.invalidate(w, null, !!erase, !(w.style & WS.clipChildren));
         else
           for (const r of o.rects)
-            wm_.invalidate(w, r, !!erase, !(w.style & WS.clipChildren));
+            wm.invalidate(w, r, !!erase, !(w.style & WS.clipChildren));
         return 1;
       },
     ],
     ValidateRgn: [
       2,
-      (h) => {
+      (h, rgn) => {
         const w = W(h);
-        if (w) wm_.validate(w, null);
+        if (!w) return 0;
+        const o = rgn ? host.obj(rgn, 'rgn') : null;
+        if (rgn && !o) return 0;
+        if (!o) wm.validate(w, null);
+        else for (const r of o.rects) wm.validate(w, r);
         return 1;
       },
     ],
@@ -882,26 +784,17 @@ function win32UserMore(host) {
         return dc && dc.hwnd ? dc.hwnd : 0;
       },
     ],
-    ChildWindowFromPointEx: [
-      4,
-      (h, x, y) => {
-        const w = W(h);
-        if (!w) return 0;
-        const c = wm_.childAt(w, x | 0, y | 0);
-        return c ? c.hwnd : h;
-      },
-    ],
     FindWindowW: [2, () => 0],
     AttachThreadInput: [3, () => 1],
-    GetAsyncKeyState: [1, (vk) => (wm_.keys[vk & 0xff] & 0x80 ? 0x8000 : 0)],
+    GetAsyncKeyState: [1, (vk) => (wm.keys[vk & 0xff] & 0x80 ? 0x8000 : 0)],
     GetCaretBlinkTime: [0, () => 530],
     SetCaretBlinkTime: [1, () => 1],
     GetDialogBaseUnits: [0, () => (16 << 16) | 8],
     SetCursorPos: [2, () => 1],
     ClipCursor: [1, () => 1],
     keybd_event: [4, () => 0],
-    VkKeyScanA: [1, (c) => c & 0xff],
-    VkKeyScanW: [1, (c) => c & 0xff],
+    VkKeyScanA: [1, (c) => keyFor(cp1252ToChar(c & 0xff))],
+    VkKeyScanW: [1, (c) => keyFor(c & 0xffff)],
     ToAscii: [5, () => 0],
     IsClipboardFormatAvailable: [
       1,
@@ -919,15 +812,6 @@ function win32UserMore(host) {
       () => (host.clipboard ? host.clipboard.data.size : 0),
     ],
     GetClipboardOwner: [0, () => 0],
-    SubtractRect: [
-      3,
-      (out, a, b) => {
-        const left = rgnMinusRect([rect(a)], rect(b));
-        const box = rgnBox(left) || { l: 0, t: 0, r: 0, b: 0 };
-        putRect(out, box);
-        return left.length ? 1 : 0;
-      },
-    ],
     CopyRect: [
       2,
       (d, s2) => {
@@ -994,13 +878,13 @@ function win32UserMore(host) {
         const msg = m.r32(msgp + 4);
         if (!t || !w || (msg !== 0x100 && msg !== 0x104)) return 0;
         const vk = m.r32(msgp + 8) & 0xffff;
-        const down = (k) => !!(wm_.keys[k] & 0x80);
+        const down = (k) => !!(wm.keys[k] & 0x80);
         for (const k of t.keys) {
           if (!(k.flags & 1) || k.key !== vk) continue;
           if (!!(k.flags & 4) !== down(0x10)) continue;
           if (!!(k.flags & 8) !== down(0x11)) continue;
           if (!!(k.flags & 0x10) !== down(0x12)) continue;
-          yield* wm_.send(w, WM.COMMAND, (1 << 16) | k.cmd, 0);
+          yield* wm.send(w, WM.COMMAND, (1 << 16) | k.cmd, 0);
           return 1;
         }
         return 0;
@@ -1010,9 +894,20 @@ function win32UserMore(host) {
     SendMessageW: [
       4,
       function* (h, msg, wp, lp) {
-        return yield* host.apis
-          .get('user32.dll!SendMessageA')
-          .fn.call(this, h, msg, wp, lp);
+        const ansi = (l) => api('SendMessageA').call(this, h, msg, wp, l);
+        if ((msg !== WM.SETTEXT && msg !== WM.GETTEXT) || !lp)
+          return yield* ansi(lp);
+        // window text goes through a copy in the other character size
+        const s = msg === WM.SETTEXT ? this.wstr(lp) : '';
+        const p = this.heap.alloc(Math.max(s.length, wp) + 1);
+        this.putStr(p, s, s.length + 1);
+        let r = yield* ansi(p);
+        if (msg === WM.GETTEXT) {
+          const t = [...this.str(p)].map((c) => cp1252ToChar(c.charCodeAt(0)));
+          r = this.putWStr(lp, String.fromCharCode(...t), wp);
+        }
+        this.heap.free(p);
+        return r;
       },
     ],
     PostMessageW: [
@@ -1149,7 +1044,7 @@ function win32UserMore(host) {
         host.closeHandle(h);
         for (const [hwnd, ...rest] of d.moves) {
           const w = W(hwnd);
-          if (w) yield* wm_.setPos(w, ...rest);
+          if (w) yield* wm.setPos(w, ...rest);
         }
         return 1;
       },
@@ -1206,14 +1101,12 @@ function win32UserMore(host) {
     CreateDialogIndirectParamA: [5, () => 0],
     DialogBoxParamA: [5, () => -1],
     EndDialog: [2, () => 0],
-    CheckDlgButton: [3, () => 0],
     IsDlgButtonChecked: [2, () => 0],
     GetDlgItemInt: [4, () => 0],
     SetDlgItemInt: [4, () => 0],
     GetDlgItemTextA: [4, () => 0],
     SetDlgItemTextA: [3, () => 0],
     SendDlgItemMessageA: [5, () => 0],
-    GetNextDlgTabItem: [3, () => 0],
     DdeInitializeA: [4, () => 0x4006],
     DdeUninitialize: [1, () => 1],
     DdeNameService: [4, () => 0],
@@ -1251,7 +1144,6 @@ function win32UserMore(host) {
     ExtCreateRegion: [3, () => 0],
     SetBitmapBits: [3, () => 0],
     Escape: [5, () => 0],
-    AbortDoc: [1, () => -1],
     ResetDCA: [2, (h) => h],
     // metafiles: not recorded
     CreateMetaFileA: [1, () => 0],

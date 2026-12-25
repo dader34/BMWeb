@@ -54,6 +54,8 @@ class LogScheduler {
     this.token = 0;
     /** @type {Promise<void>|null} The running loop. */
     this._loop = null;
+    /** @type {Promise<void>} Settles when the last run has left the bus. */
+    this.ended = Promise.resolve();
     /** @type {string[]} Jobs that errored and are skipped. */
     this.dead = [];
     /**
@@ -88,15 +90,20 @@ class LogScheduler {
 
   /**
    * Start polling, if not running and something is selected.
+   * @param {Promise<void>} [after] - an earlier run's `ended`, waited for first
    * @returns {void}
    */
-  start() {
+  start(after) {
     if (this.running || !this.targets.length) return;
     this.running = true;
     this.dead = [];
     this.status.clear();
     this.onState({ running: true });
-    this._loop = this._run(this.token);
+    const token = this.token;
+    this._loop = Promise.resolve(after)
+      .catch(() => {})
+      .then(() => this._run(token));
+    this.ended = this._loop;
   }
 
   /**
@@ -104,15 +111,18 @@ class LogScheduler {
    * @returns {Promise<void>}
    */
   async stop() {
-    if (!this.running) return;
+    if (!this.running) return this.ended;
     this.running = false;
     this.token++;
     const loop = this._loop;
     this._loop = null;
+    this.ended = (async () => {
+      if (loop) await loop.catch(() => {});
+      if (this.targets.some((t) => t.job === LOG_PACKET_JOB))
+        await logPacketRelease();
+    })();
     this.onState({ running: false });
-    if (loop) await loop.catch(() => {});
-    if (this.targets.some((t) => t.job === LOG_PACKET_JOB))
-      await logPacketRelease();
+    return this.ended;
   }
 
   /**
@@ -121,9 +131,9 @@ class LogScheduler {
    * @returns {Promise<void>}
    */
   async _run(token) {
-    const plan = this.plan();
     while (this.running && token === this.token) {
-      for (const mod of plan) {
+      // each round follows the targets as they are now
+      for (const mod of this.plan()) {
         if (!this.running || token !== this.token) return;
         let ran = 0;
         for (const j of mod.jobs) {
@@ -202,7 +212,15 @@ class LogScheduler {
       // merge all result sets, later ones winning
       const row = {};
       for (const set of dataSets(data && data.sets)) Object.assign(row, set);
-      const n = this.store.ingest(mod.sgbd, j.job, row, j.keys);
+      // keep only the readings still selected
+      const now = this.targets.find(
+        (t) =>
+          String(t.sgbd).toLowerCase() === String(mod.sgbd).toLowerCase() &&
+          t.job === j.job
+      );
+      const keys = j.keys.filter((k) => now && (now.keys || []).includes(k));
+      if (!keys.length) return true;
+      const n = this.store.ingest(mod.sgbd, j.job, row, keys);
       if (n) {
         this.onSample();
         this._note(key, 'ok');

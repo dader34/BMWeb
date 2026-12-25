@@ -25,6 +25,8 @@ const WM_MDI = {
 /** Extended style of an MDI child. */
 const WS_EX_MDICHILD = 0x40;
 const WM_CHILDACTIVATE = 0x22;
+/** Workspace style: children may have any window style. */
+const MDIS_ALLCHILDSTYLES = 1;
 
 /**
  * Install the class and the calls.
@@ -50,7 +52,7 @@ function win32Mdi(host) {
     if (old === child) return;
     const wasMax = !!(old && old.style & WS.maximize);
     st.active = child;
-    if (old) {
+    if (old && !old.dying) {
       yield* wm.send(old, WM.NCACTIVATE, 0, 0);
       yield* wm.send(old, WM_MDI.ACTIVATE, old.hwnd, child ? child.hwnd : 0);
       if (wasMax && child) yield* restore(cw, old);
@@ -62,20 +64,36 @@ function win32Mdi(host) {
     if (wasMax) yield* maximize(cw, child);
     yield* wm.send(child, WM.NCACTIVATE, 1, 0);
     yield* wm.send(child, WM_MDI.ACTIVATE, old ? old.hwnd : 0, child.hwnd);
-    const top = wm.topLevel(cw);
-    if (wm.active === top && shown(child)) yield* wm.setFocus(cw);
+    yield* takeFocus(cw, child);
+  };
+  /** Give the active child the focus when its frame is the active window. Yields. */
+  const takeFocus = function* (cw, child) {
+    if (state(cw).active !== child || child.destroyed || !shown(child)) return;
+    if (wm.active === wm.topLevel(cw)) yield* wm.setFocus(cw);
   };
   /** The next child after one, for when it goes away. */
   const nextAfter = (cw, gone) =>
     kids(cw).find((c) => c !== gone && shown(c)) || null;
 
-  /** The frame's menu bar carries the buttons of a maximised child. */
+  /** Put a maximised child's title after the frame's own. */
+  const retitle = (frame) => {
+    const own = frame.mdiTitle ?? frame.text;
+    const c = frame.mdiMax && !frame.mdiMax.destroyed ? frame.mdiMax : null;
+    frame.mdiTitle = c ? own : undefined;
+    frame.text = c && c.text ? `${own} - [${c.text}]` : own;
+    frame.ncDirty = true;
+    wm.wake();
+  };
+  /** The frame's menu bar and title carry a maximised child's buttons and title. */
   const barChild = (cw, child) => {
     const frame = cw.parent;
     if (!frame || frame.mdiMax === child) return;
     frame.mdiMax = child;
-    frame.ncDirty = true;
-    wm.wake();
+    retitle(frame);
+  };
+  /** A child is no longer maximised. */
+  const unbar = (cw, child) => {
+    if (cw.parent && cw.parent.mdiMax === child) barChild(cw, null);
   };
   const maximize = function* (cw, child) {
     if (!child.restore)
@@ -101,7 +119,7 @@ function win32Mdi(host) {
   const restore = function* (cw, child) {
     const r = child.restore;
     child.style &= ~(WS.maximize | WS.minimize);
-    barChild(cw, null);
+    unbar(cw, child);
     if (!r) return;
     child.restore = null;
     yield* wm.setPos(
@@ -136,7 +154,7 @@ function win32Mdi(host) {
     // title bar and frame, nothing of the inside
     child.iconH = child.cl.t + (child.h - child.cl.b);
     child.style = (child.style & ~WS.maximize) | WS.minimize;
-    if (wasMax) barChild(cw, null);
+    if (wasMax) unbar(cw, child);
     const taken = kids(cw).filter(
       (c) => c !== child && shown(c) && c.style & WS.minimize
     ).length;
@@ -186,6 +204,25 @@ function win32Mdi(host) {
   wm.showChild = function* (w, cmd) {
     const cw = w.parent;
     if (!cw || !cw.ctl || !(w.ex & WS_EX_MDICHILD)) return false;
+    if (!shown(w)) {
+      if (!cmd) return false;
+      const small = [2, 6, 7, 11].includes(cmd);
+      const plain = [1, 9, 10].includes(cmd);
+      // it takes its place first, so that it is not seen elsewhere
+      const st = state(cw);
+      const max = !!(st.active && st.active.style & WS.maximize);
+      if (small) yield* minimize(cw, w);
+      else if (cmd === 3) yield* maximize(cw, w);
+      else if (plain && w.style & (WS.minimize | WS.maximize) && !max)
+        yield* restore(cw, w);
+      yield* wm.send(w, WM.SHOWWINDOW, 1, 0);
+      const still = SWP.noSize | SWP.noMove | SWP.noZOrder | SWP.noActivate;
+      if (!w.destroyed) yield* wm.setPos(w, 0, 0, 0, 0, 0, still | 0x40);
+      if (w.destroyed) return true;
+      if (!small && cmd !== 4 && cmd !== 8) yield* activate(cw, w);
+      yield* takeFocus(cw, w);
+      return true;
+    }
     if (cmd === 2 || cmd === 6 || cmd === 7 || cmd === 11) {
       yield* minimize(cw, w);
       return true;
@@ -271,22 +308,43 @@ function win32Mdi(host) {
     [a.clsPtr, a.namePtr, a.inst, a.x, a.y, a.w, a.h, a.style, a.param].forEach(
       (v, i) => m.w32(mcs + 4 * i, v)
     );
-    const visible = !!(a.style & WS.visible);
+    // shown, minimised and maximised in the workspace, not by wm.create
+    const later = WS.visible | WS.minimize | WS.maximize;
     const w = yield* wm.create({
       ...a,
       ex: a.ex | WS_EX_MDICHILD,
-      style: (a.style | WS.child | WS.clipSiblings) & ~WS.visible,
+      style: ((a.style | WS.child | WS.clipSiblings) & ~later) >>> 0,
       parent: cw.hwnd,
-      menu: st.first + st.count,
+      menu: st.first + kids(cw).length,
       param: mcs,
     });
     host.heap.free(mcs);
     if (!w) return null;
     st.count++;
-    if (visible) yield* wm.show(w, a.style & WS.maximize ? 3 : 5);
-    return w;
+    if (a.style & WS.visible)
+      yield* wm.show(
+        w,
+        a.style & WS.maximize ? 3 : a.style & WS.minimize ? 2 : 5
+      );
+    else if (a.style & WS.maximize) yield* maximize(cw, w);
+    else if (a.style & WS.minimize) yield* minimize(cw, w);
+    return w.destroyed ? null : w;
   };
   host.mdiCreateChild = createChild;
+  /** The style a new child gets: any, or the usual one with a few choices. */
+  const childStyle = (cw, style) => {
+    if (cw.style & MDIS_ALLCHILDSTYLES) return style >>> 0;
+    const free = WS.minimize | WS.maximize | WS.hscroll | WS.vscroll;
+    const usual =
+      WS.visible |
+      WS.clipChildren |
+      WS.caption |
+      WS.sysMenu |
+      WS.thickFrame |
+      WS.minimizeBox |
+      WS.maximizeBox;
+    return ((style & free) | usual) >>> 0;
+  };
 
   kit.register(
     'MDIClient',
@@ -316,17 +374,24 @@ function win32Mdi(host) {
             y: m.r32(lp + 16),
             w: m.r32(lp + 20),
             h: m.r32(lp + 24),
-            style:
-              (m.r32(lp + 28) >>> 0) |
-              WS.visible |
-              WS.caption |
-              WS.sysMenu |
-              WS.thickFrame |
-              WS.minimizeBox |
-              WS.maximizeBox,
+            style: childStyle(w, m.r32(lp + 28)),
             param: m.r32(lp + 32) >>> 0,
           });
           return c ? c.hwnd : 0;
+        }
+        case WM.PARENTNOTIFY: {
+          const c = wm.win(lp);
+          if ((wp & 0xffff) !== WM.DESTROY || !c || !(c.ex & WS_EX_MDICHILD))
+            return 0;
+          // the ids of the others stay in a row
+          kids(w)
+            .filter((k) => k !== c)
+            .sort((p, q) => p.id - q.id)
+            .forEach((k, i) => (k.id = st.first + i));
+          if (st.active === c) yield* activate(w, nextAfter(w, c));
+          if (st.active === c) st.active = null;
+          unbar(w, c);
+          return 0;
         }
         case WM_MDI.DESTROY: {
           const c = wm.win(wp);
@@ -363,6 +428,7 @@ function win32Mdi(host) {
         case WM_MDI.MAXIMIZE: {
           const c = wm.win(wp);
           if (c && c.parent === w) {
+            if (!shown(c)) yield* wm.show(c, 3);
             yield* activate(w, c);
             yield* maximize(w, c);
           }
@@ -370,7 +436,8 @@ function win32Mdi(host) {
         }
         case WM_MDI.RESTORE: {
           const c = wm.win(wp);
-          if (c && c.parent === w) yield* restore(w, c);
+          if (c && c.parent === w && !shown(c)) yield* wm.show(c, 9);
+          else if (c && c.parent === w) yield* restore(w, c);
           return 0;
         }
         case WM_MDI.CASCADE:
@@ -477,6 +544,28 @@ function win32Mdi(host) {
         return w ? w.hwnd : 0;
       },
     ],
+    CreateMDIWindowA: [
+      10,
+      function* (cls, name, style, x, y, cx, cy, client, inst, param) {
+        const cw = W(client);
+        if (!isClient(cw)) return 0;
+        const w = yield* createChild(cw, {
+          ex: 0,
+          cls: cls < 0x10000 ? cls : this.str(cls),
+          clsPtr: cls,
+          name: name ? this.str(name) : '',
+          namePtr: name,
+          style: childStyle(cw, style),
+          x: x | 0,
+          y: y | 0,
+          w: cx | 0,
+          h: cy | 0,
+          inst,
+          param,
+        });
+        return w ? w.hwnd : 0;
+      },
+    ],
     DefFrameProcA: [
       5,
       function* (h, client, msg, wp, lp) {
@@ -509,6 +598,12 @@ function win32Mdi(host) {
             case WM.SETFOCUS:
               yield* wm.setFocus(cw);
               return 0;
+            case WM.SETTEXT: {
+              w.mdiTitle = undefined;
+              const r = yield* user.defProc(w, msg, wp, lp);
+              if (w.mdiMax) retitle(w);
+              return r;
+            }
             case WM.NCACTIVATE:
               if (st.active && !st.active.destroyed)
                 yield* wm.send(st.active, WM.NCACTIVATE, wp, lp);
@@ -545,6 +640,11 @@ function win32Mdi(host) {
           case WM.CLOSE:
             yield* wm.send(cw, WM_MDI.DESTROY, h, 0);
             return 0;
+          case WM.SETTEXT: {
+            const r = yield* user.defProc(w, msg, wp, lp);
+            if (cw.parent && cw.parent.mdiMax === w) retitle(cw.parent);
+            return r;
+          }
           case WM.SETFOCUS:
             if (st.active !== w) yield* activate(cw, w);
             break;

@@ -12,6 +12,9 @@ const IR_JOB_LOOKBACK = 8;
 /** A job name: upper-case, at least four chars. */
 const IR_JOB_NAME_RE = /^[A-Z][A-Z0-9_]{3,}$/;
 
+/** The input dialog that takes a real number (inputnum). */
+const IR_INPUT_REAL = 'builtin_40';
+
 /** The INPAapiJob / INP1apiJob call names. */
 const IR_JOB_CALL_RE = /^INP.?apiJob/;
 
@@ -39,7 +42,11 @@ function irLiveExec(sgbd) {
       key,
       api(`/api/ecu/${key}/ipoexec`)
         .then((x) => (x && x.procs ? x : null))
-        .catch(() => null)
+        .catch(() => {
+          // a failed fetch is tried again next time
+          _irExecCache.delete(key);
+          return null;
+        })
     );
   }
   return _irExecCache.get(key);
@@ -121,7 +128,7 @@ async function irAskInput(step, fallbackTitle) {
   const hex = /hex/i.test(name);
   // For text, an empty line is an answer, not a cancel.
   const text = /text/i.test(name);
-  const real = name === 'inputnum';
+  const real = name === IR_INPUT_REAL;
   const vals = [];
   for (let k = 0; k < refs; k++) {
     const cap =

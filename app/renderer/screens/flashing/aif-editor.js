@@ -540,6 +540,7 @@ function fbAifEdLoaderAsFlasher(have) {
 
 /** Whether the editor is offered: an identified MS45.1, or the dev UI. */
 function fbAifEdAvailable() {
+  if (fbState.module === 'ms42') return false;
   if (fbDevUi()) return true;
   const d = fbState.dme;
   return !!(fbState.module === 'dme' && d && d.identified && fbDmeIsMs45());

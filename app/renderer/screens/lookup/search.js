@@ -79,13 +79,15 @@ function lookupParseTerms(q) {
     .toLowerCase()
     .split(/\s+/)
     .filter(Boolean)
-    .map((t) => {
+    .map((word) => {
+      // Codes are listed without the 0x.
+      const t = word.replace(/^0x(?=[0-9a-f]{2,}$)/, '');
       // A P-code also matches its BMW hex.
       const alt =
         /^p[0-9a-u][0-9a-f]{3}$/i.test(t) && typeof hexForPcode === 'function'
           ? (hexForPcode(t) || '').toLowerCase() || null
           : null;
-      const m = (alt || t).match(/^(?:0x)?([0-9a-f]{4})$/i);
+      const m = (alt || t).match(/^([0-9a-f]{4})$/i);
       return { text: t, alt, hi: m ? m[1].slice(0, 2).toLowerCase() : null };
     });
 }

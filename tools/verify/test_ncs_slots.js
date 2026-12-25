@@ -125,7 +125,22 @@ page.codingReadImage = async () => null;
     index = ci;
     return page.ncsReadSlot('E46', slot(u));
   };
-  let g = await at('GM5', '05');
+  // RAD C01 is three coding files (RA_CD43, MIR, RA_NG), told apart by the order alone
+  let g = await at('RAD', '01');
+  ok(
+    g.source.decided === false && /3 coding files/.test(g.source.why || ''),
+    `RAD C01 with no order is read but not writable (${g.source.why})`
+  );
+  index = '01';
+  g = await page.ncsReadSlot('E46', {
+    ...slot('RAD'),
+    select: { sgname: 'MIR' },
+  });
+  ok(
+    g.file === 'MIR' && g.source.decided === true && !g.source.why,
+    `RAD C01 on a car whose order selects MIR uses MIR's layout (${g.file})`
+  );
+  g = await at('GM5', '05');
   ok(
     g.file === 'GM5' &&
       g.cbd === 'C05' &&

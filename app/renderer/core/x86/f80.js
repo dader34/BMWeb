@@ -490,6 +490,7 @@ class FxMath {
   /** Round to an integer value by the rounding mode (frndint). */
   roundInt(a) {
     if (fxIsNaN(a)) return FxMath.nan(a);
+    if (fxIsUnnormal(a)) return FxMath.invalid();
     if (fxIsInf(a) || fxIsZero(a)) return { r: a, flags: 0, up: false };
     const { v, flags } = fxToBigInt(a, this.rc);
     if (v === 0n) return { r: fx(a.s, 0, 0n), flags, up: false };
@@ -499,6 +500,7 @@ class FxMath {
 
   /** Scale by 2^trunc(b) (fscale). */
   scale(a, b) {
+    if (fxIsUnnormal(a) || fxIsUnnormal(b)) return FxMath.invalid();
     if (fxIsNaN(a) || fxIsNaN(b)) return FxMath.nan(a, b);
     if (fxIsInf(b)) {
       if (b.s && fxIsInf(a)) return FxMath.invalid();

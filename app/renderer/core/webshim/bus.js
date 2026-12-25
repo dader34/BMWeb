@@ -42,7 +42,12 @@ let busChain = Promise.resolve();
 function withBusLock(fn) {
   if (busShell) return busShell.withBusLock(fn);
   if (busClaim) return Promise.reject(busClaimedError());
-  const run = busChain.then(fn, fn);
+  // The cable may have been claimed while this waited in the queue.
+  const start = () => {
+    if (busClaim) throw busClaimedError();
+    return fn();
+  };
+  const run = busChain.then(start, start);
   busChain = run.then(
     () => {},
     () => {}

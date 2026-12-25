@@ -17,6 +17,7 @@ import {
   showApps,
   showChassis,
   tipify,
+  screenOwner,
 } from './shell.mjs';
 import { wiringApplicability } from './applicability.mjs';
 import { loadWiring, wiringIndex } from './archive.mjs';
@@ -290,6 +291,9 @@ export function wiringRefreshCount(ctx) {
  */
 export async function wiringRenderCurrentTree(ctx) {
   const { catHost, searchEl, treeEl } = ctx;
+  // a newer pick, or leaving the screen, drops this draw
+  const seq = (ctx.treeSeq = (ctx.treeSeq || 0) + 1);
+  const current = () => ctx.treeSeq === seq && treeEl.isConnected;
   const openTab = (entry) => ctx.tabs.openTab(entry);
   catHost &&
     catHost
@@ -311,7 +315,9 @@ export async function wiringRenderCurrentTree(ctx) {
     treeEl.appendChild(wait);
     try {
       ctx.docsData = await loadDocs(ctx.chassisId);
+      if (!current()) return;
     } catch {
+      if (!current()) return;
       wait.innerHTML = `<div class="wiring-empty">No documents shipped for ${esc(dispChassis(ctx.chassisId))}.</div>`;
       return;
     }
@@ -388,7 +394,9 @@ export function wiringBindSearch(ctx) {
 export function wiringStep(ctx, d) {
   const index = ctx.index;
   if (!index.length) return;
-  ctx.atIndex = (ctx.atIndex + d + index.length) % index.length;
+  // with nothing open, step in from either end
+  const from = ctx.atIndex < 0 && d < 0 ? 0 : ctx.atIndex;
+  ctx.atIndex = (from + d + index.length) % index.length;
   const entry = index[ctx.atIndex];
   const active = ctx.tabs.activeEntry();
   if (active && active.doc) ctx.tabs.replaceActive(entry);
@@ -510,6 +518,7 @@ export function showWiring(
     { label: 'Wiring & Documents', fn: showWiringChassis },
     { label: dispChassis(chassisId) },
   ]);
+  const _mine = screenOwner();
   // keep the VIN filter in the URL
   if (!openDoc && typeof routeSetFiltered === 'function')
     routeSetFiltered('wiring', chassisId, vin && vin.vin);
@@ -536,7 +545,7 @@ export function showWiring(
   wiringOn(split, '#wds-series', showWiringChassis);
   wiringOn(split, '#wds-exit', showChassis);
   wiringOn(split, '#wds-back', showWiringChassis);
-  wiringOn(split, '#wds-start', () => showWiring(chassisId));
+  wiringOn(split, '#wds-start', () => showWiring(chassisId, null, vin));
   wiringOn(split, '#wds-help', () => showWiringHelp(chassisId));
   wiringOn(split, '#wds-print', () => printWiring(chassisId));
   wiringOn(split, '#wds-new', () => {
@@ -602,12 +611,15 @@ export function showWiring(
       : Promise.resolve(),
   ])
     .then(([data]) => {
+      if (!_mine()) return;
       ctx.data = data;
       ctx.index = wiringIndex(data.tree);
       dom.sbLeft.textContent = 'wiring';
       wiringPopulate(ctx, openDoc);
     })
     .catch((e) => {
+      if (!_mine()) return;
+      treeEl.innerHTML = '';
       viewEl.innerHTML = errorBlock(e.message);
       dom.sbLeft.textContent = 'no wiring data';
     });
@@ -619,10 +631,11 @@ export function showWiring(
  * @returns {void}
  */
 export function showWiringHelp(chassisId) {
+  const back = () => showWiring(chassisId, null, wiringVinHit);
   setCrumbs([
     { label: 'Vehicles', fn: showChassis },
     { label: 'Wiring', fn: showWiringChassis },
-    { label: dispChassis(chassisId), fn: () => showWiring(chassisId) },
+    { label: dispChassis(chassisId), fn: back },
     { label: 'Help' },
   ]);
   dom.view.innerHTML = head('WDS', 'Operation and navigation', '');
@@ -657,7 +670,7 @@ export function showWiringHelp(chassisId) {
           <span class="wiring-dot" style="background:var(--green)"></span>
           component location &nbsp;
           <span class="wiring-dot" style="background:#6ab0ff"></span>
-          connector dom.view</li>
+          connector view</li>
       <li><span class="wiring-dot" style="background:#b98cff;border-radius:50%"></span>
           pin assignment &nbsp;
           <span class="wiring-dot" style="background:#ffd166;border-radius:50%"></span>
@@ -674,7 +687,7 @@ export function showWiringHelp(chassisId) {
       keyLabel: 'Esc',
       label: 'Back',
       kind: 'back',
-      fn: () => showWiring(chassisId),
+      fn: back,
     },
   ]);
 }

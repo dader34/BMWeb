@@ -224,6 +224,24 @@ const main = async () => {
     check('isn: nothing was written', writes.length === 0);
   }
 
+  // one op that would cross a page: none of the set is written
+  {
+    const { client, writes } = mockPart();
+    let threw = '';
+    try {
+      await eepromDump.applyWrites(client, [
+        { at: 0x3a, bytes: [1, 2, 3, 4] },
+        { at: 0x3e, bytes: [5, 6, 7, 8] },
+      ]);
+    } catch (e) {
+      threw = e.message;
+    }
+    check(
+      'a set with a page-crossing op is refused before its first write',
+      /cross the 32-byte page/.test(threw) && writes.length === 0
+    );
+  }
+
   if (failures) {
     console.log(`${failures} FAILURES`);
     process.exit(1);

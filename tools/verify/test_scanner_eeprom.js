@@ -163,6 +163,164 @@ const zke = { name: 'ZKE', address: 0x00 };
     );
   }
 
+  // an answer with too few bytes is not data
+  for (const short of [
+    [0x00, 0x04, 0xa0, 0xa4],
+    [0x00, 0x13, 0xa0, ...new Array(15).fill(0x55), 0],
+    [0x00, 0x14, 0xa0, 0x55, 0],
+  ]) {
+    let n = 0;
+    const link = {
+      ds2: async () =>
+        ++n === 3 ? short : [0, 0x14, 0xa0, ...new Array(16).fill(0x55), 0],
+      sleep: async () => {},
+    };
+    await assert.rejects(
+      () => e.scannerEepromRead(link, zke, plan),
+      /2820 with too few bytes/
+    );
+  }
+
+  // silence or a cable error mid-write ends it and gives the offset
+  const wide = e.scannerEepromPlan(zke, 3);
+  const bytes = e.scannerEepromPlan(zke, 8);
+  const lcm = { name: 'LCM', address: 0xd0 };
+  const lights = { lcm: true, variant: 1, base: 0x0d80, size: 0x280 };
+  const same = (addr) => [addr, 0x24, 0xa0, ...new Array(32).fill(0x11), 0];
+  for (const [what, m, p, at, readWord] of [
+    ['byte by byte', zke, bytes, 5],
+    ['16 bytes at a time', zke, wide, 0x50],
+    ['light module', lcm, lights, 5, 0x4763],
+  ])
+    for (const dead of [
+      () => null,
+      () => {
+        throw new Error('no answer from ECU (timeout)');
+      },
+    ]) {
+      let n = 0;
+      const link = {
+        word: async (w, addr) => {
+          if (w === readWord) return same(addr);
+          n++;
+          if (n === 2) return [addr, 0x04, 0xb0, 0];
+          return n === 6 ? dead() : [addr, 0x04, 0xa0, 0];
+        },
+        sleep: async () => {},
+      };
+      await assert.rejects(
+        () => e.scannerEepromWrite(link, m, p, new Uint8Array(p.size)),
+        (err) => err.broke === true && err.at === at && err.refused === 1,
+        what
+      );
+      assert.strictEqual(n, 6, `${what}: nothing is sent after the silence`);
+    }
+  {
+    let n = 0;
+    const link = {
+      ds2: async () => {
+        if (++n === 6) throw new Error('no answer from ECU (timeout)');
+        return [0, 4, 0xa0, 0];
+      },
+      sleep: async () => {},
+    };
+    await assert.rejects(
+      () => e.scannerEepromWrite(link, zke, plan, data),
+      (err) => err.broke && err.at === 5 && /timeout/.test(err.message)
+    );
+    assert.strictEqual(n, 6);
+  }
+  // every byte sent, but no read back
+  {
+    const link = {
+      ds2: async (addr, pl) => (pl[0] === 0x07 ? [0, 4, 0xa0, 0] : null),
+      sleep: async () => {},
+    };
+    await assert.rejects(
+      () => e.scannerEepromWrite(link, zke, plan, data),
+      (err) => err.unread === true && err.at === undefined
+    );
+  }
+
+  // the PA Soft link: a refusal is an answer, silence and noise are not
+  {
+    const proc = require('../../app/renderer/screens/scanner/scanner-proc.js');
+    const answers = {
+      refused: { status: 'error', reply: Uint8Array.of(0, 4, 0xb0, 0xb4) },
+      silent: { status: 'error', reply: new Uint8Array(0) },
+      cut: { status: 'error', reply: Uint8Array.of(0, 4, 0xb0) },
+      noise: { status: 'error', reply: Uint8Array.of(0, 4, 0xb0, 0xb5) },
+      noEcho: { status: 'error', reply: null },
+    };
+    for (const [what, r] of Object.entries(answers)) {
+      const link = proc.scannerPasoftLink({
+        run: (fn) => fn({ transfer: async () => r }),
+      });
+      const want = what === 'refused' ? [0, 4, 0xb0, 0xb4] : null;
+      assert.deepStrictEqual(await link.word(0xa394, 0, [1, 2, 3]), want, what);
+      assert.deepStrictEqual(await link.ds2(0, [0x07, 1, 2, 3]), want, what);
+    }
+  }
+
+  // the unit is identified again and must be the scanned one
+  {
+    const asked = [];
+    const link = (answer) => ({
+      ds2: async (addr, pl) => {
+        asked.push([addr, ...pl]);
+        return answer();
+      },
+    });
+    const raw = ident(0x46);
+    // the checksum is not part of the identity
+    await e.scannerEepromSameUnit(
+      link(() => [...raw.slice(0, 15), 0]),
+      zke,
+      raw
+    );
+    assert.deepStrictEqual(asked, [[0x00, 0x00]]);
+    const other = (at) => raw.map((b, i) => (i === at ? b ^ 1 : b));
+    for (const at of [2, 3, 7, 9, 14])
+      await assert.rejects(
+        () =>
+          e.scannerEepromSameUnit(
+            link(() => other(at)),
+            zke,
+            raw
+          ),
+        /not the ZKE that was scanned/
+      );
+    await assert.rejects(
+      () =>
+        e.scannerEepromSameUnit(
+          link(() => raw),
+          zke,
+          null
+        ),
+      /not the ZKE/
+    );
+    await assert.rejects(
+      () =>
+        e.scannerEepromSameUnit(
+          link(() => null),
+          zke,
+          raw
+        ),
+      /did not answer/
+    );
+    await assert.rejects(
+      () =>
+        e.scannerEepromSameUnit(
+          link(() => {
+            throw new Error('timeout');
+          }),
+          zke,
+          raw
+        ),
+      /did not answer.*timeout.*Nothing was written/
+    );
+  }
+
   // the editor's Find: hex pairs or text, first match at or after a place
   assert.deepStrictEqual(e.scannerHexQuery('4e 4A'), [0x4e, 0x4a]);
   assert.deepStrictEqual(e.scannerHexQuery('4E4a'), [0x4e, 0x4a]);
@@ -180,7 +338,7 @@ const zke = { name: 'ZKE', address: 0x00 };
     e.scannerEepromWrite(writeLink, zke, plan, new Uint8Array(10))
   );
 
-  console.log('ALL PASS (EEPROM read = capture, write + read back)');
+  console.log('ALL PASS (EEPROM read = capture, write + read back, breaks)');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

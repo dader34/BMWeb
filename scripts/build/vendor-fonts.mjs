@@ -38,10 +38,8 @@ const res = await fetch(url, { headers: { 'User-Agent': UA } });
 if (!res.ok) throw new Error(`Google Fonts answered ${res.status}`);
 const css = await res.text();
 
-rmSync(OUT, { recursive: true, force: true });
-mkdirSync(OUT, { recursive: true });
-
 const files = new Map(); // remote url -> local file name
+const bodies = new Map(); // local file name -> font
 const out = [];
 for (const m of css.matchAll(/\/\* ([\w-]+) \*\/\s*(@font-face \{[^}]+\})/g)) {
   const [, subset, block] = m;
@@ -49,15 +47,23 @@ for (const m of css.matchAll(/\/\* ([\w-]+) \*\/\s*(@font-face \{[^}]+\})/g)) {
   const remote = block.match(/url\((https:[^)]+)\)/)[1];
   if (!files.has(remote)) {
     const family = block.match(/font-family: '([^']+)'/)[1];
-    const body = Buffer.from(await (await fetch(remote)).arrayBuffer());
+    const font = await fetch(remote);
+    if (!font.ok) throw new Error(`${remote} answered ${font.status}`);
+    const body = Buffer.from(await font.arrayBuffer());
     const tag = createHash('sha1').update(body).digest('hex').slice(0, 8);
     const name = `${family.toLowerCase().replace(/ /g, '-')}-${subset}-${tag}.woff2`;
-    writeFileSync(join(OUT, name), body);
+    bodies.set(name, body);
     files.set(remote, name);
   }
   out.push(`/* ${subset} */\n${block.replace(remote, files.get(remote))}`);
 }
 
+if (!files.size) throw new Error('Google Fonts listed no fonts');
+
+// replace the folder only once every font is here
+rmSync(OUT, { recursive: true, force: true });
+mkdirSync(OUT, { recursive: true });
+for (const [name, body] of bodies) writeFileSync(join(OUT, name), body);
 writeFileSync(
   join(OUT, 'fonts.css'),
   "/* The app's web fonts (SIL Open Font License 1.1), fetched by\n" +

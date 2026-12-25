@@ -33,16 +33,17 @@ function fbFastWire() {
   };
 }
 
-/** Whether the rail offers the page: an identified MS45 or MS43, or the dev UI. */
+/** Whether the rail offers the page: an identified MS45, MS43 or MS42, or the dev UI. */
 function fbFastAvailable() {
-  if (fbState.module === 'ms43' && fbMs43Held()) return false;
-  if (fbDevUi()) return true;
+  if (fbState.module === 'ms42')
+    return !!(fbState.ms42 && fbState.ms42.identified && fbState.ms42.unlocked);
   if (fbState.module === 'ms43')
-    return !!(fbState.ms43 && fbState.ms43.identified);
+    return !!(fbState.ms43 && fbState.ms43.identified && fbState.ms43.unlocked);
+  if (fbDevUi()) return true;
   const d = fbState.dme;
-  if (!(d && d.identified && fbDmeIsMs45())) return false;
-  if (d.ident.inFlasher) return true;
-  return true;
+  if (!(d && d.identified)) return false;
+  // A DME in its flasher stays reachable even when its hardware number could not be read.
+  return !!d.ident.inFlasher || fbDmeIsMs45();
 }
 
 function fbFastShow() {
@@ -53,7 +54,8 @@ function fbFastShow() {
 function fbFastPaint() {
   if (!fbEls['set-fast']) return;
   fbEls['set-fast'].checked = fbFastFlasherWanted();
-  fbEls['backup-section'].hidden = fbState.module === 'ms43';
+  fbEls['backup-section'].hidden =
+    fbState.module === 'ms43' || fbState.module === 'ms42';
   fbBackupRefresh();
   fbOneClickToolsRefresh();
 }

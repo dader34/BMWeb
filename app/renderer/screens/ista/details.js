@@ -3,7 +3,7 @@
  * on existing reads. Garage data and car data show side by side, not merged.
  */
 
-/* exported istaShowDetails istaShowEquipment */
+/* exported istaShowDetails istaShowEquipment istaOtherCar istaSaveEquipment */
 
 /** Odometer readings above this are ignored. */
 const ISTA_KM_MAX = 2000000;
@@ -89,7 +89,7 @@ async function istaReadCar(chassis, say) {
     // The catalogue's VIN decode, including the build date.
     if (out.vin && typeof viEtkDecode === 'function') {
       try {
-        const etk = await viEtkDecode(out.vin);
+        const etk = await viEtkDecode(out.vin, id);
         if (etk) out.etk = etk;
         if (etk && etk.prod) out.prod = etk.prod;
       } catch (e) {
@@ -100,6 +100,78 @@ async function istaReadCar(chassis, say) {
     /* the saved half still draws */
   }
   return out;
+}
+
+/**
+ * The VIN of the car on the cable, from the first module that gives one.
+ * @param {string} chassis - the chassis id
+ * @returns {Promise<string>} '' when none answered
+ */
+async function istaCableVin(chassis) {
+  if (
+    typeof viIdentityModulesCached !== 'function' ||
+    typeof viReadVin !== 'function' ||
+    typeof viJobs !== 'function'
+  )
+    return '';
+  try {
+    const id = String(chassis || '').toUpperCase();
+    for (const m of (await viIdentityModulesCached(id)) || []) {
+      const sgbds = [m.sgbd];
+      if (m.diagSgbd && m.diagSgbd !== m.sgbd) sgbds.push(m.diagSgbd);
+      const jobsOf = new Map();
+      for (const sg of sgbds) jobsOf.set(sg, await viJobs(sg));
+      const vin = await viReadVin(sgbds, jobsOf);
+      if (vin) return String(vin).toUpperCase();
+    }
+  } catch (e) {
+    /* nothing answered */
+  }
+  return '';
+}
+
+/** VIN characters compared; a short VIN is the last seven. */
+const ISTA_VIN_TAIL = 7;
+
+/**
+ * Why the car on the cable is not the open car, compared by VIN.
+ * @param {object|null} car - the picked GarageCar
+ * @param {string} chassis - the chassis id
+ * @returns {Promise<string>} '' when it is the same car or either VIN is unknown
+ */
+async function istaOtherCar(car, chassis) {
+  const mine = String((car && car.vin) || '')
+    .toUpperCase()
+    .replace(/\s/g, '');
+  if (mine.length < ISTA_VIN_TAIL) return '';
+  const theirs = await istaCableVin(chassis);
+  if (theirs.length < ISTA_VIN_TAIL) return '';
+  if (theirs.slice(-ISTA_VIN_TAIL) === mine.slice(-ISTA_VIN_TAIL)) return '';
+  return (
+    `The connected car is ${theirs}, but the open car is ${mine}. ` +
+    `Open the connected car first.`
+  );
+}
+
+/**
+ * Keep the options read off the cable on the open car, unless another car is
+ * connected.
+ * @param {object|null} car - the picked GarageCar
+ * @param {string} chassis - the chassis id
+ * @param {string[]} sa - what to store
+ * @returns {Promise<boolean>} false when nothing was saved
+ */
+async function istaSaveEquipment(car, chassis, sa) {
+  if (!car || !sa || !sa.length || typeof garageUpdateCar !== 'function')
+    return false;
+  const other = await istaOtherCar(car, chassis);
+  if (other) {
+    if (typeof toast === 'function')
+      toast(`${other} Its options were not saved.`);
+    return false;
+  }
+  garageUpdateCar(car.id, { sa });
+  return true;
 }
 
 /**
@@ -130,18 +202,11 @@ async function istaShowDetails(host, car, chassis) {
   const read = await istaReadCar(id, say);
   if (!host.isConnected) return;
 
-  const savedProd =
-    car && car.prod && typeof etkYearMonth === 'function'
-      ? etkYearMonth(String(car.prod))
-      : '';
-  const readProd =
-    read.prod && typeof etkYearMonth === 'function'
-      ? etkYearMonth(String(read.prod))
-      : '';
+  const savedProd = istaBuildDate(car && car.prod);
+  const readProd = istaBuildDate(read.prod);
   const fa = read.fa;
   const etk = read.etk;
-  const bodyText = (b) =>
-    b && typeof bodyLabel === 'function' ? bodyLabel(b) : b || '';
+  const bodyText = (b) => istaBodyLabel(b);
   const rows =
     istaDetailRow('VIN', (car && car.vin) || '', read.vin || '') +
     istaDetailRow('Chassis', disp, fa && fa.br ? fa.br : '') +
@@ -217,10 +282,14 @@ async function istaShowEquipment(host, car, chassis) {
 
   const codes = (got && got.codes) || [];
   // Save the codes on the car for later rule checks without a cable.
-  if (car && codes.length && typeof garageUpdateCar === 'function')
-    garageUpdateCar(car.id, {
-      sa: typeof istaOrderWords === 'function' ? istaOrderWords(got) : codes,
-    });
+  if (codes.length) {
+    await istaSaveEquipment(
+      car,
+      chassis,
+      typeof istaOrderWords === 'function' ? istaOrderWords(got) : codes
+    );
+    if (!host.isConnected) return;
+  }
   if (!codes.length) {
     body.innerHTML =
       `<div class="ista-none-box">No option list came back. Either no ` +
@@ -255,6 +324,9 @@ if (typeof module !== 'undefined' && module.exports) {
     istaDetailRow,
     istaKm,
     istaReadCar,
+    istaCableVin,
+    istaOtherCar,
+    istaSaveEquipment,
     istaShowDetails,
     istaShowEquipment,
   };

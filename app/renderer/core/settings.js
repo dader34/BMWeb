@@ -3,7 +3,7 @@
  * Loads first; the rest of the core reads it.
  */
 
-/* exported API, THEMES, DEFAULT_THEME, lang, testerOn, testerLocal, testerUnlock */
+/* exported LOGO_SVG_BODY, logoDraw, API, THEMES, DEFAULT_THEME, lang, testerOn, testerLocal, testerUnlock */
 
 /**
  * Base URL of the diagnostic engine, answered in-page by the fetch shim; `?api=` overrides.
@@ -29,16 +29,28 @@ const API =
  */
 
 /**
+ * The stored settings; the old storage key when the new one is absent or
+ * unreadable, and none when neither holds a settings map.
+ * @returns {AppSettings & Object<string, any>}
+ */
+function settingsStored() {
+  for (const key of ['bmweb.settings', 'bmacw.settings']) {
+    try {
+      const got = JSON.parse(localStorage.getItem(key) || 'null');
+      if (got && typeof got === 'object' && !Array.isArray(got)) return got;
+    } catch {
+      /* unreadable: try the next */
+    }
+  }
+  return {};
+}
+
+/**
  * Durable key/value settings, kept in localStorage.
  */
 const Settings = {
   /** @type {AppSettings & Object<string, any>} */
-  // Falls back to the old storage key.
-  data: JSON.parse(
-    localStorage.getItem('bmweb.settings') ||
-      localStorage.getItem('bmacw.settings') ||
-      '{}'
-  ),
+  data: settingsStored(),
 
   /**
    * Read one setting.
@@ -52,15 +64,24 @@ const Settings = {
   },
 
   /**
-   * Write one setting and persist the whole map.
+   * Write one setting and persist the whole map; a value that cannot be
+   * stored is not kept in memory either.
    * @param {string} key
    * @param {any} val
    * @returns {void}
+   * @throws when the browser refuses to store it
    */
   set(key, val) {
+    const had = key in this.data;
+    const old = this.data[key];
     this.data[key] = val;
-    const json = JSON.stringify(this.data);
-    localStorage.setItem('bmweb.settings', json);
+    try {
+      localStorage.setItem('bmweb.settings', JSON.stringify(this.data));
+    } catch (e) {
+      if (had) this.data[key] = old;
+      else delete this.data[key];
+      throw e;
+    }
   },
 };
 
@@ -175,27 +196,89 @@ function setFavicon(dataUrl) {
   link.href = dataUrl;
 }
 
+/** The logo's drawing, for a 100 x 100 view box. */
+const LOGO_SVG_BODY =
+  '<path d="M50 4.0 L89.84 27.0 V73.0 L50 96.0 L10.159999999999997 73.0 V27.0 Z" fill="#ffffff"/><g transform="matrix(39.84 -23.0 39.84 23.0 10.159999999999997 27.0)"><rect width="1" height="1" fill="#0b0b0d"/><rect x="0" y="0.0000" width="1" height="0.2983" fill="#21a8e0"/><rect x="0" y="0.3683" width="1" height="0.2633" fill="#22245e"/><rect x="0" y="0.7017" width="1" height="0.2983" fill="#ed1c24"/></g><g transform="matrix(39.84 23.0 0 46.0 10.159999999999997 27.0)" fill="#0b0b0d"><rect x="0.2958" y="0" width="0.075" height="0.6"/><rect x="0.6292" y="0" width="0.075" height="0.6"/><path d="M0.41 1 L0.5 0.74 L0.59 1 Z"/></g><g transform="matrix(39.84 -23.0 0 46.0 50 50)" fill="#0b0b0d"><rect x="0.3" y="0.2925" width="0.42" height="0.075"/><rect x="0.3" y="0.6325" width="0.42" height="0.075"/><path d="M1 0.41 L0.8 0.5 L1 0.59 Z"/></g><path d="M50 4.0 L89.84 27.0 V73.0 L50 96.0 L10.159999999999997 73.0 V27.0 Z M10.159999999999997 27.0 L50 50 L89.84 27.0 M50 50 V96.0" fill="none" stroke="#0b0b0d" stroke-width="4" stroke-linejoin="round"/>';
+
 /**
- * The logo as SVG text, in the current theme's colours.
+ * Draws the logo on a canvas, filling an `n` pixel square.
+ * @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} g
+ * @param {number} n
+ */
+function logoDraw(g, n) {
+  const A = 39.84;
+  const B = 23;
+  const R = 46;
+  const L = 50 - A;
+  const T = 4;
+  const INK = '#0b0b0d';
+  const outline = () => {
+    g.beginPath();
+    g.moveTo(50, T);
+    g.lineTo(50 + A, T + B);
+    g.lineTo(50 + A, T + B + R);
+    g.lineTo(50, T + 2 * B + R);
+    g.lineTo(L, T + B + R);
+    g.lineTo(L, T + B);
+    g.closePath();
+  };
+  /** Runs `draw` in a face's own unit square. */
+  const face = (m, draw) => {
+    g.save();
+    g.transform(...m);
+    draw();
+    g.restore();
+  };
+  g.save();
+  g.scale(n / 100, n / 100);
+  outline();
+  g.fillStyle = '#ffffff';
+  g.fill();
+  face([A, -B, A, B, L, T + B], () => {
+    g.fillStyle = INK;
+    g.fillRect(0, 0, 1, 1);
+    ['#21a8e0', '#22245e', '#ed1c24'].forEach((c, i) => {
+      const y0 = i / 3 + (i ? 0.035 : 0);
+      const y1 = (i + 1) / 3 - (i < 2 ? 0.035 : 0);
+      g.fillStyle = c;
+      g.fillRect(0, y0, 1, y1 - y0);
+    });
+  });
+  g.fillStyle = INK;
+  face([A, B, 0, R, L, T + B], () => {
+    g.fillRect(1 / 3 - 0.0375, 0, 0.075, 0.6);
+    g.fillRect(2 / 3 - 0.0375, 0, 0.075, 0.6);
+    g.fill(new Path2D('M0.41 1 L0.5 0.74 L0.59 1 Z'));
+  });
+  face([A, -B, 0, R, 50, 50], () => {
+    g.fillRect(0.3, 0.33 - 0.0375, 0.42, 0.075);
+    g.fillRect(0.3, 0.67 - 0.0375, 0.42, 0.075);
+    g.fill(new Path2D('M1 0.41 L0.8 0.5 L1 0.59 Z'));
+  });
+  outline();
+  g.moveTo(L, T + B);
+  g.lineTo(50, 50);
+  g.lineTo(50 + A, T + B);
+  g.moveTo(50, 50);
+  g.lineTo(50, T + 2 * B + R);
+  g.strokeStyle = INK;
+  g.lineWidth = 4;
+  g.lineJoin = 'round';
+  g.stroke();
+  g.restore();
+}
+
+/**
+ * The logo as SVG text.
  * @param {number} size - Width and height, px.
  * @returns {string}
  */
 function logoSvg(size) {
-  const styles = getComputedStyle(document.documentElement);
-  const bg = styles.getPropertyValue('--logo-bg').trim() || '#11161c';
-  const border = styles.getPropertyValue('--logo-border').trim() || '#9aa6b2';
-  const q1 = styles.getPropertyValue('--logo-quad-1').trim() || '#eef2f5';
-  const q2 = styles.getPropertyValue('--logo-quad-2').trim() || '#ff9e2c';
-  return (
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 100 100">` +
-    `<rect x="1.5" y="1.5" width="97" height="97" rx="21" fill="${bg}" stroke="${border}" stroke-width="3"/>` +
-    `<g transform="translate(17 18.5) scale(0.126)"><path fill="${q2}" d="M88 0 H400 C470 0 520 40 516 100 C512 160 480 196 432 214 C488 236 512 290 500 352 C486 440 420 490 320 490 H0 Z"/><path fill="${q1}" d="M318 26 L128 262 L230 262 L176 452 L384 210 L282 210 Z"/></g>` +
-    `</svg>`
-  );
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 100 100">${LOGO_SVG_BODY}</svg>`;
 }
 
 /**
- * Render the logo to a PNG favicon in the current theme's colours.
+ * Render the logo to a PNG favicon.
  * @returns {void}
  */
 function updateFavicon() {

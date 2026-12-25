@@ -67,6 +67,9 @@ export function parseListen(listen: string): { host: string; port: number } {
   const text = String(listen || '').trim();
   if (!text) return { host: dh, port: Number(dp) };
   if (/^\d+$/.test(text)) return { host: dh, port: Number(text) };
+  // an IPv6 address alone, bare or in brackets
+  if (/^\[[^\]]*\]$/.test(text) || /^[^[]*:[^:]*:/.test(text))
+    return { host: text.replace(/^\[|\]$/g, ''), port: Number(dp) };
   const at = text.lastIndexOf(':');
   if (at < 0) return { host: text, port: Number(dp) };
   const host = text.slice(0, at) || dh;
@@ -97,10 +100,19 @@ export async function startGateway(
   /** One port object per session: keep it across reopens so DTR is not dropped. */
   let serial: NodeSerialPort | null = null;
   let portOpen = false;
+  /** the client that opened the port */
+  let owner: WsConnection | null = null;
   /** open count, so an old pump can retire */
   let opens = 0;
   /** whether the read pump runs */
   let pumping = false;
+
+  /** cable operations run one at a time, across clients */
+  let queue: Promise<void> = Promise.resolve();
+  const inTurn = (fn: () => Promise<void>): Promise<void> => {
+    queue = queue.then(fn).catch(() => {});
+    return queue;
+  };
 
   /**
    * Close the cable and stop the pump.
@@ -169,6 +181,7 @@ export async function startGateway(
         serial = s;
         await s.open(req.config as PortConfig);
         portOpen = true;
+        owner = conn;
         const generation = ++opens;
         reply({ ok: true });
         void pump(s, conn, generation);
@@ -209,23 +222,31 @@ export async function startGateway(
     }
     client = c.conn;
     log(`  client ${c.from} connected`);
-    /** control messages run one at a time */
-    let queue: Promise<void> = Promise.resolve();
     c.conn.on({
       onText: (text) => {
-        let req: Request;
+        let req: Request | null;
         try {
-          req = JSON.parse(text) as Request;
+          req = JSON.parse(text) as Request | null;
         } catch {
           c.conn.sendText(JSON.stringify({ ok: false, error: 'not JSON' }));
           return;
         }
-        queue = queue.then(() => handle(c.conn, req));
+        if (!req || typeof req !== 'object') {
+          c.conn.sendText(
+            JSON.stringify({ ok: false, error: 'not a request' })
+          );
+          return;
+        }
+        const request = req;
+        // a client that has gone gets nothing more done
+        void inTurn(async () => {
+          if (client === c.conn) await handle(c.conn, request);
+        });
       },
       onBinary: (bytes) => {
         // no reply, so DTR is not held longer; failures come back as writeFailed
         const s = serial;
-        if (!s || !portOpen) {
+        if (!s || !portOpen || owner !== c.conn) {
           log(`  write of ${bytes.length} bytes with no port open, dropped`);
           c.conn.sendText(
             JSON.stringify({
@@ -250,7 +271,7 @@ export async function startGateway(
         client = null;
         log(`  client ${c.from} disconnected, cable closed`);
         // the next client starts with fresh modem lines
-        void dropCable(true);
+        void inTurn(() => dropCable(true));
       },
     });
     c.conn.sendText(
@@ -258,7 +279,7 @@ export async function startGateway(
     );
   });
 
-  const shown = host === '0.0.0.0' || host === '::' ? host : host;
+  const shown = host.includes(':') ? `[${host}]` : host;
   log(`gateway: ${device} served at ws://${shown}:${server.port}`);
   log(
     '  this is a byte pipe with no gate of its own: anyone who can reach ' +
@@ -276,9 +297,9 @@ export async function startGateway(
     host,
     device,
     stop: async () => {
-      await server.close();
       client = null;
-      await dropCable(true);
+      await inTurn(() => dropCable(true));
+      await server.close();
     },
   };
 }

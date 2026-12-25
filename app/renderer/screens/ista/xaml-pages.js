@@ -122,7 +122,7 @@ function istaXamlPaint(host, parts, ctx, extra) {
 
 // ---- Troubleshooting / Fault memory -----------------------------------------
 
-/** @type {Map<string, Promise<object|null>>} ECU variant -> its fault codes */
+/** @type {Map<string, object>} ECU variant -> its fault codes */
 const istaFaultCodeTables = new Map();
 
 /**
@@ -133,14 +133,11 @@ const istaFaultCodeTables = new Map();
 function istaFaultCodes(sgbd) {
   const key = String(sgbd || '').toLowerCase();
   if (!key) return Promise.resolve(null);
-  if (!istaFaultCodeTables.has(key))
-    istaFaultCodeTables.set(
-      key,
-      typeof hfFetchFirst === 'function'
-        ? hfFetchFirst(`ista/faultcodes/${key}.json`).catch(() => null)
-        : Promise.resolve(null)
-    );
-  return istaFaultCodeTables.get(key);
+  return istaLoadKept(istaFaultCodeTables, key, () =>
+    typeof hfFetchFirst === 'function'
+      ? hfFetchFirst(`ista/faultcodes/${key}.json`)
+      : null
+  );
 }
 
 /**
@@ -157,7 +154,7 @@ function istaFaultOrt(row) {
   return Number.isFinite(hex) ? hex : null;
 }
 
-/** @type {Map<string, Promise<object|null>>} chassis -> its plan links */
+/** @type {Map<string, object>} chassis -> its plan links */
 const istaTestPlanTables = new Map();
 
 /**
@@ -168,16 +165,11 @@ const istaTestPlanTables = new Map();
 function istaTestPlanData(chassis) {
   const key = String(chassis || '').toUpperCase();
   if (!key) return Promise.resolve(null);
-  if (!istaTestPlanTables.has(key))
-    istaTestPlanTables.set(
-      key,
-      typeof hfFetchFirst === 'function'
-        ? hfFetchFirst(`ista/testplan/${key}.json.gz`, { as: 'gzjson' }).catch(
-            () => null
-          )
-        : Promise.resolve(null)
-    );
-  return istaTestPlanTables.get(key);
+  return istaLoadKept(istaTestPlanTables, key, () =>
+    typeof hfFetchFirst === 'function'
+      ? hfFetchFirst(`ista/testplan/${key}.json.gz`, { as: 'gzjson' })
+      : null
+  );
 }
 
 /**
@@ -835,10 +827,11 @@ async function istaXamlFaultMemory(host, o) {
       resources: { FaultCollectionViewSource: shown },
       converters: { FaultCodeSumStateConverter: (v) => v },
       empty: {
-        lvFaultList: all.length
-          ? 'The filter hides every fault. Press Delete filter to see them.'
-          : 'No fault memory has been read on this vehicle yet. Run Start ' +
-            'vehicle test on Vehicle details or the Control unit list.',
+        lvFaultList: !all.length
+          ? istaNoFaultsText(scan)
+          : istaFaultFilterDefault(filter())
+            ? 'None of the stored faults is relevant for a test plan.'
+            : 'The filter hides every fault. Press Delete filter to see them.',
       },
       select: (name, row) => {
         picked = row;
@@ -862,7 +855,7 @@ async function istaXamlFaultMemory(host, o) {
         // Needs the car connected and nothing else running.
         CmdQuickDelete:
           cable && modules.length && !istaTestRun
-            ? () => istaQuickDelete(modules)
+            ? () => istaQuickDelete(modules, car, o.chassis)
             : null,
         CmdShowFaultFilterSettings: all.length
           ? () =>
@@ -926,11 +919,22 @@ async function istaXamlFaultMemory(host, o) {
 }
 
 /**
- * Clear the fault memory of every module the last test reached, then test again.
+ * Clear the fault memory of every module the last test reached that still
+ * answers, then test again. Refuses when another car is on the cable.
  * @param {Array<{sgbd: string, label?: string}>} modules
+ * @param {object|null} car - the picked GarageCar
+ * @param {string} chassis - the chassis id
  * @returns {Promise<void>}
  */
-async function istaQuickDelete(modules) {
+async function istaQuickDelete(modules, car, chassis) {
+  const other = await istaOtherCar(car, chassis);
+  if (other) {
+    const body = `${esc(other)} No fault memory was deleted.`;
+    if (typeof messageDialog === 'function')
+      await messageDialog({ title: 'Another car is connected', body });
+    else if (typeof toast === 'function') toast(body);
+    return;
+  }
   const ok =
     typeof confirmDialog === 'function'
       ? await confirmDialog({
@@ -946,6 +950,15 @@ async function istaQuickDelete(modules) {
   if (!ok) return;
   const failed = [];
   for (const m of modules) {
+    // Only a unit that answers its fault read now is on this car.
+    try {
+      if (typeof readFaults === 'function') await readFaults(m.sgbd);
+      else
+        await window.api(`/api/ecu/${m.sgbd}/run/FS_LESEN`, { method: 'POST' });
+    } catch (e) {
+      failed.push(`${m.label || m.sgbd} (no answer)`);
+      continue;
+    }
     try {
       await window.api(`/api/ecu/${m.sgbd}/run/FS_LOESCHEN`, {
         method: 'POST',
@@ -1706,8 +1719,9 @@ async function istaXamlFinished(host, o) {
   let filter = read();
   const save = (f) => {
     filter = f;
+    // The default is relative to today, so it is not stored as dates.
     if (typeof Settings === 'object' && Settings && Settings.set)
-      Settings.set(ISTA_OP_FILTER_KEY, f);
+      Settings.set(ISTA_OP_FILTER_KEY, istaOpFilterIsDefault(f) ? null : f);
   };
   const api = await istaXamlMount(host, 'OperationFinishedListView', () => {
     const cars = typeof garageCars === 'function' ? garageCars() : [];
@@ -2017,7 +2031,7 @@ async function istaXamlDetails(host, o) {
     !istaState.etk &&
     typeof viEtkDecode === 'function'
   )
-    viEtkDecode(car.vin)
+    viEtkDecode(car.vin, car.chassis)
       .then((e) => {
         if (istaState.car !== car) return;
         if (!istaState.etk) istaState.etk = e;
@@ -2233,9 +2247,12 @@ async function istaXamlDiagSearch(host, o) {
   };
   /** @type {Map<string, string>|null} */
   let bodies = null;
+  /** @type {Promise<void>|null} the body index on its way */
+  let loading = null;
   let form = null;
 
   const search = async () => {
+    if (state.SelectContent && loading) await loading;
     const hits = o.find
       ? await o.find(state)
       : istaDiagSearchHits(
@@ -2275,7 +2292,7 @@ async function istaXamlDiagSearch(host, o) {
       state[path] = value;
       // fetch the body index on first use
       if (path === 'SelectContent' && value && !bodies && o.loadBodies)
-        Promise.resolve(o.loadBodies())
+        loading = Promise.resolve(o.loadBodies())
           .then((m) => {
             bodies = m || new Map();
           })
@@ -2667,10 +2684,12 @@ async function istaXamlTree(host, o) {
 
   const api = await istaXamlMount(host, 'EcuTreeView', async (page) => {
     const slots = await istaLoadSlots(o.chassis, car);
+    // the vehicle test's own read first, as istaLoadSlots does
     const scan = istaNewestScan(car);
+    const report = istaTestFaults(o.chassis, car) || (scan && scan.report);
     // faults per module, skipping irrelevant ones
     const counted = new Map();
-    for (const r of istaFaultRows(scan && scan.report)) {
+    for (const r of istaFaultRows(report)) {
       const meta = istaFaultMeta(r, await istaFaultCodes(r.sgbd));
       if (meta.relevance === false) continue;
       const key = String(r.sgbd || '').toLowerCase();
@@ -2684,9 +2703,7 @@ async function istaXamlTree(host, o) {
     const expected = ecuTreeExpected(tree, {
       sa,
       motor: etk.motor || (car && car.motor) || '',
-      gearbox: /aut/i.test(String(etk.gearbox || etk.getriebe || ''))
-        ? 'AUT'
-        : '',
+      gearbox: istaGearbox(etk, car) === 'AUTO' ? 'AUT' : '',
       typ: String(etk.mospid || etk.typ || '').toUpperCase(),
       prod: prod.length >= 6 ? Number(prod.slice(0, 6)) : 0,
       absOnly: false,

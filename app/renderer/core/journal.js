@@ -14,15 +14,38 @@ const BETA_ENDPOINT_DEFAULT =
   'https://bmweb-beta.danner-baumgartner.workers.dev/report';
 
 /**
- * Mask the serial part of any VIN in a string.
+ * A route's `~<code>` segment (base64url of a VIN) with the serial masked.
+ * @param {string} seg - The segment, tilde included.
+ * @param {string} code
+ * @returns {string} The segment as it was when it carries no VIN.
+ */
+function scrubVinCode(seg, code) {
+  let vin;
+  try {
+    const b64 = code.replace(/-/g, '+').replace(/_/g, '/');
+    vin =
+      typeof atob === 'function'
+        ? atob(b64)
+        : Buffer.from(b64, 'base64').toString('latin1');
+  } catch (e) {
+    return seg;
+  }
+  if (!/^[A-Za-z0-9]{7,17}$/.test(vin)) return seg;
+  return `~${vin.slice(0, -7)}XXXXXXX`;
+}
+
+/**
+ * Mask the serial part of any VIN in a string, also one a route carries encoded.
  * @param {string|null|undefined} text
  * @returns {string}
  */
 function scrubVin(text) {
-  return String(text == null ? '' : text).replace(
-    /\b([A-HJ-NPR-Z0-9]{10})([A-HJ-NPR-Z0-9]{7})\b/g,
-    (m, head) => `${head}XXXXXXX`
-  );
+  return String(text == null ? '' : text)
+    .replace(/~([A-Za-z0-9_-]{10,23})(?![A-Za-z0-9_-])/g, scrubVinCode)
+    .replace(
+      /(^|[^A-Z0-9])([A-HJ-NPR-Z0-9]{10})[A-HJ-NPR-Z0-9]{7}(?![A-Z0-9])/gi,
+      (m, pre, head) => `${pre}${head}XXXXXXX`
+    );
 }
 
 /**
@@ -103,7 +126,7 @@ const Journal = {
       ts: new Date().toISOString(),
       tester: this.testerId(),
       desc: scrubVin(desc || ''),
-      route: (typeof location !== 'undefined' && location.hash) || '',
+      route: scrubVin((typeof location !== 'undefined' && location.hash) || ''),
       ua: (typeof navigator !== 'undefined' && navigator.userAgent) || '',
       platform: (typeof navigator !== 'undefined' && navigator.platform) || '',
       screen:

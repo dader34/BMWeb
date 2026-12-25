@@ -302,6 +302,8 @@ export interface IpoProgramLike {
   log: { target: string; job: string; arg: string | null; status: string }[];
   busy: boolean;
   running: boolean;
+  /** set to end the run at its next step */
+  cancelRequested?: boolean;
   closed: boolean;
   noCable: boolean;
   silent: boolean;

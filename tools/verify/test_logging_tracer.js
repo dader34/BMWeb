@@ -5,12 +5,8 @@ const path = require('path');
 const C = require(
   path.join(__dirname, '../../app/renderer/core/ms45/livetune-cursor.js')
 );
-const R = require(
-  path.join(__dirname, '../../app/renderer/screens/logging/replay.js')
-);
 global.ltAxisPosition = C.ltAxisPosition;
 global.ltCursorInputs = C.ltCursorInputs;
-global.logReplayValueAt = R.logReplayValueAt;
 const T = require(
   path.join(__dirname, '../../app/renderer/screens/logging/tracer.js')
 );
@@ -81,6 +77,41 @@ assert.strictEqual(avg.mean[0], 1.0);
 assert.strictEqual(avg.mean[5], 0.9);
 assert.ok(Number.isNaN(avg.mean[1]));
 ok('a reading is averaged over each cell the run was in, NaN elsewhere');
+
+// a row reading that starts late and stops early, and one read slowly
+{
+  const t = Array.from({ length: 60 }, (_, i) => i * 1000);
+  const speed = { t, v: t.map(() => 1000) };
+  const gap = { series: [speed, { t: [2000, 3000], v: [20, 20] }] };
+  const b = T.logTracerBins(gap, d, 0, 1, -1, 0, 60000);
+  assert.deepStrictEqual(
+    b.path.map((p) => p.t),
+    [2000, 3000, 4000, 5000]
+  );
+  assert.strictEqual(b.total, 4);
+  const mean = T.logTracerBins(
+    { series: [speed, { t, v: t.map(() => 20) }, gap.series[1]] },
+    d,
+    0,
+    1,
+    2,
+    0,
+    1000
+  );
+  assert.ok(Number.isNaN(mean.mean[0]), 'nothing to average yet');
+  ok('time counts only while the axis reading is being sampled');
+
+  const slow = t.map((x) => x * 5);
+  const rounds = {
+    series: [
+      { t: slow, v: slow.map(() => 1000) },
+      { t: slow.map((x) => x + 1000), v: slow.map(() => 60) },
+    ],
+  };
+  const all = T.logTracerBins(rounds, d, 0, 1, -1, 0, 1e6);
+  assert.strictEqual(all.path.length, 59);
+  ok('a reading from the same slow round still counts');
+}
 
 const oneRow = T.logTracerBins(
   log,

@@ -427,15 +427,16 @@ function createHexView(els, hooks = {}) {
     schedule();
   }
 
-  // "FF" / "0xff" / "255" -> 0..255, or null.
-  function parseByteText(v) {
-    const raw = String(v).trim();
-    const parsed =
-      /^0x/i.test(raw) || /[a-f]/i.test(raw)
-        ? parseInt(raw.replace(/^0x/i, ''), 16)
-        : parseInt(raw, 10);
-    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 0xff) return null;
-    return parsed & 0xff;
+  /**
+   * The byte typed into a prompt; says so when it is not one.
+   * @param {string} text
+   * @returns {number|null}
+   */
+  function byteFrom(text) {
+    const byte = tnParseHexByte(String(text));
+    if (byte == null && els.status)
+      els.status.textContent = `"${text}" is not a hex byte (00–FF)`;
+    return byte;
   }
 
   async function fillRange(s, e) {
@@ -444,14 +445,14 @@ function createHexView(els, hooks = {}) {
       title: `Write value across ${n} byte${n === 1 ? '' : 's'}`,
       body:
         `Every byte from 0x${tnHexOff(s)} to 0x${tnHexOff(e)} will be set to ` +
-        'this value. Enter hex (00-FF) or decimal.',
+        'this value. Enter it as hex (00–FF).',
       kind: 'text',
       example: 'FF',
       confirmLabel: 'Write',
       danger: true,
     });
     if (v == null) return;
-    const byte = parseByteText(v);
+    const byte = byteFrom(v);
     if (byte == null) return;
     writeBuffer(s, new Uint8Array(n).fill(byte));
     schedule();
@@ -630,13 +631,13 @@ function createHexView(els, hooks = {}) {
     const cur = tuningState.bin[off];
     const v = await inputDialog({
       title: `Edit byte 0x${off.toString(16).toUpperCase()}`,
-      body: `Current value 0x${tnHex2(cur)} (${cur}). Enter a new byte as hex (00–FF) or decimal.`,
+      body: `Current value 0x${tnHex2(cur)} (${cur}). Enter a new byte as hex (00–FF).`,
       kind: 'text',
       example: 'FF',
       confirmLabel: 'Write',
     });
     if (v == null) return;
-    const byte = parseByteText(v);
+    const byte = byteFrom(v);
     if (byte == null) return;
     // Through the hook, so the change is counted and saved.
     if (typeof hooks.onWriteByte === 'function') {

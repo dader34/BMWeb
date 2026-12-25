@@ -42,8 +42,8 @@ const WIN_MODERN = {
 };
 
 /** The dark look's system colours, in the same order. */
-// none is pure white or black, or a colour a program sets itself (0xf0f0f0,
-// the scanner's grid): a page may show those differently (host.lookColor)
+// none is pure white or black, or a colour a program sets itself (0xf0f0f0):
+// a page may show those differently (host.lookColor)
 const WIN_DARK_COLORS = [
   0x2b2b2b, 0x1a1a1a, 0x202020, 0x202020, 0x2c2c2c, 0x1e1e1e, 0x4a4a4a,
   0xeeeeee, 0xeeeeee, 0xeeeeee, 0x202020, 0x202020, 0x181818, 0xc06700,
@@ -142,6 +142,17 @@ class Win32Modern {
     const oy = sr.t - rc.t;
     const k = RgbSurface.scale;
     const c = color & 0xffffff;
+    // a bitmap with no sharper copy takes the pixels the shape mostly covers
+    if (!s.px) {
+      for (const cl of g.clip(dc)) {
+        const a = rcAnd(cl, sr);
+        if (!a) continue;
+        for (let y = Math.max(a.t, 0); y < Math.min(a.b, s.h); y++)
+          for (let x = Math.max(a.l, 0); x < Math.min(a.r, s.w); x++)
+            if (cover(x - ox + 0.5, y - oy + 0.5) >= 0.5) s.put(x, y, c);
+      }
+      return;
+    }
     const mix = (d, a) => {
       if (a >= 1) return c;
       const na = 1 - a;
@@ -710,7 +721,7 @@ function win32SwitchLook(host, look) {
   }
   for (const fn of host.onLook || []) fn(look);
   const wm = host.wm;
-  // as Windows does when its colours change: programs that keep copies read them again
+  // programs that keep copies of the colours read them again
   for (const w of wm.desktop.children)
     if (!w.destroyed) wm.post(w.hwnd, WM_SYSCOLORCHANGE, 0, 0);
   wm.changed();

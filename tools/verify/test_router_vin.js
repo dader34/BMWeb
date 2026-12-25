@@ -36,6 +36,24 @@ global.decodeVin = (idx, vin) =>
     : null;
 const R = require(path.join(ROOT, 'core', 'router.js'));
 
+// a hand-typed address with a stray percent sign still opens its screen
+{
+  const seen = [];
+  global.showJobSearch = (q) => seen.push(['search', q]);
+  global.showEcuDeep = (...a) => seen.push(['ecu', ...a]);
+  R.resolveRoute('apps/job-search/50%')();
+  R.resolveRoute('apps/job-search/a%20b')();
+  R.resolveRoute('car/E46/ms43/100%/x%2Fy')();
+  assert.deepStrictEqual(seen, [
+    ['search', '50%'],
+    ['search', 'a b'],
+    ['ecu', 'E46', 'ms43', '100%', 'x/y'],
+  ]);
+  delete global.showJobSearch;
+  delete global.showEcuDeep;
+  ok('a malformed percent sign in the address does not throw');
+}
+
 (async () => {
   // the code: base64url of the upper-cased VIN, no padding, and back
   const code = R.routeVinCode('wbaet37495nj87379');
@@ -114,7 +132,10 @@ const R = require(path.join(ROOT, 'core', 'router.js'));
   ok('the wiring routes open filtered to the vehicle the URL names');
 
   // the VIN decoder's own route is untouched
-  assert.strictEqual(typeof R.resolveRoute('apps/parts/vin'), 'function');
+  calls.length = 0;
+  global.etk.showVinDecoder = () => calls.push(['vin']);
+  R.resolveRoute('apps/parts/vin')();
+  assert.deepStrictEqual(calls, [['vin']], 'the route opened nothing');
   calls.length = 0;
   ok('the VIN decoder route still stands');
 

@@ -1,8 +1,10 @@
 // The tree-driven scan reads ISTA's tree plus INPA-only groups and folds the same report as the script path.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { CliError } from '../src/args.ts';
 import { loadRuntime } from '../src/runtime.ts';
 import { scanCommand } from '../src/scan.ts';
+import { configureSite } from '../src/site.ts';
 import { fakeCar, sysSet } from './helpers.ts';
 
 /** A tree in ISTA's real shape: an alias pair, a drawn module, a hidden one. */
@@ -19,6 +21,23 @@ const TREE = {
 };
 /** What ISTA's tree does not carry but INPA's E46 script reads. */
 const EXTRAS = [{ group: 'd_xen_l', label: 'Licht Xenon links' }];
+
+// the site, offline: only the tree files are there
+configureSite({
+  env: { XDG_CACHE_HOME: '/dev/null' },
+  fetchImpl: (async (url: string) => {
+    const name = /ecu-tree\/(.+)$/.exec(String(url))?.[1];
+    const files: Record<string, unknown> = {
+      'index.json': { trees: { T46: {} }, chassis: { E46: 'T46' } },
+      'T46.json': TREE,
+      'scan-extras.json': { extras: { E46: EXTRAS } },
+    };
+    const doc = name && files[name];
+    return doc
+      ? new Response(JSON.stringify(doc), { status: 200 })
+      : new Response('', { status: 404 });
+  }) as unknown as typeof fetch,
+});
 
 /** The car: the engine holds a fault, the gearbox is not fitted. */
 function car() {
@@ -130,5 +149,14 @@ test('scan --tree refuses a chassis with no tree', async () => {
   await assert.rejects(
     scanCommand('ZZ9', { tree: true, apiFn: api, progress: () => {} }),
     /no control unit tree/i
+  );
+});
+
+test('scan with nothing answering is one clear line', async () => {
+  const { api } = car();
+  await assert.rejects(
+    scanCommand('E46', { tree: true, apiFn: api, progress: () => {} }),
+    (e: unknown) =>
+      e instanceof CliError && /no module answered/.test(e.message)
   );
 });

@@ -289,8 +289,7 @@ class Tool32Program {
     const sgbds =
       typeof tool32SgbdList === 'function' ? await tool32SgbdList() : [];
     this.set('starting');
-    // drawn at twice the size at least: smooth text also on a screen that
-    // has one pixel a point, where the page scales the picture down
+    // drawn at twice the size at least, so text stays smooth on a 1x screen
     RgbSurface.scale = Math.min(
       3,
       Math.max(2, Math.ceil(window.devicePixelRatio || 1))
@@ -322,9 +321,7 @@ class Tool32Program {
       height: this.size.h,
     });
     const host = machine.host;
-    // every ECU description file BMWeb has, as a name in the ECU folder;
-    // a file gets its description written when the program opens it, and
-    // its jobs come through EDIABAS
+    // names only: a file's description is written when the program opens it
     for (const s of sgbds)
       host.files.writeFile(
         `${TOOL32_DIRS.ecu}\\${s.toUpperCase()}.${/^d_/i.test(s) ? 'GRP' : 'PRG'}`,
@@ -585,8 +582,7 @@ class Tool32Program {
     const back = s.px[Math.max(rc.t, 0) * s.w + Math.max(rc.l - 1, 0)];
     if (!this.logo) {
       this.logo = { img: null };
-      // from its bytes: a picture a page opened from disk loads by address
-      // cannot be read back off a canvas
+      // from its bytes: a picture loaded by address from disk cannot be read back
       fetch(TOOL32_LOGO_SRC)
         .then((r) => (r.ok ? r.blob() : Promise.reject(new Error('no logo'))))
         .then((b) => createImageBitmap(b))
@@ -675,9 +671,8 @@ class Tool32Program {
   }
 
   /**
-   * The program's Open dialog: a list of the files in the folder it asks
-   * for and of the files saved in this session, with a box to narrow it
-   * down and a button to bring a file in from this computer.
+   * The program's Open dialog: the files in the folder it asks for and those
+   * saved in this session, a filter box, and a button to add a file.
    * @param {{title: string, dir: string, filters: {name: string, spec: string}[], filterIndex: number}} req
    * @returns {Promise<{path: string, filterIndex?: number}|null>}
    * @private
@@ -757,6 +752,7 @@ class Tool32Program {
       };
       const finish = (name) => {
         shade.remove();
+        this.picker = null;
         if (this.canvas) this.canvas.focus();
         resolve(
           name
@@ -795,13 +791,16 @@ class Tool32Program {
       });
       shade.addEventListener('keydown', (e) => {
         e.stopPropagation();
-        if (e.key === 'Enter') finish(list.value || null);
-        else if (e.key === 'Escape') finish(null);
+        if (e.key === 'Enter') {
+          // Enter on a button presses that button
+          if (e.target.tagName !== 'BUTTON') finish(list.value || null);
+        } else if (e.key === 'Escape') finish(null);
         else if (e.key === 'ArrowDown' && e.target === filter) list.focus();
       });
       for (const type of ['keyup', 'keypress'])
         shade.addEventListener(type, (e) => e.stopPropagation());
       paint();
+      this.picker = shade;
       (this.box || document.body).appendChild(shade);
       filter.focus();
     });
@@ -831,8 +830,7 @@ class Tool32Program {
       this.canvas = document.createElement('canvas');
       this.canvas.className = 'scn-program-screen';
       this.display = new Win32Display(this.host, this.canvas, {});
-      // every key typed into the program is the program's; Esc with no menu
-      // or dialog of its own open leaves the screen
+      // every key goes to the program; Esc with no menu or dialog open leaves the screen
       this.display.onKey = (e) => {
         if (e.key !== 'Escape') return false;
         const host = this.host;
@@ -857,6 +855,8 @@ class Tool32Program {
     el.style.width = `${this.host.screen.w}px`;
     el.style.height = `${this.host.screen.h}px`;
     el.appendChild(this.canvas);
+    // an open file dialog stays on the screen
+    if (this.picker) el.appendChild(this.picker);
     this.display.full = true;
     this.display.schedule();
     this.canvas.focus();
@@ -949,8 +949,7 @@ function showTool32Program() {
       box.innerHTML = '';
       p.attach(box);
     } else if (p.state === 'failed') {
-      // a program that was running and stopped says why; one that never
-      // started gives way to BMWeb's own Web32
+      // a program that had started says why it stopped; else BMWeb's own Web32 opens
       if (p.canvas) note(`Tool32 stopped: ${p.error}.`, true);
       else {
         if (typeof tool32ProgramUnavailable === 'function')

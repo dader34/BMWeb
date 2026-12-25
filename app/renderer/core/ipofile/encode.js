@@ -52,6 +52,17 @@ const IPOF_ENCODE_DEFAULTS = {
   marker: 0,
 };
 
+/** Declared global type -> Global Data byte. */
+const IPOF_GLOBAL_CODE = {
+  void: 0x00,
+  bool: 0x01,
+  byte: 0x02,
+  int: 0x03,
+  long: 0x04,
+  real: 0x05,
+  string: 0x06,
+};
+
 /** Pool type letter -> v5.x ValueType byte. */
 const IPOF_TAG_VT5 = { b: 0x01, y: 0x02, i: 0x03, l: 0x04, d: 0x05, s: 0x06 };
 
@@ -164,11 +175,13 @@ class IpofWriter {
 
   /**
    * Append text and its 0x0a terminator.
-   * @param {string} s
+   * @param {string} s Must not hold a line feed, which ends the text.
    * @param {string} what For the error message.
    * @returns {void}
    */
   strz(s, what) {
+    if (String(s).indexOf('\n') >= 0)
+      throw new Error(`${what}: .IPO text cannot hold a line feed`);
     this.latin1(s, what);
     this.u8(0x0a);
   }
@@ -220,7 +233,8 @@ function ipofEncodeToken(w, t, base, where) {
       return;
     }
     case 'procref':
-      word(0x02, t.kind, t.n);
+      // a by-reference parameter passed on is written as itself
+      word(t.param ? 0x01 : 0x02, t.kind, t.n);
       return;
     case 'binop':
       // the operator sits in the middle two bytes
@@ -292,14 +306,15 @@ const IPOF_DECL_LOCAL_CODE = (() => {
 })();
 
 /**
- * Split a proc's tokens at each ITEM / LINE into blocks.
+ * Split a proc's tokens at each ITEM / LINE / state into blocks.
  * @param {Object[]} toks
  * @returns {Array<{head: Object|null, toks: Object[]}>} First is the proc's own body.
  */
 function ipofSplitSections(toks) {
   const out = [{ head: null, toks: [] }];
   for (const t of toks || []) {
-    if (t.op === 'ITEM' || t.op === 'LINE') out.push({ head: t, toks: [] });
+    if (t.op === 'ITEM' || t.op === 'LINE' || t.op === 'state')
+      out.push({ head: t, toks: [] });
     else out[out.length - 1].toks.push(t);
   }
   return out;
@@ -321,7 +336,7 @@ function ipofWriteCodeBlock(w, b, toks, where) {
   w.strz(b.arg1 || '', `${where}: block arg1`);
   w.strz(b.arg2 || '', `${where}: block arg2`);
   w.u8(b.marker === undefined ? IPOF_ENCODE_DEFAULTS.marker : b.marker);
-  // size is in dwords, not tokens
+  // size is in instruction words, not tokens
   const body = new IpofWriter();
   const base = 0;
   for (const t of toks) ipofEncodeToken(body, t, base, where);
@@ -331,6 +346,8 @@ function ipofWriteCodeBlock(w, b, toks, where) {
         'of instruction words'
     );
   }
+  if (body.len / 4 > 0xffff)
+    throw new Error(`${where}: too long for one block`);
   w.u16(body.len / 4);
   w.raw(body.bytes());
 }
@@ -347,6 +364,31 @@ function ipofRebaseJumps(toks, origin) {
     if (t.op !== 'jump' && t.op !== 'jfalse') return t;
     return Object.assign({}, t, { to: t.to - origin });
   });
+}
+
+/**
+ * The instructions of one block, without the size words the decoder lists as
+ * `block` and as the jump after a state label. A state's jumps count from the
+ * proc's own block.
+ * @param {{head: Object|null, toks: Object[]}} part From ipofSplitSections.
+ * @param {Object[]} all The whole proc's tokens.
+ * @returns {Object[]} Jump targets relative to the block.
+ */
+function ipofBlockTokens(part, all) {
+  const { head, toks } = part;
+  const own =
+    all.length && all[0].op === 'block' && typeof all[0].at === 'number'
+      ? all[0].at + 4
+      : ipofFirstAt(all);
+  if (!head) {
+    const body = toks.length && toks[0].op === 'block' ? toks.slice(1) : toks;
+    return ipofRebaseJumps(body, own);
+  }
+  if (head.op === 'state') {
+    const body = toks.length && toks[0].op === 'jump' ? toks.slice(1) : toks;
+    return ipofRebaseJumps(body, own);
+  }
+  return ipofRebaseJumps(toks, ipofFirstAt(toks));
 }
 
 /**
@@ -383,7 +425,10 @@ function ipofWritePoolEntry(w, e, vt, i) {
     return;
   }
   if (tag === 'b' || tag === 'y') {
-    w.u8(Number(v));
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < -0x80 || n > 0xff)
+      throw new Error(`constant ${i}: ${n} does not fit a byte`);
+    w.u8(n);
     return;
   }
   if (tag === 'i') {
@@ -399,19 +444,22 @@ function ipofWritePoolEntry(w, e, vt, i) {
     return;
   }
   if (tag === 'l') {
-    w.u32(Number(v));
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < -0x80000000 || n > 0xffffffff)
+      throw new Error(`constant ${i}: ${n} does not fit a 32-bit long`);
+    w.u32(n);
     return;
   }
   throw new Error(`constant ${i}: cannot encode a "${tag}" literal`);
 }
 
 /**
- * Rebuild the constant pool from the `const` tokens.
+ * Rebuild the constant pool from the include names and the `const` tokens.
  * @param {Object} exec
  * @returns {Array<Array>} Entries by index.
  */
 function ipofPoolFromTokens(exec) {
-  const byIndex = [];
+  const byIndex = (exec.includes || []).map((s) => ['s', s]);
   for (const name of Object.keys(exec.procs || {})) {
     for (const t of exec.procs[name] || []) {
       if (t.op !== 'const') continue;
@@ -497,7 +545,12 @@ function ipofEncodeFromTokens(exec, o) {
     kindOf[exec.byid[key]] = key.slice(0, cut);
     idOf[exec.byid[key]] = Number(key.slice(cut + 1));
   }
-  for (const name of Object.keys(exec.procs)) {
+  // a reader takes the global types for part of the last proc, which only a
+  // function, ending in ret, survives
+  const names = Object.keys(exec.procs);
+  const lastFunc = names.filter((n) => (kindOf[n] || 'func') === 'func').pop();
+  if (lastFunc) names.push(...names.splice(names.indexOf(lastFunc), 1));
+  for (const name of names) {
     const kind = kindOf[name] || 'func';
     const type = IPOF_KIND_BLOCK[kind];
     if (type === undefined)
@@ -505,8 +558,7 @@ function ipofEncodeFromTokens(exec, o) {
     const parts = ipofSplitSections(exec.procs[name]);
     parts.forEach((part, k) => {
       const head = part.head;
-      const origin = ipofFirstAt(part.toks);
-      const toks = ipofRebaseJumps(part.toks, origin);
+      const toks = ipofBlockTokens(part, exec.procs[name]);
       if (k === 0) {
         ipofWriteCodeBlock(
           w,
@@ -524,12 +576,13 @@ function ipofEncodeFromTokens(exec, o) {
         );
         return;
       }
+      const state = head.op === 'state';
       ipofWriteCodeBlock(
         w,
         {
           type: ipofSubBlockType(type, k - 1),
-          name: '',
-          id: 0,
+          name: state ? head.name.slice(1) : '',
+          id: state ? head.index : 0,
           flags: head.nr || 0,
           arg1: head.label || '',
           arg2: head.keys || '',
@@ -541,7 +594,9 @@ function ipofEncodeFromTokens(exec, o) {
     });
   }
   // global slot types, then the pool
-  const globals = (exec.container && exec.container.globals) || [];
+  const globals =
+    (exec.container && exec.container.globals) ||
+    (exec.globals || []).map((t) => IPOF_GLOBAL_CODE[t]);
   w.u8(IPOF_BLOCK_GLOBALDATA);
   w.strz('Global Data', 'the global block name');
   w.u16(0);

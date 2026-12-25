@@ -35,13 +35,15 @@ const VI_SA_SHOWN_WIDTH = 4;
 /**
  * Decode a VIN (full or short) via the parts catalogue; best effort.
  * @param {string|null} vin
- * @returns {Promise<ViEtkDecode|null>}
+ * @param {string} [chassis] - the chassis the car is known to be
+ * @returns {Promise<ViEtkDecode|null>} null also when more than one chassis
+ *   uses the number and `chassis` does not settle it
  */
-async function viEtkDecode(vin) {
+async function viEtkDecode(vin, chassis) {
   if (typeof etk === 'undefined' || !vin) return null;
   try {
-    const d = etk.decodeVin(await etk.loadVinIndex(), vin);
-    if (!d) return null;
+    const d = etk.decodeVin(await etk.loadVinIndex(), vin, chassis);
+    if (!d || d.others) return null;
     let gear = null;
     {
       try {

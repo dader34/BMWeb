@@ -72,7 +72,7 @@ jobs:
             }
             throw 'the gateway did not come up'
           }
-          Start-Process node -ArgumentList 'gateway/fake-car.mjs' -RedirectStandardOutput car.log -RedirectStandardError car.err -WindowStyle Hidden
+          Start-Process node -ArgumentList 'gateway/fake-car.mjs','--host','0.0.0.0' -RedirectStandardOutput car.log -RedirectStandardError car.err -WindowStyle Hidden
           $lan = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1).IPAddress
           $env:BMWEB_GATEWAY_HOME = "$env:RUNNER_TEMP\gateway-home"
 

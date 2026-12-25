@@ -12,6 +12,32 @@ const GARAGE_COPY_FLASH_MS = 1600;
 /** The payload format version. */
 const GARAGE_SHARE_V = 1;
 
+/** Module results that carry the VIN. */
+const GARAGE_VIN_FIELD_RE = /^(AIF_)?FG_?NR|^FGSTNR|FAHRGESTELL|^VIN/i;
+
+/**
+ * A report without the VIN its modules answered with.
+ * @param {object} report
+ * @returns {object}
+ */
+function garageReportNoVin(report) {
+  return {
+    ...report,
+    modules: ((report && report.modules) || []).map((m) =>
+      m.ident
+        ? {
+            ...m,
+            ident: Object.fromEntries(
+              Object.entries(m.ident).filter(
+                ([k]) => !GARAGE_VIN_FIELD_RE.test(k)
+              )
+            ),
+          }
+        : m
+    ),
+  };
+}
+
 /**
  * What a shared link carries: the report and its caption, without the VIN.
  * @param {GarageScan} scan
@@ -19,17 +45,21 @@ const GARAGE_SHARE_V = 1;
  * @returns {{v: number, kind: string, at: string, chassis: string, label: string, report: object, summary: object}}
  */
 function garageSharePayload(scan, car) {
-  const label =
+  let label =
     typeof garageCarLabel === 'function' && car
       ? garageCarLabel(car)
       : (car && car.label) || '';
+  // A car may be named by its VIN.
+  if (car && car.vin)
+    for (const v of [car.vin, car.vin.slice(-7)])
+      label = label.split(v).join('').trim();
   return {
     v: GARAGE_SHARE_V,
     kind: scan.kind,
     at: scan.at,
     chassis: scan.chassis || (car && car.chassis) || '',
     label,
-    report: scan.report,
+    report: garageReportNoVin(scan.report),
     summary: scan.summary,
   };
 }
@@ -169,7 +199,6 @@ function garageShareButton(scan, car) {
  * @returns {Promise<void>}
  */
 async function showGarageSharedReport(payload) {
-  const p = await garageShareDecode(payload);
   lastScreen = () => showGarageSharedReport(payload);
   setCrumbs([
     { label: 'Vehicles', fn: showChassis },
@@ -181,9 +210,12 @@ async function showGarageSharedReport(payload) {
   const _mine = screenOwner();
   document.body.classList.add('apps-section');
   sbLeft.textContent = 'shared report';
+  const p = await garageShareDecode(payload);
+  if (!_mine()) return;
   if (!p) {
     view.innerHTML = head('Garage', 'Shared report', '');
-    view.appendChild(
+    view.insertAdjacentHTML(
+      'beforeend',
       errorBlock(
         'This link does not carry a readable report. It may have been cut short when it was pasted.'
       )

@@ -1,6 +1,6 @@
 /**
- * @file ftd2xx.dll stand-ins: the FTDI D2XX driver calls the scanner uses
- * to reach its cable, passed to the page's cable through `host.ftdi`.
+ * @file ftd2xx.dll stand-ins: the FTDI D2XX driver calls that reach the
+ * cable, passed to the page's cable through `host.ftdi`.
  *
  * `host.ftdi` is {devices(): [{serial, description, location}],
  * open(index): Promise<port>}, and a port has write(bytes), read(max, ms)

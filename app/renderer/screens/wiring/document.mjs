@@ -93,6 +93,7 @@ export function wiringRenderEntry(ctx, entry) {
  * @returns {void}
  */
 export function wiringRenderPlaceholder(ctx) {
+  ctx.renderSeq = (ctx.renderSeq || 0) + 1;
   ctx.viewEl.innerHTML =
     `<div class="empty"><div>` +
     `<strong class="wiring-emptycount">${ctx.index.length} documents</strong></div>` +
@@ -113,6 +114,7 @@ export async function wiringRenderIstaDoc(ctx, entry) {
   if (wiringIsPhone()) ctx.setPane('doc', false);
   if (typeof routeSetDocsDoc === 'function') routeSetDocsDoc(ctx.chassisId, id);
   const viewEl = ctx.viewEl;
+  const seq = ctx.renderSeq;
   viewEl.innerHTML = '';
   const bar = wiringDocBar(entry.name, docsTypeLabel(entry.kind) || 'Document');
   bar.appendChild(wiringShareButton(false));
@@ -126,6 +128,8 @@ export async function wiringRenderIstaDoc(ctx, entry) {
     }
   }
   if (ctx.docsData) await wiringNeed(ctx.docsData, [`docs/${id}.json`]);
+  // another tab was opened, or the screen left, meanwhile
+  if (ctx.renderSeq !== seq || !viewEl.isConnected) return;
   const doc = ctx.docsData ? docsDoc(ctx.docsData, id) : null;
   if (!doc || !doc.chapters || !doc.chapters.length) {
     viewEl.insertAdjacentHTML(
@@ -448,7 +452,8 @@ export function wiringRenderDocument(ctx, entry) {
       `svg/${entry.doc}.svgz`,
       `doc/${entry.doc}.html`,
     ]).then(() => {
-      if (ctx.renderSeq === seq) wiringDrawDocument(ctx, entry);
+      if (ctx.renderSeq === seq && ctx.viewEl.isConnected)
+        wiringDrawDocument(ctx, entry);
     });
     return;
   }

@@ -4,13 +4,13 @@
  */
 
 /* exported ncsBindActions2 */
-/* global ncsFiles, ncsSaveFiles, ncsTraceText, ncsManEdits,
+/* global ncsFiles, ncsSaveFiles, NCS_NOT_STORED, ncsTraceText, ncsManEdits,
    ncsDownload, ncsProfile, ncsSaveProfile, NCS_PROFILES, NCS_JOBS_KNOWN,
    wkfpDialog, wkfpMessage,
    treeWriteModule, webReadCoding, webWriteCoding,
    codingNettoHex, saveCodingBackup, webCodingScript, ncsCarSlots,
    ncsReadSlot, ncsScriptJobs, ncsReadOnlyJob, codingScriptIndex,
-   webCodingReadJob,
+   webCodingReadJob, ncsKeyProblem,
    loadTables, loadCvt, CodingSelect, CodingCvt */
 
 /**
@@ -19,6 +19,11 @@
  * @param {object} base - VIN/ZCS/FA actions and dialogs
  * @returns {object} the full action set
  */
+/** Why a write was refused when the module's coding could not be saved first. */
+const NCS_NO_BACKUP =
+  'The coding the module holds now could not be saved in this browser ' +
+  '(storage full or unavailable). Free some storage and code again.';
+
 function ncsBindActions2(ctx, base) {
   const { state, profile, win, paint, setStatus, say, setMode, log } = ctx;
   const { ncsError, choose, textDialog, pickChassis } = base;
@@ -31,7 +36,11 @@ function ncsBindActions2(ctx, base) {
     const src = state.read && state.read.source;
     if (!src || src.route !== 'script' || src.decided) return true;
     const choices = src.choices || [];
-    if (choices.length < 2) return true;
+    if (choices.length < 2) {
+      if (!src.why) return true;
+      await ncsError(`No way to write ${state.mod.sgbd}: ${src.why}.`);
+      return false;
+    }
     state.cabdPick = state.cabdPick || {};
     const sg = String(state.mod.sgbd).toLowerCase();
     // the picked ECU entry names its script
@@ -151,6 +160,8 @@ function ncsBindActions2(ctx, base) {
       return;
     }
     state.busy = true;
+    // A read that fails must not leave the one before to be coded from.
+    state.read = null;
     setStatus(`Reading ${state.mod.sgbd}...`);
     say('Reading ECU...');
     try {
@@ -336,38 +347,22 @@ function ncsBindActions2(ctx, base) {
         await ncsError('Enter the key first (VIN/ZCS/FA > Enter FG/ZCS/FA).');
         return;
       }
+      // each part whole, with the right check character if it has one
+      for (const [label, text] of [
+        ['GM', state.zcs.gm],
+        ['SA', state.zcs.sa],
+        ['VN', state.zcs.vn],
+      ]) {
+        const problem = ncsKeyProblem(label, text);
+        if (problem) {
+          await ncsError(`The key is not written.\n\n${problem}`);
+          return;
+        }
+      }
       // write the body only; check characters are recomputed
       gm = hexOnly(state.zcs.gm).slice(0, 8);
       sa = hexOnly(state.zcs.sa).slice(0, 16);
       vn = hexOnly(state.zcs.vn).slice(0, 10);
-      if (gm.length !== 8 || sa.length !== 16 || vn.length !== 10) {
-        await ncsError(
-          'The key is incomplete: GM needs 8 hex digits, SA 16 and VN 10 ' +
-            '(each optionally followed by its check character).'
-        );
-        return;
-      }
-      // a check character typed with the key must be the right one
-      const typed = [
-        [state.zcs.gm, 'C1', gm, 'GM'],
-        [state.zcs.sa, 'C2', sa, 'SA'],
-        [state.zcs.vn, 'C3', vn, 'VN'],
-      ];
-      for (const [raw, kind, body, label] of typed) {
-        const s = String(raw || '')
-          .trim()
-          .toUpperCase();
-        if (s.length > body.length) {
-          const want = E.mod36(kind, body);
-          if (s.charAt(body.length) !== want) {
-            await ncsError(
-              `COAPI-1030: ${label} check character is wrong.\n` +
-                `${label} ${body}: expected ${want}, entered ${s.charAt(body.length)}.`
-            );
-            return;
-          }
-        }
-      }
     }
     const key = (body, kind) => body + E.mod36(kind, body);
 
@@ -419,12 +414,20 @@ function ncsBindActions2(ctx, base) {
         Uint8Array.from(fresh.netto)
       );
       const baseHex = codingNettoHex(fresh.netto);
-      if (typeof saveCodingBackup === 'function')
+      // No backup, no write.
+      const saved =
+        typeof saveCodingBackup === 'function' &&
         saveCodingBackup(state.mod.sgbd, baseHex, {
           chassis: state.chassis || null,
           ci: state.read.fns ? state.read.fns.codingIndex : null,
           note: `pre-write (${job}, ${src.sgbd} via ${src.script})`,
         });
+      if (!saved) {
+        log(`${job} ${state.mod.sgbd}: not written, ${NCS_NO_BACKUP}`);
+        say(`JOBNAME = ${job}`, 'Nothing was written.');
+        await ncsError(`Nothing was written.\n\n${NCS_NO_BACKUP}`);
+        return;
+      }
       await webWriteCoding(src.sgbd, codingNettoHex(want), {
         confirmed: true,
         dispatchKey: src.dispatchKey,
@@ -517,8 +520,12 @@ function ncsBindActions2(ctx, base) {
         fa: state.fa || undefined,
       };
       // empty state map: NCS keeps no staged flags
-      const res = await treeWriteModule(built, edits, new Map(), (stage) =>
-        setStatus(stage)
+      const res = await treeWriteModule(
+        built,
+        edits,
+        new Map(),
+        (stage) => setStatus(stage),
+        { needBackup: true }
       );
       if (res.ok) {
         log(
@@ -579,9 +586,10 @@ function ncsBindActions2(ctx, base) {
     } else if (button === 'Copy to FSW_PSW.MAN') {
       const f = ncsFiles();
       f.man = f.trc;
-      ncsSaveFiles(f);
+      const stored = ncsSaveFiles(f);
       say(
-        'FSW_PSW.TRC copied to FSW_PSW.MAN. Edit it (File > Edit FSW_PSW.MAN), then code.'
+        'FSW_PSW.TRC copied to FSW_PSW.MAN. Edit it (File > Edit FSW_PSW.MAN), then code.',
+        ...(stored ? [] : [NCS_NOT_STORED])
       );
     } else if (button === 'Download') {
       ncsDownload('FSW_PSW.TRC', text);
@@ -597,9 +605,10 @@ function ncsBindActions2(ctx, base) {
     if (button === 'Save') {
       const f = ncsFiles();
       f.man = text;
-      ncsSaveFiles(f);
       say(
-        'FSW_PSW.MAN saved. Code the control unit (Execute job, SG_CODIEREN).'
+        ncsSaveFiles(f)
+          ? 'FSW_PSW.MAN saved. Code the control unit (Execute job, SG_CODIEREN).'
+          : `FSW_PSW.MAN was not saved. ${NCS_NOT_STORED}`
       );
     } else if (button === 'Download') {
       ncsDownload('FSW_PSW.MAN', text);
@@ -616,8 +625,11 @@ function ncsBindActions2(ctx, base) {
       const text = await file.text();
       const f = ncsFiles();
       f.man = text;
-      ncsSaveFiles(f);
-      say(`FSW_PSW.MAN imported from ${file.name}.`);
+      const stored = ncsSaveFiles(f);
+      say(
+        `FSW_PSW.MAN imported from ${file.name}.`,
+        ...(stored ? [] : [NCS_NOT_STORED])
+      );
     };
     picker.click();
   }
@@ -833,10 +845,11 @@ function ncsBindActions2(ctx, base) {
     if (button !== 'Copy to FSW_PSW.MAN') return;
     const f = ncsFiles();
     f.man = changes.map((c) => `${c.fsw}\r\n\t${c.to}`).join('\r\n') + '\r\n';
-    ncsSaveFiles(f);
+    const stored = ncsSaveFiles(f);
     say(
       `FSW_PSW.MAN holds the ${changes.length} change${changes.length === 1 ? '' : 's'} to the order.`,
-      'Check it (File > Edit FSW_PSW.MAN), then code (Execute job, SG_CODIEREN).'
+      'Check it (File > Edit FSW_PSW.MAN), then code (Execute job, SG_CODIEREN).',
+      ...(stored ? [] : [NCS_NOT_STORED])
     );
   }
 

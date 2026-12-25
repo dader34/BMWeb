@@ -68,6 +68,11 @@ class WebSerialBus extends SerialTransportBase {
      * @type {Promise<ReadableStreamReadResult<Uint8Array>>|null}
      */
     this.pending = null;
+    /**
+     * Bytes read past the last frame, for the next continuation read.
+     * @type {number[]|null}
+     */
+    this.unread = null;
   }
 
   /** @returns {boolean} */
@@ -115,19 +120,48 @@ class WebSerialBus extends SerialTransportBase {
   /**
    * Open a port; call from a user gesture so the picker can show.
    * @returns {Promise<string>} The port label.
-   * @throws {Error} When no port can be acquired.
+   * @throws {Error} When no port can be acquired or opened.
    */
   async connect() {
-    this.port = await this._acquirePort();
-    await _wsbOpen(this.port, KDCAN);
+    const port = await this._acquirePort();
+    try {
+      await _wsbOpen(port, KDCAN);
+    } catch (e) {
+      if (typeof port.hangUp === 'function') port.hangUp();
+      throw e;
+    }
+    await this._adopt(port);
+    return this.portLabel();
+  }
+
+  /**
+   * Take an opened port as the cable; when that fails the port is closed and
+   * nothing stays held.
+   * @param {SerialPort} port
+   * @returns {Promise<void>}
+   */
+  async _adopt(port) {
+    this.port = port;
     this.config = KDCAN;
-    this.writer = this.port.writable.getWriter();
-    this.reader = this.port.readable.getReader();
-    await this._applyIdleSignals(KDCAN);
+    try {
+      this.writer = port.writable.getWriter();
+      this.reader = port.readable.getReader();
+      await this._applyIdleSignals(KDCAN);
+    } catch (e) {
+      await this._releaseStreams();
+      try {
+        await port.close();
+      } catch {
+        /* already closed */
+      }
+      if (typeof port.hangUp === 'function') port.hangUp();
+      this.port = this.reader = this.writer = null;
+      this.config = null;
+      throw e;
+    }
     this._resetWireState();
     this._watchPort();
     this._announce(true);
-    return this.portLabel();
   }
 
   /**
@@ -260,24 +294,17 @@ class WebSerialBus extends SerialTransportBase {
       return null;
     }
     // Prefer a port whose device is present.
-    this.port = ports.find((p) => p.connected !== false) || ports[0];
+    const port = ports.find((p) => p.connected !== false) || ports[0];
     try {
-      await _wsbOpen(this.port, KDCAN);
+      await _wsbOpen(port, KDCAN);
+      await this._adopt(port);
     } catch (e) {
       console.info(
         `[serial] reopen of a granted port failed: ${e.message} ` +
           `(unplugged, or another tab/app holds it?)`
       );
-      this.port = null;
       return null;
     }
-    this.config = KDCAN;
-    this.writer = this.port.writable.getWriter();
-    this.reader = this.port.readable.getReader();
-    await this._applyIdleSignals(KDCAN);
-    this._resetWireState();
-    this._watchPort();
-    this._announce(true);
     console.info(
       '[serial] reconnected to a previously-granted port, no picker'
     );
@@ -573,6 +600,8 @@ class WebSerialBus extends SerialTransportBase {
    * @returns {Promise<number[]>}
    */
   async exchangeRaw(framed, timeoutMs, comm) {
+    if (!this.port || !this.writer || !this.reader)
+      throw new Error('no cable connected');
     const concept = conceptOf(comm);
     const kline = isKline(concept) || isKline(this.sessionConcept);
     const addr = framed && framed.length ? framed[0] & 0xff : null;
@@ -591,6 +620,7 @@ class WebSerialBus extends SerialTransportBase {
       if (addr != null) this.initedAddr = addr;
     }
     if (framed) {
+      this.unread = null;
       // Drain stale bytes so they are not read as this request's echo.
       if (!kline) await this.drainBuffered();
       if (kline && this.port.setSignals) {
@@ -616,10 +646,20 @@ class WebSerialBus extends SerialTransportBase {
       framed,
       timeoutMs,
       async () => {
+        if (this.unread) {
+          const rest = this.unread;
+          this.unread = null;
+          return rest;
+        }
         const { value, done } = await this.readSome(deadline);
-        return done ? null : value;
+        // A closed port is not a silent ECU.
+        if (done) throw new Error('no cable connected: the port closed');
+        return value;
       },
-      comm
+      comm,
+      (rest) => {
+        this.unread = rest;
+      }
     );
   }
 

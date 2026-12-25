@@ -7,17 +7,25 @@
 
 /**
  * How each unit's fault list is read:
- *   kwp     KWP2000 18 02 FF FF
+ *   (any unit that identified in KWP2000: 18 02 FF FF)
  *   blocks  DS2 count, then one read per fault
  *   list    DS2 count, then one read with all faults (`size` bytes each)
  *   inline  the count answer carries the faults from this byte
+ *   brakes  one read with all faults, 3 or 5 bytes each by the answer's length
  *   lcm     eight blocks, filed as shadow memory
+ * `probe` lists the block numbers the count is asked with, null for none;
+ * `kwpTexts` marks a text table that covers the KWP2000 unit only.
  * Shadow memory uses service 14 instead of 04.
  * @type {Object<string, object>}
  */
 const SCANNER_FAULT_READ = {
-  DME: { kwp: true },
-  ABS: { kwp: true },
+  DME: {
+    blocks: true,
+    shadow: 'blocks',
+    probe: [0x00, 0x01, null],
+    kwpTexts: true,
+  },
+  ABS: { brakes: true, probe: [0x01, 0x00, null], kwpTexts: true },
   EGS: { blocks: true },
   EWS: { blocks: true },
   SRS: { blocks: true, shadow: 'blocks', access: true },
@@ -33,6 +41,18 @@ const SCANNER_FAULT_READ = {
   SMF: { list: { size: 2, code: 0, param: 1 } },
 };
 
+/** The engine algorithm whose faults come in one block, and its entry size. */
+const SCANNER_DME_LIST = {
+  alg: 0x1c,
+  spec: { size: 11, code: 0, param: 1 },
+};
+
+/** The most faults a list holds. */
+const SCANNER_FAULT_MAX = 0xf;
+
+/** Marker of a fault whose presence is not known. */
+const SCANNER_STATE_UNKNOWN = 3;
+
 /**
  * One fault as read.
  * @typedef {{code: number, param: number}} ScannerFault
@@ -42,7 +62,8 @@ const SCANNER_FAULT_READ = {
  * Read a unit's fault and shadow lists.
  * @param {ScannerLink} link
  * @param {ScannerModule} m
- * @param {{kwp: boolean, raw: number[]|null}} found - how it identified
+ * @param {{kwp: boolean, raw: number[]|null, addr?: number, alg?: number|null}} found -
+ *   how it identified
  * @returns {Promise<{errors: ScannerFault[]|null, shadow: ScannerFault[]|null}>}
  *   null for a list not available
  */
@@ -69,11 +90,11 @@ async function scannerReadFaultList(link, m, found) {
     return out;
   };
 
-  if (how.kwp || found.kwp) {
+  if (found.kwp) {
     let r;
     try {
       r = await link.kwp(
-        found.kwp && found.addr != null ? found.addr : scannerKwpAddress(m),
+        found.addr != null ? found.addr : scannerKwpAddress(m),
         [0x18, 0x02, 0xff, 0xff]
       );
     } catch (e) {
@@ -89,10 +110,23 @@ async function scannerReadFaultList(link, m, found) {
     return { errors: out, shadow: null };
   }
 
+  /** The answer that carries a memory's count, null when none came. */
+  const readHead = async (svc) => {
+    const shadow = svc === 0x14;
+    const probe = shadow ? [0x00, 0x01] : how.probe;
+    const blocks = how.probe ? probe : [how.bare && !shadow ? null : 0x00];
+    for (const block of blocks) {
+      const r = await ask(block == null ? [svc] : [svc, block]);
+      if (r) return r;
+    }
+    return null;
+  };
+
   const readList = async (svc, kind) => {
-    const head = await ask(how.bare && svc === 0x04 ? [svc] : [svc, 0x00]);
-    if (!head) return null;
-    const n = head[3];
+    const head = await readHead(svc);
+    // a bare acknowledge carries no count
+    if (!head || head[1] <= 4) return null;
+    const n = how.probe ? Math.min(head[3], SCANNER_FAULT_MAX) : head[3];
     if (kind === 'inline')
       return pairs(head, svc === 0x04 ? how.inline : 4, n, {
         size: 2,
@@ -100,6 +134,11 @@ async function scannerReadFaultList(link, m, found) {
         param: 1,
       });
     if (n === 0) return [];
+    if (m.name === 'DME' && found.alg === SCANNER_DME_LIST.alg) {
+      const r = await ask([svc, 0x01]);
+      const { spec } = SCANNER_DME_LIST;
+      return r && pairs(r, 4, Math.trunc((r[1] - 5) / spec.size), spec);
+    }
     if (kind === 'blocks') {
       const out = [];
       for (let i = 1; i <= n; i++) {
@@ -112,6 +151,40 @@ async function scannerReadFaultList(link, m, found) {
     const r = await ask([svc, 0x01]);
     return r ? pairs(r, 4, n, spec) : null;
   };
+
+  const noShadow = SCANNER_NO_SHADOW[m.name];
+  const shadowKept = !(
+    noShadow === true ||
+    (Array.isArray(noShadow) && noShadow.includes(found.alg))
+  );
+
+  if (how.brakes) {
+    const head = await readHead(0x04);
+    if (!head) return { errors: null, shadow: null };
+    // without a count byte the entries are 3 bytes and start one earlier
+    const packed = (head[1] - 5) % 5 !== 0;
+    const from = packed ? 3 : 4;
+    const spec = packed
+      ? { size: 3, code: 0, param: 1 }
+      : { size: 5, code: 0, param: 2 };
+    const list = async (svc, n) => {
+      if (!n) return [];
+      const r = await ask([svc, 0x01]);
+      return r && pairs(r, from, n, spec);
+    };
+    const errors = packed
+      ? await list(0x04, Math.trunc((head[1] - 4) / spec.size))
+      : await list(0x04, Math.min(head[3], SCANNER_FAULT_MAX));
+    let shadow = null;
+    const back = shadowKept ? await readHead(0x14) : null;
+    if (back && back[1] > 4)
+      shadow = await list(0x14, Math.min(back[3], SCANNER_FAULT_MAX));
+    // an empty 3-byte entry is all zero
+    return {
+      errors: errors && errors.filter((f) => !packed || f.code),
+      shadow,
+    };
+  }
 
   if (how.lcm) {
     const head = await ask([0x04, 0x00]);
@@ -153,19 +226,24 @@ function scannerFaultCode(code) {
 }
 
 /**
- * A fault's text and marker (2 present, 1 not present).
+ * A fault's text and marker (2 present, 1 not present, 3 not known).
  * @param {string} unit - short name
  * @param {number} code
  * @param {number} param
  * @param {boolean} [shadow]
+ * @param {{kwp?: boolean}} [found] - how the unit identified
  * @returns {{text: string, state: number, known: boolean}}
  */
-function scannerFaultText(unit, code, param, shadow = false) {
+function scannerFaultText(unit, code, param, shadow = false, found = {}) {
   const all =
     (typeof SCANNER_FAULT_TEXTS !== 'undefined' && SCANNER_FAULT_TEXTS) || {};
   const set = (shadow && all[unit] && all[unit].shadow) || all[unit];
   const hex = code.toString(16).toUpperCase();
   const fallback = `Error number ${hex.padStart(code >= 0x100 ? 4 : 2, '0')}`;
+  // the table's codes and markers mean something else on a DS2 unit
+  const how = SCANNER_FAULT_READ[unit];
+  if (how && how.kwpTexts && found.kwp === false)
+    return { text: fallback, state: SCANNER_STATE_UNKNOWN, known: false };
   if (!set) return { text: fallback, state: 1, known: false };
   const p = param & 0xff;
   const base = set.codes[hex];
@@ -229,7 +307,7 @@ async function scannerErrorsWindow(win, m, found, ops) {
         return;
       }
       for (const f of faults) {
-        const t = scannerFaultText(m.name, f.code, f.param, shadow);
+        const t = scannerFaultText(m.name, f.code, f.param, shadow, found);
         row(t.state, scannerFaultCode(f.code), t.text);
       }
     };

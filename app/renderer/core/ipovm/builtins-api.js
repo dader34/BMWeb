@@ -58,19 +58,158 @@ function bFsmode(vm, stack, item) {
  */
 function bCheckStatus() {}
 
+/** EDIABAS result types (APIFORMAT_*) a format treats specially. */
+const IPO_API_REAL = 8;
+
+/** A result format: "[-][width][.digits][e]<type>", whitespace ignored. */
+const IPO_RESULT_FMT_RE = /^(-)?(\d*)(?:\.(\d*))?([Ee])?([CBIWLDRTX])$/;
+
+/** Integer result formats: [bits, signed]. */
+const IPO_RESULT_INT = {
+  C: [8, true],
+  B: [8, false],
+  I: [16, true],
+  W: [16, false],
+  L: [32, true],
+  D: [32, false],
+  X: [32, false],
+};
+
+/**
+ * A real in exponent form with a three-digit exponent (1.234500E+001).
+ * @param {number} v
+ * @param {number} decimals
+ * @param {string} e - 'E' or 'e'
+ * @returns {string}
+ */
+function ipoExponentText(v, decimals, e) {
+  if (!Number.isFinite(v)) return String(v);
+  const [mant, exp] = v.toExponential(decimals).split('e');
+  const n = Number(exp);
+  return `${mant}${e}${n < 0 ? '-' : '+'}${String(Math.abs(n)).padStart(3, '0')}`;
+}
+
+/**
+ * An integer wrapped to a width.
+ * @param {number} v
+ * @param {number} bits
+ * @param {boolean} signed
+ * @returns {number}
+ */
+function ipoWrapInt(v, bits, signed) {
+  const span = 2 ** bits;
+  const low = ((Math.trunc(v) % span) + span) % span;
+  return signed && low >= span / 2 ? low - span : low;
+}
+
+/**
+ * Text as an integer the way EDIABAS reads it (0x hex, 0y binary, decimal
+ * up to a point or comma).
+ * @param {string} text
+ * @returns {boolean} whether it is one
+ */
+function ipoIsIntegerText(text) {
+  const t = text.trimEnd().toLowerCase();
+  if (t.startsWith('0x')) return /^0x[0-9a-f]+$/.test(t);
+  if (t.startsWith('0y')) return /^0y[01]+$/.test(t);
+  return /^[+-]?\d+$/.test(t.trimStart().split(/[.,]/)[0]);
+}
+
+/**
+ * A result in an EDIABAS result format.
+ * @param {*} raw - the result as the job gave it
+ * @param {string} fmt - the format argument; '' is plain text
+ * @param {number} [type] - its APIFORMAT_* type, when known
+ * @returns {string|null} null when the format does not apply to the value
+ */
+function ipoResultFormat(raw, fmt, type) {
+  const m = IPO_RESULT_FMT_RE.exec(String(fmt).replace(/\s+/g, '') || 'T');
+  if (!m || (m[4] && m[5] !== 'R')) return null;
+  const left = !!m[1];
+  const width = m[2] ? Number(m[2]) : -1;
+  const digits = m[3] ? Number(m[3]) : -1;
+  const conv = m[5];
+  const isText = typeof raw === 'string';
+  if (!isText && typeof raw !== 'number') return null;
+  const pad = (t) =>
+    width > t.length ? (left ? t.padEnd(width) : t.padStart(width)) : t;
+  if (conv === 'T' && isText) {
+    return pad(digits >= 0 && digits < raw.length ? raw.slice(0, digits) : raw);
+  }
+  const real = isText || type === IPO_API_REAL || !Number.isInteger(raw);
+  const value = isText ? parseFloat(raw.replace(',', '.')) || 0 : raw;
+  if (conv === 'R' || (conv === 'T' && real)) {
+    // plain text of a real is exponent form; only a known real takes it
+    if (conv === 'T' && type !== IPO_API_REAL) return null;
+    const decimals =
+      digits > 0
+        ? digits
+        : digits === 0 || width >= 0
+          ? 0
+          : IPO_PRINTF_DECIMALS;
+    const e = conv === 'T' ? 'E' : m[4];
+    return pad(
+      e
+        ? ipoExponentText(value, decimals, e)
+        : value.toFixed(Math.min(IPO_MAX_DECIMALS, decimals))
+    );
+  }
+  if (isText && !ipoIsIntegerText(raw)) return null;
+  const whole =
+    conv === 'T'
+      ? Math.trunc(value)
+      : ipoWrapInt(value, ...IPO_RESULT_INT[conv]);
+  if (conv === 'X') {
+    const hex = whole.toString(16).toUpperCase();
+    return pad(m[2] && m[2][0] === '0' ? hex.padStart(width, '0') : hex);
+  }
+  const mag = String(Math.abs(whole)).padStart(Math.max(digits, 1), '0');
+  return pad(whole < 0 ? `-${mag}` : mag);
+}
+
+/**
+ * A read result in its format argument's form.
+ * @param {IpoHost} host
+ * @param {string} key
+ * @param {number|undefined} set
+ * @param {string} fmt
+ * @param {string|number} text - the result unformatted
+ * @returns {string|number} `text` when it is missing or the format does not apply
+ */
+function ipoFormattedResult(host, key, set, fmt, text) {
+  if (typeof host.raw !== 'function') return text;
+  const raw = host.raw(key, { set });
+  if (raw == null) return text;
+  const type =
+    typeof host.type === 'function' ? host.type(key, { set }) : undefined;
+  const out = ipoResultFormat(raw, fmt, type);
+  return out == null ? text : out;
+}
+
 /**
  * INPAapiResult*(->dest, KEY, set): read a result into the last out-ref.
+ * Live, KEY, set and format are the first values after the out-refs.
  * @param {IpoVm} vm
  * @param {IpoValue[]} stack
  * @param {IpoItem|null} item
  * @param {boolean} [integer] - read as a number
+ * @param {boolean} [formatted] - live, apply the format argument after the set
  * @returns {void}
  */
-function bResult(vm, stack, item, integer) {
-  const key = stack.find(isPlainStr) || null;
-  const setArg = stack.find((x) => !isRef(x) && !isPlainStr(x));
-  const set = setArg != null ? Math.trunc(num(setArg)) : undefined;
+function bResult(vm, stack, item, integer, formatted) {
+  const args = valueArgs(stack);
+  let key, set;
+  if (vm.wireJobs) {
+    key = (args.length && asStr(args[0])) || null;
+    set = args.length > 1 ? Math.trunc(argNum(args[1])) : undefined;
+  } else {
+    key = stack.find(isPlainStr) || null;
+    const setArg = stack.find((x) => !isRef(x) && !isPlainStr(x));
+    set = setArg != null ? Math.trunc(num(setArg)) : undefined;
+  }
   let val = key ? vm.host.result(key, { integer, set }) : '';
+  if (formatted && vm.wireJobs && key && args.length > 2)
+    val = ipoFormattedResult(vm.host, key, set, asStr(args[2]), val);
   const refs = stack.filter(isRef);
   if (refs.length >= 2) storeOut(vm, [refs[0]], 1);
   const dest = refs.length ? refs[refs.length - 1] : null;
@@ -83,6 +222,14 @@ function bResult(vm, stack, item, integer) {
     map.set(n, val);
   }
   if (key) vm.out.reads.push(key);
+}
+
+/**
+ * INPAapiResultText(->dest, KEY, set, format): bResult with the format applied.
+ * @type {IpoBuiltin}
+ */
+function bResultText(vm, stack, item) {
+  bResult(vm, stack, item, false, true);
 }
 
 /**
@@ -425,6 +572,7 @@ function bFileopen(vm, stack) {
 }
 
 /**
+ * fileclose()
  * @type {IpoBuiltin}
  */
 function bFileclose(vm) {
@@ -492,7 +640,7 @@ function bFileread(vm, stack) {
  * @type {IpoBuiltin}
  */
 function bSettimer(vm, stack) {
-  const ints = allInts(stack);
+  const ints = intArgs(vm, stack, [0, 1]);
   if (ints.length < 2) return;
   if (!vm.timers) vm.timers = new Map();
   const now = typeof vm.now === 'function' ? vm.now() : Date.now();
@@ -504,7 +652,7 @@ function bSettimer(vm, stack) {
  * @type {IpoBuiltin}
  */
 function bTesttimer(vm, stack) {
-  const ints = allInts(stack);
+  const ints = intArgs(vm, stack, [0]);
   const n = ints.length ? ints[0] : 0;
   const now = typeof vm.now === 'function' ? vm.now() : Date.now();
   const due = vm.timers && vm.timers.has(n) ? vm.timers.get(n) : null;
@@ -586,7 +734,9 @@ if (typeof module !== 'undefined' && module.exports) {
     bJob,
     bFsmode,
     bCheckStatus,
+    ipoResultFormat,
     bResult,
+    bResultText,
     bResultInt,
     bErrorCode,
     bErrorText,

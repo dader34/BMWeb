@@ -18,7 +18,8 @@
  */
 
 /**
- * Session cache by chassis.
+ * Reads under way by chassis. A finished read is not kept: the next car on
+ * the cable may be another of the same chassis.
  * @type {Map<string, Promise<ViIdentityCodes>>}
  */
 const _viCodesCache = new Map();
@@ -76,7 +77,7 @@ async function viCodesFromKey(m, id) {
 }
 
 /**
- * The car's equipment codes, cached per chassis.
+ * The car's equipment codes; calls made during a read share it.
  * @param {string|null|undefined} chassisId - Any case.
  * @returns {Promise<ViIdentityCodes>}
  */
@@ -122,5 +123,9 @@ async function readIdentityCodes(chassisId) {
     return blankFallback || viNoCodes();
   })();
   _viCodesCache.set(id, p);
-  return p;
+  try {
+    return await p;
+  } finally {
+    _viCodesCache.delete(id);
+  }
 }

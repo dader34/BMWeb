@@ -6,7 +6,7 @@
 
 /** Whether the rail offers the page: an identified MS45, or the dev UI. */
 function fbIsnAvailable() {
-  if (fbState.module === 'ms43' && fbMs43Held()) return false;
+  if (fbState.module === 'ms42') return !!fbState.ms42.identified;
   if (fbDevUi()) return true;
   if (fbState.module === 'ms43') return !!fbState.ms43.identified;
   const d = fbState.dme;
@@ -137,7 +137,7 @@ function fbIsnPrompt(o) {
         <div class="modal-body">
           ${o.body}
           <div class="fb-row" style="align-items:stretch;margin:12px 0">
-            <input class="modal-input fb-mono" id="fb-isn-value" type="text" maxlength="${digits}" placeholder="${'A356F9D306D3'.slice(0, digits)}" style="width:${digits + 2}em;margin-bottom:0">
+            <input class="modal-input fb-mono" id="fb-isn-value" type="text" placeholder="${'A356F9D306D3'.slice(0, digits)}" style="width:${digits + 2}em;margin-bottom:0">
             <button class="btn" id="fb-isn-from-dump" title="Reads the ISN out of a flash dump of the original DME (a full read, or its boot sector).">From a dump file…</button>
           </div>
           <div class="fb-dim fb-isn-hint">${digitsText}</div>
@@ -166,7 +166,11 @@ function fbIsnPrompt(o) {
       hint.textContent = note || (v === null ? digitsText : `ISN ${text(v)}`);
     };
     input.oninput = () => {
-      input.value = input.value.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+      // No length limit on the box itself, so a value pasted with spaces fits.
+      input.value = input.value
+        .replace(/[^0-9a-fA-F]/g, '')
+        .toUpperCase()
+        .slice(0, digits);
       paint();
     };
     input.onkeydown = (e) => {
@@ -410,11 +414,14 @@ function fbIsnShow() {
     page.dataset.wired = '1';
     const ms43 = () => fbState.module === 'ms43';
     fbEls['isnp-read'].onclick = () =>
-      ms43()
-        ? fbMs43Guard('Read ISN', fbMs43ReadIsn)
-        : fbDmeGuard('Read ISN', fbIsnFlashRead, { autoEnter: true });
+      fbState.module === 'ms42'
+        ? fbMs42Guard('Read ISN', fbMs42ReadIsn)
+        : ms43()
+          ? fbMs43Guard('Read ISN', fbMs43ReadIsn)
+          : fbDmeGuard('Read ISN', fbIsnFlashRead, { autoEnter: true });
     // Ask before the flasher starts.
     fbEls['isnp-write'].onclick = async () => {
+      if (fbState.module === 'ms42') return fbMs42WriteIsn();
       if (ms43()) return fbMs43WriteIsn();
       const isn = await fbIsnPromptWrite();
       if (isn === null || isn === undefined) {
@@ -426,6 +433,7 @@ function fbIsnShow() {
       });
     };
     fbEls['isnp-virgin'].onclick = async () => {
+      if (fbState.module === 'ms42') return fbMs42Virginize();
       if (ms43()) return fbMs43Virginize();
       if (fbState.running || !(await fbIsnConfirmVirginize())) return;
       await fbDmeGuard('Virginize', () => fbIsnFlashVirginize(true), {
@@ -434,17 +442,35 @@ function fbIsnShow() {
     };
     // A stock job; no fast flasher.
     fbEls['isnp-sync'].onclick = () =>
-      ms43()
-        ? fbMs43Guard('Sync EWS', fbMs43SyncEws)
-        : fbDmeGuard('Sync EWS', fbIsnSyncEws);
+      fbState.module === 'ms42'
+        ? fbMs42Guard('Sync EWS', fbMs42SyncEws)
+        : ms43()
+          ? fbMs43Guard('Sync EWS', fbMs43SyncEws)
+          : fbDmeGuard('Sync EWS', fbIsnSyncEws);
     fbEls['isnp-dump'].onclick = () =>
-      fbDmeGuard('Read EEPROM', fbIsnDump, { autoEnter: true });
+      fbState.module === 'ms42'
+        ? fbMs42Guard('Read EEPROM', fbMs42ReadEeprom)
+        : fbDmeGuard('Read EEPROM', fbIsnDump, { autoEnter: true });
   }
   fbIsnPaint();
 }
 
 function fbIsnPaint() {
   if (!fbEls['isnp-read']) return;
+  if (fbState.module === 'ms42') {
+    const off = !fbState.ms42.identified || fbState.running;
+    for (const id of [
+      'isnp-read',
+      'isnp-write',
+      'isnp-virgin',
+      'isnp-sync',
+      'isnp-dump',
+    ])
+      fbEls[id].disabled = off;
+    fbEls['isnp-reason'].textContent =
+      'Read, write, virginize, or sync. Read EEPROM saves the 16 KB of stored data.';
+    return;
+  }
   if (fbState.module === 'ms43') {
     const off = !fbState.ms43.identified || fbState.running;
     for (const id of ['isnp-read', 'isnp-write', 'isnp-virgin', 'isnp-sync'])

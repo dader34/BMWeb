@@ -247,7 +247,7 @@ function etkProgressBlock(id) {
  * Chassis landing: main-group grid and vehicle filter.
  * @param {string} chassisId - any case
  * @param {{variant: number, label: string}|{hit: EtkVinHit}|null} [preselect] - variant, or a vehicle to match one from
- * @returns {Promise<void>}
+ * @returns {Promise<boolean>} false when it failed or the user moved on
  */
 export async function showEtkChassis(chassisId, preselect) {
   const id = chassisId.toUpperCase();
@@ -275,10 +275,16 @@ export async function showEtkChassis(chassisId, preselect) {
   try {
     data = await loadEtk(id, loading.onProgress);
   } catch (e) {
+    if (!_mine()) return false;
     loading.el.remove();
-    dom.view.appendChild(errorBlock(String(e.message || e)));
-    return;
+    dom.view.insertAdjacentHTML(
+      'beforeend',
+      errorBlock(String(e.message || e))
+    );
+    return false;
   }
+  // The user may have opened another screen while this loaded.
+  if (!_mine()) return false;
   loading.el.remove();
   // Clear the filter unless a vehicle was passed in; match it to a variant.
   let pre = preselect || null;
@@ -312,13 +318,11 @@ export async function showEtkChassis(chassisId, preselect) {
   label.textContent = 'Vehicle:';
   vbar.appendChild(label);
   vbar.appendChild(buildVariantDropdown(data.tree.variants || []));
-  if (!_mine()) return;
   dom.view.appendChild(vbar);
 
   // --- main-group grid ---
   const grid = document.createElement('div');
   grid.className = 'etk-grid stagger';
-  if (!_mine()) return;
   dom.view.appendChild(grid);
 
   (data.tree.maingroups || []).forEach((mg) => {
@@ -335,12 +339,10 @@ export async function showEtkChassis(chassisId, preselect) {
   stagger(grid, ETK_STAGGER_GRID);
 
   dom.sbLeft.textContent = `${(data.tree.maingroups || []).length} main groups`;
-  if (!_mine()) return;
   dom.sbRight.textContent = `${(data.tree.variants || []).length} variants`;
   // Keep the filtered vehicle in the URL.
   if (typeof routeSetFiltered === 'function')
     routeSetFiltered('parts', id, ETK_STATE.vin);
-  if (!_mine()) return;
   setActions([
     etkBackAction(showEtk),
     {
@@ -350,6 +352,7 @@ export async function showEtkChassis(chassisId, preselect) {
       fn: () => printEtkIndex(data, id),
     },
   ]);
+  return true;
 }
 
 /**
@@ -435,10 +438,8 @@ function buildVariantDropdown(variants) {
  */
 export async function showEtkDeep(chassisId, hg, btnr, preselect = null) {
   const id = String(chassisId || '').toUpperCase();
-  if (!hg) {
-    return showEtkChassis(id, preselect);
-  }
-  await showEtkChassis(id, preselect);
+  const shown = await showEtkChassis(id, preselect);
+  if (!hg || !shown) return;
   try {
     const data = await loadEtk(id);
     const mg = (data.tree.maingroups || []).find(

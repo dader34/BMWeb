@@ -35,6 +35,8 @@ export interface PortBinding {
   set(signals: { dtr: boolean; rts: boolean; brk: boolean }): Promise<void>;
   get(): Promise<{ dsr?: boolean; dcd?: boolean; cts?: boolean } | null>;
   close(): Promise<void>;
+  /** called when the device closes on its own, as on unplug */
+  onGone?(fn: () => void): void;
 }
 
 /** Opens a binding on a device path. */
@@ -82,6 +84,8 @@ export class NodeSerialPort {
   private kicking = false;
   /** the lines as last set */
   private lines = { dtr: false, rts: false, brk: false };
+  /** called once each when the device is unplugged */
+  private goneListeners: (() => void)[] = [];
   /** USB vendor and product ids */
   readonly info: { usbVendorId?: number; usbProductId?: number };
 
@@ -115,6 +119,22 @@ export class NodeSerialPort {
     this.binding = b;
     this.chunks = [];
     b.onData((chunk) => this.push(chunk));
+    b.onGone?.(() => this.gone(b));
+  }
+
+  /**
+   * The device closed on its own: end the reads and tell the listeners.
+   * @param b - the binding that closed
+   */
+  private gone(b: PortBinding): void {
+    if (this.binding !== b) return;
+    this.binding = null;
+    this.stopKick();
+    this.wakeAll();
+    this.chunks = [];
+    const fns = this.goneListeners;
+    this.goneListeners = [];
+    for (const fn of fns) fn();
   }
 
   /** Close the device; waiting reads resolve as done. */
@@ -262,8 +282,14 @@ export class NodeSerialPort {
     return this.info;
   }
 
-  /** No-op; disconnects are not watched. */
-  addEventListener(): void {}
+  /**
+   * Call `fn` once when the device is unplugged.
+   * @param type - only 'disconnect' is watched
+   * @param fn
+   */
+  addEventListener(type: string, fn: () => void): void {
+    if (type === 'disconnect') this.goneListeners.push(fn);
+  }
 }
 
 /** The reader the bus takes from `readable`. */
@@ -297,10 +323,13 @@ interface SerialportModule {
 
 /** The subset of a `serialport` port the binding drives. */
 interface SerialportHandle {
+  readonly isOpen: boolean;
   open(cb: (e: Error | null) => void): void;
   close(cb: (e: Error | null) => void): void;
   write(data: Buffer, cb: (e: Error | null | undefined) => void): boolean;
   on(event: 'data', fn: (chunk: Buffer) => void): void;
+  on(event: 'error', fn: (e: Error) => void): void;
+  on(event: 'close', fn: (e: Error | null) => void): void;
   set(
     opts: Record<string, boolean>,
     cb: (e: Error | null | undefined) => void
@@ -337,13 +366,15 @@ export async function loadSerialport(): Promise<SerialportModule> {
  * Open a `serialport` binding with DTR and RTS low; Linux gets low latency mode.
  * @param path
  * @param cfg
+ * @param module - the serialport package (tests)
  * @returns
  */
 export async function openSerialportBinding(
   path: string,
-  cfg: PortConfig
+  cfg: PortConfig,
+  module?: SerialportModule
 ): Promise<PortBinding> {
-  const mod = await loadSerialport();
+  const mod = module || (await loadSerialport());
   const port = new mod.SerialPort({
     path,
     baudRate: cfg.baudRate,
@@ -354,6 +385,8 @@ export async function openSerialportBinding(
     // keep the lines where we leave them across close/open
     hupcl: false,
   });
+  // failures reach the callers through their callbacks
+  port.on('error', () => {});
   await new Promise<void>((res, rej) =>
     port.open((e) =>
       e ? rej(new CliError(`cannot open ${path}: ${e.message}`)) : res()
@@ -364,7 +397,11 @@ export async function openSerialportBinding(
   ): Promise<void> =>
     new Promise((res, rej) => fn((e) => (e ? rej(e) : res())));
   const binding: PortBinding = {
-    write: (bytes) => call((cb) => port.write(Buffer.from(bytes), cb)),
+    write: async (bytes) => {
+      // on a closed port the package waits for an open instead of failing
+      if (!port.isOpen) throw new Error(`${path} is not open`);
+      await call((cb) => port.write(Buffer.from(bytes), cb));
+    },
     onData: (fn) => port.on('data', (b) => fn(new Uint8Array(b))),
     set: (s) =>
       call((cb) =>
@@ -383,17 +420,28 @@ export async function openSerialportBinding(
     get: () =>
       new Promise((res) => port.get((e, st) => res(e || !st ? null : st))),
     close: () => new Promise((res) => port.close(() => res())),
+    // a close we did not ask for carries an error
+    onGone: (fn) => port.on('close', (e) => e && fn()),
   };
-  await binding.set({ dtr: false, rts: false, brk: false });
+  try {
+    await binding.set({ dtr: false, rts: false, brk: false });
+  } catch (e) {
+    await binding.close();
+    throw e;
+  }
   return binding;
 }
 
 /**
  * Candidate ports on this machine, with vendor detail when `serialport` is installed.
  * @param devDir
+ * @param module - the serialport package (tests)
  * @returns sorted by path
  */
-export async function listPorts(devDir = '/dev'): Promise<PortInfo[]> {
+export async function listPorts(
+  devDir = '/dev',
+  module?: SerialportModule
+): Promise<PortInfo[]> {
   const found = new Map<string, string>();
   try {
     for (const name of readdirSync(devDir))
@@ -403,9 +451,11 @@ export async function listPorts(devDir = '/dev'): Promise<PortInfo[]> {
     /* no device directory */
   }
   try {
-    const mod = await loadSerialport();
+    const mod = module || (await loadSerialport());
     for (const p of await mod.SerialPort.list()) {
-      const base = p.path.split('/').pop() || p.path;
+      // macOS lists the dial-in name; the call-out one is what we open
+      const path = p.path.replace(/^\/dev\/tty\./, '/dev/cu.');
+      const base = path.split('/').pop() || path;
       if (!PORT_PATTERNS.some((re) => re.test(base))) continue;
       const detail = [
         p.manufacturer,
@@ -414,7 +464,7 @@ export async function listPorts(devDir = '/dev'): Promise<PortInfo[]> {
       ]
         .filter(Boolean)
         .join('  ');
-      found.set(p.path, detail);
+      found.set(path, detail);
     }
   } catch {
     /* serialport is optional */

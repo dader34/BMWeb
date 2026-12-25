@@ -1,7 +1,6 @@
 /**
  * @file The original NCS Expert program on the x86 engine, shown as BMWeb
- * Coding Tool, with the trace
- * editor built in.
+ * Coding Tool, with the trace editor built in.
  *
  * - The program and its install come as two packs; nothing else is fetched.
  * - Its EDIABAS jobs run through the app's job runner, on the cable.
@@ -14,8 +13,8 @@
 /* global WinkfpProgram, winkfpLook, winkfpLookClass,
    SCN_LAYOUT, X86Memory, X86Cpu, X86Heap, ESP, EBP, RgbSurface, Win32Host,
    win32Install, win32Boot, win32Run, scannerProgramPickFile,
-   scannerProgramDownload, scannerProgramIcon, scannerProgramKeep, charToCp1252, webBus,
-   webRunJob, ncsDatenFile, ncsDummyVariant, ncsDummyRows, ncsDummyMan, WS, WS_EX, SWP,    moduleFunctions, programLookSwitch, showNcsExpert,
+   scannerProgramDownload, scannerProgramIcon, scannerProgramKeep, winCharByte, webBus,
+   webRunJob, ncsDatenFile, ncsDummyVariant, ncsDummyRows, ncsDummyMan, WS, WS_EX, SWP, moduleFunctions, programLookSwitch, showNcsExpert,
    showChassis, showApps, setCrumbs, setActions, sbLeft, view, esc */
 
 /** The program image, a pack on the data mirrors. */
@@ -67,9 +66,8 @@ const NCS_ACCEL = { 2: 1 };
 /** Trace files the program shows after reading a control unit. */
 const NCS_TRACES = /^(FSW_PSW|NETTODAT)\.TRC$/i;
 /**
- * Room on the program's screen left and right of the main window, where its
- * other windows can be dragged to; the screen and the main window's place
- * follow from it.
+ * Room on the program's screen left and right of the main window, for
+ * dragging its other windows to.
  */
 const NCS_SIDE = 360;
 const NCS_SCREEN = { width: 1680, height: 768 };
@@ -120,6 +118,9 @@ const ncsLatin1 = (bytes) => {
     s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return s;
 };
+/** Text as the Windows-1252 bytes the program reads. */
+const ncsAnsi = (text) =>
+  Uint8Array.from(text, (c) => winCharByte(c.charCodeAt(0)));
 const ncsBytes = (text) => Uint8Array.from(text, (c) => c.charCodeAt(0) & 0xff);
 
 class NcsProgram extends WinkfpProgram {
@@ -604,10 +605,7 @@ class NcsProgram extends WinkfpProgram {
             onEdit: (text) => {
               host.files.writeFile(
                 path,
-                Uint8Array.from(
-                  text,
-                  (c) => charToCp1252(c.charCodeAt(0)) & 0xff
-                )
+                Uint8Array.from(text, (c) => winCharByte(c.charCodeAt(0)))
               );
               if (!d.destroyed) self.inProgram(fill);
             },
@@ -1228,7 +1226,7 @@ class NcsProgram extends WinkfpProgram {
    * @param {string} text
    */
   writeMan(text) {
-    this.host.files.writeFile(`${NCS_WORK}\\FSW_PSW.MAN`, ncsBytes(text));
+    this.host.files.writeFile(`${NCS_WORK}\\FSW_PSW.MAN`, ncsAnsi(text));
   }
 }
 
@@ -1287,7 +1285,7 @@ async function ncsProgramTraceEditor() {
   const man = ncsDummyMan(rows, result.picks);
   ncsProgram.writeMan(man.text);
   if (result.button === 'download')
-    scannerProgramDownload('FSW_PSW.MAN', ncsBytes(man.text));
+    scannerProgramDownload('FSW_PSW.MAN', ncsAnsi(man.text));
   const n = man.count;
   if (!n) return say('Nothing was changed; FSW_PSW.MAN is empty.');
   return say(

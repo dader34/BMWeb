@@ -42,6 +42,7 @@ class SerialTransportBase {
     this.inited = null;
     this.initedAddr = null;
     this.pending = null;
+    this.unread = null;
     this.sessionConcept = null;
   }
 

@@ -73,6 +73,14 @@ function scannerPasoft() {
   return pasoftCable.connected ? pasoftCable : null;
 }
 
+/**
+ * Whether a cable the scanner can use is connected.
+ * @returns {boolean}
+ */
+const scannerConnected = () =>
+  (typeof webBus !== 'undefined' && !!webBus && webBus.connected) ||
+  !!scannerPasoft();
+
 /** Modules PA Soft talks to with slow bus timing. */
 const SCANNER_PASOFT_SLOW = ['DME', 'DME2', 'SRS', 'TEL', 'SBE', 'URS'];
 
@@ -195,6 +203,7 @@ async function scannerClearFaults(m, found, rec) {
  * @returns {ScannerScanIo}
  */
 const scannerCableIo = () => ({
+  connected: scannerConnected,
   identify: scannerIdentify,
   algorithm: async (m, found) => {
     try {
@@ -282,6 +291,10 @@ const scannerLive = {
   results: new Map(),
   log: '',
   running: false,
+  /** Garage car the results belong to, null for none. */
+  car: null,
+  /** Token of the run that may still write here. */
+  owner: 0,
   /** Grid follows the scan until the user picks a page. */
   follow: true,
 };
@@ -303,6 +316,17 @@ function showScanner(opts) {
   )
     return showScannerProgram();
   const car = (opts && opts.car) || null;
+  // a run from an earlier visit is over
+  _scannerToken++;
+  scannerLive.running = false;
+  // one car's results are never shown or used for another
+  if (scannerLive.car !== (car ? car.id : null)) {
+    scannerLive.car = car ? car.id : null;
+    scannerLive.results.clear();
+    scannerLive.log = '';
+    scannerLive.page = 1;
+    scannerLive.owner = 0;
+  }
   // Coming back redraws without scanning again.
   lastScreen = car ? () => showScanner({ car }) : showScanner;
   setCrumbs(
@@ -366,9 +390,6 @@ function showScanner(opts) {
   const setStatus = (t) => {
     $('scn-status').textContent = t || TIP;
   };
-  const connected = () =>
-    (typeof webBus !== 'undefined' && webBus && webBus.connected) ||
-    !!scannerPasoft();
 
   // ---- unit grid ----
   /** @type {Map<string, HTMLElement>} row per module on the page */
@@ -584,9 +605,10 @@ function showScanner(opts) {
   const message = (kind, text, buttons, title) =>
     wkfpMessage(win, kind, text, buttons, title);
 
-  async function needCable() {
-    if (connected()) return true;
-    await message(
+  async function needCable(where = win) {
+    if (scannerConnected()) return true;
+    await wkfpMessage(
+      where,
       'warn',
       'No cable is connected. Connect it in the top bar first.'
     );
@@ -596,11 +618,21 @@ function showScanner(opts) {
   function begin() {
     const token = ++_scannerToken;
     scannerLive.running = true;
+    scannerLive.owner = token;
     scannerLive.follow = true;
     paintTools();
-    return () => token === _scannerToken;
+    // a run stops when it is cancelled or its screen is left
+    const alive = () => token === _scannerToken && win.isConnected;
+    /** Whether a newer run or another car has taken over. */
+    alive.replaced = () => token !== scannerLive.owner;
+    return alive;
   }
-  function end() {
+  /**
+   * End a run; a newer run's state is left alone.
+   * @param {{replaced: () => boolean}} alive - the run's own check
+   */
+  function end(alive) {
+    if (alive.replaced()) return;
     scannerLive.running = false;
     paintTools();
   }
@@ -622,9 +654,10 @@ function showScanner(opts) {
       setStatus('Car identification: reading the IKE and the LCM…');
       info = await scannerReadCarInfo(scannerLink());
     } catch (e) {
-      setStatus('Stopped: ' + ((e && e.message) || e));
+      if (!alive.replaced()) setStatus('Stopped: ' + ((e && e.message) || e));
     }
-    end();
+    end(alive);
+    if (alive.replaced()) return;
     if (!alive() && !info) return;
     if (!info || (!info.ike && !info.lcm)) {
       setStatus(
@@ -708,7 +741,12 @@ function showScanner(opts) {
         paintRow(m);
       },
     });
-    if (error) setStatus('Stopped: ' + error.message);
+    if (alive.replaced()) {
+      // the car this run was for still keeps what was read
+      if (keep && read.length && scannerLive.car !== car.id)
+        await keepInGarage(read, silent, true);
+      return;
+    }
     scannerLive.log = scannerLog({
       title,
       clear,
@@ -723,7 +761,14 @@ function showScanner(opts) {
       })),
     });
     const secs = Math.round((Date.now() - started) / 1000);
-    if (!alive())
+    if (error)
+      setStatus(
+        (error.lost
+          ? `${verb} ended: the cable connection was lost.`
+          : `${verb} ended: ${error.message}.`) +
+          ` ${answered.length} unit(s) answered before that.`
+      );
+    else if (!alive())
       setStatus(`Stopped: ${answered.length} unit(s) answered so far.`);
     else if (clear)
       setStatus(
@@ -733,8 +778,8 @@ function showScanner(opts) {
       setStatus(
         `Scan finished: ${answered.length} unit(s) answered in ${secs} s. View log > Scan log.`
       );
-    const stopped = !alive();
-    end();
+    const stopped = !alive() || !!error;
+    end(alive);
     if (keep && read.length) await keepInGarage(read, silent, stopped);
   }
 
@@ -755,7 +800,17 @@ function showScanner(opts) {
     );
   }
 
-  const clearDtc = () => scan(true);
+  /** Clear DTC changes the car: it asks first. */
+  const clearDtc = async () => {
+    if (!(await needCable())) return;
+    const go = await message(
+      'warn',
+      'Clear the fault memory of every unit that has faults?',
+      ['Clear', 'Cancel'],
+      'Clear DTC'
+    );
+    if (go === 'Clear') await scan(true);
+  };
 
   function stop() {
     _scannerToken++;
@@ -806,28 +861,43 @@ function showScanner(opts) {
    * @param {HTMLElement} [where] - Parent window.
    */
   async function errorsWindow(m, where = win) {
+    const tell = (kind, text, buttons) =>
+      wkfpMessage(where, kind, text, buttons, m.name);
     const r = scannerLive.results.get(m.name);
     if (!r || !r.id) {
-      await message(
+      await tell(
         'info',
         `${m.name} has not answered a scan yet. Scan the car first.`,
-        ['OK'],
-        m.name
+        ['OK']
       );
       return;
     }
-    if (!(await needCable())) return;
+    if (!(await needCable(where))) return;
     await scannerAssetsLoad();
-    const found = { kwp: !!r.id.kwp, raw: r.raw };
+    // as the scan found the unit, so a clear here goes the way Clear DTC does
+    const found = {
+      kwp: !!r.id.kwp,
+      raw: r.raw,
+      alg: r.alg,
+      addr: r.addr,
+      shadow: r.shadow,
+    };
     await scannerErrorsWindow(where, m, found, {
       read: async () => {
         const res = await scannerReadFaultList(scannerLink(), m, found);
         if (res.errors) r.errors = res.errors.length;
         if (res.shadow) r.shadow = res.shadow.length;
+        // an earlier clear's count no longer describes the unit
+        delete r.after;
         paintRow(m);
         return res;
       },
       clear: async () => {
+        const go = await tell('warn', `Clear the fault memory of ${m.name}?`, [
+          'Clear',
+          'Cancel',
+        ]);
+        if (go !== 'Clear') return;
         const out = await scannerClearFaults(m, found);
         if (out.error) setStatus(`${m.name}: ${out.error}`);
       },
@@ -850,7 +920,7 @@ function showScanner(opts) {
     }
     return scannerUnitInfo(win, m, scannerLive.results.get(m.name), {
       errors: (where) => errorsWindow(m, where),
-      link: () => (connected() ? scannerLink() : null),
+      link: () => (scannerConnected() ? scannerLink() : null),
     });
   }
 
@@ -864,7 +934,7 @@ function showScanner(opts) {
   }
 
   paintGrid();
-  if (!connected())
+  if (!scannerConnected())
     setStatus('Connect the cable in the top bar, then Car ident or Scan!');
   if (opts && opts.scan) whenCableIsUp(scan);
   else if (opts && opts.ident) whenCableIsUp(carIdent);

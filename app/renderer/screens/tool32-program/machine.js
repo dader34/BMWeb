@@ -1,8 +1,7 @@
 /**
- * @file Puts the original Tool32 together on the x86 engine: the program,
- * Microsoft's Visual Basic runtime and the two controls it draws with are
- * the real files, run as they are; Windows and the EDIABAS programming
- * interface are BMWeb's.
+ * @file Puts the original Tool32 together on the x86 engine. The program,
+ * its Visual Basic runtime and its two controls are the real files; Windows
+ * and the EDIABAS programming interface are BMWeb's.
  */
 /* exported tool32Machine, TOOL32_FILES, TOOL32_DIRS, TOOL32_EXE, TOOL32_INI */
 
@@ -71,8 +70,7 @@ function tool32Machine(files, opts) {
     width: opts.width,
     height: opts.height,
   });
-  // the program reads a file's description from the file itself, so the
-  // file is written before the program hears that it exists
+  // written before the program hears that the file exists, as it reads it directly
   const described = new Set();
   const job = async (call) => {
     const sgbd = call.ecu
@@ -130,8 +128,7 @@ function tool32Machine(files, opts) {
   const exe = win32LoadExe(host, 'Tool32.exe', TOOL32_EXE);
   win32Boot(host);
   host.define('tool32', {
-    // libraries start, the controls enter themselves in the registry as
-    // their setup would have, then the program runs
+    // libraries start, the controls register themselves, then the program runs
     boot: [
       0,
       function* () {

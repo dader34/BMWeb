@@ -1094,6 +1094,24 @@ function x86BitOp(d, M, s, kind, offset, fromReg) {
   };
 }
 
+/** cmpxchg8b: swap edx:eax with ecx:ebx in memory when equal; only ZF changes. */
+function x86CmpXchg8b(ea) {
+  return (c) => {
+    const a = ea(c);
+    const lo = c.mem.r32(a);
+    const hi = c.mem.r32(a + 4);
+    const equal = lo === c.r[EAX] && hi === c.r[EDX];
+    if (equal) {
+      c.mem.w32(a, c.r[EBX]);
+      c.mem.w32(a + 4, c.r[ECX]);
+    } else {
+      c.r[EAX] = lo;
+      c.r[EDX] = hi;
+    }
+    c.setFlags(equal ? F_ZF : 0, F_ZF);
+  };
+}
+
 /** Two-byte opcodes (0x0F xx). */
 function x86Op0F(d) {
   const op = d.u8();
@@ -1263,6 +1281,12 @@ function x86Op0F(d) {
         rs(c, v);
         return sum;
       });
+    }
+    case 0xc7: {
+      const M = x86ModRM(d);
+      if (M.reg !== 1 || !M.ea)
+        return x86Raise('invalid-opcode', 'undefined 0f c7 form', d);
+      return x86CmpXchg8b(M.ea);
     }
   }
   return x86Raise('invalid-opcode', `opcode 0x0f 0x${op.toString(16)}`, d);

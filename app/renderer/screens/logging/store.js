@@ -4,7 +4,7 @@
  */
 
 /* exported LOG_CAP_MS, logSeriesKey, logParseNumber, logUnitFor, LogRing,
-   LogStore, logCsv */
+   LogStore, logCsvHeads, logCsv */
 
 /**
  * History kept per series, by time.
@@ -30,13 +30,18 @@ function logSeriesKey(sgbd, job, key) {
  */
 function logParseNumber(v) {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-  if (v == null) return null;
-  const s = String(v).trim();
+  // bytes and other non-text are payload
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
   if (!s) return null;
   // hex is payload, not a measurement
   if (/^0x/i.test(s)) return null;
   const m = /^[+-]?(\d+([.,]\d+)?|[.,]\d+)([eE][+-]?\d+)?/.exec(s);
   if (!m) return null;
+  // a date, a time, a fraction or a row of hex bytes is not a number
+  const rest = s.slice(m[0].length);
+  if (/^([.,:]\d|\/)/.test(rest) || /^\s+[0-9A-Fa-f]{2}(\s|$)/.test(rest))
+    return null;
   const n = Number(m[0].replace(',', '.'));
   return Number.isFinite(n) ? n : null;
 }
@@ -302,6 +307,26 @@ class LogStore {
 }
 
 /**
+ * CSV column names; readings that share a name get their module, then their
+ * job, in front.
+ * @param {Array<{name: string, unit: string, sgbd: string, job: string}>} cols
+ * @returns {string[]} one per column
+ */
+function logCsvHeads(cols) {
+  const text = (c, lead) => lead + c.name + (c.unit ? ` [${c.unit}]` : '');
+  const leads = [(c) => `${c.sgbd} `, (c) => `${c.sgbd} ${c.job} `];
+  let heads = cols.map((c) => text(c, ''));
+  for (const lead of leads) {
+    const seen = new Map();
+    for (const h of heads) seen.set(h, (seen.get(h) || 0) + 1);
+    heads = heads.map((h, i) =>
+      seen.get(h) > 1 ? text(cols[i], lead(cols[i])) : h
+    );
+  }
+  return heads;
+}
+
+/**
  * The buffer as CSV: a row per sample time, a column per series; cells
  * without a sample at that exact time stay blank.
  * @param {LogStore} store
@@ -321,14 +346,17 @@ function logCsv(store) {
   });
   const q = (s) => `"${String(s).replace(/"/g, '""')}"`;
   const head = ['time', 'seconds'].concat(
-    cols.map((c) =>
-      q(
-        (c.meta.label && c.meta.label !== c.meta.key
-          ? c.meta.label
-          : `${c.meta.sgbd} ${c.meta.key}`) +
-          (c.ring.unit ? ` [${c.ring.unit}]` : '')
-      )
-    )
+    logCsvHeads(
+      cols.map((c) => ({
+        name:
+          c.meta.label && c.meta.label !== c.meta.key
+            ? c.meta.label
+            : `${c.meta.sgbd} ${c.meta.key}`,
+        unit: c.ring.unit,
+        sgbd: c.meta.sgbd,
+        job: c.meta.job,
+      }))
+    ).map(q)
   );
   const lines = [head.join(',')];
   for (const t of rows) {
@@ -350,6 +378,7 @@ if (typeof module !== 'undefined' && module.exports) {
     logUnitFor,
     LogRing,
     LogStore,
+    logCsvHeads,
     logCsv,
   };
 }

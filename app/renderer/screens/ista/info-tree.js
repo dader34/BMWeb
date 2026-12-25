@@ -85,25 +85,22 @@ function istaInfoFilterSame(types, start) {
   return ISTA_INFO_DIALOG_TYPES.every((t) => has(types, t) === has(start, t));
 }
 
-/** @type {Promise<object>|null} the dialog's type names */
-let istaInfoTypeLabelsCache = null;
+/** @type {Map<string, object>} the dialog's type names, under 'types' */
+const istaInfoTypeLabelsCache = new Map();
 
 /**
  * The Filters dialog's type names, or an empty table.
  * @returns {Promise<Object<string, string>>}
  */
 function istaInfoTypeLabels() {
-  if (!istaInfoTypeLabelsCache)
-    istaInfoTypeLabelsCache =
-      typeof hfFetchFirst === 'function'
-        ? hfFetchFirst('ista/infotree/types.json')
-            .then((d) => d || {})
-            .catch(() => ({}))
-        : Promise.resolve({});
-  return istaInfoTypeLabelsCache;
+  return istaLoadKept(istaInfoTypeLabelsCache, 'types', () =>
+    typeof hfFetchFirst === 'function'
+      ? hfFetchFirst('ista/infotree/types.json')
+      : null
+  ).then((d) => d || {});
 }
 
-/** @type {Map<string, Promise<object|null>>} chassis -> its trees */
+/** @type {Map<string, object>} chassis -> its trees */
 const istaInfoTreeCache = new Map();
 
 /**
@@ -114,16 +111,13 @@ const istaInfoTreeCache = new Map();
 function istaInfoTreeLoad(chassis) {
   const key = String(chassis || '').toUpperCase();
   if (!key) return Promise.resolve(null);
-  if (!istaInfoTreeCache.has(key))
-    istaInfoTreeCache.set(
-      key,
-      typeof hfFetchFirst === 'function'
-        ? hfFetchFirst(`ista/infotree/${key}.json.gz`, { as: 'gzjson' })
-            .then((d) => (d && d.trees && d.docs ? d : null))
-            .catch(() => null)
-        : Promise.resolve(null)
-    );
-  return istaInfoTreeCache.get(key);
+  return istaLoadKept(istaInfoTreeCache, key, () =>
+    typeof hfFetchFirst === 'function'
+      ? hfFetchFirst(`ista/infotree/${key}.json.gz`, { as: 'gzjson' }).then(
+          (d) => (d && d.trees && d.docs ? d : null)
+        )
+      : null
+  );
 }
 
 /**

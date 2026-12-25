@@ -41,8 +41,15 @@ Events: `hello` on connect, `closed` when the car ends the connection,
 
 The gateway also hosts BMW's PSdZ web service (Java). It starts it on a
 free loopback port on the first `psdz` call (about 40 s), stops it when the
-gateway quits, and starts it again on the next call if it stopped. BMWeb
-reaches it only through the `psdz` call, never directly.
+gateway quits or is told to end, and starts it again on the next call if it
+stopped. BMWeb reaches it only through the `psdz` call, never directly.
+
+The engine reads a series' planning data only at its start, so the gateway
+restarts it when a call first names a series. It never does while a write
+call or a plan execution is under way: the call that needs the restart is
+refused until that has ended.
+
+One gateway runs per folder (`BMWEB_GATEWAY_HOME`); a second one closes at once.
 
 Only read and plan calls pass (`READS` in `src/psdz.rs`): reads of the car,
 connect/close, and the generate/filter/build calculations. Calls that
@@ -70,8 +77,17 @@ folder and unpacks it in the program itself, with no shell or system tools:
   the manifest checked against `ENGINE_MANIFEST_SHA256`, each file against
   the manifest;
 - the data the engine starts from (`mainseries`, `mapping`, `security`,
-  `extLibs`), by the data manifest. A series' planning data (`kiswb`) is
-  fetched when a call first names the series.
+  `extLibs`), by the data manifest, itself checked against
+  `MANIFEST_SHA256` in `src/psdzdata.rs` (set it with `VERSION` there). A
+  series' planning data (`kiswb`) is fetched when a call first names the series.
+
+The folder counts as installed once every step has succeeded: the setup
+then writes `psdz/setup-complete`. Without that file the setup is offered
+again and fetches only what is missing.
+
+A download has no time limit, only one on standing still (60 s). A mirror's
+answer is taken only if it is the range asked for and matches its checksum;
+otherwise the next mirror is asked.
 
 `scripts/pack-engine.py WEBSERVICE_DIR OUT_DIR` makes the web service's pack
 and manifest for the mirrors and prints the version and checksum to set in
@@ -86,7 +102,7 @@ For development:
 | `BMWEB_PSDZ_DATA` | the folder holding `psdzdata/` |
 | `BMWEB_PSDZ_BUNDLE` | a `psdz/` folder laid out as above |
 | `BMWEB_GATEWAY_HOME` | where logs (`logs/`), the engine's work folders and a first-time setup go |
-| `BMWEB_PSDZ_MIRROR` | a mirror to try before the built-in ones, e.g. `http://127.0.0.1:8000/` |
+| `BMWEB_PSDZ_MIRROR` | a mirror to try before the built-in ones, e.g. `http://127.0.0.1:8000/`; it must answer range requests |
 
     BMWEB_PSDZ_JAR=.../WebService BMWEB_PSDZ_JAVA=/path/to/jdk \
     BMWEB_PSDZ_DATA=/path/to/psdz cargo run -- --headless
@@ -95,8 +111,10 @@ For development:
 lays out `psdz/` with a jlink-trimmed runtime, in `build/psdz` by default.
 That folder is git-ignored: BMW's files never go into the repo.
 
-The integration test runs when `BMWEB_PSDZ_JAR` (and `BMWEB_PSDZ_DATA`, a
-Java) are set: `cargo test --test psdz`.
+The test against a real engine is ignored unless asked for, with
+`BMWEB_PSDZ_JAR` (and `BMWEB_PSDZ_DATA`, a Java) set:
+`cargo test --test psdz -- --ignored`. The tests of the simulator and of the
+release check's write verdict: `node --test gateway/tests/*.test.mjs`.
 
 ## Updates
 

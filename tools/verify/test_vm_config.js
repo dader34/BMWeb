@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Checks setflt precision for flt2a and the cfgig/cfgsg config reads.
+// Checks setflt precision for flt2a, the cfgig/cfgsg config reads and shared data keys.
 const assert = require('assert');
 const vm = require('vm');
 const { loadBestvm } = require('./load_bestvm.js');
@@ -184,4 +184,47 @@ assert.strictEqual(
   'the precision persists across jobs, as the engine holds it'
 );
 ok('the precision holds until the next setflt');
+// shared data keyed by a text constant: two keys of one length stay apart
+{
+  const kv = {
+    jobs: { K: 0 },
+    strings: ['AAA', 'BBB', 'one', 'two', 'GOT'],
+    ops: [
+      [
+        'shmset',
+        [
+          [8, 0],
+          [8, 2],
+        ],
+      ],
+      [
+        'shmset',
+        [
+          [8, 1],
+          [8, 3],
+        ],
+      ],
+      [
+        'shmget',
+        [
+          [1, 'S1'],
+          [8, 0],
+        ],
+      ],
+      [
+        'ergs',
+        [
+          [8, 4],
+          [1, 'S1'],
+        ],
+      ],
+      ['eoj', []],
+    ],
+  };
+  const shared = new Map();
+  const [set] = new Best2Vm(kv, { shared, send: () => [] }).run('K');
+  assert.strictEqual(set.GOT, 'one', 'each key holds its own value');
+  assert.deepStrictEqual([...shared.keys()], ['AAA', 'BBB']);
+  ok('shared data keys given as text are told apart');
+}
 console.log(`vm-config: ${n} checks passed`);

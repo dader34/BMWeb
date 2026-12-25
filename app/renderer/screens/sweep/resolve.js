@@ -20,7 +20,12 @@ let _groupIndexP = null;
 const groupIndex = () =>
   (_groupIndexP ??= fetch('data/groups/index.json')
     .then((r) => (r.ok ? r.json() : null))
-    .catch(() => null));
+    .catch(() => null)
+    .then((idx) => {
+      // a failed fetch is tried again next time
+      if (!idx) _groupIndexP = null;
+      return idx;
+    }));
 
 /**
  * Whether this build can run a group's probe.
@@ -76,7 +81,10 @@ function jobNamesFor(sgbd) {
             .map((x) => (typeof x === 'string' ? x : x && x.name))
             .filter(Boolean);
         })
-        .catch(() => [])
+        .catch(() => {
+          _jobNames.delete(key);
+          return [];
+        })
     );
   }
   return _jobNames.get(key);

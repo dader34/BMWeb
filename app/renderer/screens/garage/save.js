@@ -9,8 +9,8 @@
 const GARAGE_VIN_LINE_RE =
   /^\s*(?:Fg-Nummer|Fahrgestellnummer|VIN)\s*:\s*(.+)$/i;
 
-/** A full VIN or its 7-character short form. */
-const GARAGE_VIN_SHAPE_RE = /^[A-Z0-9]{7,17}$/;
+/** A full VIN or its 7-character short form; blanks and words do not pass. */
+const GARAGE_VIN_SHAPE_RE = /^(?=.*\d)(?!(.)\1*$)[A-Z0-9]{7,17}$/;
 
 /**
  * The VIN a finished read reported, from module idents or the protocol header.
@@ -182,8 +182,9 @@ async function garageNewCarFrom(ctx) {
   let entry = { vin: ctx.vin, chassis: ctx.chassis };
   if (ctx.vin && typeof etk !== 'undefined') {
     try {
-      const hit = etk.decodeVin(await etk.loadVinIndex(), ctx.vin);
-      if (hit) {
+      const hit = etk.decodeVin(await etk.loadVinIndex(), ctx.vin, ctx.chassis);
+      // A number other chassis use too keeps the chassis that was read.
+      if (hit && !hit.others) {
         hit.vin = ctx.vin;
         entry = garageCarFromHit(hit);
       }

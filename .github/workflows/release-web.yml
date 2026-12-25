@@ -148,8 +148,7 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
 
       # WebKFP's program and data files, packed (about 0.8 GB). They go into
-      # the offline build; the no-wiring build stays small and takes them as
-      # a release asset of their own. OFF
+      # the offline and WebKFP builds; the no-wiring build stays small. OFF
       # until the packed set is on the bmw-files dataset as sp-daten-packed/
       # (tools/export/kfp_spdaten_pack.py makes it): set the repository
       # variable BMWEB_SPDATEN to "true" once it is. The fetch fails loudly

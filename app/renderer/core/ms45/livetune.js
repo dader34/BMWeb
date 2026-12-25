@@ -764,6 +764,12 @@ class LiveTune {
    * @throws {LtError} `refused`.
    */
   async closeOne(table) {
+    const had = await this.readState();
+    if (!had)
+      throw new LtError(
+        'lost',
+        'the ECU restarted: what was open on it is gone'
+      );
     const st = await this.op([0x0c, table.slot]);
     if (st.status !== LT_STATUS.OK)
       throw new LtError(
@@ -774,12 +780,47 @@ class LiveTune {
     this.tables = this.tables.filter((t) => t !== table);
     const w = this.watching;
     if (w && w.slot === table.slot) w.slot = null; // range stays watched
+    if (table.fixed) this.pokes.delete(table.offset);
+    // A close the line sent twice closes a second table: follow what the DME holds.
+    if (st.count !== had.count - 1) return this._retrack();
     const moved = this.tables.find((t) => t.slot === st.count);
     if (moved) {
       if (w && w.slot === moved.slot) w.slot = table.slot;
       moved.slot = table.slot;
     }
-    if (table.fixed) this.pokes.delete(table.offset);
+  }
+
+  /**
+   * Match the tracked tables to the DME's own list of open ones.
+   * @returns {Promise<void>}
+   * @throws {LtError} `refused` when the DME no longer holds a tracked table.
+   */
+  async _retrack() {
+    const held = await this.descriptors();
+    const gone = [];
+    for (const t of this.tables) {
+      const d = held.find(
+        (x) => x.offset === t.offset && x.length === t.length
+      );
+      if (d) {
+        t.slot = d.slot;
+        t.mirror = d.mirror;
+      } else gone.push(t);
+    }
+    this.tables = this.tables.filter((t) => !gone.includes(t));
+    for (const t of gone) if (t.fixed) this.pokes.delete(t.offset);
+    const w = this.watching;
+    if (w) {
+      const on = this.tables.find(
+        (t) => t.offset === w.offset && t.length === w.length
+      );
+      w.slot = on ? on.slot : null;
+    }
+    if (gone.length)
+      throw new LtError(
+        'refused',
+        `the DME closed ${gone.length} more live table${gone.length > 1 ? 's' : ''} than asked, so ${gone.length > 1 ? 'their' : 'its'} values are the stored ones again: make the edit again`
+      );
   }
 
   /**

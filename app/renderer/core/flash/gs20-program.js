@@ -640,10 +640,8 @@ class Gs20ProgramWriter {
     this._note = opts.note || (() => {});
     /** @type {number[]} */
     this.erasedSectors = [];
-  }
-
-  get eraseStarted() {
-    return this.erasedSectors.length > 0;
+    /** Whether an erase was sent, answered or not. */
+    this.eraseStarted = false;
   }
 
   /**
@@ -651,7 +649,8 @@ class Gs20ProgramWriter {
    * @param {number[]} payload
    * @param {number} timeoutMs
    * @param {string} what - Step name for errors.
-   * @param {{abort?: AbortSignal, allowBusy?: boolean}} [opts]
+   * @param {{abort?: AbortSignal, allowBusy?: boolean, beforeRetry?: () => Promise<void>}} [opts] -
+   *   beforeRetry: runs before the request is sent again; throwing stops the retries.
    * @returns {Promise<number[]>}
    */
   async _exchange(payload, timeoutMs, what, opts = {}) {
@@ -690,6 +689,7 @@ class Gs20ProgramWriter {
               `module did not answer ident either: ${identEx && identEx.message}`
             );
           }
+          if (opts.beforeRetry) await opts.beforeRetry();
         }
       }
     }
@@ -796,7 +796,14 @@ class Gs20ProgramWriter {
     );
   }
 
-  async _commit(abort) {
+  /**
+   * Wait for the module to confirm the program.
+   * @param {AbortSignal} [abort]
+   * @param {{calibrationFollows?: boolean}} [opts] - A calibration of the
+   *   program's release is written next, so "other release" is not a failure yet.
+   * @returns {Promise<{awaitsCalibration: boolean}>}
+   */
+  async _commit(abort, opts = {}) {
     for (let poll = 0; poll < GS20_MAX_BUSY_POLLS; poll++) {
       _gs20Check(abort);
       const reply = await this._exchange(
@@ -813,7 +820,13 @@ class Gs20ProgramWriter {
         continue;
       }
       const sub = ds2SubStatus(reply);
-      if (sub === 1) return;
+      if (sub === 1) return { awaitsCalibration: false };
+      if (sub === GS20_CALIBRATION_MISMATCH && opts.calibrationFollows) {
+        this._note(
+          'program written; the transmission waits for a calibration of its release'
+        );
+        return { awaitsCalibration: true };
+      }
       throw new Error(
         `the transmission did not confirm the program write: ${ds2DescribeSubStatus(sub)} ` +
           `(${busTrace.hex(reply.slice(0, 12))})` +
@@ -832,6 +845,15 @@ class Gs20ProgramWriter {
     throw new Error(`${_gs20Hex(address)} is outside the program region`);
   }
 
+  /**
+   * The sub-status of the last flash command, without changing anything.
+   * @param {number} address
+   * @returns {Promise<number|null>} null when the transmission did not say.
+   */
+  _lastFlashResult(address) {
+    return _gs20LastFlashResult(this._wire, DS2_ADDRESS.tcu, address);
+  }
+
   async _writeChunk(address, image, offset, length, abort) {
     const payload = [
       0x07,
@@ -842,14 +864,31 @@ class Gs20ProgramWriter {
       length,
       ...image.subarray(offset, offset + length),
     ];
+    // Whether the transmission reported a good last write after a lost reply.
+    let programmed = false;
     const reply = await this._exchange(
       payload,
       GS20_NORMAL_TIMEOUT_MS,
       'write',
-      { abort }
+      {
+        abort,
+        beforeRetry: async () => {
+          const last = await this._lastFlashResult(address);
+          if (last === GS20_WRITE_FAILED)
+            throw new Error(
+              `the transmission did not program the chunk at ${_gs20Hex(address)}: ${ds2DescribeSubStatus(last)}`
+            );
+          if (last === 1) programmed = true;
+        },
+      }
     );
     // Only sub-status 1 means programmed.
     const sub = ds2SubStatus(reply);
+    if (sub === GS20_NOT_BLANK && programmed) {
+      // The write whose reply was lost had programmed it.
+      this._note(`chunk at ${_gs20Hex(address)} was already programmed`);
+      return;
+    }
     if (sub !== 1) {
       throw new Error(
         `the transmission did not program the chunk at ${_gs20Hex(address)}: ${ds2DescribeSubStatus(sub)} ` +
@@ -897,8 +936,9 @@ class Gs20ProgramWriter {
   /**
    * Correct the checksum, erase the program sectors and write. Needs an unlocked session.
    * @param {Uint8Array} program
-   * @param {{onProgress?: (pct: number) => void, onStage?: (text: string) => void, abort?: AbortSignal}} [opts]
-   * @returns {Promise<{checksum: number, checksumCorrected: boolean}>}
+   * @param {{onProgress?: (pct: number) => void, onStage?: (text: string) => void, abort?: AbortSignal, calibrationFollows?: boolean}} [opts] -
+   *   calibrationFollows: the caller writes a calibration of the program's release next
+   * @returns {Promise<{checksum: number, checksumCorrected: boolean, awaitsCalibration: boolean}>}
    */
   async write(program, opts = {}) {
     _gs20RequireProgram(program);
@@ -919,6 +959,7 @@ class Gs20ProgramWriter {
       _gs20Check(opts.abort);
       stage(`erasing, ${++n}`);
       this._note(`erase ${_gs20Hex(address)}`);
+      this.eraseStarted = true;
       await this._erase(address, opts.abort);
       await this._waitReady(address, opts.abort);
       this.erasedSectors.push(address);
@@ -934,9 +975,26 @@ class Gs20ProgramWriter {
         opts.onProgress && opts.onProgress(pct);
       },
     });
-    await this._commit(opts.abort);
-    this._note('program written and committed');
-    return { checksum, checksumCorrected: stored !== checksum };
+    const { awaitsCalibration } = await this._commit(opts.abort, {
+      calibrationFollows: !!opts.calibrationFollows,
+    });
+    if (!awaitsCalibration) this._note('program written and committed');
+    return {
+      checksum,
+      checksumCorrected: stored !== checksum,
+      awaitsCalibration,
+    };
+  }
+
+  /**
+   * Check the module accepts the program now that its calibration is written.
+   * @param {AbortSignal} [abort]
+   * @returns {Promise<void>}
+   * @throws {Error} When the program is still not confirmed.
+   */
+  async confirmWithCalibration(abort) {
+    await this._commit(abort);
+    this._note('program confirmed with its calibration');
   }
 }
 
@@ -1175,17 +1233,27 @@ function gs20WriteProgram(program, opts = {}) {
           onStage: stage,
           onProgress: opts.onProgress,
           abort: opts.abort,
+          calibrationFollows: !!opts.calibration,
         });
         programWritten = true;
         // The matching calibration goes in the same session.
         let calibration = null;
         if (opts.calibration) {
-          stage('program written and committed; writing the calibration');
+          stage(
+            result.awaitsCalibration
+              ? 'program written; writing the calibration it waits for'
+              : 'program written and committed; writing the calibration'
+          );
           calibration = await session.write(opts.calibration, {
             onStage: stage,
             onProgress: opts.onProgress,
             abort: opts.abort,
           });
+          // The program must be confirmed once its calibration is in.
+          if (result.awaitsCalibration) {
+            stage('checking the program with its calibration');
+            await writer.confirmWithCalibration(opts.abort);
+          }
         }
         let aif = null;
         let aifError = null;
@@ -1205,6 +1273,7 @@ function gs20WriteProgram(program, opts = {}) {
       } catch (e) {
         if (e && typeof e === 'object') {
           e.erasedSectors = writer.erasedSectors.length;
+          e.eraseStarted = writer.eraseStarted;
           e.programWritten = programWritten;
           e.calibrationEraseStarted = session.eraseStarted;
         }

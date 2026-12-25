@@ -88,7 +88,12 @@ async function prPush(client, spec, cb) {
   const tailCrc =
     (await client.sectorQuery(base + (n - 1) * chunk, chunk)) >>> 0;
   let k;
-  if (tailCrc !== blank && tailCrc === crc(tail) >>> 0) {
+  // A matching last chunk says nothing about the chunks before it.
+  if (
+    tailCrc !== blank &&
+    tailCrc === crc(tail) >>> 0 &&
+    (await client.sectorQuery(base, data.length)) >>> 0 === crc(data) >>> 0
+  ) {
     verdict = 'push complete';
     k = n;
   } else if (tailCrc === blank) {

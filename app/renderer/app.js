@@ -6,10 +6,6 @@
  */
 let lastScreen = showChassis;
 
-/**
- * Render the Settings screen.
- * @returns {void}
- */
 /** The Settings screen's sections, in order: id and heading. */
 const SETTINGS_SECTIONS = [
   ['look', 'Appearance'],
@@ -28,6 +24,10 @@ function switchButton(id, on) {
   return `<button class="btn switch${on ? ' on' : ''}" id="${id}" role="switch" aria-checked="${on}" aria-label="${on ? 'On' : 'Off'}"><span class="switch-knob"></span></button>`;
 }
 
+/**
+ * Render the Settings screen.
+ * @returns {void}
+ */
 function showSettings() {
   if (typeof cancelSweep === 'function') cancelSweep();
   setCrumbs([
@@ -429,13 +429,16 @@ const CABLE_ICONS = {
   scanner: '<path d="M7 3h10v18H7zM10 6h4M10 17h4"/>',
 };
 
-/** The gateway program's Ethernet cable on this computer, on the port the Workshop keeps. */
+/** The gateway program's port when the Workshop has saved none. */
 const ENET_DEFAULT_PORT = 6802;
 const ENET_PORT_KEY = 'bmweb-workshop-gateway-port';
 /** Where the cable used before the Ethernet cable is kept, shared with the Workshop. */
 const CABLE_BEFORE_KEY = 'bmweb-workshop-cable-before';
 
-/** The address of the gateway program's Ethernet cable. */
+/**
+ * The address of the gateway program's Ethernet cable on this computer.
+ * @returns {string}
+ */
 function enetCableUrl() {
   const set = Number(localStorage.getItem(ENET_PORT_KEY));
   const port =

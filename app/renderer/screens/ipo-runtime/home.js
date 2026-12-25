@@ -280,6 +280,7 @@ async function ipoHomeEcuFor(from, script) {
   const chassis = from && from.chassis ? String(from.chassis) : '';
   const want = String(script || '').toLowerCase();
   if (!chassis || !want) return null;
+  const known = from._ipoKnownSgbds;
   if (want === chassis.toLowerCase()) {
     return {
       code: chassis,
@@ -288,13 +289,24 @@ async function ipoHomeEcuFor(from, script) {
       group: null,
       kind: 'vehicle',
       chassis,
+      _ipoKnownSgbds: known,
     };
   }
   const ch = await api(`/api/chassis/${encodeURIComponent(chassis)}`);
   for (const sec of (ch && ch.sections) || [])
     for (const ecu of sec.ecus || [])
-      if (ecu && String(ecu.sgbd || '').toLowerCase() === want)
-        return Object.assign({}, ecu, { chassis, section: sec.name || '' });
+      if (ecu && String(ecu.sgbd || '').toLowerCase() === want) {
+        const found = {
+          ...ecu,
+          chassis,
+          section: sec.name || '',
+          _ipoKnownSgbds: known,
+        };
+        // jobs go to the variant the car identifies
+        if (typeof irResolveGroupVariant === 'function')
+          await irResolveGroupVariant(found);
+        return found;
+      }
   return null;
 }
 

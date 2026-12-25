@@ -84,7 +84,7 @@ const FB_AIF_SLOTS = 14;
 
 /** The screen's state, kept across visits. */
 const fbState = {
-  /** 'dme' | 'tcu' | 'ms43' | null. */
+  /** 'dme' | 'tcu' | 'ms43' | 'ms42' | null. */
   module: null,
   /** True while anything talks to the car. */
   running: false,
@@ -102,6 +102,7 @@ const fbState = {
   dme: null,
   tcu: null,
   ms43: null,
+  ms42: null,
 };
 
 /** The screen's elements, by id without the fb- prefix. @type {Object<string, HTMLElement>} */
@@ -177,6 +178,7 @@ function fbStateBegin() {
     fbState.dme = fbDmeFreshState();
     fbState.tcu = fbTcuFreshState();
     fbState.ms43 = fbMs43FreshState();
+    fbState.ms42 = fbMs42FreshState();
   }
   return returning;
 }
@@ -221,6 +223,7 @@ function fbMount(host, returning) {
               ${fbDmePanelHtml()}
               ${fbTcuPanelHtml()}
               ${fbMs43PanelHtml()}
+              ${fbMs42PanelHtml()}
             </div>
             <div class="fb-custom" id="fb-custom" hidden>
               <button class="btn fb-wide" id="fb-custom-open">&#x2699;&#xFE0E; Custom Options</button>
@@ -283,6 +286,13 @@ function fbMount(host, returning) {
           <div class="fb-code">AFTER A FLASH</div>
           <label class="fb-check"><input type="checkbox" id="fb-set-clearfaults"> Clear the DME's and the TCU's fault memories after a flash</label>
           <div class="fb-dim">Once Flash Tune, Flash Program or a transmission write has finished and the module answers again, both modules' stored faults are cleared: a programming session leaves faults in the module written, and the other one logs losing it on the bus meanwhile. A transmission not identified is tried by variant. Nothing is cleared after a read or after a write that failed.</div>
+        </div>
+        <div class="fb-section" id="fb-boot-section" hidden>
+          <div class="fb-code" id="fb-boot-title">BOOT MODE</div>
+          <button class="btn" id="fb-set-boot-read">Boot Mode Read</button>
+          <div class="fb-dim">For a DME on the bench that no longer answers. Press this with the DME switched off and follow the steps: the boot pin is held low while the power comes on. Reads the whole 512 KB flash chip and saves it as a file, about three minutes. Nothing is erased or written.</div>
+          <button class="btn danger" id="fb-set-boot-park">Park in Boot Block</button>
+          <div class="fb-dim">For a DME whose program no longer starts. In boot mode, programs one word of the mark the boot block looks for to zero. At the next normal power-up the DME then stays in its boot block and answers Identify, and Flash Program rewrites the program. Have the full backup file ready first.</div>
         </div>
         <div class="fb-section">
           <div class="fb-code">DEVELOPMENT</div>
@@ -358,6 +368,10 @@ function fbMount(host, returning) {
   fbEls['set-clearfaults'].checked = fbFaultsClearAfterFlashWanted();
   fbEls['set-clearfaults'].onchange = () =>
     Settings.set('flashClearFaults', fbEls['set-clearfaults'].checked);
+  fbEls['set-boot-park'].onclick = () =>
+    fbBootModule() === 'ms42' ? fbMs42BootPark() : fbMs43BootPark();
+  fbEls['set-boot-read'].onclick = () =>
+    fbBootModule() === 'ms42' ? fbMs42BootRead() : fbMs43BootRead();
   fbEls['set-dev'].onchange = () => {
     Settings.set('flashDevUi', fbEls['set-dev'].checked);
     fbRefreshAll();
@@ -378,6 +392,7 @@ function fbMount(host, returning) {
   fbDmeWire();
   fbTcuWire();
   fbMs43Wire();
+  fbMs42Wire();
   fbOptionsWire();
   fbFastWire();
   fbFaultsWire();
@@ -440,7 +455,7 @@ function fbRestoreView() {
     fbState.ecuBox ||
       (m === 'tcu'
         ? 'TCU not identified'
-        : m === 'dme' || m === 'ms43'
+        : m === 'dme' || m === 'ms43' || m === 'ms42'
           ? 'DME not identified'
           : 'Select a control unit')
   );
@@ -1106,6 +1121,7 @@ function fbModuleChanged() {
   fbDmeReset();
   fbTcuReset();
   fbState.ms43 = fbMs43FreshState();
+  fbState.ms42 = fbMs42FreshState();
   fbFaultsReset();
   fbEls.identify.disabled = !m;
   fbEls.identify.textContent = 'Identify';
@@ -1136,11 +1152,12 @@ async function fbIdentify() {
       : 'Identifying the DME...'
   );
   try {
-    // An MS43 found earlier is looked for again from the start.
+    // An MS43 or MS42 found earlier is looked for again from the start.
     if (fbState.module === 'ms43') {
       fbState.module = 'dme';
       fbState.ms43 = fbMs43FreshState();
     }
+    if (fbState.module === 'ms42') fbState.module = 'dme';
     if (fbState.module === 'tcu') await fbTcuIdentify();
     else await fbDmeIdentify();
   } catch (e) {
@@ -1155,15 +1172,31 @@ async function fbIdentify() {
   }
 }
 
+/**
+ * The identified DME that has boot mode tools here.
+ * @returns {?string} 'ms43', 'ms42' or null
+ */
+function fbBootModule() {
+  const m = fbState.module;
+  if (m === 'ms43' && fbState.ms43.identified) return m;
+  if (m === 'ms42' && fbState.ms42.identified) return m;
+  return null;
+}
+
 /** Re-evaluates every panel, button and rail page from the state. */
 function fbRefreshAll() {
   if (!fbEls.actions) return;
   fbEls['dme-panel'].hidden = fbState.module !== 'dme';
   fbEls['tcu-panel'].hidden = fbState.module !== 'tcu';
-  fbEls['ms43-panel'].hidden = fbState.module !== 'ms43' || fbMs43Held();
+  fbEls['ms43-panel'].hidden = fbState.module !== 'ms43';
+  fbEls['ms42-panel'].hidden = fbState.module !== 'ms42';
   fbDmeRefresh();
   fbTcuRefresh();
   fbMs43Refresh();
+  fbMs42Refresh();
+  const boot = fbBootModule();
+  fbEls['boot-section'].hidden = !boot;
+  if (boot) fbEls['boot-title'].textContent = `${boot.toUpperCase()} BOOT MODE`;
   fbFaultsPaint();
   fbRefreshCustomOptionsGate();
   fbEls['rail-aif'].hidden = !fbAifEdAvailable();
@@ -1188,7 +1221,7 @@ function fbRefreshAll() {
  * @returns {boolean}
  */
 function fbCustomOptionsAllowed() {
-  if (fbState.module === 'ms43' && fbMs43Held()) return false;
+  if (fbState.module === 'ms42') return false;
   if (fbDevUi())
     return fbState.module === 'dme' ? fbState.dme.fullBin : !!fbState.module;
   if (fbState.module === 'tcu') return fbState.tcu.sgbd === 'gs20';

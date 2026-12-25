@@ -308,33 +308,71 @@ function _ffTraceLine(svc, data, reply, ms) {
   return `FF ${name}${what} -> ${got} ${ms} ms`;
 }
 
-// ---- open boot-sector rewrite ----
+// ---- open boot-sector rewrites ----
 // - Keep the image from erase until verify passes, and rewrite only from it.
 // - Never send RESET while a rewrite is open.
+// - One record per interrupted DME; another DME's session never drops one.
 const FF_REWRITE_KEY = 'bmweb-boot-rewrite-open';
-/** undefined until loaded from storage; null when none is open. */
-let _ffRewrite;
+const FF_REWRITE_KEEP = 8;
+/** Kept records, oldest first; undefined until loaded from storage. */
+let _ffRewrites;
+/** The record begun here or matched to the connected DME. */
+let _ffRewrite = null;
 
-/**
- * The open sector rewrite, if any.
- * @returns {{base: number, data: Uint8Array, what: string}|null}
- */
-function ffRewriteOpen() {
-  if (_ffRewrite !== undefined) return _ffRewrite;
-  _ffRewrite = null;
+/** @returns {{base: number, data: Uint8Array, what: string}[]} */
+function _ffRewriteLoad() {
+  if (_ffRewrites) return _ffRewrites;
+  _ffRewrites = [];
   try {
     const kept = JSON.parse(localStorage.getItem(FF_REWRITE_KEY) || 'null');
-    if (kept && Number.isInteger(kept.base) && typeof kept.data === 'string') {
-      const raw = atob(kept.data);
+    for (const k of Array.isArray(kept) ? kept : kept ? [kept] : []) {
+      if (!k || !Number.isInteger(k.base) || typeof k.data !== 'string')
+        continue;
+      const raw = atob(k.data);
       const data = new Uint8Array(raw.length);
       for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
       if (data.length)
-        _ffRewrite = { base: kept.base, data, what: String(kept.what || '') };
+        _ffRewrites.push({ base: k.base, data, what: String(k.what || '') });
     }
   } catch (e) {
     // no storage or bad record
   }
-  return _ffRewrite;
+  return _ffRewrites;
+}
+
+function _ffRewriteStore() {
+  try {
+    if (!_ffRewrites.length) return localStorage.removeItem(FF_REWRITE_KEY);
+    localStorage.setItem(
+      FF_REWRITE_KEY,
+      JSON.stringify(
+        _ffRewrites.map((r) => {
+          let raw = '';
+          for (let i = 0; i < r.data.length; i += 0x8000)
+            raw += String.fromCharCode.apply(
+              null,
+              r.data.subarray(i, i + 0x8000)
+            );
+          return { base: r.base, what: r.what, data: btoa(raw) };
+        })
+      )
+    );
+  } catch (e) {
+    // storage unavailable: kept in memory only
+  }
+}
+
+const _ffSameBytes = (a, b) =>
+  a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * The open sector rewrite: the one begun here or matched to the connected
+ * DME, else the newest kept one.
+ * @returns {{base: number, data: Uint8Array, what: string}|null}
+ */
+function ffRewriteOpen() {
+  const all = _ffRewriteLoad();
+  return _ffRewrite || all[all.length - 1] || null;
 }
 
 /**
@@ -344,58 +382,70 @@ function ffRewriteOpen() {
  * @param {string} what - Sector name for messages.
  */
 function ffRewriteBegin(base, data, what) {
+  const all = _ffRewriteLoad();
   _ffRewrite = { base, data: Uint8Array.from(data), what };
-  try {
-    let raw = '';
-    for (let i = 0; i < data.length; i += 0x8000)
-      raw += String.fromCharCode.apply(null, data.subarray(i, i + 0x8000));
-    localStorage.setItem(
-      FF_REWRITE_KEY,
-      JSON.stringify({ base, what, data: btoa(raw) })
-    );
-  } catch (e) {
-    // storage unavailable: kept in memory only
-  }
+  _ffRewrites = all
+    .filter((r) => !(r.base === base && _ffSameBytes(r.data, data)))
+    .slice(1 - FF_REWRITE_KEEP);
+  _ffRewrites.push(_ffRewrite);
+  _ffRewriteStore();
 }
 
-/** Close the open rewrite record. */
+/** Close the record ffRewriteOpen gives. */
 function ffRewriteEnd() {
+  const p = ffRewriteOpen();
   _ffRewrite = null;
-  try {
-    localStorage.removeItem(FF_REWRITE_KEY);
-  } catch (e) {
-    // nothing was stored
-  }
+  if (!p) return;
+  _ffRewrites = _ffRewrites.filter((r) => r !== p);
+  _ffRewriteStore();
 }
 
 /**
- * State of the open rewrite on this DME: 'none' (none, or not this DME's),
- * 'whole' (already written) or 'open' (part-written).
+ * State of an open rewrite on this DME: 'none' (no kept record is this
+ * DME's), 'whole' (already written) or 'open' (part-written). The matching
+ * record becomes the one ffRewriteOpen gives.
  * @param {FastFlashClient} client
  * @returns {Promise<'none'|'whole'|'open'>}
+ * @throws {Error} When kept images of several DMEs fit this one.
  */
 async function ffRewriteState(client) {
-  const p = ffRewriteOpen();
-  if (!p) return 'none';
+  const all = _ffRewriteLoad();
+  _ffRewrite = null;
+  if (!all.length) return 'none';
   let mark;
   try {
     mark = await client.aifRead();
   } catch (e) {
-    // Not that rewrite's session; keep the record.
+    // An unanswered read says nothing: never treat it as no rewrite open.
+    if (!(e instanceof FastFlashNak)) throw e;
     return 'none';
   }
-  if (mark !== FF_MARK.ARMED) {
-    ffRewriteEnd();
-    return 'none';
-  }
-  const have = (await client.sectorQuery(p.base, p.data.length)) >>> 0;
-  if (have === ffWireBytes.crc32Mpeg2(p.data) >>> 0) return 'whole';
-  const chip = await ffReadArea(client, p.base, p.data.length);
-  for (let i = 0; i < chip.length; i++)
-    if ((chip[i] & p.data[i]) !== p.data[i]) {
-      ffRewriteEnd();
-      return 'none';
+  // No rewrite is open on this DME; the records are other DMEs'.
+  if (mark !== FF_MARK.ARMED) return 'none';
+  const areas = new Map();
+  const fits = [];
+  for (const p of all) {
+    const key = `${p.base}:${p.data.length}`;
+    if (!areas.has(key))
+      areas.set(key, {
+        crc: (await client.sectorQuery(p.base, p.data.length)) >>> 0,
+        chip: null,
+      });
+    const area = areas.get(key);
+    if (area.crc === ffWireBytes.crc32Mpeg2(p.data) >>> 0) {
+      _ffRewrite = p;
+      return 'whole';
     }
+    if (!area.chip) area.chip = await ffReadArea(client, p.base, p.data.length);
+    // Flash only clears bits: a part-written sector still holds every 1 of its image.
+    if (area.chip.every((b, i) => (b & p.data[i]) === p.data[i])) fits.push(p);
+  }
+  if (!fits.length) return 'none';
+  if (fits.some((p) => !_ffSameBytes(p.data, fits[0].data)))
+    throw new Error(
+      'fast flasher: interrupted boot-sector rewrites of more than one DME are kept and this DME fits several of them, so its image cannot be told apart. The DME was not restarted; keep the ignition on.'
+    );
+  _ffRewrite = fits[fits.length - 1];
   return 'open';
 }
 
@@ -1828,6 +1878,13 @@ async function ffPushProgram(client, signedFull, cb = {}, opts = {}) {
       marksUnit,
       `${marksUnit.name} (${total} of ${total}, last)`
     );
+  // Never mark a program valid unless every written unit reads back whole.
+  stage('Checking what was written');
+  for (const u of todo)
+    if (!(await _ffHolds(client, u.addr, u.write)))
+      throw new Error(
+        `fast flasher: ${u.name} does not read back as written, so the program was not marked valid. Keep the ignition on and run the flash again.`
+      );
   stage('Marking the program valid');
   await client.marks(1);
   track.add(U.MARKS, 'Marked valid');

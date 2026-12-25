@@ -76,9 +76,9 @@ function fbFaultsSgbd() {
   if (fbState.module === 'dme') return FB_FAULTS_DME_SGBD;
   if (fbState.module === 'tcu') return (fbState.tcu && fbState.tcu.sgbd) || '';
   if (fbState.module === 'ms43')
-    return fbState.ms43 && fbState.ms43.identified && !fbMs43Held()
-      ? FB_MS43_SGBD
-      : '';
+    return fbState.ms43 && fbState.ms43.identified ? FB_MS43_SGBD : '';
+  if (fbState.module === 'ms42')
+    return fbState.ms42 && fbState.ms42.identified ? FB_MS42_SGBD : '';
   return '';
 }
 
@@ -279,7 +279,8 @@ async function fbFaultsClear() {
   fbSetStatus(`Clearing the ${name}'s fault memory...`);
   fbFaultsPaint();
   try {
-    await fbFaultsRunner()(sgbd, 'FS_LOESCHEN', '');
+    const r = await fbFaultsRunner()(sgbd, 'FS_LOESCHEN', '');
+    if (!fbFaultsJobOk(r)) throw new Error(`the ${name} refused`);
     fbSetStatus(`${name} fault memory cleared`);
   } catch (e) {
     fbFaults.error = `could not clear: ${fbDescribeError(e)}`;

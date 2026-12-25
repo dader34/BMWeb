@@ -39,22 +39,42 @@ function istaChassis() {
 }
 
 /**
+ * What tells one vehicle from another: the Garage car, else the chassis.
+ * @param {object|null} car - a GarageCar
+ * @param {string} [chassis]
+ * @returns {string}
+ */
+function istaVehicleKey(car, chassis) {
+  return car && car.id ? `car:${car.id}` : String(chassis || '').toUpperCase();
+}
+
+/**
  * Point the shell at a car, or a bare chassis, and remember it.
  * @param {object|null} car - a GarageCar
  * @param {string} [chassis] - when there is no car
  * @returns {void}
  */
 function istaSetCar(car, chassis) {
+  const before = istaVehicleKey(istaState.car, istaState.chassis);
   istaState.car = car || null;
   istaState.chassis = String(
     (car && car.chassis) || chassis || ''
   ).toUpperCase();
+  // Another vehicle starts clean.
+  if (istaVehicleKey(istaState.car, istaState.chassis) !== before) {
+    istaState.tested = false;
+    istaState.faultFilter = '';
+    istaState.faultRange = null;
+    istaState.browse = null;
+    istaState.breakdown = null;
+    istaTestError = '';
+  }
   // VIN decode from the catalogue, not the car.
   istaState.etk = null;
   if (car && car.vin && typeof viEtkDecode === 'function')
-    viEtkDecode(car.vin)
+    viEtkDecode(car.vin, car.chassis)
       .then((e) => {
-        if (istaState.car === car) {
+        if (istaState.car && istaState.car.id === car.id) {
           istaState.etk = e;
           if (istaChromeActive()) istaPaintChrome();
         }
@@ -128,6 +148,7 @@ async function istaOpenVehicleTest() {
   if (typeof ecuTreeScanStart !== 'function') return;
   const chassis = istaChassis();
   const car = istaState.car || null;
+  const vehicle = istaVehicleKey(car, chassis);
 
   /**
    * Repaint the current page with what has answered; never navigates.
@@ -135,20 +156,31 @@ async function istaOpenVehicleTest() {
    * @returns {Promise<void>|null}
    */
   const redraw = async (full) => {
-    if (full) return istaRedraw();
+    // Any vehicle's page holds the Start and Cancel buttons.
+    if (full) return istaTestShown(null) ? istaRedraw() : null;
+    if (!istaTestShown(vehicle)) return null;
     const slots = await istaLoadSlots(chassis, car);
+    if (!istaTestShown(vehicle)) return null;
     istaPaintStates(slots);
     istaTestStatus(slots);
     return null;
   };
 
-  const token = {};
+  const token = { cancelled: false };
+  /** @returns {boolean} the shell still works on the vehicle under test */
+  const current = () =>
+    istaVehicleKey(istaState.car, istaState.chassis) === vehicle;
+  const fail = (what, e) => {
+    const why = String((e && e.message) || e);
+    if (current()) istaTestError = why;
+    console.warn(`[ista] ${what}:`, why);
+  };
   /** true while a repaint is in flight */
   let painting = false;
   istaTestRun = token;
   istaTestError = '';
   istaTestDone = null;
-  istaTestLiveState = { ident: null, faults: null, phase: 'ident' };
+  istaTestLiveState = { vehicle, ident: null, faults: null, phase: 'ident' };
 
   /**
    * Run one pass of the whole-car script, painting as it answers.
@@ -210,10 +242,12 @@ async function istaOpenVehicleTest() {
 
   redraw(true);
   try {
+    if (token.cancelled) return;
     try {
       const r = await pass(null, identKey, 'ident');
       if (istaTestRun !== token) return;
       istaTestLiveState.ident = r.report;
+      if (token.cancelled) return;
       // Keep feature verdicts on the scan so later checks need no cable.
       if (r.report && (r.report.modules || []).length) {
         istaTestLiveState.phase = 'features';
@@ -234,25 +268,27 @@ async function istaOpenVehicleTest() {
                 });
             }
           },
-          () => istaTestRun !== token
+          () => istaTestRun !== token || token.cancelled
         );
-        if (istaTestRun !== token) return;
+        if (istaTestRun !== token || token.cancelled) return;
       }
       keep(r.report, r.lines);
     } catch (e) {
+      if (token.cancelled) return;
       // Go on to the fault read, but keep the reason.
-      istaTestError = String((e && e.message) || e);
-      console.warn('[ista] identification pass:', istaTestError);
+      fail('identification pass', e);
     }
-    if (istaTestRun !== token) return;
+    if (istaTestRun !== token || token.cancelled) return;
     const r2 = await pass(faultMenu, faultKey, 'faults');
     if (istaTestRun !== token) return;
     istaTestLiveState.faults = r2.report;
+    // A cancelled read missed units, so it is shown but not saved.
+    if (token.cancelled) return;
     keep(r2.report, r2.lines);
-    istaState.tested = true;
+    if (current()) istaState.tested = true;
   } catch (e) {
-    istaTestError = String((e && e.message) || e);
-    console.warn('[ista] vehicle test:', istaTestError);
+    if (token.cancelled) return;
+    fail('vehicle test', e);
   } finally {
     if (istaTestRun === token) {
       istaTestRun = null;
@@ -265,6 +301,32 @@ async function istaOpenVehicleTest() {
         .catch(() => {});
     }
   }
+}
+
+/** Pages that show the vehicle test. */
+const ISTA_TEST_PAGES = [
+  'tree',
+  'unit-list',
+  'fault-memory',
+  'details',
+  'readout',
+  'active',
+];
+
+/**
+ * Whether the page on screen shows the vehicle test.
+ * @param {string|null} vehicle - istaVehicleKey output, or null for any
+ * @returns {boolean}
+ */
+function istaTestShown(vehicle) {
+  if (!istaChromeActive()) return false;
+  if (
+    vehicle != null &&
+    istaVehicleKey(istaState.car, istaState.chassis) !== vehicle
+  )
+    return false;
+  const s = istaLeaf(istaState.tab, istaState.sub, istaState.sub3);
+  return !!s && ISTA_TEST_PAGES.includes(s.page);
 }
 
 /**
@@ -393,6 +455,7 @@ function istaTestPhase() {
  * @returns {void}
  */
 function istaTestCancel() {
+  if (istaTestRun) istaTestRun.cancelled = true;
   if (istaTestHandle && typeof istaTestHandle.cancel === 'function')
     istaTestHandle.cancel();
 }

@@ -96,6 +96,7 @@ global.gs20WriteProgram = async (prog, opts) => {
   if (global.failTcu) {
     const e = new Error('lost the module after the program');
     e.erasedSectors = 4;
+    e.eraseStarted = true;
     e.programWritten = true;
     e.calibrationEraseStarted = false;
     throw e;
@@ -374,6 +375,7 @@ const {
     ok: false,
     status: 'lost the module after the program',
     erasedSectors: 4,
+    eraseStarted: true,
     programWritten: true,
     calibrationEraseStarted: false,
   });

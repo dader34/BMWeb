@@ -688,7 +688,7 @@ const sysSet = (sgbd) => ({
       `stacked: ${one && one.row} < ${two && two.row}`
     );
     assert.ok(
-      /Nr: 42\b/.test(text) && /Nr: 77\b/.test(text),
+      /Nr: +42\b/.test(text) && /Nr: +77\b/.test(text),
       `fault numbers via longtoreal: ${text}`
     );
     // freeze-frame labels and enums translated, P-code line part by part
@@ -1433,6 +1433,55 @@ const sysSet = (sgbd) => ({
   }
 
   // ===========================================================================
+  // A declined screen send stays declined for the menu visit and is never sent
+  // ===========================================================================
+  {
+    const dexec = loadExec('E46', 'ms450ds0');
+    const decu = {
+      sgbd: 'ms450ds0',
+      label: 'MS45',
+      _variant: 'MS450DS0',
+      chassis: 'E46',
+    };
+    const dsent = fakeApi(() => ({
+      system: sysSet('ms450ds0'),
+      sets: [{ JOB_STATUS: 'OKAY' }],
+    }));
+    const answer = { decline: true };
+    const dui = fakeUi(answer);
+    const dp = new IpoProgram(decu, dexec, dui);
+    await dp.start();
+    await dp.openMenu('m_ev_auswahl');
+    dsent.length = 0;
+    dui.confirms.length = 0;
+    const evSent = () =>
+      dsent.filter((s) => /^STEUERN_EV_/.test(s.job)).map((s) => s.job);
+    await dp.press(1);
+    await dp.cycle(dp.gen);
+    await dp.cycle(dp.gen);
+    assert.deepStrictEqual(
+      dui.confirms.map((c) => c.job),
+      ['STEUERN_EV_1'],
+      'asked once; the refresh does not ask again'
+    );
+    assert.deepStrictEqual(evSent(), [], 'a declined send is never sent');
+    await dp.press(2);
+    assert.deepStrictEqual(
+      dui.confirms.map((c) => c.job),
+      ['STEUERN_EV_1', 'STEUERN_EV_2'],
+      'another valve still asks'
+    );
+    // Opening the menu again asks again; Send then goes out.
+    answer.decline = false;
+    await dp.openMenu('m_ev_auswahl');
+    await dp.press(1);
+    assert.strictEqual(dui.confirms.length, 3, 'a new visit asks again');
+    assert.deepStrictEqual(evSent(), ['STEUERN_EV_1'], 'a confirmed send goes');
+    dp.close();
+    ok('a declined screen send stays declined for the visit, never sent');
+  }
+
+  // ===========================================================================
   // Print screen: F9 builds a clean sheet in both modes, keys listed
   // ===========================================================================
   {
@@ -1834,11 +1883,11 @@ const sysSet = (sgbd) => ({
     const has = (re) => lines.some((l) => re.test(l));
     assert.ok(has(/F E H L E R S P E I C H E R/), 'protocol title');
     assert.ok(
-      has(/^D_00A4 \*/),
+      has(/^D_00A4 +\*/),
       `a silent module is marked *: ${lines.length} lines; first: ${JSON.stringify(lines.slice(0, 3))}; 00A4: ${JSON.stringify(lines.filter((l) => /00A4/.test(l)).map((l) => l.slice(0, 60)))}`
     );
-    assert.ok(has(/^MS450DS0 1\s+Motor/), 'the engine counts one fault');
-    assert.ok(has(/^D_0080 0\s+Instrumentenkombi/), 'a clean module counts 0');
+    assert.ok(has(/^MS450DS0 +1\s+Motor/), 'the engine counts one fault');
+    assert.ok(has(/^D_0080 +0\s+Instrumentenkombi/), 'a clean module counts 0');
     assert.ok(
       has(/^Variante\s+:\s+MS450DS0\.PRG/),
       'the detail block names the variant'
@@ -2916,6 +2965,92 @@ const sysSet = (sgbd) => ({
     ok(
       'MSS54 Read: view survives the setmenu before it; missing detail job stands down'
     );
+  }
+
+  // ---- a closed program sends nothing more ----
+  {
+    let cp = null;
+    const csent = fakeApi((job) => {
+      if (job === 'FS_LESEN') {
+        cp.close();
+        return {
+          system: {},
+          sets: [{ F_ORT_NR: '1' }, { F_ORT_NR: '2' }, { JOB_STATUS: 'OKAY' }],
+        };
+      }
+      return { system: {}, sets: [{ F_ORT_NR: '1', JOB_STATUS: 'OKAY' }] };
+    });
+    cp = new IpoProgram({ sgbd: 'x' }, { procs: {} }, fakeUi());
+    const lines = await cp.apiFaultRead('x', 'f.tmp', { scope: 'key:m:1' });
+    assert.strictEqual(lines, null, 'the fault read is cancelled');
+    assert.deepStrictEqual(
+      csent.map((s) => s.job),
+      ['FS_LESEN'],
+      'no detail read after close'
+    );
+    ok('closing mid fault read stops the detail reads');
+  }
+
+  // ---- a key's confirm covers only the writes it named ----
+  {
+    const job = (name) => [
+      { op: 'frame' },
+      { op: 'const', t: 's', v: 'x' },
+      { op: 'const', t: 's', v: name },
+      { op: 'const', t: 's', v: '' },
+      { op: 'const', t: 's', v: '' },
+      { op: 'call', name: 'INPAapiJob' },
+    ];
+    const wexec = {
+      procs: {
+        m: [
+          { op: 'ITEM', nr: 1, label: 'Go' },
+          ...job('STEUERN_PUMPE'),
+          { op: 'frame' },
+          { op: 'procref', kind: 66, n: 5 },
+          { op: 'call', name: 'setstate' },
+        ],
+        sm: job('STEUERN_VENTIL'),
+      },
+      byid: { 'menu:0': 'm', 'state:5': 'sm' },
+    };
+    for (const toks of Object.values(wexec.procs))
+      toks.forEach((t, i) => {
+        t.at = i * 4;
+      });
+    const wsent = fakeApi(() => ({
+      system: {},
+      sets: [{ JOB_STATUS: 'OKAY' }],
+    }));
+    const wui = fakeUi();
+    const wp = new IpoProgram({ sgbd: 'x', label: 'X' }, wexec, wui);
+    wp.vm = wp.newVm(wexec);
+    wp.menu = 'm';
+    wp.items = RT.ipoMenuItems(wexec, 'm');
+    await wp.press(1);
+    assert.deepStrictEqual(
+      wsent.map((s) => s.job),
+      ['STEUERN_PUMPE', 'STEUERN_VENTIL']
+    );
+    assert.deepStrictEqual(
+      wui.confirms.map((c) => c.job || c.writes),
+      [['STEUERN_PUMPE'], 'STEUERN_VENTIL'],
+      `confirms: ${JSON.stringify(wui.confirms)}`
+    );
+    ok('a write the key confirm did not name asks for itself');
+
+    // a headless run leaves the open module's registered release alone
+    const before = leaveCalls.length;
+    const hp = new IpoProgram(
+      { sgbd: 'x', label: 'X' },
+      wexec,
+      Object.assign(fakeUi(), { headless: true })
+    );
+    hp.vm = hp.newVm(wexec);
+    await hp.openMenu('m');
+    await hp.leaveModule();
+    assert.strictEqual(leaveCalls.length, before, 'no release registered');
+    ok('a headless program never touches the menu release');
   }
 
   console.log(`ipo-runtime: ${passed} checks passed`);

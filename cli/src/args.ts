@@ -49,8 +49,7 @@ export function parseArgs(argv: string[], spec: FlagSpecs): ParsedArgs {
    * @param raw - null for a bare bool
    */
   const set = (name: string, raw: string | null): void => {
-    const s = spec[name];
-    if (!s) throw new CliError(`unknown option --${name}`);
+    const s = spec[name] as FlagSpec;
     if (s.kind === 'bool') {
       if (raw !== null) throw new CliError(`--${name} takes no value`);
       flags[name] = true;
@@ -81,8 +80,9 @@ export function parseArgs(argv: string[], spec: FlagSpecs): ParsedArgs {
     if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       const name = eq >= 0 ? a.slice(2, eq) : a.slice(2);
-      const s = spec[name];
-      if (!s) throw new CliError(`unknown option --${name}`);
+      if (!Object.hasOwn(spec, name))
+        throw new CliError(`unknown option --${name}`);
+      const s = spec[name] as FlagSpec;
       if (eq >= 0) set(name, a.slice(eq + 1));
       else if (s.kind === 'bool') set(name, null);
       else {

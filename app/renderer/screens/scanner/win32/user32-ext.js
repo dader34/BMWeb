@@ -22,7 +22,16 @@ function win32User32Ext(host) {
   const G = (name, ...a) => run('gdi32.dll', name, ...a);
   const sync = (dll, name, ...a) => api(dll, name).fn.apply(host, a);
   const W = (h) => wm.win(h);
-  const wa = (p) => (p < 0x10000 ? p : host.dataStr(host.wstr(p)));
+  /** Call `fn` with a short-lived ANSI copy of a wide resource name; a number passes through. */
+  const withIdA = (p, fn) => {
+    if (p < 0x10000) return fn(p);
+    const s = host.wstr(p);
+    const t = host.heap.alloc(s.length + 1);
+    host.putStr(t, s, s.length + 1);
+    const r = fn(t);
+    host.heap.free(t);
+    return r;
+  };
   const rect = (p) => ({
     l: m.r32(p) | 0,
     t: m.r32(p + 4) | 0,
@@ -77,26 +86,36 @@ function win32User32Ext(host) {
     yield* wm.send(w, WM.COMMAND, (0x10000 | row.cmd) >>> 0, 0);
     return 1;
   }
-  /** Enter, Esc and Tab in a dialog the program runs itself. */
+  /** Enter, Esc, Tab and the arrow keys in a dialog the program runs itself. */
   function* dialogKey(h, pmsg) {
     const d = host.dialogKeys ? W(h) : null;
     const target = W(m.r32(pmsg));
     if (!d || !target || m.r32(pmsg + 4) !== WM.KEYDOWN) return 0;
     if (target !== d && !wm.isAncestor(d, target)) return 0;
     const vk = m.r32(pmsg + 8);
-    if (vk !== 0x0d && vk !== 0x1b && vk !== 9) return 0;
+    const arrow = vk >= 0x25 && vk <= 0x28;
+    if (vk !== 0x0d && vk !== 0x1b && vk !== 9 && !arrow) return 0;
     const wants = yield* wm.send(target, WM.GETDLGCODE, vk, pmsg);
-    if (wants & 4 || (vk === 9 && wants & 2)) return 0;
+    if (wants & 4 || (vk === 9 && wants & 2) || (arrow && wants & 1)) return 0;
     const live = (c) => wm.visible(c) && !(c.style & WS.disabled);
     const button = (c) => c.cls.name.toLowerCase() === 'button';
     if (vk === 9) {
-      const stops = [...d.children]
-        .reverse()
-        .filter((c) => c.style & WS.tabStop && live(c));
-      const i = stops.indexOf(wm.focus);
-      const next =
-        stops[(i + (held(0x10) ? -1 : 1) + stops.length) % stops.length];
+      const next = host.nextDialogTab(d, wm.focus, held(0x10));
       if (next) yield* wm.setFocus(next);
+      return 1;
+    }
+    if (arrow) {
+      const from = host.nextDialogGroup(d, wm.focus, vk < 0x27);
+      let next = from;
+      while (next && (yield* wm.send(next, WM.GETDLGCODE, 0, 0)) & 0x100) {
+        // static controls are passed over
+        next = host.nextDialogGroup(d, next, vk < 0x27);
+        if (next === from) return 1;
+      }
+      if (!next || next === wm.focus || !live(next)) return 1;
+      yield* wm.setFocus(next);
+      if (button(next) && (next.style & 0xf) === 9)
+        yield* wm.send(next, 0xf5, 0, 0);
       return 1;
     }
     let c;
@@ -373,10 +392,15 @@ function win32User32Ext(host) {
       c.font = font;
       made.push(c);
     }
-    const first = made.find(
-      (c) => c.style & 0x10000 && !(c.style & 0x08000000)
-    );
+    // the first tab stop that shows and is enabled, else the first control
+    const firstStop = () =>
+      made.find(
+        (c) =>
+          (c.style & (WS.tabStop | WS.visible | WS.disabled)) === 0x10010000
+      ) || made[0];
+    let first = firstStop();
     const r = yield* wm.send(dlg, 0x110, first ? first.hwnd : 0, param);
+    if (first && first.style & WS.disabled) first = firstStop();
     if (r && first) yield* wm.setFocus(first);
     // the page may adjust a program dialog once it is set up (host.onDialog);
     // a routine it returns runs here
@@ -401,9 +425,13 @@ function win32User32Ext(host) {
       function* (h, msg, wp, lp) {
         const w = W(h);
         if (w && w.dlg && w.dlg.proc) {
+          // DWL_MSGRESULT, which the procedure may set for SendMessage to return
+          const kept = w.extra.byteLength >= 4;
+          if (kept) w.extra.setInt32(0, 0, true);
           const r = yield host.callback(w.dlg.proc, [h, msg, wp, lp]);
           if (w.destroyed) return 0;
-          if (r) return direct.has(msg) ? r : w.dlg.result || 0;
+          if (r || msg === 0x110)
+            return direct.has(msg) ? r : kept ? w.extra.getInt32(0, true) : 0;
         }
         if (msg === 0x110) return 1;
         // closing a program's dialog is a Cancel, as DefDlgProc makes it
@@ -450,28 +478,30 @@ function win32User32Ext(host) {
       4,
       function* (p, h, lo, hi) {
         for (;;) {
+          if (h && h !== 0xffffffff && !wm.win(h)) {
+            host.lastError = 1400;
+            return -1;
+          }
           if (yield* U('PeekMessageA', p, h, lo, hi, 1))
             return m.r32(p + 4) === WM_QUIT ? 0 : 1;
           yield* U('WaitMessage');
         }
       },
     ],
-    MsgWaitForMultipleObjects: [
-      5,
-      function* () {
-        yield* U('WaitMessage');
-        return 0;
-      },
-    ],
     GetSysColorBrush: [1, (i) => user.sysBrushes[i] || 0],
     LoadCursorW: [
       2,
-      (inst, n) => sync('user32.dll', 'LoadCursorA', inst, wa(n)),
+      (inst, n) =>
+        withIdA(n, (s) => sync('user32.dll', 'LoadCursorA', inst, s)),
     ],
-    LoadIconW: [2, (inst, n) => sync('user32.dll', 'LoadIconA', inst, wa(n))],
+    LoadIconW: [
+      2,
+      (inst, n) => withIdA(n, (s) => sync('user32.dll', 'LoadIconA', inst, s)),
+    ],
     LoadBitmapW: [
       2,
-      (inst, n) => sync('user32.dll', 'LoadBitmapA', inst, wa(n)),
+      (inst, n) =>
+        withIdA(n, (s) => sync('user32.dll', 'LoadBitmapA', inst, s)),
     ],
     LoadImageA: [
       6,
@@ -487,15 +517,17 @@ function win32User32Ext(host) {
       6,
       (inst, n, type, cx, cy, flags) =>
         type === 0
-          ? sync('user32.dll', 'LoadBitmapA', inst, wa(n), !!(flags & 0x2000))
+          ? withIdA(n, (s) =>
+              sync('user32.dll', 'LoadBitmapA', inst, s, !!(flags & 0x2000))
+            )
           : type === 1
-            ? sync('user32.dll', 'LoadIconA', inst, wa(n))
-            : sync('user32.dll', 'LoadCursorA', inst, wa(n)),
+            ? withIdA(n, (s) => sync('user32.dll', 'LoadIconA', inst, s))
+            : withIdA(n, (s) => sync('user32.dll', 'LoadCursorA', inst, s)),
     ],
     LoadMenuA: [2, (inst, name) => loadMenu(name)],
-    LoadMenuW: [2, (inst, name) => loadMenu(wa(name))],
+    LoadMenuW: [2, (inst, name) => withIdA(name, loadMenu)],
     LoadAcceleratorsA: [2, (inst, name) => loadAccel(name)],
-    LoadAcceleratorsW: [2, (inst, name) => loadAccel(wa(name))],
+    LoadAcceleratorsW: [2, (inst, name) => withIdA(name, loadAccel)],
     CreateAcceleratorTableA: [2, () => host.newHandle({ kind: 'accel' })],
     CopyAcceleratorTableA: [3, () => 0],
     DestroyAcceleratorTable: [1, () => 1],
@@ -518,35 +550,37 @@ function win32User32Ext(host) {
       (h, i) => {
         const w = W(h);
         if (!w) return 0;
+        i |= 0;
         if (i === -12) return w.cls.cursor || 0;
-        if (i === -14 || i === -34) return w.cls.icon || 0;
+        if (i === -14) return w.cls.icon || 0;
+        if (i === -34) return w.cls.iconSm || w.cls.icon || 0;
         if (i === -10) return w.cls.background || 0;
         if (i === -26) return w.cls.style || 0;
         if (i === -24) return w.cls.wndProc || 0;
+        if (i === -8) return w.cls.menuName || 0;
+        if (i === -16) return w.cls.inst || 0;
+        if (i === -18) return w.cls.wndExtra || 0;
+        if (i === -20) return w.cls.clsExtra || 0;
+        if (i === -32) return w.cls.atom || 0;
+        if (i >= 0 && i + 4 <= w.cls.extra.byteLength)
+          return w.cls.extra.getInt32(i, true);
         return 0;
       },
     ],
     CopyRect: [2, (d, s) => (putRect(d, rect(s)), 1)],
     SetRectEmpty: [1, (p) => (putRect(p, { l: 0, t: 0, r: 0, b: 0 }), 1)],
-    SubtractRect: [3, (d, a, b) => (putRect(d, rect(a)), 1)],
     CharUpperA: [
       1,
       (p) => {
-        if (p < 0x10000)
-          return String.fromCharCode(p).toUpperCase().charCodeAt(0);
-        host.putStr(p, host.str(p).toUpperCase(), 0x10000);
+        if (p < 0x10000) return winCaseByte(p & 0xff, true);
+        winCaseMem(m, p, host.str(p).length, true);
         return p;
       },
     ],
     IsCharLowerA: [
       1,
-      (c) =>
-        String.fromCharCode(c & 0xff) !==
-        String.fromCharCode(c & 0xff).toUpperCase()
-          ? 1
-          : 0,
+      (c) => (winCaseByte(c & 0xff, true) !== (c & 0xff) ? 1 : 0),
     ],
-    OemToCharBuffA: [3, (s, d, n) => (m.write(d, m.read(s, n)), 1)],
     GetAsyncKeyState: [1, (k) => (wm.keys[k & 0xff] & 0x80 ? 0x8000 : 0)],
     MonitorFromWindow: [2, () => 1],
     MonitorFromPoint: [3, () => 1],
@@ -607,7 +641,12 @@ function win32User32Ext(host) {
     ],
     IsMenu: [1, (h) => (host.obj(h, 'menu') ? 1 : 0)],
     GetDlgCtrlID: [1, (h) => (W(h) ? W(h).id || 0 : 0)],
-    GetWindowTextLengthA: [1, (h) => (W(h) ? (W(h).text || '').length : 0)],
+    GetWindowTextLengthA: [
+      1,
+      function* (h) {
+        return yield* wm.send(W(h), WM.GETTEXTLENGTH, 0, 0);
+      },
+    ],
     SetDlgItemTextA: [
       3,
       function* (h, id, s) {
@@ -622,15 +661,6 @@ function win32User32Ext(host) {
         return c ? yield* U('SendMessageA', c, msg, wp, lp) : 0;
       },
     ],
-    CheckDlgButton: [
-      3,
-      function* (h, id, v) {
-        const c = yield* U('GetDlgItem', h, id);
-        return c ? yield* U('SendMessageA', c, 0xf1, v, 0) : 0;
-      },
-    ],
-    GetNextDlgTabItem: [3, (h, c) => c],
-    GetNextDlgGroupItem: [3, (h, c) => c],
     MapDialogRect: [
       2,
       (h, p) => {
@@ -712,7 +742,10 @@ function win32User32Ext(host) {
     GrayStringA: [9, () => 1],
     TabbedTextOutA: [8, () => 0],
     GetTabbedTextExtentW: [5, () => 0],
-    IsClipboardFormatAvailable: [1, () => 0],
+    IsClipboardFormatAvailable: [
+      1,
+      (f) => (host.clipboard.data.has(f) ? 1 : 0),
+    ],
     GetWindowRgn: [2, () => 0],
     SetWindowRgn: [3, () => 1],
     SetLayeredWindowAttributes: [4, () => 1],
@@ -742,34 +775,10 @@ function win32User32Ext(host) {
         const sp = host.cpu.r[4] >>> 0;
         const out = m.r32(sp) >>> 0;
         const fmt = m.r32(sp + 4) >>> 0;
-        let k = 2;
-        const arg = () => m.r32(host.cpu.r[4] + 4 * k++) >>> 0;
-        const s = host
-          .str(fmt)
-          .replace(
-            /%([-0#]*)(\d*)(l|h)?([sdiuxXc%])/g,
-            (all, flags, width, len, conv) => {
-              if (conv === '%') return '%';
-              let v = arg();
-              let t;
-              if (conv === 's') t = v ? host.str(v) : '(null)';
-              else if (conv === 'c') t = String.fromCharCode(v & 0xff);
-              else if (conv === 'd' || conv === 'i') t = String(v | 0);
-              else if (conv === 'u') t = String(v);
-              else {
-                t = v.toString(16);
-                if (conv === 'X') t = t.toUpperCase();
-              }
-              const wd = Number(width) || 0;
-              if (t.length < wd)
-                t = flags.includes('-')
-                  ? t.padEnd(wd)
-                  : t.padStart(wd, flags.includes('0') ? '0' : ' ');
-              return t;
-            }
-          );
-        host.putStr(out, s, 1025);
-        return s.length;
+        const arg = (i) => m.r32(sp + 8 + 4 * i) >>> 0;
+        const s = winSprintf(host, host.str(fmt), arg, false);
+        // the buffer holds 1,024 bytes at most, the NUL among them
+        return host.putStr(out, s, 1024);
       },
       { cdecl: true },
     ],
@@ -792,6 +801,8 @@ function win32User32Ext(host) {
   ];
   const [getAlign, setAlign] = field('textAlign', 0);
   const [getPoly, setPoly] = field('polyFill', 1);
+  /** A rectangle from signed coordinates. */
+  const box = (l, t, r, b) => ({ l: l | 0, t: t | 0, r: r | 0, b: b | 0 });
   const region = (rects) => host.newHandle({ kind: 'region', rects });
   host.define('gdi32.dll', {
     GetTextAlign: getAlign,
@@ -820,10 +831,6 @@ function win32User32Ext(host) {
       (hatch, color) =>
         host.newHandle({ kind: 'brush', style: 0, color: color >>> 0 }),
     ],
-    CreatePatternBrush: [
-      1,
-      () => host.newHandle({ kind: 'brush', style: 0, color: 0xc0c0c0 }),
-    ],
     GetObjectType: [
       1,
       (h) => {
@@ -832,7 +839,7 @@ function win32User32Ext(host) {
           ? {
               pen: 1,
               brush: 2,
-              dc: 3,
+              dc: o.type === 'memory' ? 10 : 3,
               palette: 5,
               font: 6,
               bitmap: 7,
@@ -850,12 +857,12 @@ function win32User32Ext(host) {
     GetTextExtentPoint32W: [
       4,
       function* (dc, s, n, sz) {
-        const tmp = host.dataStr(
-          String.fromCharCode(
-            ...Array.from({ length: n }, (_, i) => m.r16(s + 2 * i))
-          )
-        );
-        return yield* G('GetTextExtentPoint32A', dc, tmp, n, sz);
+        const tmp = host.heap.alloc(n + 1);
+        for (let i = 0; i < n; i++)
+          m.w8(tmp + i, winCharByte(m.r16(s + 2 * i)));
+        const r = yield* G('GetTextExtentPoint32A', dc, tmp, n, sz);
+        host.heap.free(tmp);
+        return r;
       },
     ],
     GetTextFaceA: [
@@ -882,16 +889,16 @@ function win32User32Ext(host) {
         return 1;
       },
     ],
-    CreateRectRgn: [4, (l, t, r, b) => region([{ l, t, r, b }])],
+    CreateRectRgn: [4, (l, t, r, b) => region([box(l, t, r, b)])],
     CreateRectRgnIndirect: [1, (p) => region([rect(p)])],
-    CreateRoundRectRgn: [6, (l, t, r, b) => region([{ l, t, r, b }])],
-    CreateEllipticRgn: [4, (l, t, r, b) => region([{ l, t, r, b }])],
+    CreateRoundRectRgn: [6, (l, t, r, b) => region([box(l, t, r, b)])],
+    CreateEllipticRgn: [4, (l, t, r, b) => region([box(l, t, r, b)])],
     CreatePolygonRgn: [3, () => region([])],
     SetRectRgn: [
       5,
       (h, l, t, r, b) => {
         const g = host.obj(h, 'region');
-        if (g) g.rects = [{ l, t, r, b }];
+        if (g) g.rects = [box(l, t, r, b)];
         return 1;
       },
     ],
@@ -900,21 +907,32 @@ function win32User32Ext(host) {
       (d, a, b, mode) => {
         const D2 = host.obj(d, 'region');
         const A = host.obj(a, 'region');
-        if (D2 && A) D2.rects = A.rects.slice();
-        return D2 && D2.rects.length ? 2 : 1;
+        const B = host.obj(b, 'region');
+        if (!D2 || !A || (mode !== 5 && !B) || mode < 1 || mode > 5) return 0;
+        const full = (g) => g.rects.filter((r) => r.r > r.l && r.b > r.t);
+        const minus = (x, y) => y.reduce((acc, rc) => rgnMinusRect(acc, rc), x);
+        const ra = full(A);
+        const rb = B ? full(B) : [];
+        // and, or, xor, difference, copy
+        const out =
+          mode === 1
+            ? rgnAnd(ra, rb)
+            : mode === 2
+              ? [...ra, ...minus(rb, ra)]
+              : mode === 3
+                ? [...minus(ra, rb), ...minus(rb, ra)]
+                : mode === 4
+                  ? minus(ra, rb)
+                  : ra;
+        D2.rects = out.map((r) => ({ ...r }));
+        return !D2.rects.length ? 1 : D2.rects.length === 1 ? 2 : 3;
       },
     ],
     OffsetRgn: [
       3,
       (h, x, y) => {
         const g = host.obj(h, 'region');
-        if (g)
-          g.rects = g.rects.map((r) => ({
-            l: r.l + x,
-            t: r.t + y,
-            r: r.r + x,
-            b: r.b + y,
-          }));
+        if (g) g.rects = rgnOffset(g.rects, x | 0, y | 0);
         return 2;
       },
     ],
@@ -922,55 +940,39 @@ function win32User32Ext(host) {
       2,
       (h, p) => {
         const g = host.obj(h, 'region');
-        const r =
-          g && g.rects.length
-            ? g.rects.reduce((a, c) => ({
-                l: Math.min(a.l, c.l),
-                t: Math.min(a.t, c.t),
-                r: Math.max(a.r, c.r),
-                b: Math.max(a.b, c.b),
-              }))
-            : { l: 0, t: 0, r: 0, b: 0 };
-        putRect(p, r);
-        return g && g.rects.length ? 2 : 1;
+        const r = g && rgnBox(g.rects);
+        putRect(p, r || { l: 0, t: 0, r: 0, b: 0 });
+        return r ? 2 : 1;
       },
     ],
     PtInRegion: [
       3,
       (h, x, y) => {
         const g = host.obj(h, 'region');
+        x |= 0;
+        y |= 0;
         return g &&
           g.rects.some((r) => x >= r.l && x < r.r && y >= r.t && y < r.b)
           ? 1
           : 0;
       },
     ],
-    SelectClipRgn: [2, () => 2],
-    ExtSelectClipRgn: [3, () => 2],
     FillRgn: [
       3,
       function* (dc, h, br) {
         const g = host.obj(h, 'region');
+        const p = host.heap.alloc(16);
         for (const r of g ? g.rects : []) {
-          const p = host.dataAlloc(16);
           putRect(p, r);
           yield* U('FillRect', dc, p, br);
         }
+        host.heap.free(p);
         return 1;
       },
     ],
     FrameRgn: [5, () => 1],
     PtVisible: [3, () => 1],
     Escape: [5, () => 0],
-    GetViewportOrgEx: [2, (dc, p) => (m.w32(p, 0), m.w32(p + 4, 0), 1)],
-    GetViewportExtEx: [2, (dc, p) => (m.w32(p, 1), m.w32(p + 4, 1), 1)],
-    GetWindowExtEx: [2, (dc, p) => (m.w32(p, 1), m.w32(p + 4, 1), 1)],
-    OffsetViewportOrgEx: [4, () => 1],
-    OffsetWindowOrgEx: [4, () => 1],
-    ScaleViewportExtEx: [6, () => 1],
-    ScaleWindowExtEx: [6, () => 1],
-    LPtoDP: [3, () => 1],
-    DPtoLP: [3, () => 1],
     GetNearestColor: [2, (dc, c) => c],
     GetNearestPaletteIndex: [2, () => 0],
     SetPaletteEntries: [4, (h, s, n) => n],
@@ -999,7 +1001,6 @@ function win32User32Ext(host) {
     EnumFontFamiliesA: [4, () => 1],
     EnumFontFamiliesExA: [5, () => 1],
     CopyMetaFileA: [2, () => 0],
-    AbortDoc: [1, () => 0],
   });
 }
 

@@ -42,6 +42,8 @@ async function techDataIndex() {
   window.__techDataLoading = (async () => {
     const idx = await techDataFetchJson('index.json');
     techDataIndexCache = idx && Array.isArray(idx.docs) ? idx : null;
+    // A failed load is tried again next time.
+    if (!techDataIndexCache) window.__techDataLoading = null;
     return techDataIndexCache;
   })();
   return window.__techDataLoading;
@@ -64,10 +66,9 @@ async function techDataIndexPresent() {
 async function techDataBody(doc) {
   if (!doc || !doc.shard) return null;
   if (!techDataBodyCache.has(doc.shard)) {
-    techDataBodyCache.set(
-      doc.shard,
-      await techDataFetchJson(`body/${doc.shard}.json`)
-    );
+    const got = await techDataFetchJson(`body/${doc.shard}.json`);
+    if (!got) return null;
+    techDataBodyCache.set(doc.shard, got);
   }
   const shard = techDataBodyCache.get(doc.shard);
   return (shard && shard[String(doc.id)]) || null;
@@ -83,7 +84,9 @@ async function techDataBody(doc) {
 async function techDataCarKeys(car, chassis) {
   const out = { ids: new Set(), exact: false, typeKey: null };
   if (!techDataTypeKeys)
-    techDataTypeKeys = (await techDataFetchJson('typekeys.json')) || {};
+    techDataTypeKeys = await techDataFetchJson('typekeys.json');
+  // Without the table every document shows; the load is tried again next time.
+  if (!techDataTypeKeys) return out;
   const vin = String((car && car.vin) || '').toUpperCase();
   // Type key is VIN characters 4-7; short numbers lack it.
   const key = vin.length >= 11 ? vin.slice(3, 7) : '';
@@ -97,7 +100,8 @@ async function techDataCarKeys(car, chassis) {
   const want = String((car && car.chassis) || chassis || '').toUpperCase();
   if (!want) return out;
   if (!techDataCharNames)
-    techDataCharNames = (await techDataFetchJson('characteristics.json')) || {};
+    techDataCharNames = await techDataFetchJson('characteristics.json');
+  if (!techDataCharNames) return out;
   const chassisIds = new Set(
     Object.keys(techDataCharNames).filter(
       (id) => String(techDataCharNames[id]).toUpperCase() === want
@@ -139,13 +143,15 @@ function techDataCompare(left, cmp, right) {
 }
 
 /**
- * A car's production-date facts from its `prod` (YYYYMM[DD]).
+ * A car's production-date facts from its `prod` (YYYYMM[DD], or YYYY alone).
  * @param {object|null|undefined} car - GarageCar
- * @returns {{ym?: number, built?: number}} ym = year*100+month; built in ticks
+ * @returns {{ym?: number, built?: number, year?: number}} ym = year*100+month;
+ *   built in ticks; year only when the month is not known
  */
 function techDataCarFacts(car) {
   const facts = {};
   const prod = String((car && car.prod) || '').trim();
+  if (/^\d{4}$/.test(prod)) facts.year = Number(prod);
   if (/^\d{6}/.test(prod)) {
     const year = Number(prod.slice(0, 4));
     const month = Number(prod.slice(4, 6));
@@ -178,8 +184,8 @@ const TECHDATA_PRODART_ROOT = '53073547';
  */
 async function techDataRuleFactsLoad() {
   if (techDataRuleFacts === null)
-    techDataRuleFacts = (await techDataFetchJson('rulefacts.json')) || {};
-  return techDataRuleFacts;
+    techDataRuleFacts = await techDataFetchJson('rulefacts.json');
+  return techDataRuleFacts || {};
 }
 
 /**
@@ -294,12 +300,13 @@ async function techDataVehicleFacts(car, chassis) {
 async function techDataProdart(car, chassis) {
   const keys = await techDataCarKeys(car, chassis);
   if (!techDataCharNames)
-    techDataCharNames = (await techDataFetchJson('characteristics.json')) || {};
+    techDataCharNames = await techDataFetchJson('characteristics.json');
+  const charNames = techDataCharNames || {};
   const may = (keys && (keys.may || keys.ids)) || new Set();
   const names = new Set();
   for (const tk of Object.values(techDataTypeKeys || {}))
     for (const v of tk[TECHDATA_PRODART_ROOT] || [])
-      if (may.has(v)) names.add(String(techDataCharNames[String(v)] || ''));
+      if (may.has(v)) names.add(String(charNames[String(v)] || ''));
   if (names.size === 1) return [...names][0] === 'M' ? 'M' : 'P';
   // Motorcycle chassis codes start with K.
   const code = String((car && car.chassis) || chassis || '').toUpperCase();
@@ -408,11 +415,8 @@ function techDataRuleEval(rule, ids, facts) {
 function techDataOpenLeaf(rule, f) {
   switch (rule.op) {
     case 'mfd':
-      if (f.built == null) return null;
-      return techDataCompare(f.built, rule.cmp, rule.ticks);
     case 'date':
-      if (f.ym == null) return null;
-      return techDataCompare(f.ym, rule.cmp, rule.ym);
+      return techDataDateLeaf(rule, f);
     case 'istufex':
       return null;
     default: {
@@ -424,12 +428,34 @@ function techDataOpenLeaf(rule, f) {
 }
 
 /**
- * Evaluate a leaf for a vehicle as ISTA does: strictly boolean, with ISTA's
- * fixed answer for each missing fact.
+ * A build-date leaf: decided by the date, or by the year alone when every
+ * date in it gives the same answer.
+ * @param {object} rule - a `date` or `mfd` leaf
+ * @param {object} f - facts with ym and built, or year
+ * @returns {boolean|null} null when the date is not known well enough
+ */
+function techDataDateLeaf(rule, f) {
+  const month = rule.op === 'date';
+  const want = month ? rule.ym : rule.ticks;
+  const have = month ? f.ym : f.built;
+  if (have != null) return techDataCompare(have, rule.cmp, want);
+  if (f.year == null) return null;
+  const first = month ? f.year * 100 + 1 : techDataDateTicks(f.year, 1, 1);
+  const last = month ? f.year * 100 + 12 : techDataDateTicks(f.year, 12, 31);
+  // eq and ne are open while the year holds the rule's date
+  const exact = rule.cmp === 'eq' || rule.cmp === 'ne';
+  if (exact && want >= first && want <= last) return null;
+  const early = techDataCompare(first, rule.cmp, want);
+  return early === techDataCompare(last, rule.cmp, want) ? early : null;
+}
+
+/**
+ * Evaluate a leaf for a vehicle as ISTA does, with ISTA's fixed answer for
+ * each missing fact. A car without a build date leaves date leaves undecided.
  * @param {object} rule
  * @param {Set<number>} ids
  * @param {object} f - techDataVehicleFacts output
- * @returns {boolean}
+ * @returns {boolean|null}
  */
 function techDataVehicleLeaf(rule, ids, f) {
   const aux = f.aux || {};
@@ -437,11 +463,8 @@ function techDataVehicleLeaf(rule, ids, f) {
   const level = Number(f.level) || 0;
   switch (rule.op) {
     case 'date':
-      return f.ym == null ? false : techDataCompare(f.ym, rule.cmp, rule.ym);
     case 'mfd':
-      return f.built == null
-        ? false
-        : techDataCompare(f.built, rule.cmp, rule.ticks);
+      return techDataDateLeaf(rule, f);
     case 'salapa': {
       // Unknown or other product type: false; order not read: true.
       const row = (aux.salapas || {})[key];

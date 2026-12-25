@@ -164,6 +164,32 @@ ok('stop ends it between units; a lost cable is handed back', async () => {
   assert.strictEqual(lost.answered.length, 1);
 });
 
+ok('a scan ends when the cable goes, wherever it is', async () => {
+  for (const at of ['identify', 'counts', 'faultList', 'clearFaults']) {
+    let there = true;
+    const io = fakeIo({ DME: { errors: 1 }, EWS: { errors: 1 } });
+    io.connected = () => there;
+    const step = io[at];
+    io[at] = async (m) => {
+      if (m.name === 'EWS') there = false;
+      if (!there) return at === 'identify' ? null : step(m);
+      return step(m);
+    };
+    const silent = [];
+    const out = await scan.scannerScanUnits({
+      units: ['DME', 'EWS', 'IKE'].map(unit),
+      alive: () => true,
+      faults: true,
+      clear: at === 'clearFaults',
+      io,
+      on: (phase, m) => phase === 'silent' && silent.push(m.name),
+    });
+    assert.strictEqual(out.error && out.error.lost, true, at);
+    assert.deepStrictEqual(silent, [], at);
+    assert.ok(!io.calls.includes('ident IKE'), at);
+  }
+});
+
 // an ECU tree; the DSC's KWP2000 address is its own entry
 const tree = {
   ecus: [
@@ -217,6 +243,24 @@ ok('fault entries: code, text, presence, the shadow memory', () => {
   assert.strictEqual(two.F_VORHANDEN_TEXT, 'Fehler momentan nicht vorhanden');
   const sh = rep.scannerFaultEntry('IKE', { code: 0x32, param: 0 }, true);
   assert.strictEqual(sh.F_ORT_TEXT, 'Fuel level sensor (shadow memory)');
+});
+
+ok('a DS2 engine unit is not given the KWP2000 texts', () => {
+  global.SCANNER_FAULT_TEXTS.DME = {
+    codes: { A: 'KWP2000 text' },
+    state: '2'.repeat(256),
+  };
+  const text = (kwp) =>
+    rep.scannerUnitCodes({
+      module: unit('DME'),
+      ...ident(kwp),
+      errors: 1,
+      shadow: null,
+      faults: { errors: [{ code: 0x0a, param: 0x41 }], shadow: null },
+    })[0].F_ORT_TEXT;
+  assert.strictEqual(text(true), 'KWP2000 text');
+  assert.strictEqual(text(false), 'Error number 0A');
+  delete global.SCANNER_FAULT_TEXTS.DME;
 });
 
 ok('a memory that could not be read is never filed as empty', () => {

@@ -11,7 +11,7 @@ const onPage = typeof window !== 'undefined';
 /** This script's options (the page's, passed on its address). */
 const params = new URL(import.meta.url).searchParams;
 /** Messages for the page: posted from a worker, handed over on the page. */
-let deliver = onPage ? () => {} : (m) => deliver(m);
+let deliver = onPage ? () => {} : (m, transfer) => postMessage(m, transfer);
 const put = (s) => deliver({ log: String(s) });
 console.log = (...a) => put(a.join(' '));
 console.error = (...a) => put('ERR ' + a.join(' '));
@@ -119,7 +119,9 @@ globalThis.istaPump = (ms) => {
     told = Date.now();
     deliver({ waiting: true });
   }
-  if (!Atomics.load(q32, 1)) Atomics.wait(q32, 0, Atomics.load(q32, 0), ms);
+  // the counter first: an event that comes in between ends the wait at once
+  const seen = Atomics.load(q32, 0);
+  if (!Atomics.load(q32, 1)) Atomics.wait(q32, 0, seen, ms);
   return take() || '';
 };
 /**
@@ -188,28 +190,46 @@ globalThis.istaReady = (busyWindow) => {
  * for here. Answers with the result sets as JSON text.
  */
 let j32, j8;
+/**
+ * Waits for the answer to one request; a late answer to an earlier one is passed over.
+ * @param {number} id
+ * @param {number} ms - the longest wait
+ * @returns {?string} null when none came
+ */
+function answerTo(id, ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const seen = Atomics.load(j32, 0);
+    if (Atomics.load(j32, 2) === id)
+      return new TextDecoder().decode(j8.slice(12, 12 + Atomics.load(j32, 1)));
+    const left = end - Date.now();
+    if (left <= 0) return null;
+    Atomics.wait(j32, 0, seen, left);
+  }
+}
 globalThis.istaJob = (sgbd, job, argument) => {
-  const before = Atomics.load(j32, 0);
-  deliver({ job: { sgbd, job, arg: argument } });
+  const id = ++asked;
+  deliver({ job: { sgbd, job, arg: argument, id } });
   // a job on the car is slow at worst; past this the link is taken as lost
-  if (Atomics.wait(j32, 0, before, 120000) === 'timed-out')
-    return JSON.stringify({ error: 'no answer from BMWeb' });
-  return new TextDecoder().decode(j8.slice(12, 12 + Atomics.load(j32, 1)));
+  return (
+    answerTo(id, 120000) ?? JSON.stringify({ error: 'no answer from BMWeb' })
+  );
 };
 /**
  * One request to the programming engine, passed on by the page; answers with
  * {status, body} as JSON text.
  */
 globalThis.istaPsdz = (method, path, body) => {
-  const before = Atomics.load(j32, 0);
-  deliver({ psdz: { method, path, body } });
+  const id = ++asked;
+  deliver({ psdz: { method, path, body, id } });
   // plan calculations take a while
-  if (Atomics.wait(j32, 0, before, 600000) === 'timed-out')
-    return JSON.stringify({
+  return (
+    answerTo(id, 600000) ??
+    JSON.stringify({
       status: 0,
       error: 'no answer from the programming engine',
-    });
-  return new TextDecoder().decode(j8.slice(12, 12 + Atomics.load(j32, 1)));
+    })
+  );
 };
 /**
  * Brings one of ISTA's test modules into its folder the first time it is
@@ -457,9 +477,14 @@ async function keepPieces(folder, name) {
         if (slots.has(i)) return;
         const s = slots.size,
           mark = new Uint8Array(4);
-        data.write(bytes, { at: s * DB_PIECE });
-        new DataView(mark.buffer).setUint32(0, i, true);
-        index.write(mark, { at: s * 4 });
+        try {
+          data.write(bytes, { at: s * DB_PIECE });
+          new DataView(mark.buffer).setUint32(0, i, true);
+          index.write(mark, { at: s * 4 });
+        } catch {
+          // no room left: the piece is read again next time
+          return;
+        }
         slots.set(i, s);
       },
     };
@@ -822,36 +847,43 @@ function lazyFile(FS, path, urls) {
     url = urls[0];
   const name = url.slice(url.lastIndexOf('/') + 1);
   // a mirror answers with a short-lived address of the file itself: ranges go there, and the mirror is asked again when that runs out
+  // length: the file on the server; size: the database, larger when the file is packed
   let direct = url,
-    size = 0;
+    length = 0;
+  const failed = (x) => !x.status || x.status >= 400;
   const ask = (from, to, at) => {
     const x = new XMLHttpRequest();
     x.open('GET', at, false);
     x.setRequestHeader('Range', `bytes=${from}-${to - 1}`);
     // binary through a synchronous request: each character is one byte
     x.overrideMimeType('text/plain; charset=x-user-defined');
-    x.send();
+    try {
+      x.send();
+    } catch {
+      // no connection
+      return { status: 0 };
+    }
     return x;
   };
   const find = () => {
     const x = ask(0, 1, url);
-    if (x.status >= 400) return false;
+    if (failed(x)) return false;
     direct = x.responseURL || url;
     const total = /\/(\d+)$/.exec(x.getResponseHeader('Content-Range') || '');
-    size = total ? Number(total[1]) : 0;
-    return size > 0;
+    length = total ? Number(total[1]) : 0;
+    return length > 0;
   };
   /** Bytes [from, to) of the file, read synchronously; a mirror that refuses (busy, gone) gives way to the next. */
   const range = (from, to) => {
     let x = ask(from, to, direct);
-    if (x.status >= 400 && direct !== url && find()) x = ask(from, to, direct);
-    for (let tried = 1; x.status >= 400 && tried < urls.length; tried++) {
+    if (failed(x) && direct !== url && find()) x = ask(from, to, direct);
+    for (let tried = 1; failed(x) && tried < urls.length; tried++) {
       mirror = (mirror + 1) % urls.length;
       url = urls[mirror];
       direct = url;
       if (find()) x = ask(from, to, direct);
     }
-    if (x.status >= 400)
+    if (failed(x))
       throw new Error(`${url}: ${x.status} for bytes ${from}-${to}`);
     dbStats.requests = (dbStats.requests || 0) + 1;
     deliver({ fetched: name });
@@ -864,6 +896,7 @@ function lazyFile(FS, path, urls) {
     console.log(`DB   ? ${url} is not there`);
     return;
   }
+  let size = length;
   // a packed file (.pgz): deflated pieces behind a table of where each starts
   let packed = null;
   if (url.endsWith('.pgz')) {

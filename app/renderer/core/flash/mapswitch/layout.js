@@ -3,7 +3,7 @@
  * as 256-byte chunks with single values switched at their load sites.
  */
 
-/* exported msRuns, msUpperSites, msRewriteUpper, msSensorSitesState, msLayout, msEraseMapAreas, msWriteLayout, msHeaderMapCount, msTableFrom, msMapFromTable, msTableRanges, msStoredMaps, msScanSites, msSitePlan, msSiteAreaLength, msWriteSites, msReadSites, msRestoreSites, msChunkLayout, msWriteChunkLayout, msChunkTableFrom, msHeaderIsChunks, msMapFromChunkTable */
+/* exported msRuns, msUpperSites, msRewriteUpper, msSensorSitesState, msLayout, msEraseMapAreas, msWriteLayout, msHeaderMapCount, msTableFrom, msMapFromTable, msTableRanges, msStoredMaps, msScanSites, msSitePlan, msSiteAreaLength, msWriteSites, msReadSites, msSitesMatchPair, msRestoreSites, msChunkLayout, msWriteChunkLayout, msChunkTableFrom, msHeaderIsChunks, msMapFromChunkTable */
 
 // ---- block layout ----
 /** The 1 KB blocks in which two calibrations differ. */
@@ -565,11 +565,7 @@ function msSitePlan(scan, map1, maps) {
   const differing = new Set();
   for (const cal of maps)
     for (let i = 0; i < MAPSWITCH_CAL_LENGTH; i++)
-      if (
-        cal[i] !== map1[i] &&
-        !(i >= MS_CAL_TEST_SUM_OFFSET && i < MS_CAL_TEST_SUM_OFFSET + 8)
-      )
-        differing.add(i);
+      if (cal[i] !== map1[i] && !msIsMap1Sum(i)) differing.add(i);
   const scalars = []; // {offset, size, values: Uint8Array[8]}
   const sites = []; // {site, scalar}
   const covered = new Set();
@@ -693,6 +689,34 @@ function msReadSites(area) {
   return { scalars, sites, end, length: at + 20 * nSites };
 }
 
+/** Whether the pair's patched sites are exactly the ones the flash's directory lists. */
+function msSitesMatchPair(flash, mpc) {
+  const dir = msReadSites(flash.subarray(MS_SITES, MS_POOLS[0][1]));
+  if (!dir) return false;
+  const word = (address) =>
+    address < MAPSWITCH_MPC_LENGTH
+      ? msRead32(mpc, address)
+      : msRead32(flash, address - MAPSWITCH_EXT);
+  const listed = new Set();
+  for (const s of dir.sites) {
+    if (word(s.address) !== Ba(MAPSWITCH_EXT + s.stub)) return false;
+    listed.add(s.address);
+  }
+  // no other branch into the stubs
+  const lo = Ba(MAPSWITCH_EXT + MS_SITES);
+  const hi = Ba(MAPSWITCH_EXT + MS_POOLS[0][1]);
+  for (const [which, start, end] of MS_UPPER_CODE) {
+    const image = which === 'mpc' ? mpc : flash;
+    for (let at = start; at < end; at += 4) {
+      const w = msRead32(image, at);
+      if ((w & 0xfc000003) >>> 0 !== 0x48000002 || w < lo || w >= hi) continue;
+      if (!listed.has(which === 'mpc' ? at : (MAPSWITCH_EXT + at) >>> 0))
+        return false;
+    }
+  }
+  return true;
+}
+
 /** Put the stock instructions back at a build's patched sites. */
 function msRestoreSites(result) {
   const dir = msReadSites(result.flash.subarray(MS_SITES, MS_POOLS[0][1]));
@@ -718,11 +742,7 @@ function msChunkLayout(map1, maps, plan, poolStart) {
     const differing = new Set();
     for (const c of plan.chunks) {
       for (let k = c * MS_CHUNK; k < (c + 1) * MS_CHUNK; k++)
-        if (
-          cal[k] !== map1[k] &&
-          !plan.covered.has(k) &&
-          !(k >= MS_CAL_TEST_SUM_OFFSET && k < MS_CAL_TEST_SUM_OFFSET + 8)
-        ) {
+        if (cal[k] !== map1[k] && !plan.covered.has(k) && !msIsMap1Sum(k)) {
           differing.add(c);
           break;
         }

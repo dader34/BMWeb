@@ -17,7 +17,7 @@
  * One step of a write plan.
  * @typedef {Object} WritePlanStep
  * @property {string} job
- * @property {string | {bin: number[]}} arg
+ * @property {string} arg
  * @property {boolean} [required] - runs even if the job list lacks it.
  */
 
@@ -113,10 +113,8 @@
       ];
     } else if (strategy === 'codierung') {
       steps = [{ job: 'CODIERUNG_SCHREIBEN', arg: hex, required: true }];
-    } else if (strategy === 'cfg-chunked') {
-      // Never hand-build these requests; only the coding script does.
-      return null;
     } else {
+      // Never hand-build cfg-chunked requests; only the coding script does.
       return null;
     }
     return steps.filter(

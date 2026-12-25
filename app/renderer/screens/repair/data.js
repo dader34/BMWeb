@@ -26,7 +26,7 @@ let repairBodyChassis = null;
 async function repairBodyIndex(chassis) {
   const code = String(chassis || '').toUpperCase();
   if (!code) return false;
-  if (repairBodyChassis === code) return repairBodyText.size > 0;
+  if (repairBodyChassis === code && repairBodyText.size) return true;
   repairBodyChassis = code;
   repairBodyText = new Map();
   try {
@@ -50,7 +50,8 @@ async function repairBodyIndex(chassis) {
         /* try the next source */
       }
     }
-    if (!raw) return false;
+    // Another chassis was asked for meanwhile.
+    if (!raw || repairBodyChassis !== code) return false;
     for (const [id, text] of Object.entries(raw))
       repairBodyText.set(String(id), String(text || ''));
   } catch (e) {
@@ -112,9 +113,15 @@ async function repairIndex(chassis) {
   repairIndexCache = null;
   repairBodyCache.clear();
   repairLoading = (async () => {
-    const idx = await repairFetchJson(`${want}/index.json`);
-    repairIndexCache = idx && Array.isArray(idx.docs) ? idx : null;
-    return repairIndexCache;
+    const got = await repairFetchJson(`${want}/index.json`);
+    const idx = got && Array.isArray(got.docs) ? got : null;
+    // Another chassis may have been asked for meanwhile.
+    if (repairChassisLoaded === want) {
+      repairIndexCache = idx;
+      // A failed load is tried again next time.
+      if (!idx) repairLoading = null;
+    }
+    return idx;
   })();
   return repairLoading;
 }
@@ -139,12 +146,11 @@ async function repairBody(chassis, doc) {
   if (!doc || !doc.shard) return null;
   const key = `${String(chassis).toUpperCase()}/${doc.shard}`;
   if (!repairBodyCache.has(key)) {
-    repairBodyCache.set(
-      key,
-      await repairFetchJson(
-        `${String(chassis).toUpperCase()}/body/${doc.shard}.json`
-      )
+    const got = await repairFetchJson(
+      `${String(chassis).toUpperCase()}/body/${doc.shard}.json`
     );
+    if (!got) return null;
+    repairBodyCache.set(key, got);
   }
   const shard = repairBodyCache.get(key);
   return (shard && shard[String(doc.id)]) || null;

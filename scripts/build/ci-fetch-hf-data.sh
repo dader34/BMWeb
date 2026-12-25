@@ -140,5 +140,5 @@ PY
     python3 scripts/build/fetch_wiring.py $PHOTOS "${HF_TUNING:-CraigFf/bmw-files}" "$DIST/data/wiring"
     du -sh "$DIST/data/wiring"
     ;;
-  *) echo "usage: $0 faults|tuning|ista|ista-all|programs|spdaten|etk|wiring|wiring-photos" >&2; exit 2 ;;
+  *) echo "usage: $0 faults|tuning|ista|ista-all|programs|tis|spdaten|etk|wiring|wiring-photos" >&2; exit 2 ;;
 esac
