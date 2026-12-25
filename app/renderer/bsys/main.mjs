@@ -12,7 +12,7 @@ import { mountSeriesData, workingFolder } from './datafolder.mjs';
 const options = new URLSearchParams(location.search);
 
 /** The program's pack in a data folder, the browser storage it is kept in, and the entry naming the pack kept. */
-const PROGRAM_PACK = 'program-2.zip';
+const PROGRAM_PACK = 'program-4.zip';
 const PROGRAM_STORE = 'bmweb-bsys-program-v1';
 const PROGRAM_MARK = 'program-kept';
 /** The storage key the Apps hub leaves the data folders under. */
