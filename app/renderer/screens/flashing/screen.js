@@ -289,10 +289,22 @@ function fbMount(host, returning) {
         </div>
         <div class="fb-section" id="fb-boot-section" hidden>
           <div class="fb-code" id="fb-boot-title">BOOT MODE</div>
+          <div id="fb-boot-pick" hidden>
+            <select id="fb-set-boot-type">
+              <option value="">DME type…</option>
+              <option value="ms42">MS42</option>
+              <option value="ms43">MS43</option>
+            </select>
+            <div class="fb-dim">For a DME that does not answer Identify. Choose its type to get its boot mode tools.</div>
+          </div>
+          <div id="fb-boot-tools">
           <button class="btn" id="fb-set-boot-read">Boot Mode Read</button>
-          <div class="fb-dim">For a DME on the bench that no longer answers. Press this with the DME switched off and follow the steps: the boot pin is held low while the power comes on. Reads the whole 512 KB flash chip and saves it as a file, about three minutes. Nothing is erased or written.</div>
+          <div class="fb-dim">For a DME on the bench that no longer answers. Press this with the DME switched off and follow the steps: the boot pin is held low while the power comes on. Reads the whole 512 KB flash chip and saves it as a file, about one minute. Nothing is erased or written.</div>
+          <button class="btn danger" id="fb-set-boot-write">Boot Mode Write</button>
+          <div class="fb-dim">For a DME on the bench that no longer answers. In boot mode, writes a full 512 KB file: the program and tune, about two minutes. The boot block is compared with the file's and rewritten only when it differs and you agree.</div>
           <button class="btn danger" id="fb-set-boot-park">Park in Boot Block</button>
           <div class="fb-dim">For a DME whose program no longer starts. In boot mode, programs one word of the mark the boot block looks for to zero. At the next normal power-up the DME then stays in its boot block and answers Identify, and Flash Program rewrites the program. Have the full backup file ready first.</div>
+          </div>
         </div>
         <div class="fb-section">
           <div class="fb-code">DEVELOPMENT</div>
@@ -369,9 +381,12 @@ function fbMount(host, returning) {
   fbEls['set-clearfaults'].onchange = () =>
     Settings.set('flashClearFaults', fbEls['set-clearfaults'].checked);
   fbEls['set-boot-park'].onclick = () =>
-    fbBootModule() === 'ms42' ? fbMs42BootPark() : fbMs43BootPark();
+    fbBootTarget() === 'ms42' ? fbMs42BootPark() : fbMs43BootPark();
   fbEls['set-boot-read'].onclick = () =>
-    fbBootModule() === 'ms42' ? fbMs42BootRead() : fbMs43BootRead();
+    fbBootTarget() === 'ms42' ? fbMs42BootRead() : fbMs43BootRead();
+  fbEls['set-boot-write'].onclick = () =>
+    fbBootTarget() === 'ms42' ? fbMs42BootWrite() : fbMs43BootWrite();
+  fbEls['set-boot-type'].onchange = () => fbRefreshAll();
   fbEls['set-dev'].onchange = () => {
     Settings.set('flashDevUi', fbEls['set-dev'].checked);
     fbRefreshAll();
@@ -1183,6 +1198,25 @@ function fbBootModule() {
   return null;
 }
 
+/**
+ * The DME the boot mode tools are for: the identified one, or the type
+ * chosen while no module is identified.
+ * @returns {?string} 'ms43', 'ms42' or null
+ */
+function fbBootTarget() {
+  const m = fbBootModule();
+  if (m || fbBootOther()) return m;
+  return fbEls['set-boot-type'].value || null;
+}
+
+/** Whether a module without boot mode tools here is identified. */
+function fbBootOther() {
+  return !!(
+    (fbState.dme && fbState.dme.identified) ||
+    (fbState.tcu && fbState.tcu.identified)
+  );
+}
+
 /** Re-evaluates every panel, button and rail page from the state. */
 function fbRefreshAll() {
   if (!fbEls.actions) return;
@@ -1194,9 +1228,13 @@ function fbRefreshAll() {
   fbTcuRefresh();
   fbMs43Refresh();
   fbMs42Refresh();
-  const boot = fbBootModule();
-  fbEls['boot-section'].hidden = !boot;
-  if (boot) fbEls['boot-title'].textContent = `${boot.toUpperCase()} BOOT MODE`;
+  const boot = fbBootTarget();
+  fbEls['boot-section'].hidden = fbBootOther();
+  fbEls['boot-pick'].hidden = !!fbBootModule();
+  fbEls['boot-tools'].hidden = !boot;
+  fbEls['boot-title'].textContent = boot
+    ? `${boot.toUpperCase()} BOOT MODE`
+    : 'BOOT MODE';
   fbFaultsPaint();
   fbRefreshCustomOptionsGate();
   fbEls['rail-aif'].hidden = !fbAifEdAvailable();

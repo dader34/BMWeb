@@ -122,12 +122,11 @@ const M42_SERIAL_AT = 0x3f64;
 const M42_SERIAL_LEN = 12;
 /** A DME's own reply and unlock bytes, 4 each; the stock read job hides them. */
 const M42_UNLOCK_AT = 0x3f5c;
-/** The boot code the loader is built for: its length from 0 and its SHA-256. */
-const M42_BOOT_CODE_LEN = 0x3c00;
-const M42_BOOT_CODE_SHA256 =
-  'bc690ba3ed6a4a53d4be633e7e11e4396d8b46ed78cfc207c7c2de57325caa53';
-/** Bytes per stock read while checking the boot code. */
-const M42_BOOT_READ = 0x78;
+/** The boot code the loader is built for, known by four samples of it and their SHA-256. */
+const M42_BOOT_SAMPLES = [0x0000, 0x1000, 0x2000, 0x3000];
+const M42_BOOT_SAMPLE_LEN = 0x78;
+const M42_BOOT_SAMPLE_SHA256 =
+  '9994f5efda46e5d418c36eb92888f61a08b777fd4c44af6a7ac8af049140d4fe';
 /** The program's measurement telegram job: define, read and clear. */
 const M42_TELEGRAM = 0x0b;
 /** Bytes one telegram read returns. */
@@ -300,16 +299,11 @@ async function m42ReadUnlock(io, step = () => {}) {
   const got = await m42ReadCells(io, M42_UNLOCK_AT, M42_TELEGRAM_CELLS);
   if (!got || got.every((b) => b === 0xff)) return null;
   step('Checking the boot code');
-  const code = new Uint8Array(M42_BOOT_CODE_LEN);
-  for (let at = 0; at < code.length; at += M42_BOOT_READ) {
-    const n = Math.min(M42_BOOT_READ, code.length - at);
-    code.set(await io.read(at, n), at);
-    step(
-      `Checking the boot code ${Math.floor(((at + n) * 100) / code.length)}%`
-    );
-  }
+  const code = new Uint8Array(M42_BOOT_SAMPLES.length * M42_BOOT_SAMPLE_LEN);
+  for (const [i, at] of M42_BOOT_SAMPLES.entries())
+    code.set(await io.read(at, M42_BOOT_SAMPLE_LEN), i * M42_BOOT_SAMPLE_LEN);
   const sum = new Uint8Array(await crypto.subtle.digest('SHA-256', code));
-  if (m42Hex8(sum) !== M42_BOOT_CODE_SHA256)
+  if (m42Hex8(sum) !== M42_BOOT_SAMPLE_SHA256)
     throw new Error(
       "This DME's boot code is not the one the fast flasher is built for, so it was left alone."
     );
@@ -323,9 +317,12 @@ async function m42ReadUnlock(io, step = () => {}) {
  * @param {{onStep?: (text: string) => void, onEnter?: (share: number) => void,
  *   onTrace?: (text: string) => void,
  *   unlocks?: () => Array<{reply: number[], unlock: number[]}>,
- *   onUnlock?: (pair: {reply: number[], unlock: number[]}) => void}} [opts] -
+ *   onUnlock?: (pair: {reply: number[], unlock: number[]}) => void,
+ *   parity?: string, wholeChip?: boolean}} [opts] -
  *   onEnter: how far starting the flasher has got, 0 to 1; unlocks and
- *   onUnlock replace the saved unlocks in Settings
+ *   onUnlock replace the saved unlocks in Settings; parity: the line's
+ *   while the flasher runs ('even'); wholeChip: the boot-mode flasher,
+ *   which may erase and write the boot block
  */
 function m42Link(bus, opts = {}) {
   const step = opts.onStep || (() => {});
@@ -341,7 +338,12 @@ function m42Link(bus, opts = {}) {
     Array.from(a, (b) => b.toString(16).padStart(2, '0')).join(' ');
 
   const reopen = async (baudRate) => {
-    await bus.reopen({ baudRate, dataBits: 8, stopBits: 1, parity: 'even' });
+    await bus.reopen({
+      baudRate,
+      dataBits: 8,
+      stopBits: 1,
+      parity: (wide && opts.parity) || 'even',
+    });
     rx = [];
   };
 
@@ -594,16 +596,7 @@ function m42Link(bus, opts = {}) {
         ]);
       }
       await blind([M42_SVC.RESET, ...m42Be24(blob.flasherAt)], 200);
-      wide = true;
-      phase = 'greeting the flasher at 9600 baud';
-      const hello = await svc([M42_SVC.HELLO, 0, 0, 0]);
-      if (!M42_HELLO.every((b, i) => hello[i] === b))
-        throw new Error(`MS42: the flasher did not start (${hex(hello)})`);
-      phase = 'asking for 125000 baud';
-      await svc([M42_SVC.SET_BAUD, 0, 0, 0, M42_FAST_BG]);
-      await reopen(M42_FAST_BAUD);
-      phase = 'greeting the flasher at 125000 baud';
-      await svc([M42_SVC.HELLO, 0, 0, 0]);
+      const hello = await this.attach();
       phase = 'checking that the flasher reads flash';
       const seen = await svc(
         [M42_SVC.READ, ...m42Be24(M42_TOKEN_AT), ...m42Be16(M42_TOKEN_LEN)],
@@ -617,6 +610,26 @@ function m42Link(bus, opts = {}) {
       entered(1);
       step(`Fast flasher running at ${M42_FAST_BAUD} baud`);
       return { version: hello[4] };
+    },
+
+    /**
+     * Greets a flasher that is already running and moves it to 125000 baud.
+     * @returns {Promise<Uint8Array>} Its hello: '42QF', version, flags.
+     */
+    async attach() {
+      wide = true;
+      if (opts.parity) await reopen(M42_BAUD);
+      phase = 'greeting the flasher at 9600 baud';
+      const hello = await svc([M42_SVC.HELLO, 0, 0, 0]);
+      if (!M42_HELLO.every((b, i) => hello[i] === b))
+        throw new Error(`MS42: the flasher did not start (${hex(hello)})`);
+      phase = 'asking for 125000 baud';
+      await svc([M42_SVC.SET_BAUD, 0, 0, 0, M42_FAST_BG]);
+      await reopen(M42_FAST_BAUD);
+      phase = 'greeting the flasher at 125000 baud';
+      await svc([M42_SVC.HELLO, 0, 0, 0]);
+      phase = 'running at 125000 baud';
+      return hello;
     },
 
     /** Read flash. @param {number} off @param {number} n @param {(done: number) => void} [onBytes] */
@@ -638,7 +651,7 @@ function m42Link(bus, opts = {}) {
 
     /** Erase the 64 KB sector at `off`. */
     async erase(off) {
-      if (off < M42_BOOT_END)
+      if (off < M42_BOOT_END && !opts.wholeChip)
         throw new Error('MS42: the boot block is never erased');
       await svc([M42_SVC.ERASE, ...m42Be24(off)], 30000);
     },
@@ -650,7 +663,7 @@ function m42Link(bus, opts = {}) {
      * @param {{eraseFirst?: boolean, onBytes?: (done: number) => void}} [o]
      */
     async write(off, data, o = {}) {
-      if (off < M42_BOOT_END)
+      if (off < M42_BOOT_END && !opts.wholeChip)
         throw new Error('MS42: the boot block is never written');
       await send(off, data, o);
     },
@@ -775,6 +788,9 @@ const ms42Fast = {
   sum16: m42Sum16,
   frame: m42Frame,
   hasMark: m42HasMark,
+  BOOT_END: M42_BOOT_END,
+  BOOT_JUMPS: M42_BOOT_JUMPS,
+  UNLOCK_AT: M42_UNLOCK_AT,
   link: m42Link,
   NoUnlock: Ms42NoUnlock,
   ISN_AT: M42_ISN_AT,

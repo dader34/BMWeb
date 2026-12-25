@@ -2,7 +2,7 @@
 // and written the stock way (as WinKFP does) or through the fast flasher
 // started in RAM, as the "Use the fast flasher" setting says.
 // A tune is the 64 KB sector at 0x40000; a 32 KB file is its upper half.
-/* exported fbMs42FreshState, fbMs42PanelHtml, fbMs42Wire, fbMs42Refresh, fbMs42Found, fbMs42SweepBootBlock, fbMs42Guard, fbMs42ReadIsn, fbMs42WriteIsn, fbMs42Virginize, fbMs42SyncEws, fbMs42ReadEeprom, fbMs42BootPark, fbMs42BootRead */
+/* exported fbMs42BootWrite, fbMs42FreshState, fbMs42PanelHtml, fbMs42Wire, fbMs42Refresh, fbMs42Found, fbMs42SweepBootBlock, fbMs42Guard, fbMs42ReadIsn, fbMs42WriteIsn, fbMs42Virginize, fbMs42SyncEws, fbMs42ReadEeprom, fbMs42BootPark, fbMs42BootRead */
 
 /** SGBD the MS42 identifies through. */
 const FB_MS42_SGBD = 'ms420ds0';
@@ -185,7 +185,7 @@ async function fbMs42Found(sgbd) {
   } else if (!(await fbMs42SweepBootBlock())) {
     fbSetEcuBox('DME not identified');
     fbSetStatus(
-      `The engine address answered as ${sgbd}, but its identity could not be read`
+      'No response from the DME. For one on the bench that stays silent, see Boot Mode in Settings.'
     );
   }
   fbRefreshAll();
@@ -901,7 +901,7 @@ async function fbMs42BootRead() {
     claim = await webClaimBus(title);
     const data = await ms42BootMode.readAll(
       webBus,
-      ms43BootModeBlob,
+      ms42BootModeBlob,
       (text) => fbSetStatus(`${title}: ${text}`),
       () =>
         fbMessage(
@@ -918,6 +918,79 @@ async function fbMs42BootRead() {
     );
     fbSaveBytes('ms42-boot-mode-read.bin', data);
     fbSetStatus(`${title}: saved ms42-boot-mode-read.bin, nothing was written`);
+  } catch (e) {
+    fbSetStatus(`${title} failed: ${fbDescribeError(e)}`);
+  } finally {
+    if (claim) claim.release();
+    fbBusy(false);
+    fbProgress(0);
+  }
+}
+
+/** The steps to power a DME up in boot mode, shown once the cable is ready. */
+const FB_MS42_BOOT_STEPS =
+  'The cable is ready.\n\n1. Switch the DME off.\n2. Hold the boot pin low.\n3. Switch the DME on and wait 5 seconds.\n4. Let go of the boot pin.\n\nThen close this message.';
+
+/** Writes a full 512 KB file to a boot-mode MS42 through the fast flasher. */
+async function fbMs42BootWrite() {
+  if (fbState.running) return;
+  const title = 'Boot Mode Write';
+  const file = await fbPickFile('.bin,.ori');
+  if (!file) return;
+  const data = await fbReadBytes(file);
+  if (data.length !== FB_MS42_FULL)
+    return fbMessage(
+      `${file.name} is not a 512 KB full read, so nothing was sent.`,
+      title
+    );
+  let image;
+  try {
+    image = ms42Checksum.fixFull(data);
+  } catch (e) {
+    return fbMessage(`${fbDescribeError(e)}\n\nNothing was sent.`, title);
+  }
+  const yes = await fbConfirm(
+    `Erases and rewrites the DME's program and tune with ${file.name}, in boot mode on the bench.\n\nKeep the power on and the cable plugged in until it finishes.\n\nGo on?`,
+    title
+  );
+  if (!yes || !(await fbEnsureCable())) return;
+  let claim = null;
+  fbBusy(true);
+  const t0 = Date.now();
+  try {
+    claim = await webClaimBus(title);
+    const r = await ms42BootMode.writeAll(webBus, ms42BootModeBlob, image, {
+      step: (text) => fbSetStatus(`${title}: ${text}`),
+      powerOn: () => fbMessage(FB_MS42_BOOT_STEPS, title),
+      onBytes: (done, total) => {
+        fbProgress((100 * done) / total);
+        if (done % 0x8000 < 240)
+          fbSetStatusInPlace(
+            `${title}: writing ${Math.floor((100 * done) / total)}%`
+          );
+      },
+      keep: (boot) => fbSaveBytes('ms42-boot-block-before.bin', boot),
+      ask: (boot) =>
+        fbConfirm(
+          `${
+            boot.damaged
+              ? "The DME's boot block is damaged."
+              : "The DME's boot block is intact, and differs from the file's."
+          } It was saved as ms42-boot-block-before.bin.\n\nRewriting it also replaces the DME's ISN and stored data with the file's.\n\nYes rewrites the boot block too. No writes only the program and tune.`,
+          title
+        ),
+    });
+    const secs = Math.round((Date.now() - t0) / 1000);
+    if (r.bootSectors) fbLog(`${title}: rewrote the boot block`);
+    if (r.bootLeft)
+      fbLog(
+        `${title}: the boot block differs from the file's and was left alone${
+          r.bootWhy ? `: the file's cannot be written, ${r.bootWhy}` : ''
+        }`
+      );
+    fbSetStatus(
+      `${title} successful in ${secs}s. Switch the DME off and on without the boot pin, then Identify.`
+    );
   } catch (e) {
     fbSetStatus(`${title} failed: ${fbDescribeError(e)}`);
   } finally {

@@ -38,6 +38,11 @@ const M43_MARKS = {
 };
 
 const M43_READ_CHUNK = 2048;
+/** The serial EEPROM: its size in bytes, and bytes per read. */
+const M43_EEPROM_SIZE = 2048;
+const M43_EEPROM_CHUNK = 256;
+/** The first flasher version whose EEPROM read is right. */
+const M43_EEPROM_VERSION = 10;
 const M43_WRITE_CHUNK = 240;
 /** The sector that ends in the program's end mark; the boot block starts no program without it. */
 const M43_MARK_SECTOR = 0x60000;
@@ -82,12 +87,11 @@ const M43_SERIAL_AT = 0x3f64;
 const M43_SERIAL_LEN = 12;
 /** A DME's own reply and unlock bytes, 4 each; the stock read job hides them. */
 const M43_UNLOCK_AT = 0x3f5c;
-/** The boot code the loader is built for: its length from 0 and its SHA-256. */
-const M43_BOOT_CODE_LEN = 0x3c40;
-const M43_BOOT_CODE_SHA256 =
-  '5929ad95c316b944c28e340319d0aa5faa7aa89fa46fd367e423a9cb2abe3d10';
-/** Bytes per stock read while checking the boot code. */
-const M43_BOOT_READ = 0x78;
+/** The boot code the loader is built for, known by four samples of it and their SHA-256. */
+const M43_BOOT_SAMPLES = [0x0000, 0x1000, 0x2038, 0x3000];
+const M43_BOOT_SAMPLE_LEN = 0x78;
+const M43_BOOT_SAMPLE_SHA256 =
+  '06726b216064a25421b87fbbdd6816e6c231734bcd256f4395e75bbfc3aff6e1';
 /** The program's measurement telegram job: define, read and clear. */
 const M43_TELEGRAM = 0x0b;
 /** Bytes one telegram read returns. */
@@ -165,6 +169,7 @@ const M43_SVC = {
   SET_BAUD: 0x04,
   RESET: 0x05,
   VERIFY: 0x06,
+  EEPROM: 0x07,
 };
 
 /**
@@ -304,16 +309,11 @@ async function m43ReadUnlock(io, step = () => {}) {
   const got = await m43ReadCells(io, M43_UNLOCK_AT, M43_TELEGRAM_CELLS);
   if (!got || got.every((b) => b === 0xff)) return null;
   step('Checking the boot code');
-  const code = new Uint8Array(M43_BOOT_CODE_LEN);
-  for (let at = 0; at < code.length; at += M43_BOOT_READ) {
-    const n = Math.min(M43_BOOT_READ, code.length - at);
-    code.set(await io.read(at, n), at);
-    step(
-      `Checking the boot code ${Math.floor(((at + n) * 100) / code.length)}%`
-    );
-  }
+  const code = new Uint8Array(M43_BOOT_SAMPLES.length * M43_BOOT_SAMPLE_LEN);
+  for (const [i, at] of M43_BOOT_SAMPLES.entries())
+    code.set(await io.read(at, M43_BOOT_SAMPLE_LEN), i * M43_BOOT_SAMPLE_LEN);
   const sum = new Uint8Array(await crypto.subtle.digest('SHA-256', code));
-  if (m43Hex8(sum) !== M43_BOOT_CODE_SHA256)
+  if (m43Hex8(sum) !== M43_BOOT_SAMPLE_SHA256)
     throw new Error(
       "This DME's boot code is not the one the fast flasher is built for, so it was left alone."
     );
@@ -327,9 +327,12 @@ async function m43ReadUnlock(io, step = () => {}) {
  * @param {{onStep?: (text: string) => void, onEnter?: (share: number) => void,
  *   onTrace?: (text: string) => void,
  *   unlocks?: () => Array<{reply: number[], unlock: number[]}>,
- *   onUnlock?: (pair: {reply: number[], unlock: number[]}) => void}} [opts] -
+ *   onUnlock?: (pair: {reply: number[], unlock: number[]}) => void,
+ *   parity?: string, wholeChip?: boolean}} [opts] -
  *   onEnter: how far starting the flasher has got, 0 to 1; unlocks and
- *   onUnlock replace the saved unlocks in Settings
+ *   onUnlock replace the saved unlocks in Settings; parity: the line's
+ *   while the flasher runs ('even'); wholeChip: the boot-mode flasher,
+ *   which may erase and write the boot block
  */
 function m43Link(bus, opts = {}) {
   const step = opts.onStep || (() => {});
@@ -345,12 +348,19 @@ function m43Link(bus, opts = {}) {
     Array.from(a, (b) => b.toString(16).padStart(2, '0')).join(' ');
 
   const reopen = async (baudRate) => {
-    await bus.reopen({ baudRate, dataBits: 8, stopBits: 1, parity: 'even' });
+    await bus.reopen({
+      baudRate,
+      dataBits: 8,
+      stopBits: 1,
+      parity: (wide && opts.parity) || 'even',
+    });
     rx = [];
   };
 
   /** What the session is doing, for error messages. */
   let phase = 'starting';
+  /** Version of the flasher running in the DME. */
+  let running = 0;
 
   /** Read until `done(rx)` gives a length, after the echo of `sent`. */
   async function collect(sent, timeoutMs, total) {
@@ -502,6 +512,30 @@ function m43Link(bus, opts = {}) {
     return out;
   }
 
+  /**
+   * Read the whole serial EEPROM, each word low byte first. Read only.
+   * @param {(done: number) => void} [onBytes]
+   */
+  async function readEeprom(onBytes) {
+    const out = new Uint8Array(M43_EEPROM_SIZE);
+    phase = 'reading the EEPROM';
+    if (running < M43_EEPROM_VERSION)
+      throw new Error(
+        'An older fast flasher is running in the DME. Switch the DME off and on, then read the EEPROM again.'
+      );
+    for (let at = 0; at < out.length; at += M43_EEPROM_CHUNK) {
+      const r = await svc(
+        [M43_SVC.EEPROM, ...m43Be24(at >> 1), ...m43Be16(M43_EEPROM_CHUNK)],
+        3000
+      );
+      if (r.length !== M43_EEPROM_CHUNK)
+        throw new Error('MS43: an EEPROM read came back short');
+      out.set(r, at);
+      if (onBytes) onBytes(at + M43_EEPROM_CHUNK);
+    }
+    return out;
+  }
+
   /** Check flash against data by its word sum. */
   async function verify(off, data) {
     for (let at = 0; at < data.length; at += M43_VERIFY_CHUNK) {
@@ -580,6 +614,7 @@ function m43Link(bus, opts = {}) {
           step('Finishing the interrupted ISN sector write');
           await rewriteIsnSector(image);
           entered(1);
+          running = hello[4];
           return { version: hello[4], resumed: true };
         }
       }
@@ -698,16 +733,7 @@ function m43Link(bus, opts = {}) {
         ]);
       }
       await blind([M43_SVC.RESET, ...m43Be24(blob.flasherAt)], 200);
-      wide = true;
-      phase = 'greeting the flasher at 9600 baud';
-      const hello = await svc([M43_SVC.HELLO, 0, 0, 0]);
-      if (!M43_HELLO.every((b, i) => hello[i] === b))
-        throw new Error(`MS43: the flasher did not start (${hex(hello)})`);
-      phase = 'asking for 125000 baud';
-      await svc([M43_SVC.SET_BAUD, 0, 0, 0, M43_FAST_BG]);
-      await reopen(M43_FAST_BAUD);
-      phase = 'greeting the flasher at 125000 baud';
-      await svc([M43_SVC.HELLO, 0, 0, 0]);
+      const hello = await this.attach();
       phase = 'checking that the flasher reads flash';
       const seen = await svc(
         [M43_SVC.READ, ...m43Be24(M43_TOKEN_AT), ...m43Be16(M43_TOKEN_LEN)],
@@ -726,14 +752,36 @@ function m43Link(bus, opts = {}) {
       }
       entered(1);
       step(`Fast flasher running at ${M43_FAST_BAUD} baud`);
+      running = hello[4];
       return { version: hello[4] };
     },
 
+    /**
+     * Greets a flasher that is already running and moves it to 125000 baud.
+     * @returns {Promise<Uint8Array>} Its hello: '43QF', version, flags.
+     */
+    async attach() {
+      wide = true;
+      if (opts.parity) await reopen(M43_BAUD);
+      phase = 'greeting the flasher at 9600 baud';
+      const hello = await svc([M43_SVC.HELLO, 0, 0, 0]);
+      if (!M43_HELLO.every((b, i) => hello[i] === b))
+        throw new Error(`MS43: the flasher did not start (${hex(hello)})`);
+      phase = 'asking for 125000 baud';
+      await svc([M43_SVC.SET_BAUD, 0, 0, 0, M43_FAST_BG]);
+      await reopen(M43_FAST_BAUD);
+      phase = 'greeting the flasher at 125000 baud';
+      await svc([M43_SVC.HELLO, 0, 0, 0]);
+      phase = 'running at 125000 baud';
+      return hello;
+    },
+
     read,
+    readEeprom,
 
     /** Erase the 64 KB sector at `off`. */
     async erase(off) {
-      if (off < M43_BOOT_END)
+      if (off < M43_BOOT_END && !opts.wholeChip)
         throw new Error('MS43: the boot block is never erased');
       await svc([M43_SVC.ERASE, ...m43Be24(off)], 30000);
     },
@@ -745,7 +793,7 @@ function m43Link(bus, opts = {}) {
      * @param {{eraseFirst?: boolean, onBytes?: (done: number) => void}} [o]
      */
     async write(off, data, o = {}) {
-      if (off < M43_BOOT_END)
+      if (off < M43_BOOT_END && !opts.wholeChip)
         throw new Error('MS43: the boot block is never written');
       await send(off, data, o);
     },
@@ -841,6 +889,7 @@ function m43Find(hay, needle) {
 }
 
 const ms43Fast = {
+  EEPROM_SIZE: M43_EEPROM_SIZE,
   readCells: m43ReadCells,
   writeOrder: m43WriteOrder,
   PROGRAM: M43_PROGRAM,
@@ -859,6 +908,9 @@ const ms43Fast = {
   sum16: m43Sum16,
   frame: m43Frame,
   hasMark: m43HasMark,
+  BOOT_END: M43_BOOT_END,
+  BOOT_JUMPS: M43_BOOT_JUMPS,
+  UNLOCK_AT: M43_UNLOCK_AT,
   link: m43Link,
   rewriteOpen: m43RewriteOpen,
   SVC: M43_SVC,
