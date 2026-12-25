@@ -2,7 +2,7 @@
 // and written the stock way (as WinKFP does) or through the fast flasher
 // started in RAM, as the "Use the fast flasher" setting says.
 // - Rewriting the boot block's ISN sector runs on the MS43 emulator only.
-/* exported fbMs43FreshState, fbMs43PanelHtml, fbMs43Wire, fbMs43Refresh, fbMs43Sweep, fbMs43EwsBlocked, fbMs43Guard, fbMs43ReadIsn, fbMs43WriteIsn, fbMs43Virginize, fbMs43SyncEws, fbMs43BootPark, fbMs43BootRead */
+/* exported fbMs43BootWrite, fbMs43FreshState, fbMs43PanelHtml, fbMs43Wire, fbMs43Refresh, fbMs43Sweep, fbMs43EwsBlocked, fbMs43Guard, fbMs43ReadIsn, fbMs43WriteIsn, fbMs43Virginize, fbMs43SyncEws, fbMs43ReadEeprom, fbMs43BootPark, fbMs43BootRead */
 
 /** SGBD the MS43 identifies through. */
 const FB_MS43_SGBD = 'ms430ds0';
@@ -184,7 +184,7 @@ async function fbMs43Sweep() {
   } else if (!(await fbMs43SweepBootBlock())) {
     fbSetEcuBox('DME not identified');
     fbSetStatus(
-      `The engine address answered as ${sgbd}, but its identity could not be read`
+      'No response from the DME. For one on the bench that stays silent, see Boot Mode in Settings.'
     );
   }
   fbRefreshAll();
@@ -767,6 +767,43 @@ async function fbMs43FastRead() {
   );
 }
 
+/** Read EEPROM: saves the DME's serial EEPROM through the fast flasher. Read only. */
+async function fbMs43ReadEeprom() {
+  const m = fbState.ms43;
+  if (!m.identified) return;
+  if (!m.unlocked)
+    return fbMessage(
+      'Read EEPROM goes through the fast flasher, which is not available for this DME.',
+      'Read EEPROM'
+    );
+  if (
+    !(await fbConfirm(
+      'Read EEPROM goes through the fast flasher: the DME restarts into it, its EEPROM is read, and it restarts on its program. Nothing is written. Engine off.\n\nRead it?',
+      'Read EEPROM'
+    ))
+  ) {
+    flashLog.note('Read EEPROM not confirmed: nothing was sent to the car');
+    return;
+  }
+  await fbMs43FastSession(
+    'Read EEPROM',
+    'eeprom-read',
+    async (link, ui) => {
+      ui.stage('Reading the EEPROM');
+      const size = ms43Fast.EEPROM_SIZE;
+      const data = await link.readEeprom((n) =>
+        ui.push(Math.floor((n * 100) / size))
+      );
+      const who =
+        [m.ident.vin, m.ident.hwRef].filter(Boolean).join('_') || 'dme';
+      const name = `${who}_EEPROM_${size >> 10}K.bin`;
+      fbSaveBytes(name, data);
+      return `saved ${name}`;
+    },
+    false
+  );
+}
+
 /**
  * Fast Flash Tune or Fast Flash Program.
  * @param {boolean} full
@@ -878,7 +915,7 @@ async function fbMs43BootRead() {
     claim = await webClaimBus(title);
     const data = await ms43BootMode.readAll(
       webBus,
-      ms43BootModeBlob,
+      ms43BootFlashBlob,
       (text) => fbSetStatus(`${title}: ${text}`),
       () =>
         fbMessage(
@@ -895,6 +932,79 @@ async function fbMs43BootRead() {
     );
     fbSaveBytes('ms43-boot-mode-read.bin', data);
     fbSetStatus(`${title}: saved ms43-boot-mode-read.bin, nothing was written`);
+  } catch (e) {
+    fbSetStatus(`${title} failed: ${fbDescribeError(e)}`);
+  } finally {
+    if (claim) claim.release();
+    fbBusy(false);
+    fbProgress(0);
+  }
+}
+
+/** The steps to power a DME up in boot mode, shown once the cable is ready. */
+const FB_MS43_BOOT_STEPS =
+  'The cable is ready.\n\n1. Switch the DME off.\n2. Hold the boot pin low.\n3. Switch the DME on and wait 5 seconds.\n4. Let go of the boot pin.\n\nThen close this message.';
+
+/** Writes a full 512 KB file to a boot-mode MS43 through the fast flasher. */
+async function fbMs43BootWrite() {
+  if (fbState.running) return;
+  const title = 'Boot Mode Write';
+  const file = await fbPickFile('.bin,.ori');
+  if (!file) return;
+  const data = await fbReadBytes(file);
+  if (data.length !== FB_MS43_FULL)
+    return fbMessage(
+      `${file.name} is not a 512 KB full read, so nothing was sent.`,
+      title
+    );
+  let image;
+  try {
+    image = ms43Checksum.fixFull(data);
+  } catch (e) {
+    return fbMessage(`${fbDescribeError(e)}\n\nNothing was sent.`, title);
+  }
+  const yes = await fbConfirm(
+    `Erases and rewrites the DME's program and tune with ${file.name}, in boot mode on the bench.\n\nKeep the power on and the cable plugged in until it finishes.\n\nGo on?`,
+    title
+  );
+  if (!yes || !(await fbEnsureCable())) return;
+  let claim = null;
+  fbBusy(true);
+  const t0 = Date.now();
+  try {
+    claim = await webClaimBus(title);
+    const r = await ms43BootMode.writeAll(webBus, ms43BootFlashBlob, image, {
+      step: (text) => fbSetStatus(`${title}: ${text}`),
+      powerOn: () => fbMessage(FB_MS43_BOOT_STEPS, title),
+      onBytes: (done, total) => {
+        fbProgress((100 * done) / total);
+        if (done % 0x8000 < 240)
+          fbSetStatusInPlace(
+            `${title}: writing ${Math.floor((100 * done) / total)}%`
+          );
+      },
+      keep: (boot) => fbSaveBytes('ms43-boot-block-before.bin', boot),
+      ask: (boot) =>
+        fbConfirm(
+          `${
+            boot.damaged
+              ? "The DME's boot block is damaged."
+              : "The DME's boot block is intact, and differs from the file's."
+          } It was saved as ms43-boot-block-before.bin.\n\nRewriting it also replaces the DME's ISN and stored data with the file's.\n\nYes rewrites the boot block too. No writes only the program and tune.`,
+          title
+        ),
+    });
+    const secs = Math.round((Date.now() - t0) / 1000);
+    if (r.bootSectors) fbLog(`${title}: rewrote the boot block`);
+    if (r.bootLeft)
+      fbLog(
+        `${title}: the boot block differs from the file's and was left alone${
+          r.bootWhy ? `: the file's cannot be written, ${r.bootWhy}` : ''
+        }`
+      );
+    fbSetStatus(
+      `${title} successful in ${secs}s. Switch the DME off and on without the boot pin, then Identify.`
+    );
   } catch (e) {
     fbSetStatus(`${title} failed: ${fbDescribeError(e)}`);
   } finally {

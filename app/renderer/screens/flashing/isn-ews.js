@@ -40,7 +40,7 @@ function fbIsnPageHtml() {
           <button class="btn danger" id="fb-isnp-write" disabled title="Burns a new ISN into the DME's flash boot sector.">Write ISN</button>
           <button class="btn danger" id="fb-isnp-virgin" disabled title="Wipes the ISN to blank (0xFFFF). The car will not start until an ISN is written back.">Virginize</button>
           <button class="btn" id="fb-isnp-sync" disabled title="Runs the EWS start-value sync on the DME.">Sync EWS</button>
-          <button class="btn" id="fb-isnp-dump" disabled title="Reads the whole 4 KB EEPROM and saves it to a file. Nothing is written.">Read EEPROM to file</button>
+          <button class="btn" id="fb-isnp-dump" disabled title="Reads the DME's EEPROM and saves it to a file. Nothing is written.">Read EEPROM to file</button>
         </div>
         <div class="fb-faint" id="fb-isnp-reason"></div>
       </div>
@@ -450,7 +450,9 @@ function fbIsnShow() {
     fbEls['isnp-dump'].onclick = () =>
       fbState.module === 'ms42'
         ? fbMs42Guard('Read EEPROM', fbMs42ReadEeprom)
-        : fbDmeGuard('Read EEPROM', fbIsnDump, { autoEnter: true });
+        : ms43()
+          ? fbMs43Guard('Read EEPROM', fbMs43ReadEeprom)
+          : fbDmeGuard('Read EEPROM', fbIsnDump, { autoEnter: true });
   }
   fbIsnPaint();
 }
@@ -475,8 +477,9 @@ function fbIsnPaint() {
     const off = !fbState.ms43.identified || fbState.running;
     for (const id of ['isnp-read', 'isnp-write', 'isnp-virgin', 'isnp-sync'])
       fbEls[id].disabled = off;
-    fbEls['isnp-dump'].disabled = true;
-    fbEls['isnp-reason'].textContent = 'Read, write, virginize, or sync.';
+    fbEls['isnp-dump'].disabled = off || !fbState.ms43.unlocked;
+    fbEls['isnp-reason'].textContent =
+      'Read, write, virginize, or sync. Read EEPROM saves the 2 KB EEPROM chip.';
     return;
   }
   const why = fbIsnWhyNot(false);

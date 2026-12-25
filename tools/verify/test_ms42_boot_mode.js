@@ -1,19 +1,23 @@
-// Holds the MS42 boot-mode check to its handshake and to sending no erase or program command.
+// Holds MS42 boot mode to its handshake, to park's single word, and to writing nothing it should refuse.
 const {
   ms42BootMode,
 } = require('../../app/renderer/core/flash/ms42-boot-mode.js');
+const { ms42Fast } = require('../../app/renderer/core/flash/ms42-fast.js');
 const {
   ms43BootModeBlob,
 } = require('../../app/renderer/core/generated/ms43-boot-mode-blob.js');
+const {
+  ms42BootModeBlob: flashBlob,
+} = require('../../app/renderer/core/generated/ms42-boot-mode-blob.js');
 const assert = require('assert');
 
 /** A processor in boot mode behind an echoing cable. */
-function fakeBus(id) {
+function fakeBus(id, monitor = ms43BootModeBlob.monitor) {
   const out = [];
   const sent = [];
   const mem = new Map();
   let stage = 0;
-  let need = 32 + ms43BootModeBlob.monitor.length / 2;
+  let need = 32 + monitor.length / 2;
   let cmd = [];
   const pokes = [];
   const feed = (b) => {
@@ -119,6 +123,41 @@ function fakeBus(id) {
     /did not answer its id/
   );
   assert.ok(!silent.pokes.some(([a, v]) => a === 0x10aaaa && v === 0xa0));
+  n++;
+  // writeAll(): a file that is not a full read with a program in it opens no cable.
+  const shut = fakeBus(0xc5, flashBlob.monitor);
+  await assert.rejects(
+    ms42BootMode.writeAll(shut, flashBlob, new Uint8Array(0x10000)),
+    /not a 512 KB/
+  );
+  await assert.rejects(
+    ms42BootMode.writeAll(shut, flashBlob, new Uint8Array(0x80000)),
+    /no program or tune/
+  );
+  assert.strictEqual(shut.sent.length, 0);
+  n++;
+  // writeAll(): RAM that does not keep the flasher means no flash command at all.
+  const full = new Uint8Array(0x80000).fill(0xff);
+  for (const [at, mark] of Object.entries(ms42Fast.MARKS))
+    full.set(mark, Number(at));
+  const deaf = fakeBus(0xc5, flashBlob.monitor);
+  await assert.rejects(
+    ms42BootMode.writeAll(deaf, flashBlob, full),
+    /did not keep the fast flasher/
+  );
+  assert.ok(
+    deaf.pokes.every(([a]) => a < 0x10000 || (a >= 0xc200 && a < 0xd000))
+  );
+  n++;
+  // A boot block from a normal read, or one that is no boot block, is never written.
+  const boot = new Uint8Array(0x80000).fill(0x11);
+  for (const at of ms42Fast.BOOT_JUMPS) boot[at] = 0xfa;
+  assert.strictEqual(ms42BootMode.bootFileProblem(boot), null);
+  const plain = Uint8Array.from(boot);
+  plain.fill(0xff, ms42Fast.UNLOCK_AT, ms42Fast.UNLOCK_AT + 8);
+  assert.match(ms42BootMode.bootFileProblem(plain), /normal read/);
+  boot[0] = 0;
+  assert.match(ms42BootMode.bootFileProblem(boot), /does not start like/);
   n++;
   console.log(`test_ms42_boot_mode: ${n} checks passed`);
 })().catch((e) => {

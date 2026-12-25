@@ -5,6 +5,8 @@
  * same processor.
  *
  * - park() programs one word, in the program's start mark. Nothing else.
+ * - writeAll() rewrites the program and tune, and the boot block only when
+ *   its caller's ask() says yes.
  * - The processor answers the start byte once per power-up.
  */
 /* exported ms42BootMode */
@@ -31,6 +33,24 @@ const M42B_BUS = [
   [M42B_BUSCON0, 0x44bf],
   [M42B_BUSCON1, 0x808e],
   [M42B_SYSCON, 0xe206],
+];
+/** The bus as the running DME has it, external RAM included: what the fast flasher expects. */
+const M42B_ADDRSEL2 = 0xfe1a;
+const M42B_BUSCON2 = 0xff16;
+const M42B_RUN_BUS = [
+  [M42B_ADDRSEL1, 0x0807],
+  [M42B_ADDRSEL2, 0x00c1],
+  [M42B_BUSCON0, 0x44bf],
+  [M42B_BUSCON1, 0x848e],
+  [M42B_BUSCON2, 0x042f],
+  [M42B_SYSCON, 0xe206],
+];
+/** The boot block's four sectors: start and length. */
+const M42B_BOOT_SECTORS = [
+  [0x0000, 0x4000],
+  [0x4000, 0x2000],
+  [0x6000, 0x2000],
+  [0x8000, 0x8000],
 ];
 /** BUSCON1 with the flash's write window on and off. */
 const M42B_WRITE_ON = 0x848e;
@@ -157,6 +177,13 @@ function m42bSession(bus, step = () => {}) {
         throw new Error(`Boot mode: a write answered 0x${r.toString(16)}`);
     },
 
+    /** Start the code at seg:off. The monitor is gone after this. */
+    async go(seg, off) {
+      const [r] = await say([0x47, ...at(seg, off)], 1);
+      if (r !== M42B_DONE)
+        throw new Error(`Boot mode: the start answered 0x${r.toString(16)}`);
+    },
+
     /** Move the monitor and the cable to the faster rate. */
     async faster() {
       phase = 'changing the baud rate';
@@ -256,10 +283,48 @@ async function m42bPark(bus, blob, step = () => {}, powerOn = async () => {}) {
   }
 }
 
+/** The fast flasher module, in the page or under Node. */
+const m42bFast = () =>
+  typeof ms42Fast !== 'undefined'
+    ? ms42Fast
+    : require('./ms42-fast.js').ms42Fast;
+
+/**
+ * Puts the fast flasher into the DME's RAM through the monitor and starts it.
+ * @param {object} s - a session whose monitor is running
+ * @param {object} bus
+ * @param {object} blob - ms42BootModeBlob
+ * @param {(text: string) => void} step
+ * @returns {Promise<?object>} The fast flasher's link at 125000 baud, or null
+ *   when the RAM did not keep the flasher (the monitor is still running then).
+ */
+async function m42bStartFlasher(s, bus, blob, step) {
+  for (const [reg, value] of M42B_RUN_BUS) await s.poke(0, reg, value);
+  step('Uploading the fast flasher');
+  const code = m42bBytes(blob.flasher);
+  for (let i = 0; i < code.length; i += 2)
+    await s.poke(0, blob.flasherAt + i, code[i] | ((code[i + 1] ?? 0) << 8));
+  const back = await s.read(0, blob.flasherAt, code.length);
+  if (!code.every((b, i) => back[i] === b)) return null;
+  await s.go(0, blob.flasherAt);
+  const link = m42bFast().link(bus, {
+    onStep: step,
+    parity: 'none',
+    wholeChip: true,
+  });
+  const hello = await link.attach();
+  if (hello[5] !== 1)
+    throw new Error(
+      'Boot mode: the flasher that started is not the boot-mode one'
+    );
+  step('Fast flasher running at 125000 baud');
+  return link;
+}
+
 /**
  * Reads the whole flash chip. Read only.
  * @param {object} bus
- * @param {{primary: string, monitor: string}} blob
+ * @param {object} blob - ms42BootModeBlob
  * @param {(text: string) => void} [step]
  * @param {() => Promise<void>} [powerOn]
  * @param {(done: number, total: number) => void} [onBytes]
@@ -277,9 +342,16 @@ async function m42bReadAll(
     await s.open();
     await powerOn();
     await s.enter(blob);
+    const link = await m42bStartFlasher(s, bus, blob, step);
+    step('Reading the flash');
+    if (link)
+      return await link.read(0, M42B_FLASH_LEN, (n) =>
+        onBytes(n, M42B_FLASH_LEN)
+      );
+    // Without working RAM the monitor reads the flash itself, slower.
+    step('The fast flasher did not load: reading through the monitor');
     for (const [reg, value] of M42B_BUS) await s.poke(0, reg, value);
     await s.faster();
-    step('Reading the flash');
     const out = new Uint8Array(M42B_FLASH_LEN);
     const chunk = 0x800;
     for (let at = 0; at < M42B_FLASH_LEN; at += chunk) {
@@ -288,12 +360,130 @@ async function m42bReadAll(
     }
     return out;
   } finally {
+    // The flasher runs on with no reset: boot mode is left by the power switch.
+    await s.leave();
+  }
+}
+
+/** Whether a boot block starts with the jumps a good one has. */
+function m42bBootLooksGood(boot) {
+  return m42bFast().BOOT_JUMPS.every((at) => boot[at] === 0xfa);
+}
+
+/**
+ * Why a file's boot block may not be written to a DME, or null.
+ * @param {Uint8Array} image - 512 KB
+ * @returns {?string}
+ */
+function m42bBootFileProblem(image) {
+  const fast = m42bFast();
+  if (!m42bBootLooksGood(image)) return 'it does not start like a boot block';
+  // A read over the diagnostic plug leaves the DME's hidden bytes out as FF.
+  const at = fast.UNLOCK_AT;
+  if (image.subarray(at, at + 8).every((b) => b === 0xff))
+    return "it comes from a normal read, which leaves out the DME's hidden data";
+  return null;
+}
+
+/**
+ * Writes a full 512 KB image: the program and tune always, and the boot
+ * block's sectors that differ only when ask() agrees.
+ * @param {object} bus
+ * @param {object} blob - ms42BootModeBlob
+ * @param {Uint8Array} image - 512 KB
+ * @param {{step?: (text: string) => void, powerOn?: () => Promise<void>,
+ *   onBytes?: (done: number, total: number) => void,
+ *   ask?: (boot: {differ: number, damaged: boolean}) => Promise<boolean>,
+ *   keep?: (boot: Uint8Array) => void}} [o] - ask: whether to rewrite the
+ *   boot block; keep: is given the DME's boot block before anything is written
+ * @returns {Promise<{bootSectors: number, bootLeft: number, bootWhy: ?string}>}
+ *   bootWhy: why the file's boot block could not be written, when it differs
+ */
+async function m42bWriteAll(bus, blob, image, o = {}) {
+  const step = o.step || (() => {});
+  const fast = m42bFast();
+  if (image.length !== M42B_FLASH_LEN)
+    throw new Error('Boot mode: the file is not a 512 KB full read');
+  for (const at of [fast.PROGRAM_MARK, fast.CAL_MARK])
+    if (!fast.hasMark(image, at))
+      throw new Error(
+        'Boot mode: the file has no program or tune in it, so nothing was sent'
+      );
+  const s = m42bSession(bus, step);
+  try {
+    await s.open();
+    await (o.powerOn || (async () => {}))();
+    await s.enter(blob);
+    const link = await m42bStartFlasher(s, bus, blob, step);
+    if (!link)
+      throw new Error(
+        "Boot mode: the DME's RAM did not keep the fast flasher, so nothing was written"
+      );
+    step('Reading the boot block');
+    const boot = await link.read(0, fast.BOOT_END);
+    const again = await link.read(0, fast.BOOT_END);
+    if (!boot.every((b, i) => again[i] === b))
+      throw new Error(
+        'Boot mode: the boot block read back differently twice, so nothing was written'
+      );
+    if (o.keep) o.keep(boot);
+    const differ = M42B_BOOT_SECTORS.filter(([at, len]) =>
+      image.subarray(at, at + len).some((b, i) => boot[at + i] !== b)
+    );
+    const bootWhy = differ.length ? m42bBootFileProblem(image) : null;
+    const bootToo =
+      differ.length > 0 &&
+      !bootWhy &&
+      !!o.ask &&
+      (await o.ask({
+        differ: differ.length,
+        damaged: !m42bBootLooksGood(boot),
+      }));
+    const steps = fast.writeOrder(fast.PROGRAM);
+    const total =
+      steps.reduce((n, x) => n + (x.write ? x.len : 0), 0) +
+      (bootToo ? differ.reduce((n, [, len]) => n + len, 0) : 0);
+    let done = 0;
+    const put = async (at, len, erase) => {
+      const base = done;
+      await link.write(at, image.subarray(at, at + len), {
+        eraseFirst: erase,
+        onBytes: (n) => o.onBytes && o.onBytes(base + n, total),
+      });
+      done += len;
+    };
+    if (bootToo)
+      for (const [at, len] of differ) {
+        step(`Writing boot block sector 0x${at.toString(16)}`);
+        await put(at, len, true);
+        await link.verify(at, image.subarray(at, at + len));
+      }
+    for (const x of steps) {
+      if (!x.write) {
+        step(`Erasing sector 0x${x.at.toString(16)}`);
+        await link.erase(x.at);
+        continue;
+      }
+      step(`Writing sector 0x${x.at.toString(16)}`);
+      await put(x.at, x.len, x.erase);
+    }
+    step('Verifying');
+    await link.verify(fast.PROGRAM, image.subarray(fast.PROGRAM));
+    return {
+      bootSectors: bootToo ? differ.length : 0,
+      bootLeft: bootToo ? 0 : differ.length,
+      bootWhy,
+    };
+  } finally {
     await s.leave();
   }
 }
 
 const ms42BootMode = {
   readAll: m42bReadAll,
+  writeAll: m42bWriteAll,
+  bootLooksGood: m42bBootLooksGood,
+  bootFileProblem: m42bBootFileProblem,
   session: m42bSession,
   park: m42bPark,
   hex: m42bHex,
