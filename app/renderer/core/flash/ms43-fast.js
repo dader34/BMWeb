@@ -28,6 +28,8 @@ const M43_SECTOR = 0x10000;
 const M43_ISN_SECTOR_LEN = 0x4000;
 /** Bytes a rewrite of the ISN sector may change: the immobilizer data. */
 const M43_ISN_AREA = [0x3ed4, 0x3f20];
+/** Bytes a rewrite for the programming log (AIF) may change. */
+const M43_AIF_AREA = [0x3c40, 0x3ec4];
 /** Words at 0x0, 0x4, 0x8 and 0xC of a good boot block start with 0xFA. */
 const M43_BOOT_JUMPS = [0x0, 0x4, 0x8, 0xc];
 const M43_PROGRAM_MARK = 0x6fff0;
@@ -607,11 +609,11 @@ function m43Link(bus, opts = {}) {
           if (!chip.every((b, i) => (b & image[i]) === image[i]))
             throw Object.assign(
               new Error(
-                "The interrupted ISN write is not this DME's. Nothing was written. Keep the ignition on."
+                "The interrupted write is not this DME's. Nothing was written. Keep the ignition on."
               ),
               { rewriteOpen: true }
             );
-          step('Finishing the interrupted ISN sector write');
+          step('Finishing the interrupted write');
           await rewriteIsnSector(image);
           entered(1);
           running = hello[4];
@@ -818,15 +820,16 @@ function m43Link(bus, opts = {}) {
     },
 
     /**
-     * Rewrites the ISN sector: only bytes in the immobilizer area may differ.
+     * Rewrites the ISN sector: only bytes in `area` may differ, the immobilizer data unless given.
      * Erases only when a bit has to go from 0 to 1.
      * @param {Uint8Array} cur - the sector as read, 16 KB
      * @param {Uint8Array} next - the sector wanted, 16 KB
      * @param {(done: number, total: number) => void} [onBytes]
+     * @param {number[]} [area] - start and end of the bytes that may differ
      * @returns {Promise<boolean>} Whether the sector was erased.
      */
-    async writeIsnSector(cur, next, onBytes) {
-      const why = m43IsnSectorBlocked(cur, next);
+    async writeIsnSector(cur, next, onBytes, area) {
+      const why = m43IsnSectorBlocked(cur, next, area);
       if (why) throw new Error(`MS43: ${why}`);
       let lo = -1;
       let hi = -1;
@@ -877,15 +880,16 @@ function m43Link(bus, opts = {}) {
  * Why an ISN sector rewrite may not run, or null.
  * @param {Uint8Array} cur - the sector as read
  * @param {Uint8Array} next - the sector wanted
+ * @param {number[]} [area] - start and end of the bytes that may differ
  */
-function m43IsnSectorBlocked(cur, next) {
+function m43IsnSectorBlocked(cur, next, area = M43_ISN_AREA) {
   if (cur.length !== M43_ISN_SECTOR_LEN || next.length !== M43_ISN_SECTOR_LEN)
     return 'the ISN sector is 16 KB';
   if (!M43_BOOT_JUMPS.every((at) => cur[at] === 0xfa && next[at] === 0xfa))
     return 'the boot block read back wrong, so it was left alone';
   for (let i = 0; i < next.length; i++)
-    if (cur[i] !== next[i] && (i < M43_ISN_AREA[0] || i >= M43_ISN_AREA[1]))
-      return `a change outside the immobilizer data (0x${i.toString(16)}) was refused`;
+    if (cur[i] !== next[i] && (i < area[0] || i >= area[1]))
+      return `a change outside the allowed bytes (0x${i.toString(16)}) was refused`;
   return null;
 }
 
@@ -919,6 +923,7 @@ const ms43Fast = {
   SECTOR: M43_SECTOR,
   ISN_SECTOR_LEN: M43_ISN_SECTOR_LEN,
   ISN_AREA: M43_ISN_AREA,
+  AIF_AREA: M43_AIF_AREA,
   isnSectorBlocked: m43IsnSectorBlocked,
   PROGRAM_MARK: M43_PROGRAM_MARK,
   CAL_MARK: M43_CAL_MARK,

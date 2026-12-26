@@ -2,7 +2,7 @@
 // and written the stock way (as WinKFP does) or through the fast flasher
 // started in RAM, as the "Use the fast flasher" setting says.
 // A tune is the 64 KB sector at 0x40000; a 32 KB file is its upper half.
-/* exported fbMs42BootWrite, fbMs42FreshState, fbMs42PanelHtml, fbMs42Wire, fbMs42Refresh, fbMs42Found, fbMs42SweepBootBlock, fbMs42Guard, fbMs42ReadIsn, fbMs42WriteIsn, fbMs42Virginize, fbMs42SyncEws, fbMs42ReadEeprom, fbMs42BootPark, fbMs42BootRead */
+/* exported fbMs42EwsBlocked, fbMs42BootWrite, fbMs42FreshState, fbMs42PanelHtml, fbMs42Wire, fbMs42Refresh, fbMs42Found, fbMs42SweepBootBlock, fbMs42Guard, fbMs42ReadIsn, fbMs42WriteIsn, fbMs42Virginize, fbMs42SyncEws, fbMs42ReadEeprom, fbMs42BootPark, fbMs42BootRead */
 
 /** SGBD the MS42 identifies through. */
 const FB_MS42_SGBD = 'ms420ds0';
@@ -16,6 +16,7 @@ function fbMs42FreshState() {
     identified: false,
     ident: { hwRef: '', swRef: '', vin: '' },
     fullBin: false,
+    ews: false,
     /** Whether the boot block is answering although the program is complete. */
     inBootBlock: false,
     /** Whether this DME's fast flasher unlock is known here. */
@@ -57,6 +58,7 @@ function fbMs42Wire() {
   fbEls['ms42-fullbin'].onchange = () => {
     const m = fbState.ms42;
     m.fullBin = fbEls['ms42-fullbin'].checked;
+    m.ews = false;
     m.file = null;
     m.fileName = '';
     fbProgress(0);
@@ -87,6 +89,17 @@ function fbMs42Refresh() {
   fbEls['ms42-flash-program'].disabled = off || !m.file || !full;
   fbEls['ms42-name'].hidden = !(m.file && m.fileName);
   fbEls['ms42-name'].textContent = m.fileName;
+  if (fbState.module === 'ms42') fbOptionsRefreshEwsGate();
+}
+
+/** Why the EWS delete is unavailable, or null. */
+function fbMs42EwsBlocked() {
+  const m = fbState.ms42;
+  if (!m.identified) return 'Identify the DME first.';
+  if (!m.fullBin)
+    return 'EWS delete patches the program area, so it needs Full Binary mode.';
+  if (!m.file) return 'Load a full binary to check it can take the EWS delete.';
+  return ms42Ews.blocked(m.file);
 }
 
 /** Reads the DME's ISN by the stock read. Read only. */
@@ -151,6 +164,7 @@ async function fbMs42Found(sgbd) {
   fbState.ms42 = {
     ...fbMs42FreshState(),
     fullBin: keep.fullBin,
+    ews: keep.ews,
     file: keep.file,
     fileName: keep.fileName,
   };
@@ -313,7 +327,7 @@ async function fbMs42IdentifyAgain() {
 /** Session-log line naming the car and the file. */
 function fbMs42Note(route) {
   const m = fbState.ms42;
-  return `DME MS42 ${m.ident.hwRef} / sw ${m.ident.swRef} / ${route}${m.fileName ? ` / file ${m.fileName}` : ''}`;
+  return `DME MS42 ${m.ident.hwRef} / sw ${m.ident.swRef} / ${route}${m.fileName ? ` / file ${m.fileName}` : ''}${m.fullBin && m.ews ? ' / EWS delete' : ''}`;
 }
 
 /** Saves a read under the usual <VIN>_<hw> names. */
@@ -370,7 +384,12 @@ function fbMs42Image(full, ref) {
   const m = fbState.ms42;
   let image;
   if (full) {
-    image = ms42Checksum.fixFull(m.file);
+    image = m.file;
+    if (m.ews) {
+      if (ms42Ews.state(image) !== 'deleted') image = ms42Ews.apply(image);
+      flashLog.note(`EWS delete applied for program ${ms42Ews.version(image)}`);
+    }
+    image = ms42Checksum.fixFull(image);
     if (!ms42Fast.hasMark(image, ms42Fast.PROGRAM_MARK))
       throw new Error(
         `${m.fileName} has no program start mark, so the DME would not start with it. Nothing was sent to the car.`

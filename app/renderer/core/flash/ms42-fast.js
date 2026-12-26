@@ -85,6 +85,8 @@ const M42_ISN_LEN = 6;
 const M42_ISN_SECTOR_LEN = 0x4000;
 /** Bytes a rewrite of the ISN sector may change: the ISN. */
 const M42_ISN_AREA = [M42_ISN_AT, M42_ISN_AT + M42_ISN_LEN];
+/** Bytes a rewrite for the programming log (AIF) may change. */
+const M42_AIF_AREA = [0x3c4a, 0x3ece];
 /** Words at 0x0, 0x4, 0x8 and 0xC of a good boot block start with 0xFA. */
 const M42_BOOT_JUMPS = [0x0, 0x4, 0x8, 0xc];
 
@@ -688,15 +690,16 @@ function m42Link(bus, opts = {}) {
     },
 
     /**
-     * Rewrites the ISN sector: only the ISN bytes may differ.
+     * Rewrites the ISN sector: only bytes in `area` may differ, the ISN unless given.
      * Erases only when a bit has to go from 0 to 1.
      * @param {Uint8Array} cur - the sector as read, 16 KB
      * @param {Uint8Array} next - the sector wanted, 16 KB
      * @param {(done: number, total: number) => void} [onBytes]
+     * @param {number[]} [area] - start and end of the bytes that may differ
      * @returns {Promise<boolean>} Whether the sector was erased.
      */
-    async writeIsnSector(cur, next, onBytes) {
-      const why = m42IsnSectorBlocked(cur, next);
+    async writeIsnSector(cur, next, onBytes, area) {
+      const why = m42IsnSectorBlocked(cur, next, area);
       if (why) throw new Error(`MS42: ${why}`);
       let lo = -1;
       let hi = -1;
@@ -761,15 +764,16 @@ function m42Link(bus, opts = {}) {
  * Why an ISN sector rewrite may not run, or null.
  * @param {Uint8Array} cur - the sector as read
  * @param {Uint8Array} next - the sector wanted
+ * @param {number[]} [area] - start and end of the bytes that may differ
  */
-function m42IsnSectorBlocked(cur, next) {
+function m42IsnSectorBlocked(cur, next, area = M42_ISN_AREA) {
   if (cur.length !== M42_ISN_SECTOR_LEN || next.length !== M42_ISN_SECTOR_LEN)
     return 'the ISN sector is 16 KB';
   if (!M42_BOOT_JUMPS.every((at) => cur[at] === 0xfa && next[at] === 0xfa))
     return 'the boot block read back wrong, so it was left alone';
   for (let i = 0; i < next.length; i++)
-    if (cur[i] !== next[i] && (i < M42_ISN_AREA[0] || i >= M42_ISN_AREA[1]))
-      return `a change outside the ISN (0x${i.toString(16)}) was refused`;
+    if (cur[i] !== next[i] && (i < area[0] || i >= area[1]))
+      return `a change outside the allowed bytes (0x${i.toString(16)}) was refused`;
   return null;
 }
 
@@ -818,6 +822,7 @@ const ms42Fast = {
   isnStored: m42IsnStored,
   ISN_SECTOR_LEN: M42_ISN_SECTOR_LEN,
   ISN_AREA: M42_ISN_AREA,
+  AIF_AREA: M42_AIF_AREA,
   isnSectorBlocked: m42IsnSectorBlocked,
   SOFTWARE_AT: M42_SOFTWARE_AT,
   SERIAL_AT: M42_SERIAL_AT,

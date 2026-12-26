@@ -95,6 +95,7 @@ run node tools/verify/test_nrv2b.js
 run node tools/verify/test_fast_flasher.js
 run node tools/verify/test_trigger.js
 run node tools/verify/test_aif_log_wire.js
+run node tools/verify/test_aif_packed.js
 run node tools/verify/test_flash_screens.js
 run node tools/verify/test_flash_history.js
 run node tools/verify/test_backup.js

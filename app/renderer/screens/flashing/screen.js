@@ -65,6 +65,7 @@ const FB_PAGE_TITLES = {
   isn: 'ISN / EWS',
   fast: 'Fast flasher',
   settings: 'Settings',
+  faq: 'FAQ',
 };
 
 /**
@@ -204,6 +205,7 @@ function fbMount(host, returning) {
       <button class="fb-rail-btn fb-rail-word" id="fb-rail-isn" title="ISN / EWS" hidden><span>EWS</span><span>ISN</span></button>
       <button class="fb-rail-btn fb-rail-word" id="fb-rail-fast" title="Fast flasher" hidden><span>FAST</span></button>
       <button class="fb-rail-btn" id="fb-rail-settings" title="Settings"><svg class="fb-rail-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2.6"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg></button>
+      <button class="fb-rail-btn" id="fb-rail-faq" title="FAQ"><svg class="fb-rail-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.2 1c0 1.8-2.6 2.2-2.6 3.9M12 17.1v.1"/></svg></button>
     </div>
     <div class="fb-main">
       <div class="fb-topbar" id="fb-topbar">
@@ -312,6 +314,8 @@ function fbMount(host, returning) {
         </div>
       </div>
 
+      ${fbFaqPageHtml()}
+
       <div class="fb-statusbar" id="fb-statusbar">
         <div class="fb-status" id="fb-status">ready</div>
         <div class="fb-status-pair">
@@ -339,6 +343,7 @@ function fbMount(host, returning) {
   fbEls['rail-isn'].onclick = () => fbShowPage('isn');
   fbEls['rail-fast'].onclick = () => fbShowPage('fast');
   fbEls['rail-settings'].onclick = () => fbShowPage('settings');
+  fbEls['rail-faq'].onclick = () => fbShowPage('faq');
 
   fbModuleDd = makeDropdown({
     items: [
@@ -508,6 +513,7 @@ function fbShowPage(page) {
     'isn',
     'fast',
     'settings',
+    'faq',
   ]) {
     fbEls[`page-${p}`].hidden = p !== page;
     fbEls[`rail-${p}`].classList.toggle('current', p === page);
@@ -1258,12 +1264,13 @@ function fbRefreshAll() {
  * @returns {boolean}
  */
 function fbCustomOptionsAllowed() {
-  if (fbState.module === 'ms42') return false;
   if (fbDevUi())
     return fbState.module === 'dme' ? fbState.dme.fullBin : !!fbState.module;
   if (fbState.module === 'tcu') return fbState.tcu.sgbd === 'gs20';
-  if (fbState.module === 'ms43')
-    return !!(fbState.ms43.identified && fbState.ms43.fullBin);
+  if (fbState.module === 'ms43' || fbState.module === 'ms42') {
+    const m = fbState[fbState.module];
+    return !!(m.identified && m.fullBin);
+  }
   if (fbState.module === 'dme') {
     const d = fbState.dme;
     return (
@@ -1283,7 +1290,7 @@ function fbRefreshCustomOptionsGate() {
   fbEls['custom-open'].title =
     fbState.module === 'tcu'
       ? 'Remove auto upshift.'
-      : fbState.module === 'ms43'
+      : fbState.module === 'ms43' || fbState.module === 'ms42'
         ? 'EWS delete.'
         : 'EWS delete, spark cut rev limiter, engine protection and map switch.';
   if (!allowed) fbShowOptions(false);

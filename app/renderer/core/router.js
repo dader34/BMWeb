@@ -52,6 +52,8 @@ const APPS_ROUTES = {
     typeof showFlashing === 'function' ? showFlashing('faults') : null,
   'apps/flashing-settings': () =>
     typeof showFlashing === 'function' ? showFlashing('settings') : null,
+  'apps/flashing-faq': () =>
+    typeof showFlashing === 'function' ? showFlashing('faq') : null,
   garage: () => (typeof showGarage === 'function' ? showGarage() : null),
   'apps/logging': () =>
     typeof showLogging === 'function' ? showLogging() : null,
@@ -574,6 +576,7 @@ const FLASHING_PAGE_ROUTES = {
   faults: 'apps/faults',
   history: 'apps/history',
   settings: 'apps/flashing-settings',
+  faq: 'apps/flashing-faq',
 };
 
 /**

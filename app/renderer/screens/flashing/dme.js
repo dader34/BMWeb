@@ -525,9 +525,11 @@ async function fbDmeIdentityThroughFlasher(link) {
     const hw = String.fromCharCode(...tail.subarray(0, 7));
     if (/^\d{7}$/.test(hw)) out.hwRef = hw;
     const log = tail.subarray(FB_AIF_ED_START - bl.HW_AT);
-    const used = fbAifEdUsed(log);
+    const used = fbAifEdUsed(log, FB_AIF_ED_MS45);
     if (used)
-      out.vin = fbAifEdField(fbAifEdSlot(log, used - 1), { kind: 'vin' });
+      out.vin = fbAifEdField(fbAifEdSlot(log, used - 1, FB_AIF_ED_MS45), {
+        kind: 'vin',
+      });
   } catch (e) {
     flashLog.note(
       `The flasher did not return the DME's hardware number (${e.message})`
