@@ -632,6 +632,25 @@ function m42Link(bus, opts = {}) {
       return hello;
     },
 
+    /**
+     * Greets a flasher left running at 125000 baud.
+     * @returns {Promise<?Uint8Array>} Its hello, or null when none answers.
+     */
+    async resume() {
+      wide = true;
+      await reopen(M42_FAST_BAUD);
+      phase = 'looking for the flasher left running';
+      for (let i = 0; i < 3; i++) {
+        try {
+          const hello = await svc([M42_SVC.HELLO, 0, 0, 0], 500);
+          if (M42_HELLO.every((b, k) => hello[k] === b)) return hello;
+        } catch (e) {
+          // no answer, or the end of a broken request: ask again
+        }
+      }
+      return null;
+    },
+
     /** Read flash. @param {number} off @param {number} n @param {(done: number) => void} [onBytes] */
     async read(off, n, onBytes) {
       const out = new Uint8Array(n);

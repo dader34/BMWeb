@@ -299,7 +299,7 @@ function fbMount(host, returning) {
           </div>
           <div id="fb-boot-tools">
           <button class="btn" id="fb-set-boot-read">Boot Mode Read</button>
-          <div class="fb-dim">For a DME on the bench that no longer answers. Press this with the DME switched off and follow the steps: the boot pin is held low while the power comes on. Reads the whole 512 KB flash chip and saves it as a file, about one minute. Nothing is erased or written.</div>
+          <div class="fb-dim">For a DME on the bench that no longer answers. Press this with the DME switched off and follow the steps: the boot pin is held low while the power comes on. Reads the whole 512 KB flash chip and saves it as a file, about one minute. Nothing is erased or written. The DME stays in boot mode afterwards, so a read and a write need only one power-up.</div>
           <button class="btn danger" id="fb-set-boot-write">Boot Mode Write</button>
           <div class="fb-dim">For a DME on the bench that no longer answers. In boot mode, writes a full 512 KB file: the program and tune, about two minutes. The boot block is compared with the file's and rewritten only when it differs and you agree.</div>
           <button class="btn danger" id="fb-set-boot-park">Park in Boot Block</button>

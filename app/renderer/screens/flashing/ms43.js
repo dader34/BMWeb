@@ -931,7 +931,13 @@ async function fbMs43BootRead() {
       }
     );
     fbSaveBytes('ms43-boot-mode-read.bin', data);
-    fbSetStatus(`${title}: saved ms43-boot-mode-read.bin, nothing was written`);
+    fbSetStatus(
+      `${title}: saved ms43-boot-mode-read.bin, nothing was written.${
+        ms43BootMode.leftRunning()
+          ? ' The DME is still in boot mode: you can go straight on to Boot Mode Write.'
+          : ''
+      }`
+    );
   } catch (e) {
     fbSetStatus(`${title} failed: ${fbDescribeError(e)}`);
   } finally {
@@ -1003,7 +1009,7 @@ async function fbMs43BootWrite() {
         }`
       );
     fbSetStatus(
-      `${title} successful in ${secs}s. Switch the DME off and on without the boot pin, then Identify.`
+      `${title} successful in ${secs}s. The DME is still in boot mode for another read or write. When you are done, switch it off and on without the boot pin, then Identify.`
     );
   } catch (e) {
     fbSetStatus(`${title} failed: ${fbDescribeError(e)}`);
