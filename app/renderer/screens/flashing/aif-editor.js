@@ -4,7 +4,7 @@
 // - Readers stop at the first slot starting 0xFF.
 // - Edits that only clear bits are written over the slot; others rewrite
 //   the whole boot area.
-/* exported fbAifEdShow, fbAifEdPageHtml, fbAifEdReadLoader, fbAifEdAvailable */
+/* exported fbAifEdLogNewest, fbAifEdShow, fbAifEdPageHtml, fbAifEdReadLoader, fbAifEdAvailable */
 
 /** The MS45's log location on the external chip. */
 const FB_AIF_ED_START = 0x1fb34;
@@ -1069,6 +1069,46 @@ function fbAifEdLoadRead(log) {
     'dme',
     `Read from ${fbAifEdIdent().hwRef || 'the DME'} at ${p(t.getHours())}:${p(t.getMinutes())}`
   );
+}
+
+/** Where the info block (request 0x0D) gives the log's address. */
+const FB_AIF_ED_INFO = 0x0d;
+const FB_AIF_ED_INFO_AT = 60;
+
+/**
+ * Logs the newest entry of the open MS42's or MS43's log. Read only.
+ * @param {object} stock - ms42Stock or ms43Stock
+ */
+async function fbAifEdLogNewest(stock) {
+  const l = fbAifEdLayout();
+  const log = await stock.session(
+    async (io) => {
+      const at = (await io.ask([FB_AIF_ED_INFO]))?.slice(
+        FB_AIF_ED_INFO_AT,
+        FB_AIF_ED_INFO_AT + 3
+      );
+      if (!at || at.length < 3) throw new Error('not answered');
+      return io.read((at[0] << 16) | (at[1] << 8) | at[2], l.len);
+    },
+    { onTrace: (t) => flashLog.trace(t) }
+  );
+  if (!fbAifEdLooksRight(log)) throw new Error('the log was not found');
+  const used = fbAifEdUsed(log);
+  if (!used) {
+    fbLog('Coding data: the log is empty');
+    return;
+  }
+  const slot = fbAifEdSlot(log, used - 1);
+  const f = (key) => fbAifEdField(slot, fbAifEdFieldDef(key)) || '-';
+  fbLog(
+    `Coding data: VIN ${f('vin')} · date ${f('date')} · index ${f('index')}`
+  );
+  fbLog(
+    `    software ${f('sw')} · assembly ${f('zb')} · official ${f('office')}`
+  );
+  const km = f('km') === '-' ? '' : ` · ${f('km')} km`;
+  fbLog(`    tester ${f('tester')} · dealer ${f('dealer')}${km}`);
+  fbLog(`    programmed ${used} ${used === 1 ? 'time' : 'times'}`);
 }
 
 /** The open MS42's or MS43's fast flasher and page helpers. */

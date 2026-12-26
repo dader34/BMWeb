@@ -192,7 +192,9 @@ async function fbMs42Found(sgbd) {
     await fbMs42ReadUnlocked().catch((e) =>
       fbLog(`Fast flasher not available: ${e.message}`)
     );
-    await fbMs42LogAif().catch((e) => fbLog(`Coding data: ${e.message}`));
+    await fbAifEdLogNewest(ms42Stock).catch((e) =>
+      fbLog(`Coding data: ${e.message}`)
+    );
     await fbMs42LogProgramming().catch((e) =>
       fbLog(`Programming status not read: ${e.message}`)
     );
@@ -265,32 +267,6 @@ async function fbMs42ReadUnlocked() {
       ? 'Fast flasher: ready for this DME'
       : 'Fast flasher: this DME did not give its unlock, so the stock route is used'
   );
-}
-
-/** Logs the MS42's programming record (AIF) like the MS45's. */
-async function fbMs42LogAif() {
-  const res = await _runJob(FB_MS42_SGBD, 'AIF_LESEN', '0');
-  const f = (k) => String(_resultField(res, k) ?? '').trim();
-  if (f('JOB_STATUS') && f('JOB_STATUS') !== 'OKAY')
-    throw new Error(`AIF_LESEN: ${f('JOB_STATUS')}`);
-  const aif = {};
-  // the MS42's field names, as the shared log reads them
-  for (const [from, to] of [
-    ['AIF_FG_NR', 'AIF_FG_NR'],
-    ['AIF_DATUM', 'AIF_DATUM'],
-    ['AIF_AENDERUNGS_INDEX', 'AIF_AENDERUNGS_INDEX'],
-    ['AIF_SW_NR', 'AIF_SW_NR'],
-    ['AIF_ZB_NR', 'AIF_ZB_NR'],
-    ['AIF_BEHOERDEN_NR', 'AIF_BEHOERDEN_NR'],
-    ['AIF_PROGG_NR', 'AIF_PROG_NR'],
-    ['AIF_WERKSCODE', 'AIF_HAENDLER_NR'],
-    ['AIF_KM_STAND', 'AIF_KM'],
-  ])
-    if (f(from)) aif[to] = f(from);
-  fbState.ms42.aif = aif;
-  fbDmeLogAif(aif);
-  const times = parseInt(f('AIF_ANZAHL_PROG'), 10);
-  if (Number.isFinite(times)) fbLog(`    programmed ${times} times`);
 }
 
 /** Reads the end marks the DME writes after a complete program and calibration. */

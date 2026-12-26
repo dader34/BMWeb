@@ -21,9 +21,12 @@ const ok = (m) => {
   console.log(`  ok    ${m}`);
 };
 
+const lines = [];
 const ctx = vm.createContext({
   console,
   fbTesterSerial: '54321',
+  fbLog: (t) => lines.push(t),
+  flashLog: { trace() {} },
   fbState: { module: 'ms43', ms43: { identified: true }, ms42: {} },
 });
 vm.runInContext(
@@ -35,7 +38,7 @@ vm.runInContext(
       ms43: FB_AIF_ED_MS43, get: fbAifEdField, set: fbAifEdSetField,
       def: fbAifEdFieldDef, st: fbAifEd, plan: fbAifEdPlan,
       text: fbAifEdPlanText, used: fbAifEdUsed,
-      template: fbAifEdTemplate, slot: fbAifEdSlot, right: fbAifEdLooksRight };`,
+      template: fbAifEdTemplate, slot: fbAifEdSlot, right: fbAifEdLooksRight, logNewest: fbAifEdLogNewest };`,
   ctx
 );
 const { E } = ctx;
@@ -140,4 +143,31 @@ for (const [name, fast, layout] of [
   ok(`${name}: a log write may only change the log, an ISN write only the ISN`);
 }
 
-console.log(`\n${passed} checks passed`);
+(async () => {
+  ctx.fbState.module = 'ms43';
+  const info = new Array(80).fill(0);
+  [info[60], info[61], info[62]] = [0x00, 0x3c, 0x40];
+  const stock = (flash) => ({
+    session: (fn) =>
+      fn({
+        ask: async (p) => (p[0] === 0x0d ? info : null),
+        read: async (at, n) => (at === 0x3c40 ? flash.slice(0, n) : null),
+      }),
+  });
+  const two = log.slice();
+  const newer = record.slice();
+  E.set(newer, E.def('km'), '82200');
+  two.set(newer, 46);
+  await E.logNewest(stock(two));
+  assert.ok(lines.includes('    tester 42324 · dealer 12321 · 82200 km'));
+  assert.ok(lines.includes('    programmed 2 times'));
+  lines.length = 0;
+  await E.logNewest(stock(new Uint8Array(log.length).fill(0xff)));
+  assert.deepStrictEqual(lines, ['Coding data: the log is empty']);
+  ok('Identify logs the newest entry, or that the log is empty');
+
+  console.log(`\n${passed} checks passed`);
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
