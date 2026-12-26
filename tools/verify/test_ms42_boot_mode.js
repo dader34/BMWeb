@@ -64,6 +64,77 @@ function fakeBus(id, monitor = ms43BootModeBlob.monitor) {
   };
 }
 
+/** A DME in boot mode whose RAM keeps the fast flasher until power() is called. */
+function fakeDme() {
+  const hello = [0x34, 0x32, 0x51, 0x46, 10, 1];
+  const boot = fakeBus(0xc5, flashBlob.monitor);
+  const dme = {
+    out: [],
+    flasher: false,
+    listens: 0,
+    baud: 0,
+    starts: 0,
+    reads: 0,
+  };
+  let frame = [];
+  const answer = (body) => dme.out.push(0x12, 0, 0, body.length + 4, ...body);
+  dme.power = () => {
+    dme.flasher = false;
+  };
+  dme.reopen = async (m) => {
+    dme.baud = m.baudRate;
+    dme.out = [];
+  };
+  dme.readSome = async (deadline) => {
+    if (!dme.out.length) await new Promise((r) => setTimeout(r, 5));
+    if (!dme.out.length && deadline) dme.late = deadline;
+    return { value: dme.out.splice(0), done: false };
+  };
+  dme.writer = {
+    write: async (u) => {
+      if (!dme.flasher) {
+        if (dme.baud !== 9600) return void dme.out.push(...u);
+        if (u.length === 1) {
+          Object.assign(dme, { boot: fakeBus(0xc5, flashBlob.monitor) });
+          dme.starts++;
+        }
+        if (u[0] === 0x47 && u.length === 4) {
+          dme.out.push(...u, 0xa5);
+          dme.flasher = true;
+          dme.listens = 9600;
+          frame = [];
+          return;
+        }
+        const b = dme.boot || boot;
+        const before = b.pokes.length;
+        await b.writer.write(u);
+        for (const [a, w] of b.pokes.slice(before)) {
+          b.mem.set(a, w & 0xff);
+          b.mem.set(a + 1, w >> 8);
+        }
+        dme.out.push(...(await b.readSome()).value);
+        return;
+      }
+      dme.out.push(...u);
+      if (dme.baud !== dme.listens) return;
+      frame = Array.from(u);
+      const svc = frame[2];
+      if (svc === 0) answer(hello);
+      else if (svc === 4) {
+        answer([0x44]);
+        dme.listens = 125000;
+      } else if (svc === 1) {
+        dme.reads++;
+        const len = (frame[6] << 8) | frame[7];
+        const body = new Array(len + 1).fill(0x5a);
+        body[0] = 0x41;
+        dme.out.push(0x12, 0, (len + 5) >> 8, (len + 5) & 0xff, ...body);
+      }
+    },
+  };
+  return dme;
+}
+
 (async () => {
   let n = 0;
   const enter = async (b) => {
@@ -158,6 +229,26 @@ function fakeBus(id, monitor = ms43BootModeBlob.monitor) {
   assert.match(ms42BootMode.bootFileProblem(plain), /normal read/);
   boot[0] = 0;
   assert.match(ms42BootMode.bootFileProblem(boot), /does not start like/);
+  n++;
+  // One power-up serves several reads; losing the flasher brings the steps back.
+  const dme2 = fakeDme();
+  let steps = 0;
+  const read = () =>
+    ms42BootMode.readAll(
+      dme2,
+      flashBlob,
+      () => {},
+      async () => void steps++
+    );
+  assert.strictEqual(ms42BootMode.leftRunning(), false);
+  assert.strictEqual((await read())[0x7ffff], 0x5a);
+  assert.strictEqual(ms42BootMode.leftRunning(), true);
+  await read();
+  assert.deepStrictEqual([steps, dme2.starts, dme2.reads], [1, 1, 512]);
+  n++;
+  dme2.power();
+  await read();
+  assert.deepStrictEqual([steps, dme2.starts], [2, 2]);
   n++;
   console.log(`test_ms42_boot_mode: ${n} checks passed`);
 })().catch((e) => {

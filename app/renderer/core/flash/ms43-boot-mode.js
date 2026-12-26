@@ -6,7 +6,8 @@
  * - park() programs one word, in the program's end mark. Nothing else.
  * - writeAll() rewrites the program and tune, and the boot block only when
  *   its caller's ask() says yes.
- * - The processor answers the start byte once per power-up.
+ * - The processor answers the start byte once per power-up. After that the
+ *   fast flasher stays in RAM, so reads and writes can follow one another.
  */
 /* exported ms43BootMode */
 
@@ -242,6 +243,7 @@ async function m43bCommand(s, code) {
 async function m43bPark(bus, blob, step = () => {}, powerOn = async () => {}) {
   const s = m43bSession(bus, step);
   const same = (a, b) => b.every((v, i) => a[i] === v);
+  m43bLeftRunning = false;
   try {
     await s.open();
     await powerOn();
@@ -321,6 +323,44 @@ async function m43bStartFlasher(s, bus, blob, step) {
   return link;
 }
 
+/** Whether a fast flasher was left running in the DME by the last read or write. */
+let m43bLeftRunning = false;
+
+/**
+ * The fast flasher's link: the one left running if it still answers,
+ * otherwise a new one after a boot-mode power-up.
+ * @param {object} s - a session, not opened yet
+ * @param {object} bus
+ * @param {object} blob
+ * @param {(text: string) => void} step
+ * @param {() => Promise<void>} powerOn
+ * @returns {Promise<?object>} null as m43bStartFlasher gives it
+ */
+async function m43bFlasher(s, bus, blob, step, powerOn) {
+  if (m43bLeftRunning) {
+    m43bLeftRunning = false;
+    step('Checking whether the DME is still in boot mode');
+    const link = m43bFast().link(bus, {
+      onStep: step,
+      parity: 'none',
+      wholeChip: true,
+    });
+    const hello = await link.resume();
+    if (hello && hello[5] === 1) {
+      step('Still in boot mode, carrying on');
+      m43bLeftRunning = true;
+      return link;
+    }
+    step('The DME has left boot mode');
+  }
+  await s.open();
+  await powerOn();
+  await s.enter(blob);
+  const link = await m43bStartFlasher(s, bus, blob, step);
+  m43bLeftRunning = !!link;
+  return link;
+}
+
 /**
  * Reads the whole flash chip. Read only.
  * @param {object} bus
@@ -339,10 +379,7 @@ async function m43bReadAll(
 ) {
   const s = m43bSession(bus, step);
   try {
-    await s.open();
-    await powerOn();
-    await s.enter(blob);
-    const link = await m43bStartFlasher(s, bus, blob, step);
+    const link = await m43bFlasher(s, bus, blob, step, powerOn);
     step('Reading the flash');
     if (link)
       return await link.read(0, M43B_FLASH_LEN, (n) =>
@@ -411,10 +448,13 @@ async function m43bWriteAll(bus, blob, image, o = {}) {
       );
   const s = m43bSession(bus, step);
   try {
-    await s.open();
-    await (o.powerOn || (async () => {}))();
-    await s.enter(blob);
-    const link = await m43bStartFlasher(s, bus, blob, step);
+    const link = await m43bFlasher(
+      s,
+      bus,
+      blob,
+      step,
+      o.powerOn || (async () => {})
+    );
     if (!link)
       throw new Error(
         "Boot mode: the DME's RAM did not keep the fast flasher, so nothing was written"
@@ -480,6 +520,8 @@ async function m43bWriteAll(bus, blob, image, o = {}) {
 }
 
 const ms43BootMode = {
+  /** Whether the next read or write can try without a new power-up. */
+  leftRunning: () => m43bLeftRunning,
   readAll: m43bReadAll,
   writeAll: m43bWriteAll,
   bootLooksGood: m43bBootLooksGood,
