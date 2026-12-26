@@ -303,7 +303,7 @@ ok(
     await link.enter(ms43FastBlob);
     await assert.rejects(
       () => link.writeIsnSector(cur, next),
-      (e) => e.rewriteOpen === true && /was not restarted/.test(e.message)
+      (e) => e.rewriteOpen === true && /only part-written/.test(e.message)
     );
     await link.leave();
     assert.ok(!d.log.includes('reset'), 'no RESET over a part-written sector');

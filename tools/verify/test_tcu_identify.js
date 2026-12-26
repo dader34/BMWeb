@@ -151,7 +151,7 @@ const idents = () => calls.filter((c) => c[1] === 'IDENT');
   );
   assert.strictEqual(status, 'No response from the TCU');
   assert.strictEqual(messages.length, 1);
-  assert(/did not answer as a GS20/.test(messages[0][1]));
+  assert(/No GS20 transmission answered/.test(messages[0][1]));
   assert(/ERROR_ECU_NO_RESPONSE/.test(messages[0][1]));
   assert.strictEqual(
     fbState.tcu.sgbd,

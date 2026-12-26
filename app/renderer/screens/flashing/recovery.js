@@ -307,7 +307,7 @@ const IPO_RECOVERY_HOST = (() => {
     const from = d.aif && d.aif.AIF_ZB_NR;
     // Say first when the files are a guess.
     const which = got.guessed
-      ? `This DME does not report its assembly number, so the data for this car cannot be chosen. The newest in the SP-Daten is ${got.zb}; its data may be for a different engine or gearbox.\n\n`
+      ? `This DME does not report its assembly number. The newest data is ${got.zb}, which may be for a different engine or gearbox.\n\n`
       : `This DME is assembly number ${from}` +
         `${got.zb === from ? '' : `; the newest that replaced it is ${got.zb}`}.\n\n`;
     const options = [
@@ -318,9 +318,9 @@ const IPO_RECOVERY_HOST = (() => {
       which +
         `Program ${got.program} will be loaded along with data ${got.data}, this will overwrite your current program and tune.\n\n` +
         (options.length
-          ? `Custom Options are set in Flashing (${options.join(', ')}) and Flash Program applies them on top. Clear them there first for the files as released.\n\n`
+          ? `Your Custom Options (${options.join(', ')}) are applied too. Clear them first for the files as released.\n\n`
           : '') +
-        'Keep the ignition on, a charger on the battery and the cable plugged in until it has finished.\n\n' +
+        'Keep the ignition on, a charger on the battery and the cable plugged in.\n\n' +
         'Write the program?',
       title
     );

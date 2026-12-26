@@ -105,7 +105,7 @@ async function fbBlBatteryOk(title) {
   flashLog.note(`battery ${volts.toFixed(2)} V (DME reading)`);
   if (volts >= FB_BL_MIN_VOLTS) return true;
   await fbMessage(
-    `The DME reads ${volts.toFixed(2)} V, under ${FB_BL_MIN_VOLTS.toFixed(1)} V. Put a charger on the battery before writing the boot region: a drop mid-write leaves a DME only a BDM rig can recover.`,
+    `The DME reads ${volts.toFixed(2)} V, under ${FB_BL_MIN_VOLTS.toFixed(1)} V. Put a charger on the battery first: losing power mid-write leaves a DME only a BDM rig can recover.`,
     title
   );
   return false;
@@ -142,7 +142,7 @@ async function fbBlRestore() {
   }
   const both = !fbBlHasInstallerRing();
   const ok = await fbConfirm(
-    `Fast Flash, Fast Read and the AIF editor are removed; the program and tune stay. ${FB_BL_POWER_WARNING}\n\nRestore the stock bootloader?`,
+    `Removes Fast Flash, Fast Read and the AIF editor. ${FB_BL_POWER_WARNING}\n\nRestore the stock bootloader?`,
     'Restore stock bootloader'
   );
   if (!ok) {

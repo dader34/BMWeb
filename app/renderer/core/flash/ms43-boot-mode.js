@@ -327,6 +327,40 @@ async function m43bStartFlasher(s, bus, blob, step) {
 let m43bLeftRunning = false;
 
 /**
+ * Greets the fast flasher left running.
+ * @param {object} bus
+ * @param {(text: string) => void} [step]
+ * @returns {Promise<?object>} its link, or null when it is gone
+ */
+async function m43bResume(bus, step = () => {}) {
+  if (!m43bLeftRunning) return null;
+  m43bLeftRunning = false;
+  const link = m43bFast().link(bus, {
+    onStep: step,
+    parity: 'none',
+    wholeChip: true,
+  });
+  const hello = await link.resume();
+  m43bLeftRunning = !!hello && hello[5] === 1;
+  return m43bLeftRunning ? link : null;
+}
+
+/**
+ * Whether the DME is still in boot mode after a read or write.
+ * @param {object} bus
+ * @returns {Promise<boolean>}
+ */
+async function m43bStillRunning(bus) {
+  if (!m43bLeftRunning) return false;
+  const s = m43bSession(bus, () => {});
+  try {
+    return !!(await m43bResume(bus));
+  } finally {
+    await s.leave();
+  }
+}
+
+/**
  * The fast flasher's link: the one left running if it still answers,
  * otherwise a new one after a boot-mode power-up.
  * @param {object} s - a session, not opened yet
@@ -338,17 +372,10 @@ let m43bLeftRunning = false;
  */
 async function m43bFlasher(s, bus, blob, step, powerOn) {
   if (m43bLeftRunning) {
-    m43bLeftRunning = false;
     step('Checking whether the DME is still in boot mode');
-    const link = m43bFast().link(bus, {
-      onStep: step,
-      parity: 'none',
-      wholeChip: true,
-    });
-    const hello = await link.resume();
-    if (hello && hello[5] === 1) {
+    const link = await m43bResume(bus, step);
+    if (link) {
       step('Still in boot mode, carrying on');
-      m43bLeftRunning = true;
       return link;
     }
     step('The DME has left boot mode');
@@ -520,8 +547,9 @@ async function m43bWriteAll(bus, blob, image, o = {}) {
 }
 
 const ms43BootMode = {
-  /** Whether the next read or write can try without a new power-up. */
+  /** Whether the last read or write left the DME in boot mode. */
   leftRunning: () => m43bLeftRunning,
+  stillRunning: m43bStillRunning,
   readAll: m43bReadAll,
   writeAll: m43bWriteAll,
   bootLooksGood: m43bBootLooksGood,

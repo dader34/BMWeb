@@ -14,9 +14,8 @@ async function fbDmeFastFlashTune() {
     operation: 'fast-flash-tune',
     what: 'calibration',
     confirm:
-      'Fast Flash Tune resets the DME into its fast flasher and rewrites the calibration sector (compressed).\n\n' +
-      'Keep the ignition on, a charger on the battery and the cable plugged in until it has finished. ' +
-      'An interrupted write leaves the calibration without its valid marks, and the DME stays in the flasher until a flash completes.\n\n' +
+      'Rewrites the tune.\n\n' +
+      'Keep the ignition on, a charger on the battery and the cable plugged in.\n\n' +
       'Write the tune?',
     note: `DME ${d.ident.hwRef} / prog ${d.ident.progRef} / fast flasher${d.flashName ? ` / file ${d.flashName}` : ''}`,
     async prepare() {
@@ -48,9 +47,7 @@ async function fbDmeFastRead() {
     operation: 'fast-read',
     what: 'read',
     noFasterLine: !full,
-    confirm:
-      `Read DME goes through the fast flasher: the DME restarts into it, ${full ? 'the 1 MB external flash and the 448 KB MPC are' : 'the tune is'} read, and it restarts on its program. Nothing is written. Engine off.\n\n` +
-      'Read the DME?',
+    confirm: `Read the ${full ? 'external flash and MPC' : 'tune'}? Engine off.`,
     note: `DME ${d.ident.hwRef} / prog ${d.ident.progRef} / ${fastFlasher.describe(d.fastFlasher)} / fast read, ${full ? 'full' : 'tune'}`,
     push: async (client, cb) => {
       const t0 = Date.now();
@@ -280,7 +277,7 @@ async function fbDmeFastProbe(client, ui) {
   } catch (e) {
     flashLog.note(`Probe: 13-byte HELLO failed: ${e.message}`);
     throw new Error(
-      `The flasher answered a short HELLO but not one padded to 13 bytes (${e.message}): it loses longer frames. Nothing was written.`,
+      `The flasher answers short messages but not longer ones (${e.message}). Nothing was written.`,
       { cause: e }
     );
   }
@@ -297,7 +294,7 @@ async function fbDmeFastProbe(client, ui) {
         `Probe: QUERY over ${len} bytes failed after ${Date.now() - t0} ms: ${e.message}`
       );
       throw new Error(
-        `The flasher answered a 13-byte HELLO but not a CRC over ${len} bytes (${e.message}): long frames get through, the QUERY handling is the fault. Nothing was written.`,
+        `The flasher did not answer a checksum request over ${len} bytes (${e.message}). Nothing was written.`,
         { cause: e }
       );
     }
@@ -448,7 +445,7 @@ async function fbDmeFastPushWithResume(client, ui, push) {
       flashLog.note(`The flasher did not answer a HELLO: ${e2.message}`);
       throw new Error(
         fbDmeResumes()
-          ? 'The fast flash stopped. Switch the ignition on, Identify, and run the same fast flash again. It continues where it stopped.'
+          ? 'The fast flash stopped. Switch the ignition on, Identify, and run it again to continue.'
           : 'The fast flash stopped. Run it again. If Identify shows "program missing", use Flash Program instead.',
         { cause: e2 }
       );
@@ -606,8 +603,8 @@ async function fbDmeLeaveFastFlasher(title) {
   // Confirm: the restart gives up a resumable push.
   if (
     !(await fbConfirm(
-      `The DME is in its fast flasher, and ${title} here goes through the stock loader.\n\n` +
-        'The flasher will be told to restart the DME first. A fast flash that was cut short can then no longer be resumed -- the stock flash writes everything again.\n\n' +
+      `The DME is in its fast flasher and has to restart first.\n\n` +
+        'An interrupted fast flash cannot be resumed after that.\n\n' +
         `Restart the DME and go on with ${title}?`,
       title
     ))
@@ -657,7 +654,7 @@ async function fbDmeLeaveFastFlasher(title) {
   if (d.ident && d.ident.inFlasher) {
     fbSetStatus(`${title}: the DME is still in its fast flasher`);
     await fbMessage(
-      'The DME did not leave its fast flasher.\n\nTurn "Use the fast flasher" back on and run the fast flash again (it resumes where it stopped), or pull the DME main relay for a few seconds and identify again.',
+      'The DME did not leave its fast flasher.\n\nTurn "Use the fast flasher" back on and run the fast flash again, or pull the DME main relay for a few seconds and identify again.',
       title
     );
     return false;
@@ -790,7 +787,7 @@ async function fbDmeEnterFastFlasher(owner, ui, opts = {}) {
     } catch (e) {
       claim.release();
       throw new Error(
-        `The DME did not answer the reset request (${e.message}). If a fast flash was just tried, the DME may be waiting in the flasher: switch the ignition off for ten seconds and back on, then Identify. Nothing was written.`,
+        `The DME did not reset (${e.message}). Nothing was written. Switch the ignition off for 10 seconds and back on, then Identify.`,
         {
           cause: e,
         }
@@ -891,7 +888,7 @@ function fbDmeNoteLine(line) {
 async function fbDmeEnterAtKeyOn(owner, ui) {
   if (
     !(await fbConfirm(
-      'The reset did not reach the fast flasher. It can also be entered at key-on: BMWeb holds the K-line low, you switch the ignition OFF, wait 10 seconds, and switch it back ON (engine off), then press OK.\n\nTry that now?',
+      'The reset did not reach the fast flasher. It can also be started by switching the ignition off and on.\n\nTry that now?',
       owner
     ))
   )
@@ -902,7 +899,7 @@ async function fbDmeEnterAtKeyOn(owner, ui) {
     onStep: (what) => ui.stage(what),
   });
   const holdUntil = fbMessage(
-    'The K-line is held low now.\n\n1. Switch the ignition OFF.\n2. Wait 10 seconds.\n3. Switch the ignition ON (do not start the engine).\n4. Press OK.',
+    '1. Switch the ignition OFF.\n2. Wait 10 seconds.\n3. Switch the ignition ON (do not start the engine).\n4. Press OK.',
     owner
   ).then(() => new Promise((r) => setTimeout(r, 1500)));
   fbDmeSetFastLive(true);
@@ -925,7 +922,7 @@ async function fbDmeEnterAtKeyOn(owner, ui) {
     claim.release();
     flashLog.note(`Key-on entry missed: ${e.message}`);
     throw new Error(
-      `The fast flasher did not answer at key-on either (${e.message}). Nothing was written. Switch the ignition off for ten seconds and back on, then Identify: the DME starts its program again.`,
+      `The fast flasher did not answer (${e.message}). Nothing was written. Switch the ignition off for 10 seconds and back on, then Identify.`,
       { cause: e }
     );
   }
@@ -961,7 +958,7 @@ async function fbDmeFastCableOk(title) {
     !webBus.port.setSignals
   ) {
     await fbMessage(
-      `${title} needs a cable with a break line (a Web Serial port or a gateway). The macOS bridge cannot hold the line for the reset trigger.`,
+      `${title} needs a Web Serial cable or a gateway. It does not work through the macOS bridge.`,
       title
     );
     return false;
@@ -1022,7 +1019,7 @@ async function fbDmeFastFlashProgram(opts = {}) {
     confirm:
       `${fbDmeProgramLead(true)}\n\n` +
       `${fbDmeProgramTuneNote(hasCal)}\n\n` +
-      'Keep the ignition on, a charger on the battery and the cable plugged in until it has finished. An interrupted write leaves the program without its valid marks, and the DME stays in the flasher until a flash completes.\n\n' +
+      'Keep the ignition on, a charger on the battery and the cable plugged in.\n\n' +
       'Write the program?',
     note: `DME ${d.ident.hwRef} / prog ${progRef || '(unreadable)'} / ${opts.enter ? 'one-click (selector-5 grant)' : fastFlasher.describe(d.fastFlasher)}${d.flashName ? ` / ${d.flashName}` : ''}${d.mpcName && d.mpcName !== d.flashName ? ` + ${d.mpcName}` : ''}`,
     prepare: async () => {

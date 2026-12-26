@@ -240,13 +240,15 @@ function fakeDme() {
       () => {},
       async () => void steps++
     );
-  assert.strictEqual(ms42BootMode.leftRunning(), false);
   assert.strictEqual((await read())[0x7ffff], 0x5a);
-  assert.strictEqual(ms42BootMode.leftRunning(), true);
   await read();
   assert.deepStrictEqual([steps, dme2.starts, dme2.reads], [1, 1, 512]);
   n++;
+  assert.strictEqual(await ms42BootMode.stillRunning(dme2), true);
+  await read();
+  assert.strictEqual(steps, 1);
   dme2.power();
+  assert.strictEqual(await ms42BootMode.stillRunning(dme2), false);
   await read();
   assert.deepStrictEqual([steps, dme2.starts], [2, 2]);
   n++;

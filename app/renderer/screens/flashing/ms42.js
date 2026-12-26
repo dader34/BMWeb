@@ -476,7 +476,7 @@ async function fbMs42WriteIsn() {
     fromDump: fbMs42IsnFromDump,
     text: (v) => `${v.slice(0, 2)} ${v.slice(2)}`,
     dumpWhere: 'no ISN at 0x3EDE',
-    body: `<p>Writes this ISN into the DME. Keep the ignition on and the cable plugged in until it finishes.</p>`,
+    body: `<p>Writes this ISN into the DME. Keep the ignition on and the cable plugged in.</p>`,
   });
   if (isn === null) {
     flashLog.note('Write ISN not confirmed: nothing was sent to the car');
@@ -493,7 +493,7 @@ async function fbMs42WriteIsn() {
 /** Virginize: blanks the DME's ISN. */
 async function fbMs42Virginize() {
   const ok = await fbConfirm(
-    "Wipes the DME's ISN through the fast flasher. The program and tune are kept.\n\nThe car will not start until the DME is paired with the EWS again, unless it is EWS-deleted.\n\nKeep the ignition on, a charger connected and the cable plugged in until it finishes.\n\nVirginize the DME?",
+    "Wipes the ISN. The car won't start until it's paired with the EWS again, unless it's EWS-deleted.\n\nKeep the ignition on, a charger on the battery and the cable plugged in.\n\nVirginize the DME?",
     'Virginize'
   );
   if (!ok) {
@@ -512,7 +512,7 @@ async function fbMs42Virginize() {
 async function fbMs42SyncEws() {
   if (!fbState.ms42.identified) return;
   const ok = await fbConfirm(
-    "Syncs the EWS start value with the DME. Key on, engine off. The DME's ISN must already match the EWS's.\n\nSync the EWS to the DME?",
+    "Sync the EWS to the DME? Key on, engine off.\n\nThe DME's ISN must already match the EWS's.",
     'Sync EWS'
   );
   if (!ok) {
@@ -637,7 +637,7 @@ async function fbMs42StockFlash(full) {
     full ? 'Flash Program (DME)' : 'Flash Tune (DME calibration)',
     full ? 'Flash a selected full binary.' : '',
     full
-      ? 'The full binary carries a tune as well: the tune inside it is flashed along with the program, replacing the one on the DME.'
+      ? 'The tune in this file is flashed too, replacing the one on the DME.'
       : ''
   );
   if (!ok) {
@@ -765,7 +765,7 @@ async function fbMs42FastRead() {
   const full = m.fullBin;
   if (
     !(await fbConfirm(
-      `${fbMs42ReadTitle()} goes through the fast flasher: the DME restarts into it, ${full ? 'the whole 512 KB flash is' : 'the tune is'} read, and it restarts on its program. Nothing is written. Engine off.\n\nRead it?`,
+      `Read the ${full ? 'full flash' : 'tune'}? Engine off.`,
       fbMs42ReadTitle()
     ))
   ) {
@@ -801,13 +801,12 @@ async function fbMs42FastFlash(full) {
   const title = full ? 'Fast Flash Program' : 'Fast Flash Tune';
   if (!m.identified || !m.file) return;
   const lead = full
-    ? 'Fast Flash Program restarts the DME into the fast flasher and rewrites the program and the calibration. The boot block is not touched.\n\n'
-    : 'Fast Flash Tune restarts the DME into the fast flasher and rewrites the calibration sector.\n\n';
+    ? 'Rewrites the program and tune.\n\n'
+    : 'Rewrites the tune.\n\n';
   if (
     !(await fbConfirm(
       lead +
-        'Keep the ignition on, a charger on the battery and the cable plugged in until it has finished. ' +
-        'An interrupted write leaves the DME unable to start until a flash completes.\n\n' +
+        'Keep the ignition on and the cable plugged in.\n\n' +
         (full ? 'Write the program?' : 'Write the tune?'),
       title
     ))
@@ -858,7 +857,7 @@ async function fbMs42BootPark() {
   if (fbState.running) return;
   const title = 'Park in Boot Block';
   const yes = await fbConfirm(
-    "This programs one word in the DME's flash: the first word of the program's start mark becomes zero. The DME then stays in its boot block at power-up until Flash Program has rewritten the program.\n\nGo on?",
+    "The DME will stay in its boot block and answer Identify, but won't run until you flash it again.\n\nPark it?",
     title
   );
   if (!yes || !(await fbEnsureCable())) return;
@@ -917,13 +916,7 @@ async function fbMs42BootRead() {
       }
     );
     fbSaveBytes('ms42-boot-mode-read.bin', data);
-    fbSetStatus(
-      `${title}: saved ms42-boot-mode-read.bin, nothing was written.${
-        ms42BootMode.leftRunning()
-          ? ' The DME is still in boot mode: you can go straight on to Boot Mode Write.'
-          : ''
-      }`
-    );
+    fbSetStatus(`${title}: saved ms42-boot-mode-read.bin`);
   } catch (e) {
     fbSetStatus(`${title} failed: ${fbDescribeError(e)}`);
   } finally {
@@ -956,7 +949,7 @@ async function fbMs42BootWrite() {
     return fbMessage(`${fbDescribeError(e)}\n\nNothing was sent.`, title);
   }
   const yes = await fbConfirm(
-    `Erases and rewrites the DME's program and tune with ${file.name}, in boot mode on the bench.\n\nKeep the power on and the cable plugged in until it finishes.\n\nGo on?`,
+    `Write ${file.name} over the DME's program and tune?\n\nKeep the power on and the cable plugged in.`,
     title
   );
   if (!yes || !(await fbEnsureCable())) return;
@@ -982,7 +975,7 @@ async function fbMs42BootWrite() {
             boot.damaged
               ? "The DME's boot block is damaged."
               : "The DME's boot block is intact, and differs from the file's."
-          } It was saved as ms42-boot-block-before.bin.\n\nRewriting it also replaces the DME's ISN and stored data with the file's.\n\nYes rewrites the boot block too. No writes only the program and tune.`,
+          } It was saved as ms42-boot-block-before.bin.\n\nRewrite it too? This also replaces the ISN and stored data with the file's.\n\nNo writes only the program and tune.`,
           title
         ),
     });
@@ -995,7 +988,7 @@ async function fbMs42BootWrite() {
         }`
       );
     fbSetStatus(
-      `${title} successful in ${secs}s. The DME is still in boot mode for another read or write. When you are done, switch it off and on without the boot pin, then Identify.`
+      `${title} successful in ${secs}s. The DME is still in boot mode for another read or write.`
     );
   } catch (e) {
     fbSetStatus(`${title} failed: ${fbDescribeError(e)}`);

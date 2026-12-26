@@ -1893,14 +1893,14 @@ const be32 = (b, at) =>
         d && d.hooked && !d.ours && !d.ready && !d.supported,
         `v${other} is not used`
       );
-      assert.throws(() => fastFlasher.assertReady(d), /left alone/);
+      assert.throws(() => fastFlasher.assertReady(d), /too old to use/);
     }
     const orphan = fastFlasher.parseDetection(
       hook(fastFlasher.STOCK_HOOK),
       stamp
     );
     assert(orphan && !orphan.hooked && !orphan.ready);
-    assert.throws(() => fastFlasher.assertReady(orphan), /no longer leads/);
+    assert.throws(() => fastFlasher.assertReady(orphan), /switched off/);
     // AIF flag (bit 1) counts only on this build
     const aifBody = Buffer.from(stamp);
     aifBody[7] = 0x03;

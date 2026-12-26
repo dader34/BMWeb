@@ -111,12 +111,12 @@ const fastFlasher = {
     // the bootloader takes the installed flasher's place
     if (det.bootLoader) return 'Fast flasher present';
     if (det.notRunning)
-      return `Fast flasher found, but the DME is not running its program (${det.notRunning}), so the flasher cannot be reached. Run a full Flash Program (or Install fast flasher) to finish the DME first.`;
+      return `Fast flasher found, but the DME is not running its program (${det.notRunning}). Run a full Flash Program first.`;
     // the bootloader installer, switched off once it has run
     if (det.lateOff)
       return 'Bootloader installer in the program, switched off: the DME starts normally (the next program flash removes it)';
     if (!det.hooked)
-      return 'Fast flasher body found, but the reset word at MPC 0x8 no longer leads to it (the internal flash was rewritten whole). Bootstrap again to use it.';
+      return 'The fast flasher is there but switched off. Install it again to use it.';
     return 'Fast flasher present';
   },
 
@@ -132,7 +132,7 @@ const fastFlasher = {
     // describe() does not say that the version is wrong
     if (det.hooked && !det.ours)
       throw new Error(
-        "The fast flasher in this DME's program is an older version this build cannot use; it is left alone (the next Fast Flash Program removes it)."
+        'The fast flasher on this DME is too old to use. The next Fast Flash Program removes it.'
       );
     if (!det.ready) throw new Error(fastFlasher.describe(det));
   },

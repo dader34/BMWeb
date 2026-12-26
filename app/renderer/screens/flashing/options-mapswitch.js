@@ -355,7 +355,7 @@ async function fbMsSend() {
   }
   if (
     !(await fbConfirm(
-      "Flashing this rewrites the DME's internal flash. If it does not boot, it cannot be recovered over the diagnostic port. Keep a full read of the car first.\n\nLoad it?",
+      "Flashing this rewrites the internal flash. If it doesn't boot, it can't be recovered over the diagnostic port. Take a full read first.\n\nLoad it?",
       'Map Switch'
     ))
   ) {

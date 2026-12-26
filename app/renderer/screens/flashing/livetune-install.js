@@ -86,7 +86,7 @@ async function fbLtInstall() {
     default: 'the default choice',
   }[pool.from];
   const ok = await fbConfirm(
-    `Writes the loaded pair as a ${fast ? 'Fast Flash Program' : 'Flash Program'} with the live tune program in it. ${pool.pool.length} single values get RAM of their own (${which}). Keep the ignition on, a charger on the battery and the cable plugged in until it has finished.\n\nInstall live tune?`,
+    `Writes the loaded pair as a ${fast ? 'Fast Flash Program' : 'Flash Program'} with live tune added.\n\nKeep the ignition on, a charger on the battery and the cable plugged in.\n\nInstall live tune?`,
     'Install live tune'
   );
   if (!ok) {
