@@ -86,6 +86,8 @@ assert.strictEqual(
   false
 );
 assert.strictEqual(ms42Fast.isn(new Array(6).fill(0xff)).blank, true);
+// an MS43 stores its ISN the same way
+assert.ok(ms42Fast.isn([0xf9, 0xd3, 6, 0xd3, 0xf9, 0x2c]).consistent);
 ok('an ISN is shown as stored, with blank and disagreeing copies told apart');
 
 console.log(`\n${n} checks passed`);

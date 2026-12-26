@@ -23,7 +23,7 @@ const M43E_PROGRAMS = {
   ],
 };
 
-/** The DME's ISN: 6 bytes in the boot block; all FF when unpaired. */
+/** The DME's ISN: 6 bytes in the boot block, stored as on the MS42; all FF when unpaired. */
 const M43E_ISN_AT = 0x3ed4;
 const M43E_ISN_LEN = 6;
 
@@ -76,14 +76,6 @@ function m43eApply(image) {
   return out;
 }
 
-/** @returns {string} The ISN as spaced hex, or '' when blank. */
-function m43eIsnText(six) {
-  if (six.every((b) => b === 0xff)) return '';
-  return Array.from(six, (b) =>
-    b.toString(16).padStart(2, '0').toUpperCase()
-  ).join(' ');
-}
-
 const ms43Ews = {
   PROGRAMS: M43E_PROGRAMS,
   ISN_AT: M43E_ISN_AT,
@@ -92,7 +84,6 @@ const ms43Ews = {
   state: m43eState,
   blocked: m43eBlocked,
   apply: m43eApply,
-  isnText: m43eIsnText,
 };
 
 if (typeof module !== 'undefined' && module.exports)

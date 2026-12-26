@@ -128,13 +128,6 @@ for (const [version, sites] of Object.entries(ms43Ews.PROGRAMS)) {
   ok(`${version}: another program or half-patched bytes are refused`);
 }
 
-assert.strictEqual(ms43Ews.isnText(new Uint8Array(6).fill(0xff)), '');
-assert.strictEqual(
-  ms43Ews.isnText(Uint8Array.from([0xf9, 0xd3, 6, 0xd3, 0xf9, 0x2c])),
-  'F9 D3 06 D3 F9 2C'
-);
-ok('a blank ISN reads as blank');
-
 // ISN sector rewrites stay inside the immobilizer data
 const sec = new Uint8Array(0x4000).fill(0x11);
 for (const at of [0, 4, 8, 12]) sec[at] = 0xfa;

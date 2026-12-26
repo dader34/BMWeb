@@ -1,7 +1,6 @@
 // MS43 side of the DME in Flashing: found by Identify's DME sweep, then read
 // and written the stock way (as WinKFP does) or through the fast flasher
 // started in RAM, as the "Use the fast flasher" setting says.
-// - Rewriting the boot block's ISN sector runs on the MS43 emulator only.
 /* exported fbMs43BootWrite, fbMs43FreshState, fbMs43PanelHtml, fbMs43Wire, fbMs43Refresh, fbMs43Sweep, fbMs43EwsBlocked, fbMs43Guard, fbMs43ReadIsn, fbMs43WriteIsn, fbMs43Virginize, fbMs43SyncEws, fbMs43ReadEeprom, fbMs43BootPark, fbMs43BootRead */
 
 /** SGBD the MS43 identifies through. */
@@ -117,11 +116,15 @@ async function fbMs43ReadIsn() {
     (await ms43Stock.read(ms43Ews.ISN_AT, ms43Ews.ISN_LEN, {
       onTrace: (t) => flashLog.trace(t),
     }));
-  const isn = ms43Ews.isnText(six);
-  fbLog(`MS43 ISN at 0x${ms43Ews.ISN_AT.toString(16)}: ${isn || 'blank'}`);
-  fbSetStatus(
-    isn ? `ISN: ${isn}` : 'ISN: blank. The DME is not paired to an EWS.'
+  const isn = ms42Fast.isn(six);
+  const two = isn.text.slice(0, 5);
+  fbLog(
+    `MS43 ISN at 0x${ms43Ews.ISN_AT.toString(16)}: ${isn.blank ? 'blank' : isn.consistent ? two : isn.text}`
   );
+  if (isn.blank) fbSetStatus('ISN: blank. The DME is not paired to an EWS.');
+  else if (!isn.consistent)
+    fbSetStatus(`ISN bytes: ${isn.text}. Its stored copies do not agree.`);
+  else fbSetStatus(`ISN: ${two}`);
 }
 
 /**
@@ -285,16 +288,6 @@ async function fbMs43IdentifyAgain() {
   if (status) fbSetStatus(status);
 }
 
-/**
- * Why a rewrite of the boot block's ISN sector may not run here, or null.
- * @returns {?string}
- */
-function fbMs43IsnWriteBlocked() {
-  const device = webBus && webBus.port && webBus.port.device;
-  if (device === 'ms43-emu') return null;
-  return 'This erases part of the boot block, so it only works on the MS43 emulator.';
-}
-
 /** Session-log line naming the car and the file. */
 function fbMs43Note(route) {
   const m = fbState.ms43;
@@ -393,12 +386,14 @@ function fbMs43ConfirmFlash(label, lead, note) {
 }
 
 // ---- ISN ----
-/** @returns {?string} The ISN in a full read or a boot block dump, as 12 hex digits. */
+/** @returns {?string} The ISN in a full read or a boot block dump, as 4 hex digits. */
 function fbMs43IsnFromDump(bytes) {
   const at = ms43Ews.ISN_AT;
   if (bytes.length < at + ms43Ews.ISN_LEN) return null;
-  const isn = ms43Ews.isnText(bytes.subarray(at, at + ms43Ews.ISN_LEN));
-  return isn ? isn.replace(/ /g, '') : null;
+  const isn = ms42Fast.isn(bytes.subarray(at, at + ms43Ews.ISN_LEN));
+  return isn.blank || !isn.consistent
+    ? null
+    : isn.text.replace(/ /g, '').slice(0, 4);
 }
 
 /**
@@ -444,14 +439,12 @@ async function fbMs43IsnRewrite(title, operation, change) {
 
 /** Write ISN: asks for the car's ISN, then writes it into the DME. */
 async function fbMs43WriteIsn() {
-  const blocked = fbMs43IsnWriteBlocked();
-  if (blocked) return fbMessage(blocked, 'Write ISN');
   const isn = await fbIsnPrompt({
     title: 'Write ISN',
     action: 'Write',
-    digits: 12,
+    digits: 4,
     fromDump: fbMs43IsnFromDump,
-    text: (v) => v.match(/../g).join(' '),
+    text: (v) => `${v.slice(0, 2)} ${v.slice(2)}`,
     dumpWhere: 'no ISN at 0x3ED4',
     body: `<p>Writes this ISN into the DME. Keep the ignition on and the cable plugged in.</p>`,
   });
@@ -459,7 +452,7 @@ async function fbMs43WriteIsn() {
     flashLog.note('Write ISN not confirmed: nothing was sent to the car');
     return;
   }
-  const bytes = Uint8Array.from(isn.match(/../g), (h) => parseInt(h, 16));
+  const bytes = fbMs42IsnBytes(isn);
   await fbMs43Guard('Write ISN', () =>
     fbMs43IsnRewrite('Write ISN', 'isn-write', (sector) =>
       sector.set(bytes, ms43Ews.ISN_AT)
@@ -469,8 +462,6 @@ async function fbMs43WriteIsn() {
 
 /** Virginize: blanks the DME's immobilizer data. */
 async function fbMs43Virginize() {
-  const blocked = fbMs43IsnWriteBlocked();
-  if (blocked) return fbMessage(blocked, 'Virginize');
   const ok = await fbConfirm(
     "Wipes the ISN and the other immobilizer data. The car won't start until it's paired with the EWS again, unless it's EWS-deleted.\n\nKeep the ignition on, a charger on the battery and the cable plugged in.\n\nVirginize the DME?",
     'Virginize'
