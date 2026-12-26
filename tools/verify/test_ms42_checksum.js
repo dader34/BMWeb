@@ -101,4 +101,32 @@ assert.throws(() => ms42Checksum.fixCal(new Uint8Array(0x8000)), /64 KB/);
 assert.throws(() => ms42Checksum.fixFull(new Uint8Array(0x10000)), /512 KB/);
 ok('an unknown layout is refused, not guessed');
 
+// EWS delete on a synthetic image
+const { ms42Ews } = require('../../app/renderer/core/flash/ms42-ews.js');
+const ewsImage = (version) => {
+  const img = Uint8Array.from(full);
+  img.set(Buffer.from(version), ms42Ews.VERSION_AT);
+  for (const s of ms42Ews.SITES) img.set(Buffer.from(s.stock, 'hex'), s.at);
+  return img;
+};
+const stock = ewsImage('0110C6');
+const deleted = ms42Ews.apply(stock);
+assert.strictEqual(ms42Ews.state(stock), 'stock');
+assert.strictEqual(ms42Ews.state(deleted), 'deleted');
+for (let i = 0; i < stock.length; i++)
+  if (stock[i] !== deleted[i])
+    assert.ok(
+      ms42Ews.SITES.some((s) => i >= s.at && i < s.at + s.stock.length / 2)
+    );
+const sent = ms42Checksum.fixFull(deleted);
+assert.strictEqual(ms42Checksum.programValid(sent), true);
+assert.strictEqual(ms42Ews.state(sent), 'deleted');
+ok('the EWS delete changes only its own bytes and the checksums follow');
+
+assert.throws(() => ms42Ews.apply(ewsImage('0110AD')), /0110AD/);
+const half = Uint8Array.from(stock);
+half[0x481a4] = 0;
+assert.throws(() => ms42Ews.apply(half), /neither stock nor deleted/);
+ok('the EWS delete refuses another program or half-patched bytes');
+
 console.log(`\ntest_ms42_checksum: ${n} checks passed`);

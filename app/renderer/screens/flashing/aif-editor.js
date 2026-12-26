@@ -1,12 +1,12 @@
-// Programming log (AIF) editor page for an identified MS45.1, via the fast
-// flasher. Localhost only.
+// Programming log (AIF) editor page for an identified MS42, MS43 or MS45,
+// via the fast flasher.
 //
 // - Readers stop at the first slot starting 0xFF.
 // - Edits that only clear bits are written over the slot; others rewrite
 //   the whole boot area.
 /* exported fbAifEdShow, fbAifEdPageHtml, fbAifEdReadLoader, fbAifEdAvailable */
 
-/** Log location on the external chip. */
+/** The MS45's log location on the external chip. */
 const FB_AIF_ED_START = 0x1fb34;
 const FB_AIF_ED_END = 0x20000;
 const FB_AIF_ED_LEN = FB_AIF_ED_END - FB_AIF_ED_START;
@@ -15,10 +15,10 @@ const FB_AIF_ED_SLOT = 64;
 const FB_AIF_ED_SLOTS = 14;
 const FB_AIF_ED_BOOT = 0x8000;
 
-/** A slot's fields, as the ECU description file reads them. */
+/** An MS45 slot's fields, as the ECU description file reads them. */
 const FB_AIF_ED_FIELDS = [
   { key: 'vin', label: 'Vehicle identification no.', kind: 'vin' },
-  { key: 'date', label: 'Programming date', kind: 'date', at: 9 },
+  { key: 'date', label: 'Programming date', kind: 'date', at: 9, len: 3 },
   {
     key: 'zb',
     label: 'Assembly no.',
@@ -74,6 +74,82 @@ const FB_AIF_ED_VIN_SHORT = 1;
 const FB_AIF_ED_VIN_HEAD = 0x33;
 const FB_AIF_ED_KM_STEP = 600;
 
+/** An MS42 or MS43 slot's fields, packed as in the GS20's log. */
+const FB_AIF_ED_PACKED_FIELDS = [
+  {
+    key: 'vin',
+    label: 'Vehicle identification no.',
+    kind: 'vin6',
+    at: 0,
+    len: 13,
+  },
+  { key: 'date', label: 'Programming date', kind: 'date16', at: 0x0e, len: 2 },
+  { key: 'zb', label: 'Assembly no.', kind: 'number', at: 0x1b, len: 3 },
+  {
+    key: 'sw',
+    label: 'Calibration dataset no.',
+    kind: 'number',
+    at: 0x11,
+    len: 3,
+  },
+  { key: 'index', label: 'Change index', kind: 'index', at: 0x14, len: 2 },
+  { key: 'office', label: 'Office no.', kind: 'number', at: 0x17, len: 3 },
+  { key: 'dealer', label: 'Dealer no.', kind: 'number', at: 0x25, len: 2 },
+  {
+    key: 'tester',
+    label: 'Tester no.',
+    kind: 'text',
+    at: 0x1f,
+    len: 5,
+    pad: 0x20,
+  },
+  { key: 'km', label: 'Mileage (km)', kind: 'km', at: 0x28 },
+  {
+    key: 'prog',
+    label: 'Program reference',
+    kind: 'hex',
+    at: 0x2a,
+    len: 3,
+  },
+];
+
+const FB_AIF_ED_MS45 = {
+  key: 'ms45',
+  start: FB_AIF_ED_START,
+  len: FB_AIF_ED_LEN,
+  slot: FB_AIF_ED_SLOT,
+  slots: FB_AIF_ED_SLOTS,
+  fields: FB_AIF_ED_FIELDS,
+  chip: 'ext ',
+};
+
+/** The MS42's or MS43's log, in the boot block's first sector. */
+const fbAifEdPacked = (key, start) => ({
+  key,
+  start,
+  len: 14 * 46,
+  slot: 46,
+  slots: 14,
+  fields: FB_AIF_ED_PACKED_FIELDS,
+  chip: '',
+  packed: true,
+});
+const FB_AIF_ED_MS42 = fbAifEdPacked('ms42', 0x3c4a);
+const FB_AIF_ED_MS43 = fbAifEdPacked('ms43', 0x3c40);
+
+/** The open module's log layout. */
+function fbAifEdLayout() {
+  if (fbState.module === 'ms42') return FB_AIF_ED_MS42;
+  if (fbState.module === 'ms43') return FB_AIF_ED_MS43;
+  return FB_AIF_ED_MS45;
+}
+
+/** The open module's identity, for file names and log lines. */
+function fbAifEdIdent() {
+  const l = fbAifEdLayout();
+  return (l.packed ? fbState[l.key] : fbState.dme).ident;
+}
+
 /** Bytes a field covers, as [offset, length] runs. */
 function fbAifEdRuns(f) {
   if (f.kind === 'vin')
@@ -81,7 +157,6 @@ function fbAifEdRuns(f) {
       [FB_AIF_ED_VIN_SHORT, 7],
       [FB_AIF_ED_VIN_HEAD, 10],
     ];
-  if (f.kind === 'date') return [[f.at, 3]];
   if (f.kind === 'km') return [[f.at, 1]];
   return [[f.at, f.len]];
 }
@@ -100,7 +175,7 @@ function fbAifEdFieldClass(slot, old, f) {
 
 /** @param {string} key @returns {object} */
 function fbAifEdFieldDef(key) {
-  return FB_AIF_ED_FIELDS.find((f) => f.key === key);
+  return fbAifEdLayout().fields.find((f) => f.key === key);
 }
 
 /** Write kinds, worst first. */
@@ -116,10 +191,12 @@ const FB_AIF_ED_CLASS = {
   same: { label: '', title: 'Unchanged' },
 };
 
-/** Editor state, kept across visits. */
+/** Editor state of the open module, kept across visits. */
 function fbAifEd() {
-  if (!fbState.aifEd)
-    fbState.aifEd = {
+  const { key } = fbAifEdLayout();
+  if (!fbState.aifEd) fbState.aifEd = {};
+  if (!fbState.aifEd[key])
+    fbState.aifEd[key] = {
       /** Log as read, or null. */
       base: null,
       /** Staged log. */
@@ -129,13 +206,18 @@ function fbAifEd() {
       sourceNote: '',
       sel: 0,
     };
-  return fbState.aifEd;
+  return fbState.aifEd[key];
 }
 
 // ---- model ----
-/** @param {Uint8Array} log @param {number} i @returns {Uint8Array} */
-function fbAifEdSlot(log, i) {
-  return log.subarray(i * FB_AIF_ED_SLOT, (i + 1) * FB_AIF_ED_SLOT);
+/**
+ * @param {Uint8Array} log
+ * @param {number} i
+ * @param {object} [layout]
+ * @returns {Uint8Array}
+ */
+function fbAifEdSlot(log, i, layout = fbAifEdLayout()) {
+  return log.subarray(i * layout.slot, (i + 1) * layout.slot);
 }
 
 /** @param {Uint8Array} b @returns {boolean} */
@@ -151,11 +233,12 @@ function fbAifEdSame(a, b) {
 /**
  * Number of slots before the first that starts 0xFF.
  * @param {Uint8Array} log
+ * @param {object} [layout]
  * @returns {number}
  */
-function fbAifEdUsed(log) {
+function fbAifEdUsed(log, layout = fbAifEdLayout()) {
   let n = 0;
-  while (n < FB_AIF_ED_SLOTS && fbAifEdSlot(log, n)[0] !== 0xff) n++;
+  while (n < layout.slots && fbAifEdSlot(log, n, layout)[0] !== 0xff) n++;
   return n;
 }
 
@@ -180,8 +263,117 @@ function fbAifEdBcd(x) {
   return x >> 4 < 10 && (x & 15) < 10 ? x.toString(16).padStart(2, '0') : null;
 }
 
+/** Bytes as spaced hex. */
+function fbAifEdHex(b) {
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0'))
+    .join(' ')
+    .toUpperCase();
+}
+
+/** A six-bit letter or digit, or null. */
+function fbAifEdSix(v) {
+  if (v < 10) return String(v);
+  return v < 36 ? String.fromCharCode(55 + v) : null;
+}
+
+/** A packed VIN: two zero bits, then 17 six-bit characters; null when it is not one. */
+function fbAifEdVin6(b) {
+  if (b[0] >> 6) return null;
+  let out = '';
+  for (let i = 0; i < 17; i++) {
+    const bit = 2 + 6 * i;
+    const pair = (b[bit >> 3] << 8) | (b[(bit >> 3) + 1] || 0);
+    const c = fbAifEdSix((pair >> (10 - (bit & 7))) & 63);
+    if (c === null) return null;
+    out += c;
+  }
+  return out;
+}
+
+/** A packed field's text; raw hex when it does not decode. */
+function fbAifEdPackedField(b, kind) {
+  if (b.every((x) => x === 0xff)) return '';
+  const v = b.reduce((a, x) => a * 256 + x, 0);
+  if (kind === 'number') return String(v);
+  if (kind === 'vin6') return fbAifEdVin6(b) || fbAifEdHex(b);
+  if (kind === 'date16') {
+    const [dd, mm, yy] = [v >> 11, (v >> 7) & 15, v & 127];
+    if (!dd || !mm || mm > 12 || yy > 99) return fbAifEdHex(b);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${p(dd)}.${p(mm)}.${yy >= 90 ? '19' : '20'}${p(yy)}`;
+  }
+  if (kind === 'index') {
+    // Letters are 10 to 35, digits their character code.
+    const c = [v >> 6, v & 63].map((x) =>
+      x >= 10 && x < 36
+        ? fbAifEdSix(x)
+        : x >= 0x30 && x < 0x3a
+          ? String.fromCharCode(x)
+          : null
+    );
+    return c.includes(null) ? fbAifEdHex(b) : c.join('');
+  }
+  return fbAifEdHex(b);
+}
+
+/**
+ * Encodes a packed field.
+ * @returns {string|null} error, or null
+ */
+function fbAifEdSetPacked(b, kind, t) {
+  const put = (v) => {
+    for (let i = b.length - 1; i >= 0; i--, v = Math.floor(v / 256))
+      b[i] = v & 255;
+    return null;
+  };
+  if (kind === 'number') {
+    const max = 256 ** b.length - 1;
+    if (!/^\d+$/.test(t)) return 'digits only';
+    return Number(t) > max ? `at most ${max}` : put(Number(t));
+  }
+  if (kind === 'date16') {
+    const d = fbAifEdDate(t);
+    if (typeof d === 'string') return d;
+    return put((d.dd << 11) | (d.mm << 7) | (d.yyyy % 100));
+  }
+  if (kind === 'index') {
+    const v = t.toUpperCase();
+    if (!/^[A-Z0-9]{2}$/.test(v)) return 'two letters or digits';
+    const [hi, lo] = Array.from(v, (c) =>
+      c >= 'A' ? c.charCodeAt(0) - 55 : c.charCodeAt(0)
+    );
+    return put((hi << 6) | lo);
+  }
+  if (kind === 'vin6') {
+    const v = t.toUpperCase();
+    if (!/^[A-Z0-9]{17}$/.test(v)) return '17 letters and digits';
+    let bits = '00';
+    for (const c of v) bits += parseInt(c, 36).toString(2).padStart(6, '0');
+    b.set(bits.match(/.{8}/g).map((x) => parseInt(x, 2)));
+    return null;
+  }
+  const hex = t.replace(/\s+/g, '');
+  if (!/^[0-9a-f]*$/i.test(hex) || hex.length !== 2 * b.length)
+    return `${b.length} hex bytes`;
+  return put(parseInt(hex, 16));
+}
+
+/** Reads DD.MM.YYYY. @returns {{dd: number, mm: number, yyyy: number}|string} the date, or an error */
+function fbAifEdDate(t) {
+  const m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(t);
+  if (!m) return 'DD.MM.YYYY';
+  const [dd, mm, yyyy] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (dd < 1 || dd > 31 || mm < 1 || mm > 12 || yyyy < 1990 || yyyy > 2089)
+    return 'not a date (1990-2089)';
+  return { dd, mm, yyyy };
+}
+
+const FB_AIF_ED_PACKED_KINDS = ['number', 'vin6', 'date16', 'index', 'hex'];
+
 /** @param {Uint8Array} slot @param {object} f @returns {string} */
 function fbAifEdField(slot, f) {
+  if (FB_AIF_ED_PACKED_KINDS.includes(f.kind))
+    return fbAifEdPackedField(slot.subarray(f.at, f.at + f.len), f.kind);
   if (f.kind === 'vin') {
     const head = fbAifEdAscii(
       slot.subarray(FB_AIF_ED_VIN_HEAD, FB_AIF_ED_VIN_HEAD + 10)
@@ -194,17 +386,11 @@ function fbAifEdField(slot, f) {
   if (f.kind === 'text') return fbAifEdAscii(slot.subarray(f.at, f.at + f.len));
   if (f.kind === 'km')
     return slot[f.at] === 0xff ? '' : String(slot[f.at] * FB_AIF_ED_KM_STEP);
-  const b = Array.from(
-    slot.subarray(f.at, f.at + (f.kind === 'date' ? 3 : f.len))
-  );
+  const b = Array.from(slot.subarray(f.at, f.at + f.len));
   if (b.every((x) => x === 0xff)) return '';
   const digits = b.map(fbAifEdBcd);
   // Not BCD: show raw bytes.
-  if (digits.includes(null))
-    return b
-      .map((x) => x.toString(16).padStart(2, '0'))
-      .join(' ')
-      .toUpperCase();
+  if (digits.includes(null)) return fbAifEdHex(b);
   if (f.kind === 'date') {
     const [yy, mm, dd] = digits;
     return `${dd}.${mm}.${Number(yy) >= 90 ? '19' : '20'}${yy}`;
@@ -221,6 +407,8 @@ function fbAifEdField(slot, f) {
  */
 function fbAifEdSetField(slot, f, text) {
   const t = text.trim();
+  if (FB_AIF_ED_PACKED_KINDS.includes(f.kind))
+    return fbAifEdSetPacked(slot.subarray(f.at, f.at + f.len), f.kind, t);
   if (f.kind === 'vin') {
     const v = t.toUpperCase();
     if (!/^[A-Z0-9]{7}$|^[A-Z0-9]{17}$/.test(v))
@@ -252,13 +440,10 @@ function fbAifEdSetField(slot, f, text) {
     return null;
   }
   if (f.kind === 'date') {
-    const m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(t);
-    if (!m) return 'DD.MM.YYYY';
-    const [dd, mm, yyyy] = [Number(m[1]), Number(m[2]), Number(m[3])];
-    if (dd < 1 || dd > 31 || mm < 1 || mm > 12 || yyyy < 1990 || yyyy > 2089)
-      return 'not a date (1990-2089)';
+    const d = fbAifEdDate(t);
+    if (typeof d === 'string') return d;
     const bcd = (n) => parseInt(String(n % 100).padStart(2, '0'), 16);
-    slot.set([bcd(yyyy), bcd(mm), bcd(dd)], f.at);
+    slot.set([bcd(d.yyyy), bcd(d.mm), bcd(d.dd)], f.at);
     return null;
   }
   if (!/^\d+$/.test(t)) return 'digits only';
@@ -290,16 +475,17 @@ function fbAifEdClassOf(i) {
 function fbAifEdPlan() {
   const s = fbAifEd();
   if (!s.base) return { path: 'none', slots: [] };
+  const l = fbAifEdLayout();
   const slots = [];
   let rewrite = false;
-  for (let i = 0; i < FB_AIF_ED_SLOTS; i++) {
+  for (let i = 0; i < l.slots; i++) {
     const c = fbAifEdClassOf(i);
     if (c === 'same') continue;
     slots.push(i);
     if (c === 'rewrite') rewrite = true;
   }
   // An import can change the area past the slots.
-  const tail = FB_AIF_ED_SLOTS * FB_AIF_ED_SLOT;
+  const tail = l.slots * l.slot;
   if (!fbAifEdSame(s.base.subarray(tail), s.edit.subarray(tail)))
     rewrite = true;
   return {
@@ -314,8 +500,10 @@ function fbAifEdPlan() {
  */
 function fbAifEdTemplate(log) {
   const used = fbAifEdUsed(log);
-  const b = new Uint8Array(FB_AIF_ED_SLOT).fill(0xff);
+  const l = fbAifEdLayout();
+  const b = new Uint8Array(l.slot).fill(0xff);
   if (used) b.set(fbAifEdSlot(log, used - 1));
+  else if (l.packed) b.fill(0x00);
   else {
     b[0] = 0x40; // '@'
     b[8] = 0x20;
@@ -340,7 +528,7 @@ function fbAifEdPageHtml() {
   return `
     <div class="fb-page fb-aif" id="fb-page-aif" hidden>
       <div class="fb-row">
-        <button class="btn" id="fb-aif-read" title="Reads the log through the fast flash bootloader and restarts the DME. Writes nothing.">Read from DME</button>
+        <button class="btn" id="fb-aif-read" title="Reads the log through the fast flasher and restarts the DME. Writes nothing.">Read from DME</button>
         <button class="btn" id="fb-aif-import">Import…</button>
         <button class="btn" id="fb-aif-export" disabled>Export</button>
         <span class="fb-aif-gap"></span>
@@ -362,6 +550,13 @@ function fbAifEdPageHtml() {
     </div>`;
 }
 
+/** Runs a DME action through the open module's own guard. */
+function fbAifEdGuard(title, fn) {
+  return fbAifEdLayout().packed
+    ? fbAifEdPackedKit().guard(title, fn)
+    : fbDmeGuard(title, fn, { autoEnter: true });
+}
+
 /** Wire the buttons once and paint the page. */
 function fbAifEdShow() {
   const page = fbEls['page-aif'];
@@ -373,7 +568,7 @@ function fbAifEdShow() {
   if (!page.dataset.wired) {
     page.dataset.wired = '1';
     fbEls['aif-read'].onclick = () =>
-      fbDmeGuard('Read AIF', fbAifEdRead, { autoEnter: true });
+      fbAifEdGuard('Read AIF', () => fbAifEdRead());
     fbEls['aif-import'].onclick = () => fbAifEdImport();
     fbEls['aif-export'].onclick = () => fbAifEdExport();
     fbEls['aif-revert'].onclick = () => {
@@ -388,9 +583,7 @@ function fbAifEdShow() {
     // Confirm before the guard starts the flasher.
     fbEls['aif-write'].onclick = async () => {
       if (fbState.running || !(await fbAifEdConfirmWrite())) return;
-      await fbDmeGuard('Write AIF', () => fbAifEdWrite(true), {
-        autoEnter: true,
-      });
+      await fbAifEdGuard('Write AIF', () => fbAifEdWrite(true));
     };
   }
   fbAifEdPaint();
@@ -538,9 +731,10 @@ function fbAifEdLoaderAsFlasher(have) {
   };
 }
 
-/** Whether the editor is offered: an identified MS45.1, or the dev UI. */
+/** Whether the editor is offered: an identified MS42, MS43 or MS45, or the dev UI. */
 function fbAifEdAvailable() {
-  if (fbState.module === 'ms42') return false;
+  const l = fbAifEdLayout();
+  if (l.packed) return !!fbState[l.key].identified;
   if (fbDevUi()) return true;
   const d = fbState.dme;
   return !!(fbState.module === 'dme' && d && d.identified && fbDmeIsMs45());
@@ -548,10 +742,15 @@ function fbAifEdAvailable() {
 
 /** Why the DME cannot be read or written here, or null. */
 function fbAifEdWhyNot(write) {
+  const l = fbAifEdLayout();
+  if (l.packed)
+    return fbState[l.key].identified
+      ? null
+      : 'Identify the DME on the Flashing tab first.';
   const d = fbState.dme;
   if (fbState.module !== 'dme' || !d || !d.identified)
     return 'Identify the DME on the Flashing tab first.';
-  if (!fbDmeIsMs45()) return 'The AIF editor is for the MS45 only.';
+  if (!fbDmeIsMs45()) return 'The AIF editor is for the MS42, MS43 and MS45.';
   if (typeof webBus === 'undefined' || !webBus.port || !webBus.port.setSignals)
     return 'Needs a cable that can hold the break line (Web Serial or a gateway).';
   if (write && typeof aifLog === 'undefined')
@@ -559,8 +758,22 @@ function fbAifEdWhyNot(write) {
   return null;
 }
 
+/** What the staged log's write does, in one line. */
+function fbAifEdPlanText(plan) {
+  if (plan.path === 'none') return 'No changes staged.';
+  const many = plan.slots.length > 1 ? 's' : '';
+  if (fbAifEdLayout().packed)
+    return plan.path === 'direct'
+      ? `Writes slot${many} ${plan.slots.join(', ')}. Nothing is erased.`
+      : 'Erases and rewrites the boot sector.';
+  return plan.path === 'direct'
+    ? `Write: direct over slot${many} ${plan.slots.join(', ')} -- only clears bits, no erase, the boot sector stays as it is.`
+    : `Write: erases and rewrites the boot sector (${plan.slots.length} slot${plan.slots.length === 1 ? '' : 's'} changed, some bits set). Losing power or the cable leaves a DME only a BDM rig can recover.`;
+}
+
 function fbAifEdPaint() {
   const s = fbAifEd();
+  const { slots } = fbAifEdLayout();
   const loaded = !!s.base;
   const plan = fbAifEdPlan();
   const whyRead = fbAifEdWhyNot(false);
@@ -568,7 +781,7 @@ function fbAifEdPaint() {
   fbEls['aif-read'].disabled = !!whyRead || fbState.running;
   fbEls['aif-read'].title =
     whyRead ||
-    'Reads the log through the fast flash bootloader and restarts the DME. Writes nothing.';
+    'Reads the log through the fast flasher and restarts the DME. Writes nothing.';
   fbEls['aif-export'].disabled = !loaded;
   fbEls['aif-revert'].disabled = !loaded || plan.path === 'none';
   fbEls['aif-clear'].disabled = !loaded || fbAifEdBlank(s.edit);
@@ -595,14 +808,12 @@ function fbAifEdPaint() {
   }
   const used = fbAifEdUsed(s.edit);
   fbEls['aif-head'].textContent =
-    `${s.sourceNote} · ${used} of ${FB_AIF_ED_SLOTS} slots used` +
-    (used === FB_AIF_ED_SLOTS
-      ? ' (full)'
-      : ` · ${FB_AIF_ED_SLOTS - used} free`);
+    `${s.sourceNote} · ${used} of ${slots} slots used` +
+    (used === slots ? ' (full)' : ` · ${slots - used} free`);
 
   const tbody = fbEls['aif-table'].querySelector('tbody');
   tbody.innerHTML = '';
-  for (let i = 0; i < FB_AIF_ED_SLOTS; i++) {
+  for (let i = 0; i < slots; i++) {
     const slot = fbAifEdSlot(s.edit, i);
     const blank = fbAifEdBlank(slot);
     const hidden = !blank && i > used; // no reader sees it
@@ -627,16 +838,12 @@ function fbAifEdPaint() {
   }
   fbAifEdPaintDetail();
 
-  fbEls['aif-plan'].textContent =
-    plan.path === 'none'
-      ? 'No changes staged.'
-      : plan.path === 'direct'
-        ? `Write: direct over slot${plan.slots.length > 1 ? 's' : ''} ${plan.slots.join(', ')} -- only clears bits, no erase, the boot sector stays as it is.`
-        : `Write: erases and rewrites the boot sector (${plan.slots.length} slot${plan.slots.length === 1 ? '' : 's'} changed, some bits set). Losing power or the cable leaves a DME only a BDM rig can recover.`;
+  fbEls['aif-plan'].textContent = fbAifEdPlanText(plan);
 }
 
 function fbAifEdPaintDetail() {
   const s = fbAifEd();
+  const l = fbAifEdLayout();
   const box = fbEls['aif-detail'];
   const i = s.sel;
   const slot = fbAifEdSlot(s.edit, i);
@@ -644,8 +851,8 @@ function fbAifEdPaintDetail() {
   const blank = fbAifEdBlank(slot);
   const used = fbAifEdUsed(s.edit);
   box.hidden = false;
-  const at = (FB_AIF_ED_START + i * FB_AIF_ED_SLOT).toString(16).toUpperCase();
-  let html = `<div class="fb-row"><span class="fb-code">Slot ${i}</span><span class="fb-mono fb-faint">ext 0x${at}</span><span class="fb-aif-gap"></span>`;
+  const at = (l.start + i * l.slot).toString(16).toUpperCase();
+  let html = `<div class="fb-row"><span class="fb-code">Slot ${i}</span><span class="fb-mono fb-faint">${l.chip}0x${at}</span><span class="fb-aif-gap"></span>`;
   if (blank) {
     html +=
       i === used
@@ -662,7 +869,7 @@ function fbAifEdPaintDetail() {
 
   if (!blank) {
     html += '<div class="fb-grid2 fb-aif-fields">';
-    for (const f of FB_AIF_ED_FIELDS) {
+    for (const f of l.fields) {
       // Amber: written directly; red: needs the rewrite.
       const c = fbAifEdFieldClass(slot, old, f);
       const cls = c === 'rewrite' ? ' fb-aif-sets' : c ? ' fb-aif-changed' : '';
@@ -677,10 +884,14 @@ function fbAifEdPaintDetail() {
 
   // Hex view, colored as the fields.
   html += `<details class="fb-aif-raw" id="fb-aif-raw"${s.rawOpen ? ' open' : ''}><summary class="fb-faint">Raw bytes</summary><div class="fb-aif-hex">`;
-  for (let r = 0; r < FB_AIF_ED_SLOT; r += 16) {
+  for (let r = 0; r < l.slot; r += 16) {
     html += `<span class="fb-aif-off">${r.toString(16).padStart(2, '0').toUpperCase()}</span>`;
     let ascii = '';
     for (let c = r; c < r + 16; c++) {
+      if (c >= l.slot) {
+        html += '<span></span>';
+        continue;
+      }
       const v = slot[c];
       const cls =
         v === old[c]
@@ -757,19 +968,37 @@ function fbAifEdLoad(log, source, note) {
   s.edit = log.slice();
   s.source = source;
   s.sourceNote = note;
-  s.sel = Math.min(fbAifEdUsed(log), FB_AIF_ED_SLOTS - 1);
+  s.sel = Math.min(fbAifEdUsed(log), fbAifEdLayout().slots - 1);
   fbAifEdPaint();
 }
 
-/** Import a log or a full external flash image; staged over a DME log if one was read. */
+/** Whether every used MS42/MS43 slot starts with a VIN. */
+function fbAifEdLooksRight(log) {
+  for (let i = 0; i < fbAifEdLayout().slots; i++) {
+    const slot = fbAifEdSlot(log, i);
+    if (slot[0] !== 0xff && fbAifEdVin6(slot) === null) return false;
+  }
+  return true;
+}
+
+/** Import a log or a full flash image; staged over a DME log if one was read. */
 async function fbAifEdImport() {
   const file = await fbPickFile('.bin,application/octet-stream');
   if (!file) return;
   const bytes = await fbReadBytes(file);
   let log = null;
-  if (bytes.length === FB_AIF_ED_LEN) log = bytes;
-  else if (bytes.length >= FB_AIF_ED_END)
-    log = bytes.slice(FB_AIF_ED_START, FB_AIF_ED_END);
+  const l = fbAifEdLayout();
+  const end = l.start + l.len;
+  if (bytes.length === l.len) log = bytes;
+  else if (l.packed ? bytes.length === 0x80000 : bytes.length >= end)
+    log = bytes.slice(l.start, end);
+  if (l.packed && !(log && fbAifEdLooksRight(log))) {
+    await fbMessage(
+      `${file.name} has no ${l.key.toUpperCase()} log in it. Pick an exported log or a full read.`,
+      'AIF editor'
+    );
+    return;
+  }
   if (!log) {
     await fbMessage(
       `${file.name} is ${bytes.length} bytes: the editor takes a log (${FB_AIF_ED_LEN} bytes, from Export) or a whole external flash image.`,
@@ -790,9 +1019,10 @@ async function fbAifEdImport() {
 function fbAifEdExport() {
   const s = fbAifEd();
   if (!s.edit) return;
-  const d = fbState.dme;
-  const who = [d.ident.vin, d.ident.hwRef].filter(Boolean).join('_') || 'dme';
-  fbSaveBytes(`${who}_AIF_0x1FB34.bin`, s.edit);
+  const { vin, hwRef } = fbAifEdIdent();
+  const who = [vin, hwRef].filter(Boolean).join('_') || 'dme';
+  const at = fbAifEdLayout().start.toString(16).toUpperCase();
+  fbSaveBytes(`${who}_AIF_0x${at}.bin`, s.edit);
 }
 
 // ---- DME ----
@@ -803,6 +1033,7 @@ async function fbAifEdRead() {
     await fbMessage(why, 'Read AIF');
     return;
   }
+  if (fbAifEdLayout().packed) return fbAifEdPackedRead();
   const d = fbState.dme;
   let log = null;
   await fbDmeFastFlash({
@@ -826,15 +1057,98 @@ async function fbAifEdRead() {
     },
     after: async () => {},
   });
-  if (log) {
-    const t = new Date();
-    const p = (n) => String(n).padStart(2, '0');
-    fbAifEdLoad(
-      log,
-      'dme',
-      `Read from ${d.ident.hwRef || 'the DME'} at ${p(t.getHours())}:${p(t.getMinutes())}`
-    );
-  }
+  if (log) fbAifEdLoadRead(log);
+}
+
+/** Loads a log just read from the DME. */
+function fbAifEdLoadRead(log) {
+  const t = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  fbAifEdLoad(
+    log,
+    'dme',
+    `Read from ${fbAifEdIdent().hwRef || 'the DME'} at ${p(t.getHours())}:${p(t.getMinutes())}`
+  );
+}
+
+/** The open MS42's or MS43's fast flasher and page helpers. */
+function fbAifEdPackedKit() {
+  return fbState.module === 'ms42'
+    ? { fast: ms42Fast, session: fbMs42FastSession, guard: fbMs42Guard }
+    : { fast: ms43Fast, session: fbMs43FastSession, guard: fbMs43Guard };
+}
+
+/** Reads the MS42's or MS43's log through the fast flasher. Read only. */
+async function fbAifEdPackedRead() {
+  const l = fbAifEdLayout();
+  let log = null;
+  await fbAifEdPackedKit().session(
+    'Read AIF',
+    'aif-read',
+    async (link, ui) => {
+      ui.stage('Reading the programming log');
+      const got = await link.read(l.start, l.len, (n) =>
+        ui.push(Math.floor((100 * n) / l.len))
+      );
+      if (!fbAifEdLooksRight(got))
+        throw new Error('This DME keeps its log somewhere else.');
+      log = got;
+      return '';
+    },
+    false
+  );
+  if (log) fbAifEdLoadRead(log);
+}
+
+/**
+ * Writes the staged log into the MS42's or MS43's boot sector and verifies it.
+ * Refuses unless the DME's log still matches the one the edits were made on.
+ */
+async function fbAifEdPackedWrite() {
+  const l = fbAifEdLayout();
+  const s = fbAifEd();
+  const base = s.base.slice();
+  const staged = s.edit.slice();
+  const { fast, session } = fbAifEdPackedKit();
+  const area = fast.AIF_AREA;
+  let wrote = false;
+  await session(
+    'Write AIF',
+    'aif-write',
+    async (link, ui) => {
+      ui.stage('Reading the boot sector');
+      const cur = await link.read(0, fast.ISN_SECTOR_LEN);
+      const again = await link.read(0, fast.ISN_SECTOR_LEN);
+      if (!fbAifEdSame(cur, again))
+        throw new Error('The boot sector read back differently twice.');
+      flashLog.attach('boot_sector_before.bin', cur);
+      const now = cur.slice(...area);
+      if (!fbAifEdSame(now, staged)) {
+        if (!fbAifEdSame(now, base))
+          throw new Error('The log on the DME has changed. Read it again.');
+        const next = cur.slice();
+        next.set(staged, l.start);
+        ui.stage('Writing the programming log');
+        const erased = await link.writeIsnSector(
+          cur,
+          next,
+          (n, total) => ui.push(Math.floor((100 * n) / total)),
+          area
+        );
+        flashLog.note(
+          erased
+            ? 'Erased and rewrote the 16 KB boot sector'
+            : 'Wrote the log without an erase'
+        );
+      }
+      wrote = true;
+      ui.push(100);
+      return '';
+    },
+    true
+  );
+  if (wrote) s.base = staged;
+  fbAifEdPaint();
 }
 
 /**
@@ -843,6 +1157,11 @@ async function fbAifEdRead() {
  * @returns {string}
  */
 function fbAifEdWriteQuestion(plan) {
+  if (fbAifEdLayout().packed && plan.path === 'rewrite')
+    return (
+      'Erases the boot sector and writes it back with the edited log.\n\n' +
+      "Keep the ignition on, a charger on the battery and the cable plugged in. If it's cut off, the DME may need Boot Mode to recover.\n\nWrite the log?"
+    );
   return plan.path === 'rewrite'
     ? `Erases the boot sector and writes it back with the edited log (${plan.slots.length} slot${plan.slots.length === 1 ? '' : 's'} changed).\n\n` +
         'Losing power or the cable leaves a DME only a BDM rig can recover. Keep a charger on the battery.\n\nWrite the log?'
@@ -882,6 +1201,7 @@ async function fbAifEdWrite(confirmed = false) {
   const d = fbState.dme;
   const plan = fbAifEdPlan();
   if (plan.path === 'none' || s.source !== 'dme') return;
+  if (fbAifEdLayout().packed) return fbAifEdPackedWrite();
   const base = s.base.slice();
   const next = s.edit.slice();
   const rewrite = plan.path === 'rewrite';

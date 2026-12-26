@@ -5845,9 +5845,74 @@ body.remote-helper::after {
   flex-direction: column;
 }
 #fb-page-settings,
-#fb-page-fast {
+#fb-page-fast,
+#fb-page-faq {
   gap: 12px;
   overflow-y: auto;
+}
+#fb-page-faq .fb-section {
+  flex: none;
+}
+.fb-faq {
+  margin: 0;
+  max-width: 72ch;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.fb-faq dt {
+  font-weight: 600;
+  color: var(--ink);
+}
+.fb-faq dd {
+  margin: 2px 0 12px;
+  color: var(--ink-dim);
+}
+.fb-faq dd:last-child {
+  margin-bottom: 0;
+}
+.fb-faq-scroll {
+  overflow-x: auto;
+}
+.fb-faq-table {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.fb-faq-table th,
+.fb-faq-table td {
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: center;
+  color: var(--ink-dim);
+}
+.fb-faq-table thead th {
+  color: var(--ink);
+  white-space: nowrap;
+}
+.fb-faq-table th[scope='row'] {
+  padding-left: 0;
+  text-align: left;
+  font-weight: 400;
+  color: var(--ink);
+}
+.fb-faq-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+.fb-faq-table .fb-faq-yes {
+  color: var(--ink);
+  font-weight: 700;
+}
+@media (max-width: 760px) {
+  .fb-faq-table {
+    width: 100%;
+    font-size: 11.5px;
+  }
+  .fb-faq-table th,
+  .fb-faq-table td {
+    padding: 6px 2px;
+  }
+  .fb-faq-table thead th {
+    font-size: 10px;
+  }
 }
 /* Fault codes page */
 #fb-page-faults .fb-table-wrap {

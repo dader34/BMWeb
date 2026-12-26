@@ -73,9 +73,9 @@ function fbOptionsRefreshSummary() {
       : '';
     return;
   }
-  if (fbState.module === 'ms43') {
-    fbEls['custom-summary'].textContent =
-      fbState.ms43 && fbState.ms43.ews ? 'On: EWS delete' : '';
+  if (fbState.module === 'ms43' || fbState.module === 'ms42') {
+    const m = fbState[fbState.module];
+    fbEls['custom-summary'].textContent = m && m.ews ? 'On: EWS delete' : '';
     return;
   }
   const active = [];
@@ -98,14 +98,16 @@ function fbOptionsRefreshSummary() {
 }
 
 // ---- EWS delete ----
-/** @returns {Object} The state the EWS delete option belongs to: the MS43's or the MS45's. */
+/** @returns {Object} The state the EWS delete option belongs to: the open DME's. */
 function fbOptionsEwsOwner() {
+  if (fbState.module === 'ms42') return fbState.ms42;
   return fbState.module === 'ms43' ? fbState.ms43 : fbState.dme;
 }
 
 /** Why EWS delete is unavailable, or null. */
 function fbOptionsEwsBlockedReason() {
   if (fbState.module === 'ms43') return fbMs43EwsBlocked();
+  if (fbState.module === 'ms42') return fbMs42EwsBlocked();
   const d = fbState.dme;
   if (!d) return 'Identify the DME first.';
   const id = d.ident;
