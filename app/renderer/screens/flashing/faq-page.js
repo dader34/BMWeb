@@ -48,7 +48,7 @@ const FB_FAQ_FEATURES = [
   ['Fault codes', 1, 1, 1, 1, 1],
   ['Data logging', 1, 1, 1, 1, 1],
   ['Read ISN and EEPROM, sync EWS', 1, 1, 1, 1, 0],
-  ['Write ISN', 1, 0, 1, 1, 0],
+  ['Write ISN', 1, 1, 1, 1, 0],
   ['EWS delete', 1, 1, 0, 1, 0],
   ['Boot mode', 1, 1, 0, 0, 0],
   ['Edit the flash history (AIF)', 1, 1, 1, 1, 0],
