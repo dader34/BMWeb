@@ -275,9 +275,9 @@ async function fbIsnPromptWrite() {
   return fbIsnPrompt({
     title: 'Write ISN',
     action: 'Write',
-    body: `<p>Burns a new ISN into the DME's flash boot sector (erase + rewrite). The program, tune and log are kept.</p>
-          <p>Keep the ignition on, a charger on the battery and the cable plugged in until it has finished. A power or cable loss mid-write can leave the DME unbootable.</p>
-          <p>The car starts only when this matches the EWS's ISN and the rolling code has been synced (Sync EWS).</p>`,
+    body: `<p>Writes a new ISN into the DME.</p>
+          <p>Keep the ignition on, a charger on the battery and the cable plugged in. Losing power mid-write can leave the DME unbootable.</p>
+          <p>The car only starts if this matches the EWS's ISN. Run Sync EWS afterwards.</p>`,
   });
 }
 
@@ -305,7 +305,7 @@ async function fbIsnConfirmVirginize() {
     return false;
   }
   const ok = await fbConfirm(
-    "Wipes the DME's ISN. The program, tune and log are kept.\n\nThe car will not start while the DME's ISN differs from the EWS's, unless the DME is EWS-deleted.\n\nKeep the ignition on, a charger connected and the cable plugged in until it finishes.\n\nVirginize the DME?",
+    "Wipes the ISN. The car won't start until it's paired with the EWS again, unless it's EWS-deleted.\n\nKeep the ignition on, a charger on the battery and the cable plugged in.\n\nVirginize the DME?",
     'Virginize'
   );
   if (!ok)
@@ -349,7 +349,7 @@ async function fbIsnSyncEws() {
     return;
   }
   const ok = await fbConfirm(
-    "Programs the EWS start value (the EWS realign job, then the DME/EWS exchange) -- the same as the EWS screen's \"program start value\". Key on, engine off. The DME's flash ISN must already match the EWS's.\n\nSync the EWS to the DME?",
+    "Sync the EWS to the DME? Key on, engine off.\n\nThe DME's ISN must already match the EWS's.",
     'Sync EWS'
   );
   if (!ok) {
@@ -379,8 +379,7 @@ async function fbIsnDump() {
     operation: 'eeprom-read',
     what: 'read',
     noFasterLine: true,
-    confirm:
-      'Read EEPROM resets the DME into its fast flash bootloader, reads the EEPROM and restarts the DME. Nothing is written.\n\nRead the EEPROM?',
+    confirm: 'Read the EEPROM? Engine off.',
     note: `DME ${d.ident.hwRef} / ${fbDmeFlasherNote()} / EEPROM read`,
     push: async (client, cb) => {
       cb.stage('Reading the EEPROM');

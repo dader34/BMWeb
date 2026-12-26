@@ -831,7 +831,7 @@ class Gs20ProgramWriter {
         `the transmission did not confirm the program write: ${ds2DescribeSubStatus(sub)} ` +
           `(${busTrace.hex(reply.slice(0, 12))})` +
           (sub === GS20_CALIBRATION_MISMATCH
-            ? ". The program is in place, but the calibration on the transmission is of another release: write a calibration of the program's release, then cycle the ignition."
+            ? '. The calibration on the transmission is of another release: write one that matches the program, then cycle the ignition.'
             : '')
       );
     }

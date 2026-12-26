@@ -264,7 +264,7 @@ async function fbFaultsClear() {
   fbFaultsLeave();
   const ok =
     (await fbConfirm(
-      `Clear the ${name}'s fault memory?\n\nEvery stored fault and its freeze frame is erased. Save the list first if you want a record.`,
+      `Clear the ${name}'s fault memory?\n\nSave the list first if you want a record.`,
       'Clear faults'
     )) && (await fbEnsureCable());
   if (!ok) {

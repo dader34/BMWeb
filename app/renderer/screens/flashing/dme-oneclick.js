@@ -25,7 +25,7 @@ function fbDmeOneClickGateWhy(opts = {}) {
     return 'Identify did not report a hardware reference; the one-click needs it to confirm this is an MS45 DME.';
   const hw = String(d.ident.hwRef);
   if (!(hw === '0044570' || hw === '0044560'))
-    return `The one-click is validated for MS45 DMEs only (hw 0044570 or 0044560); this DME reports hw ${hw}. Not running it.`;
+    return `This only works on MS45 DMEs with hw 0044570 or 0044560. This one is hw ${hw}.`;
   if (opts.ms451 && !fbDmeIsMs451()) return 'This tool is MS45.1 only.';
   if (typeof webBus === 'undefined' || !webBus.port)
     return 'Needs a cable (a Web Serial port or a gateway).';
@@ -158,7 +158,7 @@ async function fbDmeOneClickTrigger(title, ui = {}) {
   const hw = d && d.ident && d.ident.hwRef ? String(d.ident.hwRef) : '';
   if (!(hw === '0044570' || hw === '0044560'))
     throw new Error(
-      `The one-click is validated for MS45 DMEs only (hw 0044570 or 0044560); this DME reports hw "${hw || '(none)'}". Not sending the chain.`
+      `This only works on MS45 DMEs with hw 0044570 or 0044560. This one is hw ${hw || '(none)'}.`
     );
   fbEntryProgressReset();
   const stage = ui.stage || fbOneClickStage;
@@ -275,9 +275,9 @@ async function fbDmeOneClickConfirm(title, what) {
   const ok = await fbConfirm(
     (what === 'program'
       ? `${fbDmeProgramLead(true)}\n\n`
-      : `${title} starts the fast flasher on the DME (it runs from RAM, nothing is installed) and rewrites the calibration sector.\n\n`) +
+      : 'Rewrites the tune.\n\n') +
       tune +
-      `Keep the ignition on, a charger on the battery and the cable plugged in until it has finished. An interrupted write leaves the ${what} without its valid marks, and the DME stays in the flasher until a flash completes.\n\n` +
+      `Keep the ignition on, a charger on the battery and the cable plugged in.\n\n` +
       `Write the ${what === 'program' ? 'program' : 'tune'}?`,
     title
   );

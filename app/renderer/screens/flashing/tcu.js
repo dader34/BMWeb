@@ -204,7 +204,7 @@ async function fbTcuIdentify() {
     fbLog(`${found}: ${lastProblem}`);
     fbSetStatus('No response from the TCU');
     await fbMessage(
-      `The transmission did not answer as a GS20 (${FB_TCU_IDENT_TRIES} tries). Check ignition and the cable.\n\nThis page reads and writes the GS20 only.\n\nLast attempt: ${lastProblem}`,
+      `No GS20 transmission answered. Check the ignition and the cable.\n\nLast attempt: ${lastProblem}`,
       'Identify TCU'
     );
     return;
@@ -356,12 +356,12 @@ async function fbTcuReadFull() {
   const minutesAt9600 = Math.ceil(((GS20_FULL_LENGTH / 123) * 0.28) / 60);
   if (
     !(await fbConfirm(
-      'This uses the subcode-8 read, which only exists on a module flashed with the patched program. A stock module will answer B0 and nothing will happen.\n\n' +
+      'Only works on a transmission with the read patch installed.\n\n' +
         `Reading 0x${GS20_FULL_LENGTH.toString(16).toUpperCase()} bytes from 0x${GS20_FULL_ADDRESS.toString(16).toUpperCase().padStart(6, '0')}.` +
         (t.fast
           ? ''
           : ` At 9600 baud this takes roughly ${minutesAt9600} minutes; turn on fast mode to shorten it.`) +
-        '\n\nNothing is written to the module.',
+        '\n\nRead it?',
       'Read Full'
     ))
   ) {
@@ -439,10 +439,9 @@ async function fbTcuClearLog() {
     !(await confirmDialog({
       title: 'Clear Programming Log?',
       body: fbHtml(
-        'This empties the programming log (AIF/UIF), so all 14 entries are free again.\n\n' +
-          'The log shares a flash sector with boot code. The transmission copies that sector aside, erases it and writes it back without the log, which takes a few seconds. ' +
-          'If power is lost in those seconds the transmission will not start again and has to be recovered on the bench.\n\n' +
-          'Engine off, car standing, ignition on, a charger on the battery and the cable plugged in until it has finished.'
+        'Empties the programming log (AIF/UIF).\n\n' +
+          'If power is lost while it runs, the transmission will not start and has to be recovered on the bench.\n\n' +
+          'Engine off, ignition on, a charger on the battery and the cable plugged in.'
       ),
       confirmLabel: 'Clear log',
       cancelLabel: 'Cancel',
@@ -545,7 +544,7 @@ async function fbTcuLoadCalibration(file, forProgram) {
       const choice = forProgram
         ? 1
         : await fbChoose(
-            `${file.name} is a BMW Daten file and has been converted to a 64 KB calibration.\n\n${reference ? `Calibration:  ${reference}\n` : ''}${vehicle ? `Vehicle:      ${vehicle}\n` : ''}\nWhat would you like to do with it?`,
+            `${file.name} was converted to a 64 KB calibration.\n\n${reference ? `Calibration:  ${reference}\n` : ''}${vehicle ? `Vehicle:      ${vehicle}\n` : ''}\nWhat would you like to do with it?`,
             'Load Calibration',
             ['Save as .bin', 'Use for flashing', 'Save and use']
           );
@@ -574,7 +573,7 @@ async function fbTcuLoadCalibration(file, forProgram) {
       );
     if (!gs20DatenFile.hasTrailer(cal)) {
       await fbMessage(
-        'This file does not end with the four bytes every GS20 calibration carries (C7 A3 8C 44).\n\nA calibration like this is written without complaint and then refused when the transmission validates it, so it has not been loaded.',
+        'Not loaded: this file is missing the end marker of a GS20 calibration (C7 A3 8C 44), so the transmission would refuse it.',
         'Load Calibration'
       );
       return fail('That calibration is missing its trailer; not loaded');
@@ -628,7 +627,7 @@ async function fbTcuWriteCal() {
     if (
       !(await fbConfirmAck(
         `This calibration was not built for the transmission that answered.\n\nTransmission: ${fbTcuDescribeSoftware()}\nCalibration file: ${fileVersion || 'no version found'}\n\n` +
-          'Writing software meant for another gearbox can make it shift badly or not at all. Only continue if you know this calibration belongs on this transmission. You do this at your own risk.',
+          'Software for another gearbox can make it shift badly or not at all.',
         'I understand this calibration may not match, and I accept the risk.',
         'Calibration does not match'
       ))
@@ -645,7 +644,7 @@ async function fbTcuWriteCal() {
   if (
     !(await fbConfirm(
       `This erases and reprograms the transmission calibration at 0x${GS20_CAL_ADDRESS.toString(16).toUpperCase().padStart(6, '0')}.\n\n${patchNote}` +
-        'Until it finishes the transmission has no valid calibration. Do not switch the ignition off or unplug the cable. Keep the voltage steady.\n\nWrite now?',
+        'Do not switch the ignition off or unplug the cable. Keep a charger on the battery.\n\nWrite now?',
       'Write Calibration'
     ))
   ) {
@@ -682,7 +681,7 @@ async function fbTcuWriteCal() {
       await fbFaultsClearAfterFlash('tcu');
       fbSetStatus('Calibration written. Cycle the ignition before driving.');
       await fbMessage(
-        'The calibration was written and the transmission confirmed it.\n\nCycle the ignition, then check for stored faults before driving.',
+        'Calibration written.\n\nCycle the ignition, then check for faults before driving.',
         'Write Calibration'
       );
     } else if (res.cancelled) {
@@ -691,8 +690,8 @@ async function fbTcuWriteCal() {
       eraseStarted = !!res.eraseStarted;
       fbSetStatus(`Calibration write failed: ${res.status}`);
       const aftermath = eraseStarted
-        ? '\n\nThe transmission may be holding an incomplete calibration. Its boot block and program are untouched, so it still answers and can be written again: fix the cause, then write a known-good calibration before driving.'
-        : '\n\nNothing was erased or written, so the calibration on the transmission is unchanged.';
+        ? '\n\nThe calibration may be incomplete, but the transmission can still be written. Write a known-good calibration before driving.'
+        : '\n\nNothing was erased or written.';
       await fbMessage(res.status + aftermath, 'Write Calibration');
     }
   } finally {
@@ -738,7 +737,7 @@ async function fbTcuLoadProgramClick() {
     if (!release) {
       t.program = null;
       await fbMessage(
-        'This file carries no G2210 version string where a GS20 program keeps one, so it is not being loaded. A program written from the wrong file cannot be recovered over the diagnostic port.',
+        'Not loaded: this is not a GS20 program (no G2210 version string).',
         'Load Program'
       );
       return;
@@ -778,12 +777,11 @@ async function fbTcuPairCalibrationWithProgram(release) {
     const pick = required
       ? await fbConfirm(
           `This program is release ${release}; the transmission reports ${reported ? `software ${reported}` : 'no software (boot block only)'}.\n\n` +
-            'A transmission only accepts a program together with a calibration of the same release (with a different one it reports a program/data mismatch and does not run), ' +
-            `so a release-${release} calibration is written straight after this program.\n\nChoose it now: a matching .0DA from SP-Daten, or a tune built on one.`,
+            `It needs a release-${release} calibration written right after it.\n\nChoose one now? A .0DA or a 64 KB tune.`,
           'Program needs a matching calibration'
         )
       : await fbConfirm(
-          'Also write a calibration after this program?\n\nOptional: without one the calibration on the transmission stays as it is. A .0DA from SP-Daten or a 64 KB tune can be chosen.',
+          'Also write a calibration after this program?\n\nWithout one, the current calibration is kept.',
           'Add a calibration'
         );
     if (!pick) {
@@ -808,7 +806,7 @@ async function fbTcuPairCalibrationWithProgram(release) {
     const chosen = gs20Checksum.release(t.cal);
     if (required && chosen !== release) {
       await fbMessage(
-        `That calibration is release ${chosen || 'unknown'}; the program is release ${release}. It would leave the transmission with a program/data mismatch. Choose a release-${release} calibration.`,
+        `That calibration is release ${chosen || 'unknown'}; the program is release ${release}. They have to match.`,
         'Calibration does not match the program'
       );
       t.cal = null;
@@ -826,8 +824,8 @@ async function fbTcuInstallReadPatch() {
   const part = (t.identBmw || '').trim();
   if (reported !== '90' || !part.includes('7552700')) {
     await fbMessage(
-      `The read patch is built for program 7552700, software release 90 (G2210_0090C0). This transmission reports ${fbTcuDescribeSoftware()}.\n\n` +
-        "On any other release the patch's hook lands inside a different instruction and the module will not run, so it is not offered here. Update the transmission to 7552700 first.",
+      `The read patch only works on program 7552700, release 90. This transmission reports ${fbTcuDescribeSoftware()}.\n\n` +
+        'Update it to 7552700 first.',
       'Install Read Patch'
     );
     return;
@@ -886,7 +884,7 @@ async function fbTcuWriteProgram(opts = {}) {
         `Write cancelled: a calibration of release ${release || '?'} must be loaded first`
       );
       await fbMessage(
-        `This program is release ${release || 'unknown'}, and the transmission ${reported ? `runs release ${reported}` : 'has no software'}. Load a release-${release || '?'} calibration first; it will be written right after the program.` +
+        `This program is release ${release || 'unknown'}, and the transmission ${reported ? `runs release ${reported}` : 'has no software'}. Load a release-${release || '?'} calibration first.` +
           (calibrationFollows
             ? `\n\nThe loaded calibration is release ${calRelease || 'unknown'}.`
             : ''),
@@ -900,7 +898,7 @@ async function fbTcuWriteProgram(opts = {}) {
       "Write cancelled: the loaded calibration is not of the program's release"
     );
     await fbMessage(
-      `The loaded calibration is release ${calRelease || 'unknown'}; the program is release ${release || 'unknown'}. Written together they would leave the transmission with a program/data mismatch.\n\nRemove the calibration to write the program alone, or load a release-${release || '?'} calibration.`,
+      `The loaded calibration is release ${calRelease || 'unknown'}; the program is release ${release || 'unknown'}. They have to match.\n\nRemove the calibration, or load a release-${release || '?'} one.`,
       'Calibration does not match the program'
     );
     return;
@@ -910,7 +908,7 @@ async function fbTcuWriteProgram(opts = {}) {
       'This will overwrite the program' +
         (calibrationFollows
           ? releaseChanges
-            ? ` (release ${release}, replacing ${reported ? `software ${reported}` : 'an unknown release'}) and then write the loaded release-${release} calibration, which the transmission requires to accept the new program.`
+            ? ` (release ${release}, replacing ${reported ? `software ${reported}` : 'an unknown release'}) and then write the loaded release-${release} calibration.`
             : ` and then write the loaded calibration (${gs20Checksum.version(t.cal) || 'unknown version'}).`
           : '.') +
         ' Keep the engine off with a charger on, and do not switch off or unplug until it reports done.\n\nProceed?',
@@ -968,14 +966,14 @@ async function fbTcuWriteProgram(opts = {}) {
         t.identSw = release;
         fbSetStatus('Calibration written. Cycle the ignition before driving.');
         await fbMessage(
-          'The calibration was written and the transmission confirmed it.\n\nCycle the ignition, then check for stored faults before driving.',
+          'Calibration written.\n\nCycle the ignition, then check for faults before driving.',
           'Write Calibration'
         );
         return;
       }
       fbSetStatus('Program written. Cycle the ignition before driving.');
       await fbMessage(
-        'The program was written and the transmission confirmed it.\n\nCycle the ignition, then check for stored faults before driving.',
+        'Program written.\n\nCycle the ignition, then check for faults before driving.',
         'Write Program'
       );
     } else if (res.cancelled) {
@@ -987,8 +985,8 @@ async function fbTcuWriteProgram(opts = {}) {
         t.identSw = release;
         fbSetStatus(`Calibration write failed: ${res.status}`);
         const aftermath = res.calibrationEraseStarted
-          ? '\n\nThe transmission may be holding an incomplete calibration. Its boot block and program are untouched, so it still answers and can be written again: fix the cause, then write a known-good calibration before driving.'
-          : '\n\nNothing was erased or written, so the calibration on the transmission is unchanged.';
+          ? '\n\nThe calibration may be incomplete, but the transmission can still be written. Write a known-good calibration before driving.'
+          : '\n\nNothing was erased or written.';
         await fbMessage(res.status + aftermath, 'Write Calibration');
         return;
       }
@@ -997,8 +995,8 @@ async function fbTcuWriteProgram(opts = {}) {
         erased > 0
           ? `\n\n${erased} of 4 program sectors were erased before this failed.`
           : res.eraseStarted
-            ? '\n\nAn erase had been sent when this failed, so part of the program on the transmission may be erased. Its boot block is untouched, so it still answers: fix the cause, then write the program again before driving.'
-            : '\n\nNothing was erased or written, so the program on the transmission is unchanged.';
+            ? '\n\nPart of the program may be erased, but the transmission can still be written. Write the program again before driving.'
+            : '\n\nNothing was erased or written.';
       await fbMessage(res.status + aftermath, 'Write Program');
     }
   } finally {

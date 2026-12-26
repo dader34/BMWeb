@@ -38,20 +38,20 @@ function fbDmeProgramLead(fast) {
  */
 function fbDmeProgramTuneNote(hasCal) {
   return hasCal
-    ? 'The program file carries a tune as well: the tune inside it is flashed along with the program, replacing the one on the DME.'
-    : 'The program file carries no tune: the tune on the DME is left as it is.';
+    ? 'The tune in this file is flashed too, replacing the one on the DME.'
+    : 'This file has no tune, so the one on the DME is kept.';
 }
 
 function fbDmeTuneMismatchPrompt() {
   return fbState.dme.ident.swRef
-    ? "Loaded tune does not match DME's program.\n\nDo you wish to load it anyway?"
-    : 'No DME has been identified, so this tune cannot be checked against one.\n\nDo you wish to load it anyway?';
+    ? "Loaded tune does not match DME's program.\n\nLoad it anyway?"
+    : 'No DME has been identified, so this tune cannot be checked against one.\n\nLoad it anyway?';
 }
 
 function fbDmeProgramMismatchPrompt() {
   return fbState.dme.ident.hwRef
-    ? 'Loaded program does not match DME hardware.\n\nDo you wish to load it anyway?'
-    : 'No DME has been identified, so this program cannot be checked against one.\n\nDo you wish to load it anyway?';
+    ? 'Loaded program does not match DME hardware.\n\nLoad it anyway?'
+    : 'No DME has been identified, so this program cannot be checked against one.\n\nLoad it anyway?';
 }
 
 /**
@@ -134,7 +134,7 @@ async function fbDmeLoadFile1() {
       if (
         !ms45VerifyFlashMpcMatch(flash, mpc) &&
         !(await fbConfirm(
-          'The external flash and the MPC in this file do not match. Flashing them may permanently brick your DME.\n\nDo you wish to load it anyway?',
+          'The external flash and the MPC in this file do not match. Flashing them may permanently brick your DME.\n\nLoad it anyway?',
           'Warning'
         ))
       ) {
@@ -163,7 +163,7 @@ async function fbDmeLoadFile1() {
       if (d.mpc && !ms45VerifyFlashMpcMatch(bytes, d.mpc)) {
         if (
           !(await fbConfirm(
-            'External flash and MPC flash do not match. Flashing them may permanently brick your DME.\n\nDo you wish to load them anyway?',
+            'External flash and MPC flash do not match. Flashing them may permanently brick your DME.\n\nLoad them anyway?',
             'Warning'
           ))
         ) {
@@ -203,7 +203,7 @@ async function fbDmeLoadFile2() {
     if (d.flash && !ms45VerifyFlashMpcMatch(d.flash, bytes)) {
       if (
         !(await fbConfirm(
-          'External flash and MPC flash do not match. Flashing them may permanently brick your DME.\n\nDo you wish to load them anyway?',
+          'External flash and MPC flash do not match. Flashing them may permanently brick your DME.\n\nLoad them anyway?',
           'Warning'
         ))
       ) {
@@ -381,7 +381,7 @@ async function fbDmeGateLoadedFiles() {
       !fileProgramDeleted &&
       d.carTuneEwsDeleted === true &&
       !(await fbConfirm(
-        "The car's tune has the immobilizer off, but this program has it on, so the car may not start. To keep it EWS-deleted, also load the program's .0DA.\n\nLoad it anyway?",
+        "This program has the immobilizer on, but the car's tune has it off. It may not start. To keep the EWS delete, load the program's .0DA too.\n\nLoad it anyway?",
         'Immobilizer Mismatch'
       ))
     ) {
@@ -406,14 +406,14 @@ async function fbDmeGateProgramAgainstCar(fileProgramDeleted) {
   const blocked = fbOptionsEwsBlockedReason();
   if (blocked) {
     await fbMessage(
-      `The program on the car is EWS-deleted, but the program in this file is not.\n\nFlashing it puts the immobilizer back, and a car that needed the delete will crank but not start.\n\nThe EWS delete cannot be applied to this file: ${blocked}`,
+      `The car's program is EWS-deleted, but this one is not. The car may crank but not start.\n\nThe EWS delete cannot be applied to this file: ${blocked}`,
       'Immobilizer Mismatch'
     );
     return;
   }
   if (
     await fbConfirm(
-      'The program on the car is EWS-deleted, but the program in this file is not.\n\nFlashing it as it is puts the immobilizer back, and a car that needed the delete will crank but not start.\n\nApply the EWS delete when flashing?',
+      "The car's program is EWS-deleted, but this one is not. The car may crank but not start.\n\nApply the EWS delete when flashing?",
       'Immobilizer Mismatch'
     )
   ) {
@@ -436,7 +436,7 @@ async function fbDmeGateTuneAgainstCar() {
   ) {
     if (
       await fbConfirm(
-        'The program on the car is EWS-deleted, but this tune still has the immobilizer switched on.\n\nFlashed like this the car will crank but not start (EWS fault P1665).\n\nClear the immobilizer flags in the tune to match the program?',
+        "The car's program is EWS-deleted, but this tune has the immobilizer on. The car will crank but not start.\n\nFix the tune to match?",
         'Immobilizer Mismatch'
       )
     ) {
@@ -449,7 +449,7 @@ async function fbDmeGateTuneAgainstCar() {
     d.carProgramEwsDeleted === false &&
     ewsDelete.calibrationHasDeletedImmobilizer(tune, 0) &&
     !(await fbConfirm(
-      'The program on the car has the immobilizer on, but this tune has it switched off.\n\nThe two do not match, and the car may not start like this.\n\nDo you wish to load it anyway?',
+      "This tune has the immobilizer off, but the car's program has it on. The car may not start.\n\nLoad it anyway?",
       'Immobilizer Mismatch'
     ))
   ) {
@@ -489,7 +489,7 @@ async function fbDmeMatchImmobilizer(
   ) {
     if (
       await fbConfirm(
-        'The program is EWS-deleted, but the tune (map 1) still has the immobilizer switched on.\n\nFlashed like this the car will crank but not start (EWS fault P1665).\n\nClear the immobilizer flags in the tune to match the program?',
+        'The program is EWS-deleted, but the tune (map 1) has the immobilizer on. The car will crank but not start.\n\nFix the tune to match?',
         title
       )
     ) {

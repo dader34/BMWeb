@@ -372,7 +372,7 @@ const cb = () => {
     }
     check(
       'cut, image lost: a second rewrite refuses the erased sector as its source',
-      /reads erased/.test(refused) &&
+      /part-written/.test(refused) &&
         /Do NOT switch the ignition off/.test(refused)
     );
     check('cut, image lost: nothing more erased', dme.erases === erasesBefore);
@@ -641,7 +641,7 @@ const cb = () => {
       'reset: refused while the sector is open, and says why',
       !!threw &&
         threw.rewriteOpen === true &&
-        /without its loader/.test(threw.message)
+        /only part-written/.test(threw.message)
     );
     check('reset: nothing was sent', dme.resets === 0);
     // an unanswered marker read is not a reason to restart

@@ -302,6 +302,14 @@ function fbDmeDropLoadedFiles() {
 /** @param {boolean} afterFlash */
 async function fbDmeIdentifyRun(afterFlash) {
   const d = fbState.dme;
+  if (await fbDmeInBootMode()) {
+    d.identified = false;
+    fbRefreshAll();
+    fbSetStatus(
+      'The DME is still in boot mode. Switch it off and on, then Identify.'
+    );
+    return;
+  }
   let inFlasher = false;
   // A flasher left live by a cut-short flash answers no KWP; ask it first.
   if (fbDmeFastLive() && (await fbDmeIdentifyThroughFlasher())) return;
@@ -332,7 +340,7 @@ async function fbDmeIdentifyRun(afterFlash) {
     d.identified = false;
     fbSetStatus('No response from the DME');
     await fbMessage(
-      'The port opened, but the DME did not respond.\n\nCheck that:\n• ignition is on (position 2 / KL15)\n• the OBD cable is fully seated at both ends\n• this is a K+DCAN cable\n• the battery voltage is healthy',
+      'The DME did not respond.\n\nCheck that:\n• the ignition is on\n• the cable is plugged in at both ends\n• it is a K+DCAN cable\n• the battery is charged',
       'Identify DME'
     );
     return;
@@ -365,6 +373,26 @@ async function fbDmeIdentifyRun(afterFlash) {
       `This DME (${ident.hwRef || 'no hardware reference'}) is not an MS45.0 / MS45.1, so the flashing tools stay shut.`,
       'Identify DME'
     );
+}
+
+/**
+ * Whether an MS42 or MS43 is still in boot mode after a read or write.
+ * @returns {Promise<boolean>}
+ */
+async function fbDmeInBootMode() {
+  for (const mode of [
+    typeof ms43BootMode === 'undefined' ? null : ms43BootMode,
+    typeof ms42BootMode === 'undefined' ? null : ms42BootMode,
+  ]) {
+    if (!mode || !mode.leftRunning()) continue;
+    const claim = await webClaimBus('Identify');
+    try {
+      if (await mode.stillRunning(webBus)) return true;
+    } finally {
+      claim.release();
+    }
+  }
+  return false;
 }
 
 /**
@@ -465,8 +493,8 @@ async function fbDmeIdentifyThroughFlasher() {
     // Error detail on localhost only.
     fbLog(
       typeof fbLocalhost === 'function' && fbLocalhost()
-        ? `No fast flasher answered either (${e.message})`
-        : 'No fast flasher answered either'
+        ? `No fast flasher answered (${e.message})`
+        : 'No fast flasher answered'
     );
     return false;
   } finally {

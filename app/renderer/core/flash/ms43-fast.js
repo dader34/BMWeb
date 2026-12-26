@@ -577,7 +577,7 @@ function m43Link(bus, opts = {}) {
     }
     throw Object.assign(
       new Error(
-        `The DME's ISN sector, which also holds its boot code, is only part-written (${last.message}). The DME was not restarted and waits in the flasher: keep the ignition on and run the same write again; it finishes from the image it kept.`
+        `The DME's boot code is only part-written (${last.message}). Keep the ignition on and run the same write again to finish it.`
       ),
       { rewriteOpen: true }
     );
@@ -607,7 +607,7 @@ function m43Link(bus, opts = {}) {
           if (!chip.every((b, i) => (b & image[i]) === image[i]))
             throw Object.assign(
               new Error(
-                "A DME is waiting in the fast flasher, but the ISN sector image kept from the interrupted write is not this DME's. Nothing was written and the DME was not restarted."
+                "The interrupted ISN write is not this DME's. Nothing was written. Keep the ignition on."
               ),
               { rewriteOpen: true }
             );

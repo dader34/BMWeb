@@ -50,7 +50,7 @@ function fbBackupRefresh() {
   btn.disabled = !!why || !!fbState.running;
   fbEls['backup-reason'].textContent =
     why ||
-    'Ready: the external flash, the MPC, the tune, the programming log and the EEPROM in one zip. Nothing is written.';
+    'Saves the external flash, MPC, tune, programming log and EEPROM in one zip.';
 }
 
 /**
@@ -141,9 +141,7 @@ async function fbBackupRun() {
     title: 'Full backup',
     operation: 'full-backup',
     what: 'read',
-    confirm:
-      'Full backup goes through the fast flasher: the DME restarts into it, the 1 MB external flash, the 448 KB MPC and the EEPROM are read, and it restarts on its program. Nothing is written. Engine off.\n\n' +
-      'Back up the DME?',
+    confirm: 'Back up the DME? Engine off.',
     note: `DME ${d.ident.hwRef} / prog ${d.ident.progRef} / ${fastFlasher.describe(d.fastFlasher)} / full backup`,
     push: async (client, cb) => {
       const t0 = Date.now();

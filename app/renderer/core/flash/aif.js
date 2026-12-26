@@ -102,7 +102,7 @@ function aifBootSectorWhole(sector) {
 /** Error for a boot sector that is not whole. */
 function aifNotWholeError() {
   return new Error(
-    'the boot sector on the DME reads erased where no loader is blank: a rewrite of it was cut short, and this page no longer holds the image to finish it from. Nothing was written. Do NOT switch the ignition off or restart the DME: it has no loader to start from. Its flasher is still running and can write the sector back from a full read of this DME.'
+    "the DME's boot sector is only part-written and this page no longer has the data to finish it. Do NOT switch the ignition off: the DME cannot start again. It can still be written back from a full read of this DME."
   );
 }
 

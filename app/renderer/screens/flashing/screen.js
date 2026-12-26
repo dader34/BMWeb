@@ -273,19 +273,18 @@ function fbMount(host, returning) {
               .map(([v, label]) => `<option value="${v}">${label}</option>`)
               .join('')}
           </select>
-          <div class="fb-dim">How this app looks; the top bar's Classic / Modern switch does not change it. A skin changes nothing about what it does.</div>
+          <div class="fb-dim">Changes how this app looks, nothing else.</div>
         </div>
         <div class="fb-section">
           <div class="fb-code">FILES</div>
           <label class="fb-check"><input type="checkbox" id="fb-set-keep"> Keep a copy of every file written to a module</label>
           <label class="fb-check"><input type="checkbox" id="fb-set-onefile"> Save full reads as one file (external flash + MPC)</label>
-          <div class="fb-dim">A Full Binary read then saves one 1.5 MB file, the 1 MB external flash followed by the 448 KB MPC, instead of two. Load External takes either: a one-file full read loads both halves.</div>
-          <div class="fb-dim">Each flash or write session keeps the exact images sent to the module with its History entry; Save Files hands them back. Everything stays in this browser.</div>
+          <div class="fb-dim">Load External opens either kind.</div>
+          <div class="fb-dim">Get them back with Save Files in History. Kept in this browser only.</div>
         </div>
         <div class="fb-section">
           <div class="fb-code">AFTER A FLASH</div>
           <label class="fb-check"><input type="checkbox" id="fb-set-clearfaults"> Clear the DME's and the TCU's fault memories after a flash</label>
-          <div class="fb-dim">Once Flash Tune, Flash Program or a transmission write has finished and the module answers again, both modules' stored faults are cleared: a programming session leaves faults in the module written, and the other one logs losing it on the bus meanwhile. A transmission not identified is tried by variant. Nothing is cleared after a read or after a write that failed.</div>
         </div>
         <div class="fb-section" id="fb-boot-section" hidden>
           <div class="fb-code" id="fb-boot-title">BOOT MODE</div>
@@ -299,17 +298,17 @@ function fbMount(host, returning) {
           </div>
           <div id="fb-boot-tools">
           <button class="btn" id="fb-set-boot-read">Boot Mode Read</button>
-          <div class="fb-dim">For a DME on the bench that no longer answers. Press this with the DME switched off and follow the steps: the boot pin is held low while the power comes on. Reads the whole 512 KB flash chip and saves it as a file, about one minute. Nothing is erased or written. The DME stays in boot mode afterwards, so a read and a write need only one power-up.</div>
+          <div class="fb-dim">Reads the full 512 KB flash. Start with the DME switched off.</div>
           <button class="btn danger" id="fb-set-boot-write">Boot Mode Write</button>
-          <div class="fb-dim">For a DME on the bench that no longer answers. In boot mode, writes a full 512 KB file: the program and tune, about two minutes. The boot block is compared with the file's and rewritten only when it differs and you agree.</div>
+          <div class="fb-dim">Writes a full 512 KB file. Asks before touching the boot block.</div>
           <button class="btn danger" id="fb-set-boot-park">Park in Boot Block</button>
-          <div class="fb-dim">For a DME whose program no longer starts. In boot mode, programs one word of the mark the boot block looks for to zero. At the next normal power-up the DME then stays in its boot block and answers Identify, and Flash Program rewrites the program. Have the full backup file ready first.</div>
+          <div class="fb-dim">For a DME whose program won't start. Makes it answer Identify again so you can flash it. Have a full backup ready first.</div>
           </div>
         </div>
         <div class="fb-section">
           <div class="fb-code">DEVELOPMENT</div>
           <label class="fb-check"><input type="checkbox" id="fb-set-dev"> Allow loading files and Custom Options without an identified module</label>
-          <div class="fb-dim">For building and checking files on the bench. Also shows the AIF and ISN/EWS rail pages at all times. Every write still needs the car identified.</div>
+          <div class="fb-dim">For bench work. Writing still needs an identified car.</div>
         </div>
       </div>
 

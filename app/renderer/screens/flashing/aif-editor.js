@@ -632,7 +632,7 @@ function fbAifEdPaint() {
       ? 'No changes staged.'
       : plan.path === 'direct'
         ? `Write: direct over slot${plan.slots.length > 1 ? 's' : ''} ${plan.slots.join(', ')} -- only clears bits, no erase, the boot sector stays as it is.`
-        : `Write: the boot sector is erased and rewritten (${plan.slots.length} slot${plan.slots.length === 1 ? '' : 's'} changed, some bits set). A power or cable loss mid-way leaves a DME only a BDM rig recovers.`;
+        : `Write: erases and rewrites the boot sector (${plan.slots.length} slot${plan.slots.length === 1 ? '' : 's'} changed, some bits set). Losing power or the cable leaves a DME only a BDM rig can recover.`;
 }
 
 function fbAifEdPaintDetail() {
@@ -810,8 +810,7 @@ async function fbAifEdRead() {
     operation: 'aif-read',
     what: 'read',
     noFasterLine: true,
-    confirm:
-      'Read AIF resets the DME into its fast flash bootloader, reads the programming log and restarts the DME on its program. Nothing is written.\n\nRead the log?',
+    confirm: 'Read the programming log? Engine off.',
     note: `DME ${d.ident.hwRef} / ${fbDmeFlasherNote()} / AIF read`,
     push: async (client, cb) => {
       cb.stage('Reading the programming log');
@@ -845,9 +844,9 @@ async function fbAifEdRead() {
  */
 function fbAifEdWriteQuestion(plan) {
   return plan.path === 'rewrite'
-    ? `This ERASES the 96 KB boot sector (the loader included), writes it back with the edited log and verifies it (${plan.slots.length} slot${plan.slots.length === 1 ? '' : 's'} changed).\n\n` +
-        'A power or cable loss between the erase and the restore leaves a DME that neither the loader nor a full flash can reach: only a BDM / boot-mode rig recovers it. Keep power and the cable steady.\n\nWrite the log?'
-    : `This programs slot${plan.slots.length > 1 ? 's' : ''} ${plan.slots.join(', ')} over what is there: the edits only clear bits, so nothing is erased and the rest of the boot sector is not touched.\n\nWrite the log?`;
+    ? `Erases the boot sector and writes it back with the edited log (${plan.slots.length} slot${plan.slots.length === 1 ? '' : 's'} changed).\n\n` +
+        'Losing power or the cable leaves a DME only a BDM rig can recover. Keep a charger on the battery.\n\nWrite the log?'
+    : `Writes slot${plan.slots.length > 1 ? 's' : ''} ${plan.slots.join(', ')}. Nothing is erased.\n\nWrite the log?`;
 }
 
 /**
@@ -920,7 +919,7 @@ async function fbAifEdWrite(confirmed = false) {
             );
           s.base = now.slice();
           throw new Error(
-            'An interrupted rewrite of the boot sector was finished first, and the log it put back is not the one these edits were made against. The page now shows what the DME holds: check the edits and write again.'
+            'An interrupted write was finished first, and the log on the DME is not the one you edited. Check the edits and write again.'
           );
         }
         if (rewrite) {

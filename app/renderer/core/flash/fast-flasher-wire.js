@@ -443,7 +443,7 @@ async function ffRewriteState(client) {
   if (!fits.length) return 'none';
   if (fits.some((p) => !_ffSameBytes(p.data, fits[0].data)))
     throw new Error(
-      'fast flasher: interrupted boot-sector rewrites of more than one DME are kept and this DME fits several of them, so its image cannot be told apart. The DME was not restarted; keep the ignition on.'
+      'fast flasher: interrupted writes of two DMEs cannot be told apart. The DME was not restarted; keep the ignition on.'
     );
   _ffRewrite = fits[fits.length - 1];
   return 'open';
@@ -709,7 +709,7 @@ class FastFlashClient {
       // rewriteOpen lets callers tell this from an unanswered RESET.
       throw Object.assign(
         new Error(
-          `The rewrite of ${ffRewriteOpen().what || 'a boot sector'} was interrupted and the DME holds only part of it: restarting the DME now would leave it without its loader. Keep the ignition on and run the same write again; it finishes from the image it kept.`
+          `${ffRewriteOpen().what || 'a boot sector'} is only part-written. Keep the ignition on and run the same write again to finish it.`
         ),
         { rewriteOpen: true }
       );
@@ -1883,7 +1883,7 @@ async function ffPushProgram(client, signedFull, cb = {}, opts = {}) {
   for (const u of todo)
     if (!(await _ffHolds(client, u.addr, u.write)))
       throw new Error(
-        `fast flasher: ${u.name} does not read back as written, so the program was not marked valid. Keep the ignition on and run the flash again.`
+        `fast flasher: ${u.name} does not read back as written. Keep the ignition on and run the flash again.`
       );
   stage('Marking the program valid');
   await client.marks(1);

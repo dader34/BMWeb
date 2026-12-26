@@ -35,7 +35,7 @@ function fbProtectHtml() {
   return `
     <div class="fb-section" id="fb-opt-revcut-section">
       <div class="fb-code">SPARK CUT REV LIMITER</div>
-      <div class="fb-dim">A hard rev limiter that cuts the ignition and keeps injecting, for pops and bangs at the limit. It acts at the tune's own rev limit, in whichever map is selected.</div>
+      <div class="fb-dim">Cuts the ignition but keeps injecting at the tune's rev limit, for pops and bangs.</div>
       <label class="fb-check"><input type="checkbox" id="fb-prot-rev-on" disabled> Spark cut at the rev limit</label>
       <div class="fb-faint" id="fb-opt-revcut-reason"></div>
     </div>

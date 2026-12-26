@@ -16,7 +16,7 @@ async function fbDmeMapSwitchTuneOk(title) {
   )
     return true;
   return fbConfirm(
-    'This car has the map switch. Writing a new tune changes maps 2 and up as well. To keep them, rebuild the map switch with this tune as map 1.\n\nWrite the tune anyway?',
+    'This car has the map switch, so a new tune changes maps 2 and up too. To keep them, rebuild the map switch with this tune as map 1.\n\nWrite the tune anyway?',
     title
   );
 }
@@ -112,7 +112,7 @@ async function fbDmePrepareTuneCal(opts = {}) {
   if (programDeleted && ewsDelete.calibrationHasStockImmobilizer(cal, 0)) {
     if (
       await fbConfirm(
-        'The current program that is on your DME is EWS deleted, and requires a matching edit in the tune. Apply the EWS delete to the uploaded tune?',
+        "The car's program is EWS-deleted, but this tune is not.\n\nApply the EWS delete to the tune?",
         'EWS Delete Mismatch'
       )
     ) {

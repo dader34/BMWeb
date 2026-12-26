@@ -28,7 +28,7 @@ function fbOptionsHtml() {
 
     <div class="fb-section" id="fb-opt-upshift-section" hidden>
       <div class="fb-code">REMOVE AUTO UPSHIFT</div>
-      <div class="fb-dim">Raises every upshift point out of reach, so the gearbox holds whichever gear is selected and never changes up on its own. The engine runs to the limiter instead of shifting, and the car will not move off again until you shift by hand. Applied to the loaded calibration before it is written; the file on disk is not changed.</div>
+      <div class="fb-dim">The gearbox holds the selected gear and won't upshift on its own.</div>
       <label class="fb-check"><input type="checkbox" id="fb-opt-upshift" disabled> Remove auto upshift</label>
       <div class="fb-dim" id="fb-opt-upshift-reason"></div>
     </div>`;
@@ -170,7 +170,7 @@ async function fbOptionsEwsChanged() {
   }
   if (
     !(await fbConfirm(
-      'EWS delete disables the immobilizer check.\n\nThe car will start without the EWS handshake. Only do this on a car you own.\n\nContinue?',
+      'The car will start without the EWS. Only do this on a car you own.\n\nApply the EWS delete?',
       'EWS Delete'
     ))
   ) {
@@ -214,7 +214,7 @@ async function fbOptionsUpshiftChanged() {
   }
   if (
     !(await fbConfirm(
-      'The gearbox will hold the selected gear and never upshift on its own. The engine runs to the limiter instead of shifting.\n\nApply it to the loaded calibration?',
+      'The gearbox will hold the selected gear, and the engine will hit the limiter unless you shift by hand.\n\nRemove auto upshift?',
       'Remove auto upshift'
     ))
   ) {
