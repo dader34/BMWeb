@@ -377,7 +377,7 @@ function fbMs43Image(full, ref) {
     image = m.file;
     if (m.ews) {
       if (ms43Ews.state(image) !== 'deleted') image = ms43Ews.apply(image);
-      flashLog.note(`EWS delete applied for program ${ms43Ews.VERSION}`);
+      flashLog.note(`EWS delete applied for program ${ms43Ews.version(image)}`);
     }
     image = ms43Checksum.fixFull(image);
     if (!ms43Fast.hasMark(image, ms43Fast.PROGRAM_MARK))

@@ -103,28 +103,30 @@ assert.ok(
 );
 ok('the loader and the flasher fit where they are uploaded');
 
-// EWS delete on a synthetic 430069 image
+// EWS delete on a synthetic image of each program
 const { ms43Ews } = require('../../app/renderer/core/flash/ms43-ews.js');
-const img = new Uint8Array(0x80000).fill(0xff);
-img.set(Buffer.from('430069'), 0x6ffba);
-for (const s of ms43Ews.SITES) img.set(Buffer.from(s.stock, 'hex'), s.at);
-assert.strictEqual(ms43Ews.state(img), 'stock');
-const del = ms43Ews.apply(img);
-assert.strictEqual(ms43Ews.state(del), 'deleted');
-assert.strictEqual(ms43Ews.state(img), 'stock');
-let changed = 0;
-for (let i = 0; i < img.length; i++) if (img[i] !== del[i]) changed++;
-assert.ok(changed > 0 && changed <= 17);
-ok('the EWS delete changes only its own bytes and leaves the source alone');
+for (const [version, sites] of Object.entries(ms43Ews.PROGRAMS)) {
+  const img = new Uint8Array(0x80000).fill(0xff);
+  img.set(Buffer.from(version), 0x6ffba);
+  for (const s of sites) img.set(Buffer.from(s.stock, 'hex'), s.at);
+  assert.strictEqual(ms43Ews.state(img), 'stock');
+  const del = ms43Ews.apply(img);
+  assert.strictEqual(ms43Ews.state(del), 'deleted');
+  assert.strictEqual(ms43Ews.state(img), 'stock');
+  let changed = 0;
+  for (let i = 0; i < img.length; i++) if (img[i] !== del[i]) changed++;
+  assert.ok(changed > 0 && changed <= 17);
+  ok(`${version}: the EWS delete changes only its own bytes`);
 
-const odd = new Uint8Array(img);
-odd[0x70a6e] = 0x00;
-assert.strictEqual(ms43Ews.state(odd), 'other');
-assert.throws(() => ms43Ews.apply(odd));
-const v = new Uint8Array(img);
-v.set(Buffer.from('430056'), 0x6ffba);
-assert.throws(() => ms43Ews.apply(v));
-ok('the EWS delete refuses another program or half-patched bytes');
+  const odd = new Uint8Array(img);
+  odd[sites[2].at] = 0x00;
+  assert.strictEqual(ms43Ews.state(odd), 'other');
+  assert.throws(() => ms43Ews.apply(odd));
+  const v = new Uint8Array(img);
+  v.set(Buffer.from('430056'), 0x6ffba);
+  assert.throws(() => ms43Ews.apply(v));
+  ok(`${version}: another program or half-patched bytes are refused`);
+}
 
 assert.strictEqual(ms43Ews.isnText(new Uint8Array(6).fill(0xff)), '');
 assert.strictEqual(
