@@ -4,7 +4,8 @@
   tools/export/bsys_program_pack.py ESYS_INSTALL HELPER_JARS PSDZDATA MANIFEST OUT.zip
 
 ESYS_INSTALL is an unpacked E-Sys installer (its app folder and its data
-folder), HELPER_JARS the output of tools/bsys/build.sh plus a jakarta/ folder
+folder), HELPER_JARS the output of tools/bsys/build.sh, names.jar
+(tools/export/bsys_coding_names.py) and a jakarta/ folder
 with JAXB 4 (jakarta.xml.bind-api, jaxb-runtime, jaxb-core, jakarta.activation-api,
 angus-activation, as ISTA's PSdZ ships them; the KIS library needs them and
 E-Sys's Java 11 edition lacks them), PSDZDATA a psdzdata
@@ -123,6 +124,9 @@ def main():
             name = 'lib/jakarta/' + os.path.basename(jar)
             z.write(jar, name)
             classpath.append(name)
+        # last: only the names are read from it, never a class
+        z.write(os.path.join(helpers, 'names.jar'), 'helper/names.jar')
+        classpath.append('helper/names.jar')
         z.writestr('classpath.txt', '\n'.join(classpath) + '\n')
         for path in files_under(os.path.join(app, 'config')):
             name = 'home/esys/' + os.path.relpath(path, app).replace(os.sep, '/')

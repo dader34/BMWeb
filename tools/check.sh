@@ -55,6 +55,9 @@ needs() {
 section "== .IPO compiler / editor round-trip =="
 run python3 tools/verify/test_ipo_roundtrip.py
 
+section "== B-Sys: coding names, their sources and marks =="
+run python3 tools/verify/test_bsys_names.py
+
 section "== bmweb-cli: builds from the renderer's own files, tests pass, tarball is clean =="
 run node tools/verify/test_cli.js
 

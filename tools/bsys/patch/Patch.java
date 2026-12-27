@@ -5,6 +5,7 @@ import java.lang.classfile.CodeElement;
 import java.lang.classfile.CodeTransform;
 import java.lang.classfile.Label;
 import java.lang.classfile.instruction.InvokeInstruction;
+import java.lang.classfile.instruction.ReturnInstruction;
 import java.lang.classfile.ClassTransform;
 import java.lang.classfile.MethodModel;
 import java.lang.constant.ClassDesc;
@@ -18,7 +19,8 @@ import java.nio.file.Path;
 /**
  * Rewrites methods of the interface: the window title, the first notices,
  * the connect dialog (which first asks the page), the changes to the series
- * data (which say it is only read), the report's screenshot,
+ * data (which say it is only read), the report's screenshot, the coding data
+ * tree's texts (which get names from the page's helper),
  * and its calls that start programs on the computer (which go to the page's
  * helper); and the engine's task runner, which gets its thread pool from the
  * page's helper.
@@ -43,6 +45,7 @@ public class Patch {
         first(cf, in, out, "com/bmw/esys/gui/pdx/controller/PDXChargerController.class", "preparePdxImport", "Programs", "seriesDataImport");
         pool(cf, in, out, "com/bmw/psdz/tasks/base/scheduler/Scheduler.class", "initialize");
         for (String file : PROGRAM_STARTS) programs(cf, in, out, file);
+        named(cf, in, out, "com/bmw/esys/gui/caf/Caf1TreeNode.class");
         screenshot(cf, in, out, "com/bmw/esys/gui/control/programframe/actions/CreateReportAction.class");
     }
 
@@ -81,6 +84,25 @@ public class Patch {
         Files.createDirectories(out.resolve(file).getParent());
         Files.write(out.resolve(file), made);
         System.out.println("redirected " + found[0] + " program starts in " + file);
+    }
+
+    /** The coding data tree's texts go through the page's helper, which names what the data does not: toString returns Names.label(this, text). */
+    static void named(ClassFile cf, Path in, Path out, String file) throws Exception {
+        int[] found = { 0 };
+        CodeTransform swap = (code, element) -> {
+            if (element instanceof ReturnInstruction) {
+                found[0]++;
+                code.aload(0).swap().invokestatic(ClassDesc.of("bmweb.esys.Names"), "label",
+                    MethodTypeDesc.of(STRING, ClassDesc.of("javax.swing.tree.DefaultMutableTreeNode"), STRING));
+            }
+            code.with(element);
+        };
+        byte[] made = cf.transform(cf.parse(Files.readAllBytes(in.resolve(file))),
+            ClassTransform.transformingMethodBodies(m -> m.methodName().equalsString("toString"), swap));
+        if (found[0] == 0) throw new IllegalStateException("toString not found in " + file);
+        Files.createDirectories(out.resolve(file).getParent());
+        Files.write(out.resolve(file), made);
+        System.out.println("named " + file);
     }
 
     /** The report's screenshot is drawn from its window: takeScreenshot(folder) returns Programs.screenshot(frame, folder). */
