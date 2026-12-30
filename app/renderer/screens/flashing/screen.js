@@ -85,7 +85,7 @@ const FB_AIF_SLOTS = 14;
 
 /** The screen's state, kept across visits. */
 const fbState = {
-  /** 'dme' | 'tcu' | 'ms43' | 'ms42' | null. */
+  /** 'dme' | 'tcu' | 'ms43' | 'ms42' | 'mevd17' | null. */
   module: null,
   /** True while anything talks to the car. */
   running: false,
@@ -104,6 +104,7 @@ const fbState = {
   tcu: null,
   ms43: null,
   ms42: null,
+  mevd17: null,
 };
 
 /** The screen's elements, by id without the fb- prefix. @type {Object<string, HTMLElement>} */
@@ -180,6 +181,7 @@ function fbStateBegin() {
     fbState.tcu = fbTcuFreshState();
     fbState.ms43 = fbMs43FreshState();
     fbState.ms42 = fbMs42FreshState();
+    fbState.mevd17 = fbMevd17FreshState();
   }
   return returning;
 }
@@ -226,6 +228,7 @@ function fbMount(host, returning) {
               ${fbTcuPanelHtml()}
               ${fbMs43PanelHtml()}
               ${fbMs42PanelHtml()}
+              ${fbMevd17PanelHtml()}
             </div>
             <div class="fb-custom" id="fb-custom" hidden>
               <button class="btn fb-wide" id="fb-custom-open">&#x2699;&#xFE0E; Custom Options</button>
@@ -412,6 +415,7 @@ function fbMount(host, returning) {
   fbTcuWire();
   fbMs43Wire();
   fbMs42Wire();
+  fbMevd17Wire();
   fbOptionsWire();
   fbFastWire();
   fbFaultsWire();
@@ -474,7 +478,7 @@ function fbRestoreView() {
     fbState.ecuBox ||
       (m === 'tcu'
         ? 'TCU not identified'
-        : m === 'dme' || m === 'ms43' || m === 'ms42'
+        : m === 'dme' || m === 'ms43' || m === 'ms42' || m === 'mevd17'
           ? 'DME not identified'
           : 'Select a control unit')
   );
@@ -1134,6 +1138,7 @@ function fbModuleChanged() {
   fbTcuReset();
   fbState.ms43 = fbMs43FreshState();
   fbState.ms42 = fbMs42FreshState();
+  fbState.mevd17 = fbMevd17FreshState();
   fbFaultsReset();
   fbEls.identify.disabled = !m;
   fbEls.identify.textContent = 'Identify';
@@ -1169,7 +1174,8 @@ async function fbIdentify() {
       fbState.module = 'dme';
       fbState.ms43 = fbMs43FreshState();
     }
-    if (fbState.module === 'ms42') fbState.module = 'dme';
+    if (fbState.module === 'ms42' || fbState.module === 'mevd17')
+      fbState.module = 'dme';
     if (fbState.module === 'tcu') await fbTcuIdentify();
     else await fbDmeIdentify();
   } catch (e) {
@@ -1210,7 +1216,8 @@ function fbBootTarget() {
 function fbBootOther() {
   return !!(
     (fbState.dme && fbState.dme.identified) ||
-    (fbState.tcu && fbState.tcu.identified)
+    (fbState.tcu && fbState.tcu.identified) ||
+    (fbState.mevd17 && fbState.mevd17.identified)
   );
 }
 
@@ -1221,10 +1228,12 @@ function fbRefreshAll() {
   fbEls['tcu-panel'].hidden = fbState.module !== 'tcu';
   fbEls['ms43-panel'].hidden = fbState.module !== 'ms43';
   fbEls['ms42-panel'].hidden = fbState.module !== 'ms42';
+  fbEls['mevd17-panel'].hidden = fbState.module !== 'mevd17';
   fbDmeRefresh();
   fbTcuRefresh();
   fbMs43Refresh();
   fbMs42Refresh();
+  fbMevd17Refresh();
   const boot = fbBootTarget();
   fbEls['boot-section'].hidden = fbBootOther();
   fbEls['boot-pick'].hidden = !!fbBootModule();
@@ -1256,6 +1265,7 @@ function fbRefreshAll() {
  * @returns {boolean}
  */
 function fbCustomOptionsAllowed() {
+  if (fbState.module === 'mevd17') return false;
   if (fbDevUi())
     return fbState.module === 'dme' ? fbState.dme.fullBin : !!fbState.module;
   if (fbState.module === 'tcu') return fbState.tcu.sgbd === 'gs20';
