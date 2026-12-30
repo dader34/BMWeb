@@ -22,6 +22,10 @@
  * knows (application number and upgrade index, 8 hex digits), "fsc" the codes
  * stored by software id, "certs" its certificates by type (1 signature,
  * 2 enabling codes, 3 root). Codes are kept as written, never checked.
+ * Its "memory" answers memory reads (23): { "base": "80000000", "file":
+ * "flash.bin", "readable": [["80180000", "801ffc03"]], "most": 512 }. A read
+ * not wholly inside a readable range is answered with FF, one past the file
+ * or longer than "most" bytes is refused.
  * --state FILE keeps what is written to the modules (coding data, stored
  * lists, enabling codes) across restarts.
  * Connections that open with DoIP framing are answered in DoIP.
@@ -351,6 +355,15 @@ if (profileAt > 0) {
         ),
         swt: m.swt && swtFrom(m.swt),
         results: m.results,
+      };
+    if (m.memory)
+      MODULES[parseInt(addr, 16)].memory = {
+        base: parseInt(m.memory.base, 16),
+        data: readFileSync(m.memory.file),
+        readable: (m.memory.readable || []).map((r) =>
+          r.map((x) => parseInt(x, 16))
+        ),
+        most: m.memory.most || 0xfff,
       };
   }
 }
@@ -733,6 +746,22 @@ function answer(unit, req) {
                     (did === CODING_STAMP ? FACTORY_STAMP : null);
     if (!data) return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
     return Buffer.concat([Buffer.from([0x62, rest[0], rest[1]]), data]);
+  }
+  if (sid === 0x23 && module.memory) {
+    const [addrBytes, lenBytes] = [rest[0] & 0x0f, rest[0] >> 4];
+    const number = (bytes) => bytes.reduce((n, x) => n * 256 + x, 0);
+    const at = number(rest.slice(1, 1 + addrBytes));
+    const len = number(rest.slice(1 + addrBytes, 1 + addrBytes + lenBytes));
+    const { base, data, readable, most } = module.memory;
+    if (!len || len > most || at < base || at + len > base + data.length)
+      return Buffer.from([0x7f, sid, OUT_OF_RANGE]);
+    const given = readable.some(([a, z]) => at >= a && at + len - 1 <= z);
+    return Buffer.concat([
+      Buffer.from([0x63]),
+      given
+        ? data.subarray(at - base, at - base + len)
+        : Buffer.alloc(len, 0xff),
+    ]);
   }
   if (sid === 0x19) {
     const stored = module.faults || [];
