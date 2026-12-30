@@ -265,7 +265,7 @@ async function m43sFlash(wire, image, which, c) {
     const isCal = region === M43S_CAL;
     const label = regions.length > 1 ? (isCal ? 'Calibration' : 'Program') : '';
     c.note(`PHASE: erase ${m43sHex(region.raw)}`);
-    c.stage(label ? `Erasing ${label}` : 'Erasing Flash');
+    c.stage(label && isCal ? 'Erasing Calibration' : 'Erasing Flash');
     await m43sErase(wire, region);
     c.note(
       `PHASE: write ${m43sHex(region.raw)}..${m43sHex(region.raw + region.len - 1)}`

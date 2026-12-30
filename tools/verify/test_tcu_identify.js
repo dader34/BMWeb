@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Checks transmission Identify asks only as a GS20, retries on a fresh session, and reports silence.
+// Checks transmission Identify: GS20 and GS8.60.4 told apart, retries on a fresh session, silence reported.
 const assert = require('assert');
 const path = require('path');
 
@@ -22,6 +22,7 @@ global.flashLog = { note: (s) => logged.push(s), isActive: false };
 global.webDropSession = (sgbd) => dropped.push(sgbd);
 global.gs20ProbeReadPatch = async () => 'no patched read'; // a stock program
 global.testerOn = () => false;
+global.gs8604IsPart = (part) => part === '7548312';
 
 // fake car answers per SGBD and job
 const calls = [];
@@ -151,7 +152,7 @@ const idents = () => calls.filter((c) => c[1] === 'IDENT');
   );
   assert.strictEqual(status, 'No response from the TCU');
   assert.strictEqual(messages.length, 1);
-  assert(/No GS20 transmission answered/.test(messages[0][1]));
+  assert(/No transmission answered/.test(messages[0][1]));
   assert(/ERROR_ECU_NO_RESPONSE/.test(messages[0][1]));
   assert.strictEqual(
     fbState.tcu.sgbd,
@@ -172,6 +173,42 @@ const idents = () => calls.filter((c) => c[1] === 'IDENT');
   ok(
     'silent as a GS20: three tries, the message says so, no other SGBD asked even though one would answer'
   );
+
+  // ---- 5. a GS8.60.4 ----
+  fresh();
+  Object.assign(fbState.tcu, {
+    sgbd: 'gs20',
+    cal: new Uint8Array(4),
+    calName: 'gs20.bin',
+    program: new Uint8Array(4),
+  });
+  let probes = 0;
+  global.gs20ProbeReadPatch = async () => {
+    probes++;
+    return null;
+  };
+  let part = '7548312';
+  answer = (sgbd, job) =>
+    job === 'IDENT'
+      ? {
+          sets: [{ JOB_STATUS: 'OKAY', ID_BMW_NR: part, ID_SW_NR: '22' }],
+        }
+      : okAif;
+  await T.fbTcuIdentify();
+  assert.strictEqual(fbState.tcu.sgbd, 'gs8604');
+  assert.strictEqual(probes, 0, 'no GS20 probe');
+  assert.strictEqual(fbState.tcu.hasReadPatch, false);
+  assert.strictEqual(fbState.tcu.cal, null, 'the GS20 files are dropped');
+  assert.strictEqual(fbState.tcu.program, null);
+  assert.strictEqual(status, 'TCU identified (GS8.60.4)');
+  // an unreadable part number keeps the type
+  part = 'ÿÿÿÿÿÿÿ';
+  await T.fbTcuIdentify();
+  assert.strictEqual(fbState.tcu.sgbd, 'gs8604');
+  part = '7552700';
+  await T.fbTcuIdentify();
+  assert.strictEqual(fbState.tcu.sgbd, 'gs20');
+  ok('a GS8.60.4 is told apart by its part number');
 
   console.log(`\n${passed} checks passed`);
 })().catch((e) => {

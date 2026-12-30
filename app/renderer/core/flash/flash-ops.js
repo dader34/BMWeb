@@ -13,6 +13,11 @@ const FLASH_OPS = [
   'tcu-cal-read',
   'tcu-full-read',
   'tcu-log-clear',
+  'gs8604-cal',
+  'gs8604-cal-read',
+  'gs8604-full-read',
+  'gs8604-program',
+  'gs8604-writes-left',
 ];
 const FLASH_LABELS = {
   'dme-tune': 'Flash Tune (DME calibration)',
@@ -24,6 +29,11 @@ const FLASH_LABELS = {
   'tcu-cal-read': 'Read Calibration (transmission)',
   'tcu-full-read': 'Read Full (transmission)',
   'tcu-log-clear': 'Clear Programming Log (transmission)',
+  'gs8604-cal': 'Write Calibration (GS8.60.4 transmission)',
+  'gs8604-cal-read': 'Read Calibration (GS8.60.4 transmission)',
+  'gs8604-full-read': 'Read Full (GS8.60.4 transmission)',
+  'gs8604-program': 'Write Program (GS8.60.4 transmission)',
+  'gs8604-writes-left': 'Read the writes left (GS8.60.4 transmission)',
 };
 /** Operations that write to the car. */
 const FLASH_WRITES = [
@@ -32,10 +42,12 @@ const FLASH_WRITES = [
   'tcu-cal',
   'tcu-program',
   'tcu-log-clear',
+  'gs8604-cal',
+  'gs8604-program',
 ];
 /**
  * Target module per operation.
- * @type {Object<string, 'DME'|'GS20'>}
+ * @type {Object<string, 'DME'|'GS20'|'GS8.60.4'>}
  */
 const FLASH_MODULES = {
   'dme-tune': 'DME',
@@ -47,6 +59,11 @@ const FLASH_MODULES = {
   'tcu-cal-read': 'GS20',
   'tcu-full-read': 'GS20',
   'tcu-log-clear': 'GS20',
+  'gs8604-cal': 'GS8.60.4',
+  'gs8604-cal-read': 'GS8.60.4',
+  'gs8604-full-read': 'GS8.60.4',
+  'gs8604-program': 'GS8.60.4',
+  'gs8604-writes-left': 'GS8.60.4',
 };
 /** Transmission region sizes. */
 const FLASH_TCU_CAL_LENGTH = 0x10000;
@@ -228,22 +245,25 @@ async function flashDmeProgram(p, c) {
 /**
  * @param {{calibration: Uint8Array, fast: boolean}} p
  * @param {FlashCallbacks} c
+ * @param {TcuUnit} [unit] - Default: the GS20.
  * @returns {Promise<FlashResult>}
  */
-async function flashTcuCal(p, c) {
+async function flashTcuCal(p, c, unit) {
   if (!p.calibration || p.calibration.length !== FLASH_TCU_CAL_LENGTH)
     return { ok: false, status: 'The calibration is not 64 KB' };
   try {
     const r = await gs20WriteCalibration(p.calibration, {
       confirmed: true,
+      unit,
       fast: !!p.fast,
       onStage: c.stage,
+      onNote: c.note,
       onTrace: c.trace,
-      onProgress: (pct) => c.progress(pct, ''),
+      onProgress: c.progress,
     });
     return {
       ok: true,
-      status: 'Calibration written',
+      status: 'Flash successful',
       eraseStarted: !!r.eraseStarted,
     };
   } catch (e) {
@@ -258,27 +278,33 @@ async function flashTcuCal(p, c) {
 /**
  * @param {{program: Uint8Array, calibration: Uint8Array|null, fast: boolean}} p
  * @param {FlashCallbacks} c
+ * @param {number} [length] - Default: the GS20's.
+ * @param {typeof gs20WriteProgram} [writeProgram] - Default: the GS20's.
  * @returns {Promise<FlashResult>}
  */
-async function flashTcuProgram(p, c) {
-  if (!p.program || p.program.length !== FLASH_TCU_PROGRAM_LENGTH)
-    return { ok: false, status: 'The program is not 256 KB' };
+async function flashTcuProgram(
+  p,
+  c,
+  length = FLASH_TCU_PROGRAM_LENGTH,
+  writeProgram = gs20WriteProgram
+) {
+  if (!p.program || p.program.length !== length)
+    return { ok: false, status: `The program is not ${length / 1024} KB` };
   if (p.calibration && p.calibration.length !== FLASH_TCU_CAL_LENGTH)
     return { ok: false, status: 'The calibration is not 64 KB' };
   try {
-    await gs20WriteProgram(p.program, {
+    await writeProgram(p.program, {
       confirmed: true,
       fast: !!p.fast,
       calibration: p.calibration || null,
       onStage: c.stage,
+      onNote: c.note,
       onTrace: c.trace,
-      onProgress: (pct) => c.progress(pct, ''),
+      onProgress: c.progress,
     });
     return {
       ok: true,
-      status: p.calibration
-        ? 'Program and calibration written'
-        : 'Program written',
+      status: 'Flash successful',
     };
   } catch (e) {
     return {
@@ -423,13 +449,16 @@ async function flashDmeMapsRead(p, c) {
 /**
  * @param {{fast: boolean}} p
  * @param {FlashCallbacks} c
+ * @param {TcuUnit} [unit] - Default: the GS20.
  * @returns {Promise<FlashResult & {image?: Uint8Array}>}
  */
-async function flashTcuCalRead(p, c) {
+async function flashTcuCalRead(p, c, unit) {
   try {
     const image = await gs20ReadCalibration({
+      unit,
       fast: !!p.fast,
-      onStage: (t) => c.note(t),
+      onStage: c.stage,
+      onNote: c.note,
       onTrace: c.trace,
       onProgress: (pct) => c.progress(pct, ''),
     });
@@ -446,21 +475,42 @@ async function flashTcuCalRead(p, c) {
 /**
  * @param {{fast: boolean}} p
  * @param {FlashCallbacks} c
+ * @param {typeof gs20ReadFull} [readFull] - Default: the GS20's.
  * @returns {Promise<FlashResult & {image?: Uint8Array}>}
  */
-async function flashTcuFullRead(p, c) {
+async function flashTcuFullRead(p, c, readFull = gs20ReadFull) {
   try {
-    const image = await gs20ReadFull({
+    const image = await readFull({
       fast: !!p.fast,
       onStage: c.stage,
+      onNote: c.note,
       onTrace: c.trace,
       onProgress: (pct) => c.progress(pct, ''),
     });
     return {
       ok: true,
-      status: `Read 0x${image.length.toString(16).toUpperCase()} bytes from 0x080000`,
+      status: `Read 0x${image.length.toString(16).toUpperCase()} bytes`,
       image,
     };
+  } catch (e) {
+    return { ok: false, status: (e && e.message) || String(e) };
+  }
+}
+
+/**
+ * How many more times a GS8.60.4 can be written.
+ * @param {{fast: boolean}} p
+ * @param {FlashCallbacks} c
+ * @returns {Promise<FlashResult & {program?: number|null, calibration?: number|null}>}
+ */
+async function flashTcuWritesLeft(p, c) {
+  try {
+    const left = await gs8604ReadWritesLeft({
+      fast: !!p.fast,
+      onNote: c.note,
+      onTrace: c.trace,
+    });
+    return { ok: true, status: 'Read the writes left', ...left };
   } catch (e) {
     return { ok: false, status: (e && e.message) || String(e) };
   }
@@ -478,6 +528,7 @@ async function flashTcuLogClear(p, c) {
       confirmed: true,
       fast: !!p.fast,
       onStage: c.stage,
+      onNote: c.note,
       onTrace: c.trace,
       onProgress: (pct) => c.progress(pct, ''),
       onSector: (bytes) => c.attach('tcu_boot_sector_0x088000.bin', bytes),
@@ -523,7 +574,7 @@ const flashOps = {
   writes(op) {
     return FLASH_WRITES.includes(op);
   },
-  /** Target module. @param {string} op @returns {'DME'|'GS20'|''} */
+  /** Target module. @param {string} op @returns {'DME'|'GS20'|'GS8.60.4'|''} */
   module(op) {
     return Object.prototype.hasOwnProperty.call(FLASH_MODULES, op)
       ? FLASH_MODULES[op]
@@ -564,6 +615,16 @@ const flashOps = {
         return flashTcuFullRead(p, c);
       case 'tcu-log-clear':
         return flashTcuLogClear(p, c);
+      case 'gs8604-cal':
+        return flashTcuCal(p, c, GS8604_UNIT);
+      case 'gs8604-cal-read':
+        return flashTcuCalRead(p, c, GS8604_UNIT);
+      case 'gs8604-full-read':
+        return flashTcuFullRead(p, c, gs8604ReadFull);
+      case 'gs8604-program':
+        return flashTcuProgram(p, c, GS8604_PROGRAM_LENGTH, gs8604WriteProgram);
+      case 'gs8604-writes-left':
+        return flashTcuWritesLeft(p, c);
       default:
         return { ok: false, status: `unknown flashing operation: ${op}` };
     }
@@ -662,15 +723,22 @@ const flashOps = {
           diagProtocol: str('diagProtocol', 20) || '',
         };
       case 'tcu-cal':
+      case 'gs8604-cal':
         return {
           ...common,
           calibration: bytes('calibration', FLASH_TCU_CAL_LENGTH),
           fast: !!raw.fast,
         };
       case 'tcu-program':
+      case 'gs8604-program':
         return {
           ...common,
-          program: bytes('program', FLASH_TCU_PROGRAM_LENGTH),
+          program: bytes(
+            'program',
+            op === 'gs8604-program'
+              ? GS8604_PROGRAM_LENGTH
+              : FLASH_TCU_PROGRAM_LENGTH
+          ),
           calibration:
             raw.calibration == null || raw.calibration === ''
               ? null
@@ -692,6 +760,9 @@ const flashOps = {
       case 'tcu-cal-read':
       case 'tcu-full-read':
       case 'tcu-log-clear':
+      case 'gs8604-cal-read':
+      case 'gs8604-full-read':
+      case 'gs8604-writes-left':
         return { ...common, fast: !!raw.fast };
       default:
         throw new Error(`unknown flashing operation: ${op}`);
@@ -730,7 +801,8 @@ for (const op of FLASH_OPS) {
         if (log) {
           await log.start(`remote-${op}`, {
             vin: p.vin,
-            module: p.hwRef || (FLASH_MODULES[op] === 'GS20' ? 'GS20' : ''),
+            module:
+              p.hwRef || (FLASH_MODULES[op] === 'DME' ? '' : FLASH_MODULES[op]),
           });
           log.note(
             `Run for a remote helper: ${p.describe || FLASH_LABELS[op]}`

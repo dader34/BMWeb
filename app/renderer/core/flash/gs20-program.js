@@ -20,8 +20,6 @@ const GS20_PROGRAM_SECTORS = [
 
 // ---- program checksum ----
 // CRC-16/ARC over two ranges, stored little-endian.
-/** Commit sub-status: program and calibration IDs disagree. */
-const GS20_CALIBRATION_MISMATCH = 14;
 const GS20_PROGRAM_CRC_AT = 0x3fecc;
 const GS20_PROGRAM_CRC_RANGES = [
   [0x00000, 0x001ff],
@@ -936,7 +934,7 @@ class Gs20ProgramWriter {
   /**
    * Correct the checksum, erase the program sectors and write. Needs an unlocked session.
    * @param {Uint8Array} program
-   * @param {{onProgress?: (pct: number) => void, onStage?: (text: string) => void, abort?: AbortSignal, calibrationFollows?: boolean}} [opts] -
+   * @param {{onProgress?: (pct: number, what: string) => void, onStage?: (text: string) => void, abort?: AbortSignal, calibrationFollows?: boolean}} [opts] -
    *   calibrationFollows: the caller writes a calibration of the program's release next
    * @returns {Promise<{checksum: number, checksumCorrected: boolean, awaitsCalibration: boolean}>}
    */
@@ -954,27 +952,26 @@ class Gs20ProgramWriter {
     // Confirm flash commands are accepted before erasing.
     await this.confirmFlashAccepted(opts.abort);
     // Erase all sectors first, then write.
-    let n = 0;
+    const names = gs20StageNames('program');
+    stage(names.erase);
     for (const [address] of GS20_PROGRAM_SECTORS) {
       _gs20Check(opts.abort);
-      stage(`erasing, ${++n}`);
       this._note(`erase ${_gs20Hex(address)}`);
       this.eraseStarted = true;
       await this._erase(address, opts.abort);
       await this._waitReady(address, opts.abort);
       this.erasedSectors.push(address);
     }
-    stage('writing program 0%');
+    stage(names.write);
     this._note(
       `write ${image.length} bytes to ${_gs20Hex(GS20_PROGRAM_ADDRESS)}`
     );
     await this.writeRegion(image, {
       abort: opts.abort,
-      onProgress: (pct) => {
-        stage(`writing program ${pct}%`);
-        opts.onProgress && opts.onProgress(pct);
-      },
+      onProgress: (pct) =>
+        opts.onProgress && opts.onProgress(pct, names.percent),
     });
+    if (!opts.calibrationFollows) stage('Checking checksum');
     const { awaitsCalibration } = await this._commit(opts.abort, {
       calibrationFollows: !!opts.calibrationFollows,
     });
@@ -1149,19 +1146,21 @@ function gs20ProbeReadPatch(opts = {}) {
 
 /**
  * Probe, then read the whole module image.
- * @param {{fast?: boolean, onStage?: (t: string) => void, onProgress?: (p: number) => void, abort?: AbortSignal, onTrace?: (t: string) => void}} [opts]
+ * @param {{fast?: boolean, onStage?: (t: string) => void, onNote?: (t: string) => void, onProgress?: (p: number, what?: string) => void, abort?: AbortSignal, onTrace?: (t: string) => void}} [opts]
  * @returns {Promise<Uint8Array>}
  */
 function gs20ReadFull(opts = {}) {
   const stage = opts.onStage || (() => {});
+  const note = opts.onNote || (() => {});
   return ds2WireSession(
     async (wire) => {
-      if (opts.fast !== false) await _gs20TryFast(wire, stage);
+      if (opts.fast !== false) await _gs20TryFast(wire, note);
       try {
-        const reader = new Gs20FullReader(wire, { note: stage });
+        const reader = new Gs20FullReader(wire, { note });
         const problem = await reader.probe(opts.abort);
         if (problem) throw new Error(problem);
-        stage(
+        stage('Reading Flash');
+        note(
           `reading 0x${GS20_FULL_LENGTH.toString(16).toUpperCase()} bytes from ${_gs20Hex(GS20_FULL_ADDRESS)}`
         );
         return await reader.read(GS20_FULL_ADDRESS, GS20_FULL_LENGTH, {
@@ -1180,7 +1179,7 @@ function gs20ReadFull(opts = {}) {
  * Write the program region in one bus lock; errors carry the module's state.
  * - Refuses unless the UI confirmed.
  * @param {Uint8Array} program
- * @param {{confirmed: boolean, fast?: boolean, calibration?: Uint8Array|null, aifRecord?: Uint8Array|null, onStage?: (t: string) => void, onProgress?: (p: number) => void, abort?: AbortSignal, onTrace?: (t: string) => void}} opts -
+ * @param {{confirmed: boolean, fast?: boolean, calibration?: Uint8Array|null, aifRecord?: Uint8Array|null, onStage?: (t: string) => void, onNote?: (t: string) => void, onProgress?: (p: number, what?: string) => void, abort?: AbortSignal, onTrace?: (t: string) => void}} opts -
  *   `calibration`: written right after in the same session (the program
  *   needs a matching calibration).
  * @returns {Promise<{checksum: number, checksumCorrected: boolean, calibration: {checksumCorrected: boolean}|null, volts: number|null, info: number[]|null, aif: {address: number, slot: number, left: number}|null, aifError: string|null}>}
@@ -1192,28 +1191,29 @@ function gs20WriteProgram(program, opts = {}) {
     );
   _gs20RequireProgram(program);
   const stage = opts.onStage || (() => {});
+  const note = opts.onNote || (() => {});
   return ds2WireSession(
     async (wire) => {
-      const session = new Gs20CalWriter(wire, { note: stage });
-      const writer = new Gs20ProgramWriter(wire, { note: stage });
+      const session = new Gs20CalWriter(wire, { note });
+      const writer = new Gs20ProgramWriter(wire, { note });
       let volts = null;
       let info = null;
       let programWritten = false;
       try {
-        stage('opening session');
+        stage('Requesting Security Access');
         await session.openSession(opts.abort);
         try {
           info = await session.readInfo();
-          stage(`info (0D): ${busTrace.hex(info.slice(0, 96))}`);
+          note(`info (0D): ${busTrace.hex(info.slice(0, 96))}`);
         } catch (e) {
-          stage(`info (0D) unavailable: ${(e && e.message) || e}`);
+          note(`info (0D) unavailable: ${(e && e.message) || e}`);
         }
         // A module with an erased program refuses this read; go on.
         try {
           volts = await session.readBatteryVolts();
-          stage(`battery ${volts.toFixed(1)} V`);
+          note(`battery ${volts.toFixed(1)} V`);
         } catch (e) {
-          stage(
+          note(
             `battery reading unavailable (boot block answering?): ${(e && e.message) || e}`
           );
         }
@@ -1224,11 +1224,10 @@ function gs20WriteProgram(program, opts = {}) {
           );
         }
         // Switch baud before unlocking: the switch's ident closes the session.
-        if (opts.fast !== false) await _gs20TryFast(wire, stage);
-        stage('unlocking');
+        if (opts.fast !== false) await _gs20TryFast(wire, note);
         await session.openSession(opts.abort);
         await session.unlock(opts.abort);
-        stage('unlocked, checking the module accepts flash commands');
+        note('unlocked');
         const result = await writer.write(program, {
           onStage: stage,
           onProgress: opts.onProgress,
@@ -1239,19 +1238,14 @@ function gs20WriteProgram(program, opts = {}) {
         // The matching calibration goes in the same session.
         let calibration = null;
         if (opts.calibration) {
-          stage(
-            result.awaitsCalibration
-              ? 'program written; writing the calibration it waits for'
-              : 'program written and committed; writing the calibration'
-          );
           calibration = await session.write(opts.calibration, {
+            afterProgram: true,
             onStage: stage,
             onProgress: opts.onProgress,
             abort: opts.abort,
           });
           // The program must be confirmed once its calibration is in.
           if (result.awaitsCalibration) {
-            stage('checking the program with its calibration');
             await writer.confirmWithCalibration(opts.abort);
           }
         }
@@ -1259,14 +1253,14 @@ function gs20WriteProgram(program, opts = {}) {
         let aifError = null;
         if (opts.aifRecord) {
           try {
-            stage('writing the programming record (AIF)');
+            note('writing the programming record (AIF)');
             aif = await session.writeAifRecord(opts.aifRecord);
-            stage(
+            note(
               `AIF entry ${aif.slot + 1} written at ${_gs20Hex(aif.address)} (${aif.left} left)`
             );
           } catch (e) {
             aifError = (e && e.message) || String(e);
-            stage(`AIF not written: ${aifError}`);
+            note(`AIF not written: ${aifError}`);
           }
         }
         return { ...result, calibration, volts, info, aif, aifError };

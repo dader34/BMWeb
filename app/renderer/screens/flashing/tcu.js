@@ -1,11 +1,47 @@
-// Flashing/Tuning: the transmission (GS20) side: identify, read and write
-// calibration and program, the read patch and full read.
+// Flashing/Tuning: the transmission side (GS20 and GS8.60.4): identify, read and
+// write calibration and program, the read patch and full read.
 /* exported fbTcuFreshState, fbTcuPanelHtml, fbTcuWire, fbTcuReset, fbTcuRefresh, fbTcuIdentify, fbTcuNoUpshiftBlockedReason, FB_TCU_VARIANTS */
 
 /** E46 automatic transmission SGBDs, GS20 first. */
 const FB_TCU_VARIANTS = ['gs20', 'gs8600', 'gs8602', 'gs8603', 'gs8604'];
-/** This page reads and writes the GS20 only. */
+/** Asks for the identity; the GS8.60.4 answers it too. */
 const FB_TCU_SGBD = 'gs20';
+
+/** @returns {boolean} Whether a GS8.60.4 is identified. */
+function fbTcuIs8604() {
+  return !!fbState.tcu && fbState.tcu.sgbd === 'gs8604';
+}
+
+/** @returns {string} The identified transmission's module name. */
+function fbTcuName() {
+  return fbTcuIs8604() ? 'GS8.60.4' : 'GS20';
+}
+
+/** @returns {typeof gs20Checksum} The identified transmission's calibration checksum. */
+function fbTcuChecksum() {
+  return fbTcuIs8604() ? gs8604Checksum : gs20Checksum;
+}
+
+/** @returns {typeof gs20ProgramChecksum} The identified transmission's program checksum. */
+function fbTcuProgramChecksum() {
+  return fbTcuIs8604() ? gs8604ProgramChecksum : gs20ProgramChecksum;
+}
+
+/**
+ * A program's release, as the transmission reports it.
+ * @param {Uint8Array} program
+ * @returns {string|null}
+ */
+function fbTcuProgramRelease(program) {
+  return fbTcuIs8604()
+    ? gs8604ProgramChecksum.release(program)
+    : gs20ProgramRelease(program);
+}
+
+/** @returns {string} The identified transmission's calibration address. */
+function fbTcuCalAddress() {
+  return fbTcuIs8604() ? '0x070000' : '0x090000';
+}
 /** Identify tries, and the pause between them in ms. */
 const FB_TCU_IDENT_TRIES = 3;
 const FB_TCU_IDENT_PAUSE_MS = 400;
@@ -29,24 +65,30 @@ function fbTcuFreshState() {
   };
 }
 
+/** The GS20's Write Program tooltip; the GS8.60.4 has its own. */
+const FB_TCU_WRITE_PROGRAM_TITLE =
+  'Erase the four program sectors (0x0A0000-0x0DFFFF) and reprogram them, then write the calibration shown above if there is one. Not recoverable over the diagnostic port if it fails.';
+const FB_TCU_8604_WRITE_PROGRAM_TITLE =
+  'Erase and reprogram the program, then write the calibration shown above if there is one.';
+
 /** @returns {string} The TCU panel's markup. */
 function fbTcuPanelHtml() {
   return `
     <div class="fb-panel" id="fb-tcu-panel" hidden>
-      <button class="btn fb-wide" id="fb-tcu-read" disabled title="Dump the transmission calibration (0x090000, 64 KB) to a file.">Read Calibration</button>
-      <button class="btn fb-wide" id="fb-tcu-load-cal" disabled title="Pick a 64 KB GS20 calibration to write. Its checksum is corrected automatically.">Load Calibration File</button>
+      <button class="btn fb-wide" id="fb-tcu-read" disabled title="Save the transmission calibration (64 KB) to a file.">Read Calibration</button>
+      <button class="btn fb-wide" id="fb-tcu-load-cal" disabled title="Pick a 64 KB calibration to write. Its checksum is corrected automatically.">Load Calibration File</button>
       <div class="fb-mono fb-faint fb-name" id="fb-tcu-cal-name" hidden></div>
       <button class="btn danger fb-wide" id="fb-tcu-write-cal" disabled title="Erase and reprogram the transmission calibration over raw DS2.">Write Calibration</button>
-      <button class="btn fb-wide" id="fb-tcu-load-program" disabled hidden title="A 256 KB program region, a 512 KB full image, or a BMW .0PA. Its checksum is corrected on the way in.">Load Program File</button>
+      <button class="btn fb-wide" id="fb-tcu-load-program" disabled hidden title="A program .bin, a 512 KB full image, or a BMW .0PA. Its checksum is corrected on the way in.">Load Program File</button>
       <div class="fb-mono fb-faint fb-name" id="fb-tcu-program-name" hidden></div>
       <div class="fb-pill" id="fb-tcu-program-tune" hidden><span id="fb-tcu-program-tune-text"></span><button class="fb-x" id="fb-tcu-program-tune-remove" title="Remove the calibration. If the program is of another release than the transmission, a calibration is required and Write Program will ask for one.">&#x2715;</button></div>
-      <button class="btn danger fb-wide" id="fb-tcu-write-program" disabled hidden title="Erase the four program sectors (0x0A0000-0x0DFFFF) and reprogram them, then write the calibration shown above if there is one. Not recoverable over the diagnostic port if it fails.">Write Program</button>
+      <button class="btn danger fb-wide" id="fb-tcu-write-program" disabled hidden title="${FB_TCU_WRITE_PROGRAM_TITLE}">Write Program</button>
       <button class="btn fb-wide" id="fb-tcu-read-patch" disabled hidden title="Write the built-in 7552700 program with the full-read patch. Only for a transmission already on G2210_0090C0; the calibration is not touched.">Install Read Patch</button>
-      <label class="fb-check"><input type="checkbox" id="fb-tcu-fullbin"> Full Binary</label>
+      <label class="fb-check" id="fb-tcu-fullbin-row"><input type="checkbox" id="fb-tcu-fullbin"> Full Binary</label>
       <label class="fb-check"><input type="checkbox" id="fb-tcu-fast" checked> Fast mode</label>
       <div class="fb-faint">Take a backup read first and keep the engine off with a charger on.</div>
       <hr class="fb-sep">
-      <button class="btn fb-wide" id="fb-tcu-read-full" disabled title="Read the whole 512 KB module image (boot block, calibration, program). Needs the patched program; identify checks for it.">Read Full</button>
+      <button class="btn fb-wide" id="fb-tcu-read-full" disabled title="Read the whole 512 KB module image (boot block, calibration, program). A GS20 needs the patched program; identify checks for it.">Read Full</button>
       <button class="btn danger fb-wide" id="fb-tcu-clear-log" hidden title="Empty the transmission's programming log (AIF/UIF), so all 14 entries are free again. Testers only, when the program on the transmission carries the log clear.">Clear Programming Log</button>
     </div>`;
 }
@@ -94,21 +136,33 @@ function fbTcuRefresh() {
   const t = fbState.tcu;
   if (!t || !fbEls['tcu-panel']) return;
   const gs20 = t.sgbd === 'gs20';
+  const gs8604 = fbTcuIs8604();
+  // Testers only until proven on a real unit.
+  const canWrite = gs20 || (gs8604 && testerOn());
   const dev = fbDevUi();
+  if (!canWrite && gs8604 && t.fullBin) {
+    t.fullBin = false;
+    fbEls['tcu-fullbin'].checked = false;
+  }
   const full = t.fullBin;
+  fbEls['tcu-fullbin-row'].hidden = gs8604 && !canWrite;
   fbEls['tcu-read'].disabled = !t.sgbd;
-  fbEls['tcu-load-cal'].disabled = !(gs20 || dev);
-  fbEls['tcu-write-cal'].hidden = full;
-  fbEls['tcu-write-cal'].disabled = !(gs20 && t.cal);
+  fbEls['tcu-load-cal'].hidden = gs8604 && !canWrite;
+  fbEls['tcu-load-cal'].disabled = !(canWrite || dev);
+  fbEls['tcu-write-cal'].hidden = full || (gs8604 && !canWrite);
+  fbEls['tcu-write-cal'].disabled = !(canWrite && t.cal);
   fbEls['tcu-load-program'].hidden = !full;
-  fbEls['tcu-load-program'].disabled = !(gs20 || dev);
+  fbEls['tcu-load-program'].disabled = !(canWrite || dev);
+  fbEls['tcu-write-program'].title = gs8604
+    ? FB_TCU_8604_WRITE_PROGRAM_TITLE
+    : FB_TCU_WRITE_PROGRAM_TITLE;
   fbEls['tcu-write-program'].hidden = !full;
-  fbEls['tcu-write-program'].disabled = !(gs20 && t.program);
-  fbEls['tcu-read-patch'].hidden = !full;
+  fbEls['tcu-write-program'].disabled = !(canWrite && t.program);
+  fbEls['tcu-read-patch'].hidden = !full || gs8604;
   fbEls['tcu-read-patch'].disabled = !(gs20 && !t.hasReadPatch);
   fbEls['tcu-clear-log'].hidden = !(gs20 && t.hasLogClear);
-  fbEls['tcu-read-full'].disabled = !t.hasReadPatch;
-  const calVersion = t.cal ? gs20Checksum.version(t.cal) : null;
+  fbEls['tcu-read-full'].disabled = !(t.hasReadPatch || gs8604);
+  const calVersion = t.cal ? fbTcuChecksum().version(t.cal) : null;
   const calText = t.cal
     ? `${t.calName || 'calibration'}${calVersion ? `  ${calVersion}` : ''}`
     : '';
@@ -164,7 +218,8 @@ function fbTcuRunner() {
 }
 
 /**
- * Identifies the GS20, reads its programming log and probes for the read patch.
+ * Identifies the transmission, reads its programming log and probes a GS20 for
+ * the read patch.
  * @returns {Promise<void>}
  */
 async function fbTcuIdentify() {
@@ -204,19 +259,31 @@ async function fbTcuIdentify() {
     fbLog(`${found}: ${lastProblem}`);
     fbSetStatus('No response from the TCU');
     await fbMessage(
-      `No GS20 transmission answered. Check the ignition and the cable.\n\nLast attempt: ${lastProblem}`,
+      `No transmission answered. Check the ignition and the cable.\n\nLast attempt: ${lastProblem}`,
       'Identify TCU'
     );
     return;
   }
-  t.sgbd = found;
-  t.identBmw = fbTcuField(res, 'ID_BMW_NR');
+  const part = fbTcuField(res, 'ID_BMW_NR');
+  // A unit with an unreadable part number stays what it last was.
+  const is8604 = /^\d{7}$/.test(part) ? gs8604IsPart(part) : fbTcuIs8604();
+  const sgbd = is8604 ? 'gs8604' : found;
+  // A calibration loaded for the other type must not stay.
+  if (t.sgbd && t.sgbd !== sgbd) {
+    t.cal = null;
+    t.calName = '';
+    t.program = null;
+    t.programName = '';
+    t.noUpshift = false;
+  }
+  t.sgbd = sgbd;
+  t.identBmw = part;
   t.identSw = fbTcuField(res, 'ID_SW_NR');
   const hw = fbTcuField(res, 'ID_HW_NR');
   fbSetEcuBox(`TCU  ${hw}  ·  ${t.identSw}`);
   t.aif = {};
   try {
-    const a = await fbTcuRunner()(found, 'AIF_LESEN', '0');
+    const a = await fbTcuRunner()(sgbd, 'AIF_LESEN', '0');
     if (fbTcuField(a, 'JOB_STATUS') === 'OKAY') {
       for (const f of [
         'AIF_FG_NR',
@@ -240,6 +307,12 @@ async function fbTcuIdentify() {
     /* the counter stays unknown */
   }
   fbTcuLogAif(t.aif);
+  if (is8604) {
+    t.hasReadPatch = false;
+    t.hasLogClear = false;
+    fbSetStatus('TCU identified (GS8.60.4)');
+    return;
+  }
   const problem = await gs20ProbeReadPatch();
   t.hasReadPatch = problem == null;
   // Testers only.
@@ -296,26 +369,13 @@ async function fbTcuReadCal() {
     fbSetStatus('Identify the TCU first');
     return;
   }
-  if (t.sgbd !== 'gs20') {
-    await fbMessage(
-      'Only the GS20 is read here; its calibration layout is the only one known.',
-      'Read Calibration'
-    );
-    return;
-  }
-  await fbSessionStart('tcu-cal-read', { module: 'GS20' });
+  await fbSessionStart('tcu-cal-read', { module: fbTcuName() });
   try {
     const r = await fbFlashRun(
-      'tcu-cal-read',
+      fbTcuIs8604() ? 'gs8604-cal-read' : 'tcu-cal-read',
       {
         fast: !!t.fast,
-        describe: 'TCU calibration read, 64 KB at 0x090000',
-      },
-      {
-        progress: (p) => {
-          fbProgress(p);
-          fbSetStatusInPlace(`${p}%`);
-        },
+        describe: `TCU calibration read, 64 KB at ${fbTcuCalAddress()}`,
       }
     );
     if (!r.ok) {
@@ -326,7 +386,7 @@ async function fbTcuReadCal() {
     const stamp = fbTcuStamp();
     fbSaveBytes(`TCU_cal_${stamp}.bin`, cal);
     fbSetStatus(
-      `Read TCU calibration (0x${cal.length.toString(16).toUpperCase()} bytes)${fbTcuDescribeChecksum(cal)}`
+      `Saved the tune (${cal.length} bytes)${fbTcuDescribeChecksum(cal)}`
     );
   } finally {
     await fbSessionStop();
@@ -342,15 +402,20 @@ function fbTcuStamp() {
 function fbTcuDescribeChecksum(cal) {
   if (!cal || cal.length < GS20_CAL_LENGTH) return '';
   const h4 = (v) => `0x${v.toString(16).toUpperCase().padStart(4, '0')}`;
-  return gs20Checksum.verify(cal)
+  const sum = fbTcuChecksum();
+  return sum.verify(cal)
     ? ', checksum valid'
-    : `, checksum does NOT match (stored ${h4(gs20Checksum.stored(cal))}, expected ${h4(gs20Checksum.compute(cal))})`;
+    : `, checksum does NOT match (stored ${h4(sum.stored(cal))}, expected ${h4(sum.compute(cal))})`;
 }
 
 async function fbTcuReadFull() {
   const t = fbState.tcu;
   if (!t.sgbd) {
     fbSetStatus('Identify the TCU first');
+    return;
+  }
+  if (fbTcuIs8604()) {
+    await fbTcu8604ReadFull();
     return;
   }
   const minutesAt9600 = Math.ceil(((GS20_FULL_LENGTH / 123) * 0.28) / 60);
@@ -372,20 +437,10 @@ async function fbTcuReadFull() {
     flashLog.note(
       `TCU gs20 / subcode-8 read of the full region / fast mode ${t.fast ? 'on' : 'off'}`
     );
-    const r = await fbFlashRun(
-      'tcu-full-read',
-      {
-        fast: !!t.fast,
-        describe: 'TCU full read (subcode 8), 512 KB from 0x080000',
-      },
-      {
-        stage: fbSetStage,
-        progress: (p) => {
-          fbProgress(p);
-          fbSetStatusInPlace(`${p}%`);
-        },
-      }
-    );
+    const r = await fbFlashRun('tcu-full-read', {
+      fast: !!t.fast,
+      describe: 'TCU full read (subcode 8), 512 KB from 0x080000',
+    });
     if (!r.ok) {
       fbSetStatus(`Read failed: ${r.status}`);
       return;
@@ -409,13 +464,37 @@ async function fbTcuReadFull() {
     );
     fbSaveBytes(`TCU_full_080000_${fbTcuStamp()}.bin`, image);
     fbSetStatus(
-      `Read 0x${image.length.toString(16).toUpperCase()} bytes from 0x080000${verdict}`
+      `Saved the full flash (${image.length} bytes)${/warning/i.test(verdict) ? verdict : ''}`
     );
     if (/warning/i.test(verdict))
       await fbMessage(
         `The read completed, but the contents look wrong:${verdict.replace(' -- ', '\n\n')}`,
         'Read Full'
       );
+  } finally {
+    await fbSessionStop();
+  }
+}
+
+/** Reads the whole GS8.60.4; its stock program allows it. */
+async function fbTcu8604ReadFull() {
+  const t = fbState.tcu;
+  await fbSessionStart('tcu-full-read', { module: fbTcuName() });
+  try {
+    const r = await fbFlashRun('gs8604-full-read', {
+      fast: !!t.fast,
+      describe: 'TCU full read, 512 KB',
+    });
+    if (!r.ok) {
+      fbSetStatus(`Read failed: ${r.status}`);
+      return;
+    }
+    fbSaveBytes(`TCU_GS8604_full_${fbTcuStamp()}.bin`, r.image);
+    const problem = gs8604CheckImage(r.image);
+    flashLog.note(`RESULT: 512 KB read, ${problem || 'checksums valid'}`);
+    fbSetStatus(
+      `Saved the full flash (${r.image.length} bytes)${problem ? `, but the ${problem}` : ', checksum valid'}`
+    );
   } finally {
     await fbSessionStop();
   }
@@ -474,11 +553,6 @@ async function fbTcuRunLogClear() {
       { fast: !!t.fast, describe: 'TCU programming log clear' },
       {
         confirm: false,
-        stage: fbSetStage,
-        progress: (p) => {
-          fbProgress(p);
-          fbSetStatusInPlace(`${p}%`);
-        },
       }
     );
     flashLog.note(`RESULT: ${r.status}`);
@@ -504,9 +578,55 @@ async function fbTcuLoadCalClick() {
 function fbTcuCalMatches(version) {
   const m = /_(\d{4})/.exec(version || '');
   if (!m) return false;
+  if (fbTcuIs8604())
+    return m[1].slice(2) === (fbState.tcu.identSw || '').trim();
   const release = m[1].replace(/^0+(?=\d)/, '');
   const reported = (fbState.tcu.identSw || '').trim().replace(/^0+(?=\d)/, '');
   return !!reported && release === reported;
+}
+
+/**
+ * Loads a GS8.60.4 calibration (raw 64 KB or .0DA) to write.
+ * @param {File} file
+ * @returns {Promise<boolean>} Whether a calibration is now loaded.
+ */
+async function fbTcu8604LoadCalibration(file) {
+  const t = fbState.tcu;
+  t.cal = null;
+  t.calName = '';
+  t.noUpshift = false;
+  try {
+    let cal;
+    let vehicle = '';
+    if (gs20DatenFile.isDatenFile(file.name)) {
+      const text = await fbReadText(file);
+      cal = gs8604DatenFile.decode(text);
+      vehicle = gs8604DatenFile.readVehicle(text) || '';
+    } else {
+      cal = await fbReadBytes(file);
+      // Take the calibration out of a full read.
+      if (cal.length === GS8604_FULL_LENGTH)
+        cal = Uint8Array.from(cal.subarray(GS8604_CAL_ADDRESS));
+    }
+    const version = gs8604Checksum.version(cal);
+    if (!version) {
+      fbSetStatus('Not loaded: this is not a GS8.60.4 calibration');
+      return false;
+    }
+    const valid = gs8604Checksum.verify(cal);
+    t.cal = gs8604Checksum.correct(cal);
+    t.calName = file.name;
+    fbSetStatus(
+      `Loaded ${file.name} (${vehicle ? `${vehicle}, ` : ''}${version})` +
+        (valid ? '' : ', checksum corrected') +
+        (fbTcuCalMatches(version) ? '' : ' - does NOT match the transmission')
+    );
+    return true;
+  } catch (e) {
+    await fbMessage(fbDescribeError(e), 'Load Calibration');
+    fbSetStatus(`Could not load the calibration: ${e.message}`);
+    return false;
+  }
 }
 
 /**
@@ -516,6 +636,7 @@ function fbTcuCalMatches(version) {
  * @returns {Promise<boolean>} Whether a calibration is now loaded.
  */
 async function fbTcuLoadCalibration(file, forProgram) {
+  if (fbTcuIs8604()) return fbTcu8604LoadCalibration(file);
   const t = fbState.tcu;
   const fail = (status) => {
     t.cal = null;
@@ -616,14 +737,58 @@ function fbTcuNoUpshiftBlockedReason() {
 }
 
 // ---- writing a calibration ----
+/**
+ * Reads how many more times a GS8.60.4 can be written, for the question before a write.
+ * @param {('program'|'calibration')[]} regions - What is about to be written.
+ * @param {string} title
+ * @returns {Promise<string|null>} Text for the question, or null when nothing can be written.
+ */
+async function fbTcuWritesLeft(regions, title) {
+  if (!fbTcuIs8604()) return '';
+  fbSetStatus('Checking how many writes are left');
+  const r = await fbFlashRunOp(
+    'gs8604-writes-left',
+    { fast: !!fbState.tcu.fast, describe: 'TCU writes left' },
+    {}
+  );
+  const used = regions.find((region) => r.ok && r[region] === 0);
+  if (used) {
+    fbSetStatus(`Not written: no ${used} writes left`);
+    await fbMessage(
+      `This transmission has no ${used} writes left, so nothing was erased.`,
+      title
+    );
+    return null;
+  }
+  const lines = regions.map((region) => {
+    const left = r.ok && r[region] != null ? r[region] : 'unknown';
+    return `${region === 'program' ? 'Program' : 'Calibration'} writes left: ${left}`;
+  });
+  fbSetStatus(lines.join(', '));
+  return `${lines.join('\n')}\n\n`;
+}
+
 async function fbTcuWriteCal() {
   const t = fbState.tcu;
   if (!t.cal) {
     fbSetStatus('Load a calibration first');
     return;
   }
-  const fileVersion = gs20Checksum.version(t.cal);
-  if (!fbTcuCalMatches(fileVersion)) {
+  const gs8604 = fbTcuIs8604();
+  if (gs8604 && !testerOn()) return;
+  const sum = fbTcuChecksum();
+  const fileVersion = sum.version(t.cal);
+  // After an interrupted write the transmission may not name its program.
+  const named = /^\d\d$/.test((t.identSw || '').trim());
+  if (gs8604 && named && !fbTcuCalMatches(fileVersion)) {
+    fbSetStatus('Not written: the calibration is for another program');
+    await fbMessage(
+      `This calibration does not fit the program on the transmission.\n\nTransmission: ${fbTcuDescribeSoftware()}\nCalibration: ${fileVersion || 'unknown'}`,
+      'Write Calibration'
+    );
+    return;
+  }
+  if (!gs8604 && !fbTcuCalMatches(fileVersion)) {
     if (
       !(await fbConfirmAck(
         `This calibration was not built for the transmission that answered.\n\nTransmission: ${fbTcuDescribeSoftware()}\nCalibration file: ${fileVersion || 'no version found'}\n\n` +
@@ -638,12 +803,14 @@ async function fbTcuWriteCal() {
       return;
     }
   }
+  const left = await fbTcuWritesLeft(['calibration'], 'Write Calibration');
+  if (left == null) return;
   const patchNote = t.noUpshift
     ? 'Automatic upshifts will be removed from the calibration first.\n\n'
     : '';
   if (
     !(await fbConfirm(
-      `This erases and reprograms the transmission calibration at 0x${GS20_CAL_ADDRESS.toString(16).toUpperCase().padStart(6, '0')}.\n\n${patchNote}` +
+      `This erases and reprograms the transmission calibration at ${fbTcuCalAddress()}.\n\n${left}${patchNote}` +
         'Do not switch the ignition off or unplug the cable. Keep a charger on the battery.\n\nWrite now?',
       'Write Calibration'
     ))
@@ -653,33 +820,23 @@ async function fbTcuWriteCal() {
 
   let eraseStarted;
   fbFlashingBar(true);
-  await fbSessionStart('tcu-cal-write', { module: 'GS20' });
+  await fbSessionStart('tcu-cal-write', { module: fbTcuName() });
   try {
     flashLog.note(
-      `TCU gs20 / cal 0x${GS20_CAL_ADDRESS.toString(16).toUpperCase()} / checksum 0x${gs20Checksum.stored(t.cal).toString(16).toUpperCase().padStart(4, '0')}`
+      `TCU ${t.sgbd} / cal ${fbTcuCalAddress()} / checksum 0x${sum.stored(t.cal).toString(16).toUpperCase().padStart(4, '0')}`
     );
     const image = t.noUpshift ? gs20NoUpshift.apply(t.cal) : t.cal;
     if (image !== t.cal) flashLog.note('auto upshift removed');
-    flashLog.attach('tcu_calibration_0x090000.bin', image);
-    const res = await fbFlashRun(
-      'tcu-cal',
-      {
-        calibration: image,
-        fast: !!t.fast,
-        describe: `TCU calibration ${gs20Checksum.version(image) || 'of unknown version'}${t.noUpshift ? ', auto upshift removed' : ''}, 64 KB at 0x090000`,
-      },
-      {
-        stage: fbSetStage,
-        progress: (p) => {
-          fbProgress(p);
-          fbSetStatusInPlace(`${p}%`);
-        },
-      }
-    );
+    flashLog.attach(`tcu_calibration_${fbTcuCalAddress()}.bin`, image);
+    const res = await fbFlashRun(gs8604 ? 'gs8604-cal' : 'tcu-cal', {
+      calibration: image,
+      fast: !!t.fast,
+      describe: `TCU calibration ${sum.version(image) || 'of unknown version'}${t.noUpshift ? ', auto upshift removed' : ''}, 64 KB at ${fbTcuCalAddress()}`,
+    });
     if (res.ok) {
       eraseStarted = !!res.eraseStarted;
+      fbSetStatus(res.status);
       await fbFaultsClearAfterFlash('tcu');
-      fbSetStatus('Calibration written. Cycle the ignition before driving.');
       await fbMessage(
         'Calibration written.\n\nCycle the ignition, then check for faults before driving.',
         'Write Calibration'
@@ -688,7 +845,7 @@ async function fbTcuWriteCal() {
       fbSetStatus(res.status);
     } else {
       eraseStarted = !!res.eraseStarted;
-      fbSetStatus(`Calibration write failed: ${res.status}`);
+      fbSetStatus(`Flash failed: ${res.status}`);
       const aftermath = eraseStarted
         ? '\n\nThe calibration may be incomplete, but the transmission can still be written. Write a known-good calibration before driving.'
         : '\n\nNothing was erased or written.';
@@ -702,10 +859,57 @@ async function fbTcuWriteCal() {
 }
 
 // ---- loading and writing a program ----
+/**
+ * Loads a GS8.60.4 program (.0PA, 416 KB or a full read) to write.
+ * @param {File} file
+ */
+async function fbTcu8604LoadProgram(file) {
+  const t = fbState.tcu;
+  t.program = null;
+  t.programName = '';
+  try {
+    let program;
+    if (gs20DatenFile.isProgramFile(file.name))
+      program = gs8604DatenFile.decodeProgram(await fbReadText(file));
+    else {
+      program = await fbReadBytes(file);
+      // Take the program out of a full read.
+      if (program.length === GS8604_FULL_LENGTH)
+        program = Uint8Array.from(
+          program.subarray(GS8604_PROGRAM_ADDRESS, GS8604_CAL_ADDRESS)
+        );
+    }
+    const version = gs8604ProgramChecksum.version(program);
+    if (!version) {
+      fbSetStatus('Not loaded: this is not a GS8.60.4 program');
+      return;
+    }
+    const valid = gs8604ProgramChecksum.verify(program);
+    t.program = gs8604ProgramChecksum.correct(program);
+    t.programName = `${file.name}  ${version}`;
+    fbSetStatus(
+      `Loaded ${file.name} (${version})${valid ? '' : ', checksum corrected'}`
+    );
+    await fbTcuPairCalibrationWithProgram(
+      gs8604ProgramChecksum.release(program)
+    );
+  } catch (e) {
+    t.program = null;
+    fbSetStatus(`Could not load that program: ${e.message}`);
+    await fbMessage(fbDescribeError(e), 'Load Program');
+  } finally {
+    fbRefreshAll();
+  }
+}
+
 async function fbTcuLoadProgramClick() {
   const t = fbState.tcu;
   const file = await fbPickFile('.bin,.0PA,.0pa');
   if (!file) return;
+  if (fbTcuIs8604()) {
+    await fbTcu8604LoadProgram(file);
+    return;
+  }
   try {
     let program;
     let origin;
@@ -771,7 +975,7 @@ async function fbTcuPairCalibrationWithProgram(release) {
   const t = fbState.tcu;
   const reported = (t.identSw || '').trim().replace(/^0+(?=\d)/, '');
   const required = release !== reported;
-  const loadedRelease = t.cal ? gs20Checksum.release(t.cal) : null;
+  const loadedRelease = t.cal ? fbTcuChecksum().release(t.cal) : null;
   if (t.cal && (!required || loadedRelease === release)) return;
   for (;;) {
     const pick = required
@@ -803,7 +1007,7 @@ async function fbTcuPairCalibrationWithProgram(release) {
       if (!required) return;
       continue;
     }
-    const chosen = gs20Checksum.release(t.cal);
+    const chosen = fbTcuChecksum().release(t.cal);
     if (required && chosen !== release) {
       await fbMessage(
         `That calibration is release ${chosen || 'unknown'}; the program is release ${release}. They have to match.`,
@@ -872,11 +1076,14 @@ async function fbTcuWriteProgram(opts = {}) {
     fbSetStatus('Load a program first');
     return;
   }
-  const release = gs20ProgramRelease(t.program);
+  const gs8604 = fbTcuIs8604();
+  if (gs8604 && !testerOn()) return;
+  const sum = fbTcuChecksum();
+  const release = fbTcuProgramRelease(t.program);
   const reported = (t.identSw || '').trim().replace(/^0+(?=\d)/, '');
   const releaseChanges = release !== reported;
   const calibrationFollows = !!t.cal && !opts.programOnly;
-  const calRelease = calibrationFollows ? gs20Checksum.release(t.cal) : null;
+  const calRelease = calibrationFollows ? sum.release(t.cal) : null;
   if (releaseChanges) {
     // A release change needs a calibration of the same release.
     if (!release || !calRelease || calRelease !== release) {
@@ -903,15 +1110,20 @@ async function fbTcuWriteProgram(opts = {}) {
     );
     return;
   }
+  const left = await fbTcuWritesLeft(
+    calibrationFollows ? ['program', 'calibration'] : ['program'],
+    'Write Program'
+  );
+  if (left == null) return;
   if (
     !(await fbConfirm(
       'This will overwrite the program' +
         (calibrationFollows
           ? releaseChanges
             ? ` (release ${release}, replacing ${reported ? `software ${reported}` : 'an unknown release'}) and then write the loaded release-${release} calibration.`
-            : ` and then write the loaded calibration (${gs20Checksum.version(t.cal) || 'unknown version'}).`
+            : ` and then write the loaded calibration (${sum.version(t.cal) || 'unknown version'}).`
           : '.') +
-        ' Keep the engine off with a charger on, and do not switch off or unplug until it reports done.\n\nProceed?',
+        ` Keep the engine off with a charger on, and do not switch off or unplug until it reports done.\n\n${left}Proceed?`,
       'Write Program'
     ))
   ) {
@@ -920,58 +1132,37 @@ async function fbTcuWriteProgram(opts = {}) {
 
   let erased;
   fbFlashingBar(true);
-  await fbSessionStart('tcu-program-write', { module: 'GS20' });
+  await fbSessionStart('tcu-program-write', { module: fbTcuName() });
   try {
     const image = t.program;
-    flashLog.attach('tcu_program_0x0A0000.bin', image);
+    const at = gs8604 ? '0x008000' : '0x0A0000';
+    const patched = !gs8604 && gs20ProgramHasReadPatch(image);
+    flashLog.attach(`tcu_program_${at}.bin`, image);
     flashLog.note(
-      `TCU gs20 / ident ${fbTcuDescribeSoftware()} / program release ${release} / checksum 0x${gs20ProgramChecksum.stored(image).toString(16).toUpperCase().padStart(4, '0')}` +
-        (gs20ProgramHasReadPatch(image) ? ' / read patch present' : ' / stock')
+      `TCU ${t.sgbd} / ident ${fbTcuDescribeSoftware()} / program release ${release} / checksum 0x${fbTcuProgramChecksum().stored(image).toString(16).toUpperCase().padStart(4, '0')}` +
+        (patched ? ' / read patch present' : gs8604 ? '' : ' / stock')
     );
     // The calibration follows in the same session, without another question.
     let calImage = null;
     if (calibrationFollows) {
       calImage = t.noUpshift ? gs20NoUpshift.apply(t.cal) : t.cal;
       if (calImage !== t.cal) flashLog.note('auto upshift removed');
-      flashLog.attach('tcu_calibration_0x090000.bin', calImage);
+      flashLog.attach(`tcu_calibration_${fbTcuCalAddress()}.bin`, calImage);
       flashLog.note(
-        `calibration ${gs20Checksum.version(t.cal) || 'unknown version'} / checksum 0x${gs20Checksum.stored(t.cal).toString(16).toUpperCase().padStart(4, '0')} follows the program`
+        `calibration ${sum.version(t.cal) || 'unknown version'} / checksum 0x${sum.stored(t.cal).toString(16).toUpperCase().padStart(4, '0')} follows the program`
       );
     }
-    const res = await fbFlashRun(
-      'tcu-program',
-      {
-        program: image,
-        calibration: calImage,
-        fast: !!t.fast,
-        describe: `TCU program release ${release}${gs20ProgramHasReadPatch(image) ? ' (read patch)' : ''}${calImage ? ` + calibration ${gs20Checksum.version(t.cal) || 'of unknown version'}` : ''}, 256 KB at 0x0A0000`,
-      },
-      {
-        stage: (s) => {
-          if (/^erasing, \d/.test(s) || /^writing program \d+%/.test(s)) {
-            flashLog.note(s);
-            fbSetStatusInPlace(s[0].toUpperCase() + s.slice(1));
-          } else fbSetStage(s);
-        },
-        progress: (p) => {
-          fbProgress(p);
-          if (calImage) fbSetStatusInPlace(`${p}%`);
-        },
-      }
-    );
+    const res = await fbFlashRun(gs8604 ? 'gs8604-program' : 'tcu-program', {
+      program: image,
+      calibration: calImage,
+      fast: !!t.fast,
+      describe: `TCU program release ${release}${patched ? ' (read patch)' : ''}${calImage ? ` + calibration ${sum.version(t.cal) || 'of unknown version'}` : ''}, ${image.length / 1024} KB at ${at}`,
+    });
     if (res.ok) {
       flashLog.note('RESULT: written and committed');
+      fbSetStatus(res.status);
       await fbFaultsClearAfterFlash('tcu');
-      if (calImage) {
-        t.identSw = release;
-        fbSetStatus('Calibration written. Cycle the ignition before driving.');
-        await fbMessage(
-          'Calibration written.\n\nCycle the ignition, then check for faults before driving.',
-          'Write Calibration'
-        );
-        return;
-      }
-      fbSetStatus('Program written. Cycle the ignition before driving.');
+      if (calImage) t.identSw = release;
       await fbMessage(
         'Program written.\n\nCycle the ignition, then check for faults before driving.',
         'Write Program'
@@ -983,14 +1174,14 @@ async function fbTcuWriteProgram(opts = {}) {
       if (res.programWritten) {
         // The program is on; the calibration failed.
         t.identSw = release;
-        fbSetStatus(`Calibration write failed: ${res.status}`);
+        fbSetStatus(`Flash failed: ${res.status}`);
         const aftermath = res.calibrationEraseStarted
           ? '\n\nThe calibration may be incomplete, but the transmission can still be written. Write a known-good calibration before driving.'
           : '\n\nNothing was erased or written.';
         await fbMessage(res.status + aftermath, 'Write Calibration');
         return;
       }
-      fbSetStatus(`Program write failed: ${res.status}`);
+      fbSetStatus(`Flash failed: ${res.status}`);
       const aftermath =
         erased > 0
           ? `\n\n${erased} of 4 program sectors were erased before this failed.`

@@ -244,11 +244,12 @@ function gs20ClearLog(opts = {}) {
       'a log clear requires an explicit confirmation from the UI'
     );
   const stage = opts.onStage || (() => {});
+  const note = opts.onNote || (() => {});
   return ds2WireSession(
     async (wire) => {
-      const reader = new Gs20FullReader(wire, { note: stage });
+      const reader = new Gs20FullReader(wire, { note });
       const readSector = async () => {
-        if (opts.fast !== false) await _gs20TryFast(wire, stage);
+        if (opts.fast !== false) await _gs20TryFast(wire, note);
         try {
           return await reader.read(
             GS20_LOG_SECTOR_ADDRESS,
@@ -265,11 +266,11 @@ function gs20ClearLog(opts = {}) {
       let volts = null;
       try {
         volts = await new Gs20CalWriter(wire, {
-          note: stage,
+          note,
         }).readBatteryVolts();
-        stage(`battery ${volts.toFixed(1)} V`);
+        note(`battery ${volts.toFixed(1)} V`);
       } catch (e) {
-        stage(`battery reading unavailable: ${(e && e.message) || e}`);
+        note(`battery reading unavailable: ${(e && e.message) || e}`);
       }
       if (!volts || volts < GS20_LOG_CLEAR_MIN_VOLTS) {
         throw _gs20LogClearUnchanged(
@@ -280,15 +281,15 @@ function gs20ClearLog(opts = {}) {
         );
       }
 
-      stage('reading the boot sector');
+      stage('Reading boot sector');
       const before = await readSector();
       opts.onSector && opts.onSector(before);
       const entriesBefore = gs20LogClear.used(before);
-      stage(`${entriesBefore} of ${gs20Aif.SLOTS} log entries used`);
+      note(`${entriesBefore} of ${gs20Aif.SLOTS} log entries used`);
       _gs20Check(opts.abort);
 
       // Sent once. The module answers only when it refuses.
-      stage('clearing the log: do not switch off');
+      stage('Clearing log, do not switch off');
       const reply = await wire
         .transfer(
           DS2_ADDRESS.tcu,
@@ -322,7 +323,7 @@ function gs20ClearLog(opts = {}) {
         );
       }
 
-      stage('checking the boot sector');
+      stage('Checking boot sector');
       const after = await readSector();
       const logFrom = GS20_LOG_ADDRESS - GS20_LOG_SECTOR_ADDRESS;
       const logTo = GS20_LOG_CLEARED_END - GS20_LOG_SECTOR_ADDRESS;
