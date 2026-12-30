@@ -25,8 +25,8 @@ it is.
 
 | Call | Does |
 |---|---|
-| `{"op":"discover","ms":2000}` | Broadcasts the identification request on UDP 6811; answers `cars: [{address, data, vin, mac, diagAddress}]`. |
-| `{"op":"connect","host":"169.254.x.x","port":6801}` | Opens the TCP connection to the car; the port defaults to 6801. |
+| `{"op":"discover","ms":2000}` | Broadcasts the identification request on UDP 6811, on every network connection; answers `cars: [{address, data, vin, mac, diagAddress}]`. |
+| `{"op":"connect","host":"169.254.x.x","port":6801}` | Opens the TCP connection to the car, through the network connection it answered on; the port defaults to 6801. |
 | `{"op":"disconnect"}` | Closes it. |
 | `{"op":"psdz","method":"GET","path":"/vcm/requestfa/ID","body":{...}}` | Calls the programming engine; answers `{ok, status, body}`. |
 | `{"op":"psdzStatus"}` | The engine's state. |
@@ -43,6 +43,10 @@ The gateway also hosts BMW's PSdZ web service (Java). It starts it on a
 free loopback port on the first `psdz` call (about 40 s), stops it when the
 gateway quits or is told to end, and starts it again on the next call if it
 stopped. BMWeb reaches it only through the `psdz` call, never directly.
+
+On macOS the engine is started with `macos/keep-on-cable.c` loaded, which keeps
+its connections to a link-local car on the cable when WiFi is on as well. Only
+the app has it, not a plain `cargo run`.
 
 The engine reads a series' planning data only at its start, so the gateway
 restarts it when a call first names a series. It never does while a write
