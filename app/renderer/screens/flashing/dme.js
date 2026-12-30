@@ -302,6 +302,8 @@ function fbDmeDropLoadedFiles() {
 /** @param {boolean} afterFlash */
 async function fbDmeIdentifyRun(afterFlash) {
   const d = fbState.dme;
+  // The DMEs below are on the K-line; the car's Ethernet port reaches others.
+  if (!afterFlash && fbMevd17OnEnet()) return fbMevd17Identify();
   if (await fbDmeInBootMode()) {
     d.identified = false;
     fbRefreshAll();

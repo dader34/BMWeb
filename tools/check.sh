@@ -111,6 +111,7 @@ run node tools/verify/test_ms42_fast.js
 run node tools/verify/test_ms42_checksum.js
 run node tools/verify/test_ms43_boot_mode.js
 run node tools/verify/test_ms42_boot_mode.js
+run node tools/verify/test_mevd17.js
 run node tools/verify/test_enet_port.js
 run node tools/verify/test_winkfp_ms45.js
 
