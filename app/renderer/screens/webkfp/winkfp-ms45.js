@@ -329,12 +329,14 @@ class WinkfpMs45Fast {
         client.readBlank = true;
         client.pipelineExt = winkfpMs45Wanted('bmweb-fast-pipeline');
       }
-      const rate = await fastFlashWire.fasterLine(
-        client,
-        link,
-        winkfpFastNote,
-        fastFlashWire.FAST_LINES[0][0]
-      );
+      const rate = fastFlashWire.fasterLineAllowed(this.hw)
+        ? await fastFlashWire.fasterLine(
+            client,
+            link,
+            winkfpFastNote,
+            fastFlashWire.FAST_LINES[0][0]
+          )
+        : fastFlashWire.BAUD;
       winkfpFastNote(`line at ${rate} baud`);
       const cb = {
         stage: winkfpFastNote,

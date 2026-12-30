@@ -24,7 +24,7 @@ const TRIGGER = {
   ENABLE_AT: 0x3f9800,
   ENABLE_LEN: 0x80,
   CHUNK: 249, // 6 telegram bytes + chunk <= the length byte's 255
-  BODY_WORDS: 2136, // the body's size; re-test the trigger on the emulator when it changes
+  BODY_WORDS: 2154, // the body's size; re-test the trigger on the emulator when it changes
   EE_MODULE_AT: 0xffa00, // the ee_write module's place in the blob: the body ends below it
   MARKER1: 0x1f9c2, // the boot-sector markers the one-time unlock blanks
   MARKER2: 0x1fb18,

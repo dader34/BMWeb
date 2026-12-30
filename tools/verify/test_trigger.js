@@ -22,10 +22,10 @@ const check = (what, ok, detail) => {
 
 // ---- fast-flash body ----
 const body = triggerWire.triggerBodyFromBlob(fastFlasherBlob);
-check('body from blob: 8544 B (v29)', body.length === 8544, `${body.length} B`);
+check('body from blob: 8616 B (v30)', body.length === 8616, `${body.length} B`);
 check('body from blob: whole words', body.length % 4 === 0);
 check(
-  'body from blob: starts with the flasher prologue (r2 = the SRAM base, v29)',
+  'body from blob: starts with the flasher prologue (r2 = the SRAM base, v30)',
   hex(body.slice(0, 8)) === '3c40003f6042dc30',
   hex(body.slice(0, 8))
 );
@@ -36,7 +36,7 @@ const sha1 = (b) =>
 // reference hashes from the emulator
 check(
   'body: byte-identical to the emu proof body',
-  sha1(body) === '71ea8fde683260ed4c1ad17397100999a84a6ad4',
+  sha1(body) === '25e0f3b45264255b645e6d9492467dbc5ea54c21',
   sha1(body)
 );
 
@@ -113,12 +113,12 @@ check(
 // ---- upload ----
 const up = triggerWire.triggerUploadFrame(body);
 check(
-  'upload: A5 5A, length 0x2160, body, sum (8550 B)',
-  hex(up.slice(0, 4)) === 'a55a2160' &&
-    up.length === 8550 &&
+  'upload: A5 5A, length 0x21A8, body, sum (8622 B)',
+  hex(up.slice(0, 4)) === 'a55a21a8' &&
+    up.length === 8622 &&
     hex(up.slice(4, 4 + body.length)) === hex(body)
 );
-check('upload: the sum of the emu proof body', hex(up.slice(-2)) === '6ec1');
+check('upload: the sum of the emu proof body', hex(up.slice(-2)) === '7dd6');
 
 // ---- telegrams ----
 check(
