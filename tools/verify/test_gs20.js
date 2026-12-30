@@ -676,14 +676,25 @@ const GS20VOLT = 10;
   ok('an unconfirmed write is refused before the bus is touched');
 
   const st = [];
+  const notes = [];
+  const percents = new Set();
   const res = await G.gs20WriteCalibration(fixed, {
     confirmed: true,
     onStage: (t) => st.push(t),
+    onNote: (t) => notes.push(t),
+    onProgress: (p, what) => percents.add(what),
   });
   assert.strictEqual(res.volts, 12.44);
   assert.strictEqual(res.eraseStarted, true);
-  assert.ok(st.includes('battery 12.4 V'));
-  assert.ok(st.includes('baud 125000'));
+  assert.deepStrictEqual(st, [
+    'Requesting Security Access',
+    'Erasing Flash',
+    'Flashing ECU',
+    'Checking checksum',
+  ]);
+  assert.deepStrictEqual([...percents], ['Flashing']);
+  assert.ok(notes.includes('battery 12.4 V'));
+  assert.ok(notes.includes('baud 125000'));
   assert.strictEqual(tcu.baud, 9600, 'left at 9600');
   assert.strictEqual(
     tcu.log[tcu.log.length - 1][0],

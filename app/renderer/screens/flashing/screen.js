@@ -1,6 +1,6 @@
 // Flashing/Tuning: the flasher app's frame, shared state, log and status
 // helpers, dialogs, and the History and Settings pages.
-/* exported showFlashing, fbMountHidden, fbQuietly, FB_AIF_SLOTS, fbApplyLayout, fbState, fbEls, fbSetStatus, fbSetStage, fbSetStatusInPlace, fbLog, fbProgress, fbFlashingBar, fbBusy, fbConfirm, fbMessage, fbChoose, fbConfirmAck, fbPickFile, fbIsIos, fbReadBytes, fbReadText, fbSaveBytes, fbEnsureCable, fbDescribeError, fbRefreshCustomOptionsGate, fbShowOptions, fbOnSharedCar, fbRemoteAction, fbFlashRun, fbFastFlasherWanted, fbSetEcuBox, fbRefreshAll, fbDevUi, fbTesterSerial, fbSessionStart, fbSessionStop */
+/* exported showFlashing, fbMountHidden, fbQuietly, FB_AIF_SLOTS, fbApplyLayout, fbState, fbEls, fbSetStatus, fbSetStatusInPlace, fbLog, fbProgress, fbFlashingBar, fbBusy, fbConfirm, fbMessage, fbChoose, fbConfirmAck, fbPickFile, fbIsIos, fbReadBytes, fbReadText, fbSaveBytes, fbEnsureCable, fbDescribeError, fbRefreshCustomOptionsGate, fbShowOptions, fbOnSharedCar, fbRemoteAction, fbFlashRun, fbFastFlasherWanted, fbSetEcuBox, fbRefreshAll, fbDevUi, fbTesterSerial, fbSessionStart, fbSessionStop */
 
 /** The app's skins, chosen on its own Settings page. */
 const FB_SKINS = {
@@ -589,19 +589,6 @@ function fbSetStatus(text) {
 }
 
 /**
- * Shows a stage as the status and notes it in the session.
- * @param {string} text
- */
-function fbSetStage(text) {
-  if (!text) return;
-  if (fbEls.status) fbEls.status.textContent = text;
-  fbState.log.push(fbStamp() + text);
-  fbState.lastInPlace = false;
-  fbPaintLog();
-  flashLog.note(text);
-}
-
-/**
  * A progress status that replaces the previous progress line in the log.
  * @param {string} text
  */
@@ -986,6 +973,11 @@ const FB_FLASH_OPERATION = {
   'tcu-cal-read': 'tcu-cal-read',
   'tcu-full-read': 'tcu-full-read',
   'tcu-log-clear': 'tcu-log-clear',
+  'gs8604-cal': 'tcu-cal-write',
+  'gs8604-cal-read': 'tcu-cal-read',
+  'gs8604-full-read': 'tcu-full-read',
+  'gs8604-program': 'tcu-program-write',
+  'gs8604-writes-left': 'tcu-cal-read',
 };
 
 /** The status of an unconfirmed write. */
@@ -998,7 +990,7 @@ const FB_FLASH_CANCELLED = 'Cancelled: nothing was written';
  */
 function fbConfirmFlash(op, note, lead) {
   const label = flashOps.label(op);
-  const module = flashOps.module(op) === 'GS20' ? 'transmission' : 'DME';
+  const module = flashOps.module(op) === 'DME' ? 'DME' : 'transmission';
   return confirmDialog({
     title: esc(`${label}?`),
     body: fbHtml(

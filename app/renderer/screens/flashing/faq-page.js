@@ -37,24 +37,24 @@ const FB_FAQ = [
 ];
 
 /** The columns of the support table. */
-const FB_FAQ_UNITS = ['MS42', 'MS43', 'MS45.0', 'MS45.1', 'GS20'];
+const FB_FAQ_UNITS = ['MS42', 'MS43', 'MS45.0', 'MS45.1', 'GS20', 'GS8.60.4'];
 
 /** What each unit supports, in column order: 1, 0 or a note. */
 const FB_FAQ_FEATURES = [
-  ['Read and flash the tune', 1, 1, 1, 1, 1],
-  ['Flash the program', 1, 1, 1, 1, 1],
-  ['Read the full binary', 1, 1, 1, 1, 'with read patch'],
-  ['Fast flasher', 1, 1, 1, 1, 0],
-  ['Fault codes', 1, 1, 1, 1, 1],
-  ['Data logging', 1, 1, 1, 1, 1],
-  ['Read ISN and EEPROM, sync EWS', 1, 1, 1, 1, 0],
-  ['Write ISN', 1, 1, 1, 1, 0],
-  ['EWS delete', 1, 1, 0, 1, 0],
-  ['Boot mode', 1, 1, 0, 0, 0],
-  ['Edit the flash history (AIF)', 1, 1, 1, 1, 0],
-  ['Live tuning', 0, 0, 0, 1, 0],
-  ['Map switching', 0, 0, 0, 1, 0],
-  ['Remove auto upshift', 0, 0, 0, 0, 1],
+  ['Read and flash the tune', 1, 1, 1, 1, 1, 'flash: testers'],
+  ['Flash the program', 1, 1, 1, 1, 1, 'testers'],
+  ['Read the full binary', 1, 1, 1, 1, 'with read patch', 1],
+  ['Fast flasher', 1, 1, 1, 1, 0, 0],
+  ['Fault codes', 1, 1, 1, 1, 1, 1],
+  ['Data logging', 1, 1, 1, 1, 1, 1],
+  ['Read ISN and EEPROM, sync EWS', 1, 1, 1, 1, 0, 0],
+  ['Write ISN', 1, 1, 1, 1, 0, 0],
+  ['EWS delete', 1, 1, 0, 1, 0, 0],
+  ['Boot mode', 1, 1, 0, 0, 0, 0],
+  ['Edit the flash history (AIF)', 1, 1, 1, 1, 0, 0],
+  ['Live tuning', 0, 0, 0, 1, 0, 0],
+  ['Map switching', 0, 0, 0, 1, 0, 0],
+  ['Remove auto upshift', 0, 0, 0, 0, 1, 0],
 ];
 
 /** @returns {string} */
@@ -81,7 +81,7 @@ function fbFaqPageHtml() {
               </tbody>
             </table>
           </div>
-          <div class="fb-dim">MS42, MS43 and MS45 are DMEs. GS20 is an automatic transmission.</div>
+          <div class="fb-dim">MS42, MS43 and MS45 are DMEs. GS20 and GS8.60.4 are automatic transmissions.</div>
         </div>
       </div>`;
 }

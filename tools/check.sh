@@ -122,6 +122,7 @@ run node tools/verify/test_gs20_program.js
 
 section "== GS20 programming log clear: routine bytes, program patch, session =="
 run node tools/verify/test_gs20_log_clear.js
+run node tools/verify/test_gs8604.js
 
 section "== MS45 flashing engine: CRC-32, RSA signatures, EWS delete, exchange files =="
 run node tools/verify/test_ms45_flash.js

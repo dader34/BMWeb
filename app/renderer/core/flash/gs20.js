@@ -118,11 +118,42 @@ const GS20_RETRIES = 3;
 const GS20_RETRY_DELAY_MS = 100;
 const GS20_BUSY_POLL_MS = 100;
 const GS20_MAX_BUSY_POLLS = 600; // 60 s at 100 ms
+/**
+ * What differs between the transmissions these classes serve.
+ * @typedef {Object} TcuUnit
+ * @property {string} name
+ * @property {string} region - What is written, for messages.
+ * @property {number} address - Where the region starts.
+ * @property {number} length
+ * @property {typeof gs20Checksum} checksum
+ * @property {number} voltageScale - Volts per count.
+ * @property {boolean} reportsLastWrite - An empty write reports the last result.
+ * @property {boolean} statusEndsWriting - A flash status request after the erase ends programming.
+ * @property {boolean} sessionOptional - Can be unlocked without a session.
+ * @property {boolean} fastAfterErase - Go fast only after the erase, and back before the commit.
+ * @property {boolean} checksumCheckOptional - A refused checksum check is not a failure.
+ * @property {(writer: Gs20CalWriter, image: Uint8Array) => Promise<number>} [prepare] -
+ *   Checks the module before the unlock; returns the largest write it takes.
+ */
 /** Unlock reply lengths: open, or a challenge. */
 const GS20_SHORT_REPLY = 5;
 const GS20_CHALLENGE_REPLY = 46;
 const GS20_VOLTAGE_OFFSET = 10;
 const GS20_VOLTAGE_SCALE = 0.10196078;
+/** @type {TcuUnit} */
+const GS20_UNIT = {
+  name: 'GS20',
+  region: 'calibration',
+  address: GS20_CAL_ADDRESS,
+  length: GS20_CAL_LENGTH,
+  checksum: gs20Checksum,
+  voltageScale: GS20_VOLTAGE_SCALE,
+  reportsLastWrite: true,
+  statusEndsWriting: false,
+  sessionOptional: false,
+  fastAfterErase: false,
+  checksumCheckOptional: false,
+};
 /** Flash sub-statuses that mean a failed region. */
 const GS20_STATUS_FAULTS = [2, 3, 4, 5, 6, 9];
 /** Write answer byte holding the count programmed. */
@@ -132,6 +163,10 @@ const GS20_CHECKSUM_RESULT_OFFSET = 3;
 
 /** Write sub-status: the chunk failed to program. */
 const GS20_WRITE_FAILED = 2;
+/** Sub-status: the program and the calibration do not belong together. */
+const GS20_CALIBRATION_MISMATCH = 14;
+/** Commit sub-statuses of a good program without its calibration. */
+const GS20_AWAITS_CALIBRATION = [GS20_CALIBRATION_MISMATCH, 15];
 /** Write sub-status: the flash at the chunk is not blank. */
 const GS20_NOT_BLANK = 3;
 
@@ -186,7 +221,7 @@ function _gs20Check(abort) {
  * @param {number[]} payload
  * @param {number} timeoutMs
  * @param {string} what - The step, for the error.
- * @param {{abort?: AbortSignal, allowBusy?: boolean, allowRefused?: boolean, beforeRetry?: () => Promise<void>}} [opts] -
+ * @param {{abort?: AbortSignal, allowBusy?: boolean, allowRefused?: boolean, allowAnyStatus?: boolean, beforeRetry?: () => Promise<void>}} [opts] -
  *   beforeRetry: runs before the request is sent again; throwing stops the retries.
  * @returns {Promise<number[]>} The answer frame.
  * @throws {Error} After the last attempt.
@@ -207,6 +242,7 @@ async function _gs20Exchange(
       const status = ds2Status(reply);
       if (status === DS2_STATUS.ok) return reply;
       if (opts.allowBusy && status === DS2_STATUS.busy) return reply;
+      if (opts.allowAnyStatus && status != null) return reply;
       if (opts.allowRefused && status === DS2_STATUS.refused) return reply;
       throw new Error(
         `the transmission refused the ${what} request (status ` +
@@ -261,12 +297,13 @@ class Gs20CalReader {
   }
   /**
    * @param {Ds2Wire} wire
-   * @param {{note?: (text: string) => void, address?: number}} [opts]
+   * @param {{note?: (text: string) => void, address?: number, unit?: TcuUnit}} [opts]
    */
   constructor(wire, opts = {}) {
     this._wire = wire;
     this._note = opts.note || (() => {});
     this._address = opts.address == null ? DS2_ADDRESS.tcu : opts.address;
+    this._unit = opts.unit || GS20_UNIT;
   }
 
   /**
@@ -286,14 +323,14 @@ class Gs20CalReader {
         Gs20CalReader.PAGE - (offset % Gs20CalReader.PAGE)
       );
       const chunk = await this.readBytes(
-        GS20_CAL_ADDRESS + offset,
+        this._unit.address + offset,
         length,
         opts.abort
       );
       if (chunk.length !== length) {
         throw new Error(
           `the transmission returned ${chunk.length} bytes at ` +
-            `${_gs20Hex(GS20_CAL_ADDRESS + offset)} where ${length} were asked for`
+            `${_gs20Hex(this._unit.address + offset)} where ${length} were asked for`
         );
       }
       image.set(chunk, offset);
@@ -302,8 +339,10 @@ class Gs20CalReader {
         opts.onProgress(Math.round((offset * 100) / image.length));
     }
     this._note(
-      `read ${image.length} bytes, checksum 0x${gs20Checksum.stored(image).toString(16).toUpperCase().padStart(4, '0')}` +
-        (gs20Checksum.verify(image) ? ' (valid)' : ' (does NOT match the data)')
+      `read ${image.length} bytes, checksum 0x${this._unit.checksum.stored(image).toString(16).toUpperCase().padStart(4, '0')}` +
+        (this._unit.checksum.verify(image)
+          ? ' (valid)'
+          : ' (does NOT match the data)')
     );
     return image;
   }
@@ -360,6 +399,28 @@ class Gs20CalReader {
 }
 
 /**
+ * The log lines for writing a region, in the same words as the DMEs.
+ * @param {'calibration'|'program'} region
+ * @param {boolean} [afterProgram] - The calibration follows a program.
+ * @returns {{erase: string, write: string, percent: string}}
+ */
+function gs20StageNames(region, afterProgram = false) {
+  if (region === 'program')
+    return {
+      erase: 'Erasing Flash',
+      write: 'Flashing Program',
+      percent: 'Flashing program',
+    };
+  if (afterProgram)
+    return {
+      erase: 'Erasing Calibration',
+      write: 'Flashing Calibration',
+      percent: 'Flashing calibration',
+    };
+  return { erase: 'Erasing Flash', write: 'Flashing ECU', percent: 'Flashing' };
+}
+
+/**
  * Writes a GS20 calibration over raw DS2: unlock, erase, wait, write, commit.
  */
 class Gs20CalWriter {
@@ -369,12 +430,14 @@ class Gs20CalWriter {
   }
   /**
    * @param {Ds2Wire} wire
-   * @param {{note?: (text: string) => void, address?: number}} [opts]
+   * @param {{note?: (text: string) => void, address?: number, unit?: TcuUnit}} [opts]
    */
   constructor(wire, opts = {}) {
     this._wire = wire;
     this._note = opts.note || (() => {});
     this._address = opts.address == null ? DS2_ADDRESS.tcu : opts.address;
+    this._unit = opts.unit || GS20_UNIT;
+    this._chunk = Gs20CalWriter.CHUNK;
     /**
      * Whether an erase was sent.
      * @type {boolean}
@@ -406,19 +469,25 @@ class Gs20CalWriter {
    * @returns {Promise<void>}
    */
   async openSession(abort) {
-    const reply = await this._exchange(
-      [0x05],
-      GS20_NORMAL_TIMEOUT_MS,
-      'session open',
-      {
-        abort,
-        allowRefused: true,
-      }
-    );
-    if (ds2Status(reply) === DS2_STATUS.refused) {
-      this._note(
-        'session open refused (0xA2): the module is already in programming mode, continuing'
+    try {
+      const reply = await this._exchange(
+        [0x05],
+        GS20_NORMAL_TIMEOUT_MS,
+        'session open',
+        {
+          abort,
+          allowRefused: true,
+        }
       );
+      if (ds2Status(reply) === DS2_STATUS.refused) {
+        this._note(
+          'session open refused (0xA2): the module is already in programming mode, continuing'
+        );
+      }
+    } catch (e) {
+      if (!this._unit.sessionOptional || (e && e.message === 'cancelled'))
+        throw e;
+      this._note('no session opened');
     }
   }
 
@@ -446,7 +515,8 @@ class Gs20CalWriter {
     );
     if (reply.length <= GS20_VOLTAGE_OFFSET) return 0;
     return (
-      Math.round(reply[GS20_VOLTAGE_OFFSET] * GS20_VOLTAGE_SCALE * 100) / 100
+      Math.round(reply[GS20_VOLTAGE_OFFSET] * this._unit.voltageScale * 100) /
+      100
     );
   }
 
@@ -503,7 +573,7 @@ class Gs20CalWriter {
     let reply;
     try {
       reply = await this._exchange(
-        _gs20AddressCommand(0x0f, GS20_CAL_ADDRESS),
+        _gs20AddressCommand(0x0f, this._unit.address),
         GS20_NORMAL_TIMEOUT_MS,
         'flash status',
         { abort, allowBusy: true }
@@ -541,7 +611,7 @@ class Gs20CalWriter {
   async erase(abort) {
     this.eraseStarted = true;
     const erased = await this._exchange(
-      _gs20AddressCommand(0x06, GS20_CAL_ADDRESS),
+      _gs20AddressCommand(0x06, this._unit.address),
       GS20_ERASE_TIMEOUT_MS,
       'erase',
       {
@@ -551,14 +621,16 @@ class Gs20CalWriter {
     const sub = ds2SubStatus(erased);
     if (!_gs20FlashOk(sub)) {
       throw new Error(
-        `the transmission did not erase ${_gs20Hex(GS20_CAL_ADDRESS)}: ${ds2DescribeSubStatus(sub)} ` +
+        `the transmission did not erase ${_gs20Hex(this._unit.address)}: ${ds2DescribeSubStatus(sub)} ` +
           `(${busTrace.hex(erased.slice(0, 12))})`
       );
     }
+    // the erase has already answered as complete
+    if (this._unit.statusEndsWriting) return;
     for (let poll = 0; poll < GS20_MAX_BUSY_POLLS; poll++) {
       _gs20Check(abort);
       const reply = await this._exchange(
-        _gs20AddressCommand(0x0f, GS20_CAL_ADDRESS),
+        _gs20AddressCommand(0x0f, this._unit.address),
         GS20_ERASE_TIMEOUT_MS,
         'status',
         { abort, allowBusy: true }
@@ -588,7 +660,7 @@ class Gs20CalWriter {
         offset += 2;
       }
       if (offset >= image.length) break;
-      let length = Math.min(Gs20CalWriter.CHUNK, image.length - offset);
+      let length = Math.min(this._chunk, image.length - offset);
       while (
         length > 2 &&
         image[offset + length - 2] === 0xff &&
@@ -596,7 +668,7 @@ class Gs20CalWriter {
       ) {
         length -= 2;
       }
-      const address = GS20_CAL_ADDRESS + offset;
+      const address = this._unit.address + offset;
       const payload = [
         0x07,
         0x02,
@@ -615,6 +687,7 @@ class Gs20CalWriter {
         {
           abort: opts.abort,
           beforeRetry: async () => {
+            if (!this._unit.reportsLastWrite) return;
             const last = await _gs20LastFlashResult(
               this._wire,
               this._address,
@@ -658,14 +731,15 @@ class Gs20CalWriter {
   /**
    * Wait for the module to confirm the write completed.
    * @param {AbortSignal} [abort]
+   * @param {boolean} [calibrationFollows] - A program may still wait for its calibration.
    * @returns {Promise<void>}
    * @throws {Error} When it never confirms or reports a fault.
    */
-  async commit(abort) {
+  async commit(abort, calibrationFollows = false) {
     for (let poll = 0; poll < GS20_MAX_BUSY_POLLS; poll++) {
       _gs20Check(abort);
       const reply = await this._exchange(
-        _gs20AddressCommand(0x0f, GS20_CAL_ADDRESS),
+        _gs20AddressCommand(0x0f, this._unit.address),
         GS20_ERASE_TIMEOUT_MS,
         'commit',
         { abort, allowBusy: true }
@@ -676,6 +750,7 @@ class Gs20CalWriter {
       }
       const sub = ds2SubStatus(reply);
       if (sub === 1) return;
+      if (calibrationFollows && GS20_AWAITS_CALIBRATION.includes(sub)) return;
       throw new Error(
         `the transmission did not confirm the write: ${ds2DescribeSubStatus(sub)} ` +
           `(${busTrace.hex(reply.slice(0, 12))})`
@@ -697,8 +772,16 @@ class Gs20CalWriter {
         [0x0a],
         GS20_NORMAL_TIMEOUT_MS,
         'checksum check',
-        { abort, allowBusy: true }
+        {
+          abort,
+          allowBusy: true,
+          allowRefused: this._unit.checksumCheckOptional,
+        }
       );
+      if (ds2Status(reply) === DS2_STATUS.refused) {
+        this._note('the transmission does not offer a checksum check');
+        return;
+      }
       if (ds2Status(reply) === DS2_STATUS.busy) {
         await bmwSleep(GS20_BUSY_POLL_MS);
         continue;
@@ -706,7 +789,7 @@ class Gs20CalWriter {
       const result = reply[GS20_CHECKSUM_RESULT_OFFSET];
       if (result === 0) return;
       throw new Error(
-        `the calibration is written, but the transmission reports its checksum wrong ` +
+        `the ${this._unit.region} is written, but the transmission reports its checksum wrong ` +
           `(result ${result == null ? 'missing' : result}); it will reject it at power-up ` +
           `(${busTrace.hex(reply.slice(0, 12))})`
       );
@@ -715,52 +798,70 @@ class Gs20CalWriter {
   }
 
   /**
-   * Write a 64 KB calibration, correcting its checksum first.
-   * @param {Uint8Array} calibration
-   * @param {{onProgress?: (pct: number) => void, onStage?: (text: string) => void, abort?: AbortSignal}} [opts]
+   * Write the unit's region, correcting its checksum first.
+   * @param {Uint8Array} data
+   * @param {{fast?: boolean, calibrationFollows?: boolean, afterProgram?: boolean, onProgress?: (pct: number, what: string) => void, onStage?: (text: string) => void, abort?: AbortSignal}} [opts] -
+   *   calibrationFollows: leave the checksum check to the calibration written next;
+   *   afterProgram: a program was just written.
    * @returns {Promise<{checksumCorrected: boolean}>}
    * @throws {Error} On a wrong size, a refused step, or cancel.
    */
-  async write(calibration, opts = {}) {
-    if (!calibration || calibration.length !== GS20_CAL_LENGTH) {
+  async write(data, opts = {}) {
+    const { length, region } = this._unit;
+    if (!data || data.length !== length) {
       throw new Error(
-        `a GS20 calibration is 0x${GS20_CAL_LENGTH.toString(16).toUpperCase()} bytes; ` +
-          `this one is 0x${(calibration ? calibration.length : 0).toString(16).toUpperCase()}`
+        `a ${this._unit.name} ${region} is 0x${length.toString(16).toUpperCase()} bytes; ` +
+          `this one is 0x${(data ? data.length : 0).toString(16).toUpperCase()}`
       );
     }
     const stage = opts.onStage || (() => {});
+    const names = gs20StageNames(region, opts.afterProgram);
     // Correct the checksum before sending anything.
-    const image = gs20Checksum.correct(calibration);
+    const image = this._unit.checksum.correct(data);
     const checksumCorrected =
-      gs20Checksum.stored(calibration) !== gs20Checksum.stored(image);
+      this._unit.checksum.stored(data) !== this._unit.checksum.stored(image);
     if (checksumCorrected) {
       this._note(
-        `checksum corrected 0x${gs20Checksum.stored(calibration).toString(16).toUpperCase().padStart(4, '0')}` +
-          ` -> 0x${gs20Checksum.stored(image).toString(16).toUpperCase().padStart(4, '0')}`
+        `checksum corrected 0x${this._unit.checksum.stored(data).toString(16).toUpperCase().padStart(4, '0')}` +
+          ` -> 0x${this._unit.checksum.stored(image).toString(16).toUpperCase().padStart(4, '0')}`
       );
     }
     _gs20Check(opts.abort);
 
-    stage('opening session');
+    if (!opts.afterProgram) stage('Requesting Security Access');
     await this.openSession(opts.abort);
-    stage('unlocking');
+    if (this._unit.prepare) {
+      this._chunk = Math.min(
+        Gs20CalWriter.CHUNK,
+        await this._unit.prepare(this, image)
+      );
+    }
     await this.unlock(opts.abort);
     await this.confirmFlashAccepted(opts.abort);
 
-    stage(`erasing ${_gs20Hex(GS20_CAL_ADDRESS)}`);
+    stage(names.erase);
+    this._note(`erase ${_gs20Hex(this._unit.address)}`);
     await this.erase(opts.abort);
 
-    stage(`writing ${image.length} bytes to ${_gs20Hex(GS20_CAL_ADDRESS)}`);
+    const slow = this._wire.baud;
+    const fast = this._unit.fastAfterErase && opts.fast !== false;
+    if (fast) await _gs20TryFast(this._wire, this._note);
+
+    stage(names.write);
+    this._note(
+      `write ${image.length} bytes to ${_gs20Hex(this._unit.address)}`
+    );
     await this.writeRegion(image, {
-      onProgress: opts.onProgress,
+      onProgress: (pct) =>
+        opts.onProgress && opts.onProgress(pct, names.percent),
       abort: opts.abort,
     });
 
-    stage('committing');
-    await this.commit(opts.abort);
-    stage('checking the checksum');
-    await this.verifyChecksum(opts.abort);
-    stage('done');
+    if (fast) await _gs20BackToDefault(this._wire, slow);
+    if (!opts.calibrationFollows) stage('Checking checksum');
+    await this.commit(opts.abort, opts.calibrationFollows);
+    if (!opts.calibrationFollows) await this.verifyChecksum(opts.abort);
+    this._note(`${region} written and committed`);
     return { checksumCorrected };
   }
 }
@@ -769,26 +870,27 @@ class Gs20CalWriter {
 /**
  * Try the fast rate; on refusal, carry on at the current rate.
  * @param {Ds2Wire} wire
- * @param {(text: string) => void} stage
+ * @param {(text: string) => void} note
  * @returns {Promise<void>}
  */
-async function _gs20TryFast(wire, stage) {
+async function _gs20TryFast(wire, note) {
   try {
     await wire.switchBaud(DS2_ADDRESS.tcu, GS20_FAST_BAUD);
-    stage(`baud ${wire.baud}`);
+    note(`baud ${wire.baud}`);
   } catch (e) {
-    stage(`staying at ${wire.baud} baud: ${(e && e.message) || e}`);
+    note(`staying at ${wire.baud} baud: ${(e && e.message) || e}`);
   }
 }
 
 /**
  * Return the module to the default rate, best effort.
  * @param {Ds2Wire} wire
+ * @param {number} [baud] - The rate to return to.
  * @returns {Promise<void>}
  */
-async function _gs20BackToDefault(wire) {
+async function _gs20BackToDefault(wire, baud = GS20_DEFAULT_BAUD) {
   try {
-    await wire.switchBaud(DS2_ADDRESS.tcu, GS20_DEFAULT_BAUD);
+    await wire.switchBaud(DS2_ADDRESS.tcu, baud);
   } catch (e) {
     /* best effort */
   }
@@ -798,20 +900,26 @@ async function _gs20BackToDefault(wire) {
  * Read the transmission's calibration off the car.
  * @param {Object} [opts]
  * @param {boolean} [opts.fast=true] - Use 125000 baud.
+ * @param {TcuUnit} [opts.unit] - Default: the GS20.
  * @param {(text: string) => void} [opts.onStage]
+ * @param {(text: string) => void} [opts.onNote] - Details for the session log.
  * @param {(pct: number) => void} [opts.onProgress]
  * @param {AbortSignal} [opts.abort]
  * @returns {Promise<Uint8Array>}
  */
 function gs20ReadCalibration(opts = {}) {
   const stage = opts.onStage || (() => {});
+  const note = opts.onNote || (() => {});
   return ds2WireSession(
     async (wire) => {
       // reading needs no session
-      if (opts.fast !== false) await _gs20TryFast(wire, stage);
+      if (opts.fast !== false) await _gs20TryFast(wire, note);
       try {
-        stage('reading calibration');
-        return await new Gs20CalReader(wire, { note: stage }).read({
+        stage('Reading parameters');
+        return await new Gs20CalReader(wire, {
+          note,
+          unit: opts.unit,
+        }).read({
           onProgress: opts.onProgress,
           abort: opts.abort,
         });
@@ -824,12 +932,38 @@ function gs20ReadCalibration(opts = {}) {
 }
 
 /**
+ * Refuse a low battery; a failed voltage read is not fatal.
+ * @param {Gs20CalWriter} writer
+ * @param {(text: string) => void} note
+ * @returns {Promise<number|null>} Volts, or null when not answered.
+ * @throws {Error} Below 11.5 V.
+ */
+async function _gs20CheckBattery(writer, note) {
+  let volts = null;
+  try {
+    volts = await writer.readBatteryVolts();
+    note(`battery ${volts.toFixed(1)} V`);
+  } catch (e) {
+    note(`battery reading unavailable: ${(e && e.message) || e}`);
+  }
+  if (volts != null && volts > 0 && volts < 11.5) {
+    throw new Error(
+      `battery is ${volts.toFixed(1)} V, which is too low to flash safely; ` +
+        'put a charger on it and try again'
+    );
+  }
+  return volts;
+}
+
+/**
  * Write a calibration to the transmission; refuses without UI confirmation.
  * @param {Uint8Array} calibration - 64 KB; checksum corrected here.
  * @param {Object} [opts]
  * @param {boolean} opts.confirmed - The operator's explicit confirmation.
  * @param {boolean} [opts.fast=true] - Use 125000 baud.
+ * @param {TcuUnit} [opts.unit] - Default: the GS20.
  * @param {(text: string) => void} [opts.onStage]
+ * @param {(text: string) => void} [opts.onNote] - Details for the session log.
  * @param {(pct: number) => void} [opts.onProgress]
  * @param {AbortSignal} [opts.abort] - Never cancels mid-erase.
  * @returns {Promise<{checksumCorrected: boolean, volts: number|null, eraseStarted: boolean}>}
@@ -842,33 +976,23 @@ function gs20WriteCalibration(calibration, opts = {}) {
     );
   }
   const stage = opts.onStage || (() => {});
+  const note = opts.onNote || (() => {});
   return ds2WireSession(
     async (wire) => {
-      const writer = new Gs20CalWriter(wire, { note: stage });
-      let volts = null;
+      const writer = new Gs20CalWriter(wire, { note, unit: opts.unit });
+      let volts;
       try {
         // open the session first; the module refuses everything else without it
-        stage('opening session');
         await writer.openSession(opts.abort);
 
-        // a failed voltage read is not fatal
-        try {
-          volts = await writer.readBatteryVolts();
-          stage(`battery ${volts.toFixed(1)} V`);
-        } catch (e) {
-          stage(`battery reading unavailable: ${(e && e.message) || e}`);
-        }
-        if (volts != null && volts > 0 && volts < 11.5) {
-          throw new Error(
-            `battery is ${volts.toFixed(1)} V, which is too low to flash safely; ` +
-              'put a charger on it and try again'
-          );
-        }
+        volts = await _gs20CheckBattery(writer, note);
 
         // switch to the fast rate before erasing
-        if (opts.fast !== false) await _gs20TryFast(wire, stage);
+        if (opts.fast !== false && !writer._unit.fastAfterErase)
+          await _gs20TryFast(wire, note);
 
         const result = await writer.write(calibration, {
+          fast: opts.fast,
           onStage: stage,
           onProgress: opts.onProgress,
           abort: opts.abort,
@@ -878,14 +1002,14 @@ function gs20WriteCalibration(calibration, opts = {}) {
         let aifError = null;
         if (opts.aifRecord && typeof writer.writeAifRecord === 'function') {
           try {
-            stage('writing the programming record (AIF)');
+            note('writing the programming record (AIF)');
             aif = await writer.writeAifRecord(opts.aifRecord);
-            stage(
+            note(
               `AIF entry ${aif.slot + 1} written at ${_gs20Hex(aif.address)} (${aif.left} left)`
             );
           } catch (e) {
             aifError = (e && e.message) || String(e);
-            stage(`AIF not written: ${aifError}`);
+            note(`AIF not written: ${aifError}`);
           }
         }
         return {
@@ -918,8 +1042,11 @@ if (typeof module !== 'undefined' && module.exports) {
     gs20Checksum,
     Gs20CalReader,
     Gs20CalWriter,
+    gs20StageNames,
     _gs20Exchange,
     _gs20LastFlashResult,
+    GS20_CALIBRATION_MISMATCH,
+    _gs20CheckBattery,
     GS20_WRITE_FAILED,
     GS20_NOT_BLANK,
     _gs20AddressCommand,
@@ -937,6 +1064,7 @@ if (typeof module !== 'undefined' && module.exports) {
     GS20_DEFAULT_BAUD,
     gs20ReadCalibration,
     gs20WriteCalibration,
+    GS20_UNIT,
     GS20_CAL_ADDRESS,
     GS20_CAL_LENGTH,
     GS20_FAST_BAUD,

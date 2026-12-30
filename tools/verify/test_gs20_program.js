@@ -452,8 +452,8 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
     );
     assert.ok(r.checksumCorrected && r.checksum === 0x4cb5);
     assert.ok(
-      stages.some((s) => /^erasing, 4$/.test(s)) &&
-        stages.some((s) => /^writing program 100%$/.test(s))
+      stages.indexOf('Erasing Flash') < stages.indexOf('Flashing Program') &&
+        stages.includes('Checking checksum')
     );
     assert.strictEqual(w.erasedSectors.length, 4);
     ok(
@@ -466,12 +466,14 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
     const calImage = new Uint8Array(G.GS20_CAL_LENGTH);
     for (let i = 0; i < calImage.length; i++) calImage[i] = (i * 7 + 3) & 0xff;
     const stages = [];
+    const percents = new Set();
     global.ds2WireSession = async (fn) => fn(m.wire);
     const r = await P.gs20WriteProgram(patch, {
       confirmed: true,
       fast: false,
       calibration: calImage,
       onStage: (s) => stages.push(s),
+      onProgress: (p, what) => percents.add(what),
     });
     assert.deepStrictEqual(
       m.erased,
@@ -488,14 +490,17 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
       'the calibration lands checksum-corrected'
     );
     assert.ok(r.calibration && r.calibration.checksumCorrected);
-    const order = stages.map((s) => s.toLowerCase());
-    assert.ok(
-      order.indexOf('program written and committed; writing the calibration') >
-        order.indexOf('writing program 100%')
-    );
-    assert.ok(
-      order.indexOf('program written and committed; writing the calibration') <
-        order.indexOf('erasing 0x090000')
+    assert.deepStrictEqual(stages, [
+      'Requesting Security Access',
+      'Erasing Flash',
+      'Flashing Program',
+      'Erasing Calibration',
+      'Flashing Calibration',
+      'Checking checksum',
+    ]);
+    assert.deepStrictEqual(
+      [...percents],
+      ['Flashing program', 'Flashing calibration']
     );
     ok(
       'a program with its calibration: both written in one session, program first, no second confirmation needed'
@@ -508,12 +513,14 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
     for (let i = 0; i < calImage.length; i++) calImage[i] = (i * 7 + 3) & 0xff;
     let m = makeModule({ otherRelease: true });
     const stages = [];
+    const percents = new Set();
     global.ds2WireSession = async (fn) => fn(m.wire);
     const r = await P.gs20WriteProgram(patch, {
       confirmed: true,
       fast: false,
       calibration: calImage,
       onStage: (s) => stages.push(s),
+      onProgress: (p, what) => percents.add(what),
     });
     assert.deepStrictEqual(
       m.erased,
@@ -525,9 +532,17 @@ const xor = (bytes) => bytes.reduce((a, b) => a ^ b, 0);
       'the calibration was written'
     );
     assert.ok(r.awaitsCalibration && r.calibration);
-    assert.ok(
-      stages.indexOf('checking the program with its calibration') >
-        stages.indexOf('program written; writing the calibration it waits for')
+    assert.deepStrictEqual(stages, [
+      'Requesting Security Access',
+      'Erasing Flash',
+      'Flashing Program',
+      'Erasing Calibration',
+      'Flashing Calibration',
+      'Checking checksum',
+    ]);
+    assert.deepStrictEqual(
+      [...percents],
+      ['Flashing program', 'Flashing calibration']
     );
     ok(
       'a program of a new release with its calibration: the calibration is sent, then the program must be confirmed'

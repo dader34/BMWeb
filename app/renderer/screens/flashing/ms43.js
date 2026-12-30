@@ -285,7 +285,7 @@ async function fbMs43IdentifyAgain() {
   } catch (e) {
     fbLog(`Identify after the flash: ${e.message}`);
   }
-  if (status) fbSetStatus(status);
+  if (status) fbEls.status.textContent = status;
 }
 
 /** Session-log line naming the car and the file. */
@@ -666,6 +666,13 @@ async function fbMs43FastSession(title, operation, push, writes) {
     await link.enter(ms43FastBlob);
     ui.entry(5);
     const summary = await push(link, ui);
+    ui.stage('Restarting the DME');
+    try {
+      await link.leave();
+    } catch (e) {
+      flashLog.note(`Leaving the fast flasher: ${e.message}`);
+    }
+    link = null;
     ok = true;
     flashLog.outcome('ok');
     ui.stop();
@@ -872,30 +879,31 @@ async function fbMs43BootRead() {
   const title = 'Boot Mode Read';
   let claim = null;
   fbBusy(true);
+  const ui = fbDmeFastUi(title);
+  ui.active();
   try {
     claim = await webClaimBus(title);
     const data = await ms43BootMode.readAll(
       webBus,
       ms43BootFlashBlob,
-      (text) => fbSetStatus(`${title}: ${text}`),
+      (text) => (/did not load/.test(text) ? ui.notice(text) : ui.stage(text)),
       () =>
         fbMessage(
           'The cable is ready.\n\n1. Switch the DME off.\n2. Hold the boot pin low.\n3. Switch the DME on and wait 5 seconds.\n4. Let go of the boot pin.\n\nThen close this message.',
           title
         ),
-      (done, total) => {
-        fbProgress((100 * done) / total);
-        if (done % 0x8000 === 0)
-          fbSetStatusInPlace(
-            `${title}: reading ${Math.floor((100 * done) / total)}%`
-          );
-      }
+      (done, total) => ui.push((100 * done) / total)
     );
     fbSaveBytes('ms43-boot-mode-read.bin', data);
-    fbSetStatus(`${title}: saved ms43-boot-mode-read.bin`);
+    ui.stop();
+    fbSetStatus(`${title}: saved ms43-boot-mode-read.bin (${ui.elapsed()}s)`);
   } catch (e) {
-    fbSetStatus(`${title} failed: ${fbDescribeError(e)}`);
+    ui.stop();
+    fbSetStatus(
+      `${title} failed after ${ui.elapsed()}s: ${fbDescribeError(e)}`
+    );
   } finally {
+    ui.stop();
     if (claim) claim.release();
     fbBusy(false);
     fbProgress(0);
@@ -931,19 +939,14 @@ async function fbMs43BootWrite() {
   if (!yes || !(await fbEnsureCable())) return;
   let claim = null;
   fbBusy(true);
-  const t0 = Date.now();
+  const ui = fbDmeFastUi(title);
+  ui.active();
   try {
     claim = await webClaimBus(title);
     const r = await ms43BootMode.writeAll(webBus, ms43BootFlashBlob, image, {
-      step: (text) => fbSetStatus(`${title}: ${text}`),
+      step: ui.stage,
       powerOn: () => fbMessage(FB_MS43_BOOT_STEPS, title),
-      onBytes: (done, total) => {
-        fbProgress((100 * done) / total);
-        if (done % 0x8000 < 240)
-          fbSetStatusInPlace(
-            `${title}: writing ${Math.floor((100 * done) / total)}%`
-          );
-      },
+      onBytes: (done, total) => ui.push((90 * done) / total),
       keep: (boot) => fbSaveBytes('ms43-boot-block-before.bin', boot),
       ask: (boot) =>
         fbConfirm(
@@ -955,7 +958,8 @@ async function fbMs43BootWrite() {
           title
         ),
     });
-    const secs = Math.round((Date.now() - t0) / 1000);
+    ui.push(100);
+    ui.stop();
     if (r.bootSectors) fbLog(`${title}: rewrote the boot block`);
     if (r.bootLeft)
       fbLog(
@@ -964,11 +968,15 @@ async function fbMs43BootWrite() {
         }`
       );
     fbSetStatus(
-      `${title} successful in ${secs}s. The DME is still in boot mode for another read or write.`
+      `${title} successful in ${ui.elapsed()}s. The DME is still in boot mode for another read or write.`
     );
   } catch (e) {
-    fbSetStatus(`${title} failed: ${fbDescribeError(e)}`);
+    ui.stop();
+    fbSetStatus(
+      `${title} failed after ${ui.elapsed()}s: ${fbDescribeError(e)}`
+    );
   } finally {
+    ui.stop();
     if (claim) claim.release();
     fbBusy(false);
     fbProgress(0);

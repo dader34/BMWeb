@@ -70,14 +70,27 @@ global.ms45Checksums = {
   parameterProblem: () => global.badCal || null,
   programProblem: () => global.badProgram || null,
 };
+const units = [];
+global.GS8604_UNIT = '8604';
+global.GS8604_PROGRAM_LENGTH = 0x68000;
+global.gs8604WriteProgram = async (program, opts) => {
+  units.push(`8604 program ${opts.calibration.length}`);
+  return {};
+};
+global.gs8604ReadWritesLeft = async () => ({ program: 52, calibration: null });
+global.gs8604ReadFull = async () => {
+  units.push('8604 full');
+  return bytes(0x80000, 14);
+};
 global.gs20WriteCalibration = async (cal, opts) => {
+  units.push(opts.unit);
   calls.push([
     'tcu-cal',
     cal.length,
     !!opts.fast,
     opts.aifRecord && opts.aifRecord.length,
   ]);
-  opts.onStage('unlocking');
+  opts.onStage('Requesting Security Access');
   opts.onProgress(100);
   if (global.failTcu) {
     const e = new Error('the transmission did not confirm');
@@ -92,7 +105,7 @@ global.gs20WriteProgram = async (prog, opts) => {
     prog.length,
     opts.calibration && opts.calibration.length,
   ]);
-  opts.onStage('erasing, 1 of 4');
+  opts.onStage('Erasing Flash');
   if (global.failTcu) {
     const e = new Error('lost the module after the program');
     e.erasedSectors = 4;
@@ -113,6 +126,7 @@ global.ms45LeaveProgrammingMode = async () => {
   return true;
 };
 global.gs20ReadCalibration = async (opts) => {
+  units.push(opts.unit);
   calls.push(['tcu-cal-read', !!opts.fast]);
   opts.onProgress(100);
   return bytes(0x10000, 12);
@@ -349,7 +363,7 @@ const {
   });
   assert.deepStrictEqual(r, {
     ok: true,
-    status: 'Calibration written',
+    status: 'Flash successful',
     eraseStarted: true,
   });
   // no programming record for the transmission either
@@ -357,7 +371,7 @@ const {
   r = await flashOps.run('tcu-program', tcu);
   assert.deepStrictEqual(r, {
     ok: true,
-    status: 'Program and calibration written',
+    status: 'Flash successful',
   });
   global.failTcu = true;
   r = await flashOps.run('tcu-cal', {
@@ -417,6 +431,44 @@ const {
   assert.strictEqual(r.image.length, 0x10000);
   r = await flashOps.run('tcu-full-read', { fast: false });
   assert.strictEqual(r.image.length, 0x80000);
+  // the GS8.60.4 has its own operations, so an older owner refuses them
+  units.length = 0;
+  r = await flashOps.run('gs8604-cal-read', { fast: true });
+  assert.strictEqual(r.image.length, 0x10000);
+  r = await flashOps.run('gs8604-full-read', { fast: true });
+  assert.strictEqual(r.image.length, 0x80000);
+  r = await flashOps.run(
+    'gs8604-cal',
+    flashOps.decode(
+      'gs8604-cal',
+      flashOps.encode({ calibration: bytes(0x10000, 5), fast: true })
+    )
+  );
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(units, ['8604', '8604 full', '8604']);
+  units.length = 0;
+  r = await flashOps.run(
+    'gs8604-program',
+    flashOps.decode(
+      'gs8604-program',
+      flashOps.encode({
+        program: bytes(0x68000, 6),
+        calibration: bytes(0x10000, 5),
+      })
+    )
+  );
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(units, ['8604 program 65536']);
+  r = await flashOps.run('gs8604-program', { program: bytes(0x40000, 6) });
+  assert.match(r.status, /not 416 KB/);
+  r = flashOps.decodeResult(
+    flashOps.encodeResult(await flashOps.run('gs8604-writes-left', {}))
+  );
+  assert.deepStrictEqual([r.ok, r.program, r.calibration], [true, 52, null]);
+  assert.strictEqual(flashOperations['gs8604-program'].write, true);
+  assert.strictEqual(flashOperations['gs8604-writes-left'].write, false);
+  assert.strictEqual(flashOperations['gs8604-cal'].write, true);
+  assert.strictEqual(flashOperations['gs8604-cal-read'].write, false);
   const kept = [];
   r = await flashOps.run(
     'tcu-log-clear',
@@ -473,6 +525,11 @@ const {
     'tcu-cal-read',
     'tcu-full-read',
     'tcu-log-clear',
+    'gs8604-cal',
+    'gs8604-cal-read',
+    'gs8604-full-read',
+    'gs8604-program',
+    'gs8604-writes-left',
   ]);
   assert.strictEqual(
     flashOperations['dme-tune'].describe(text),
@@ -526,7 +583,9 @@ const {
     flashOps.OPS.map((op) => [op, flashOperations[op].module])
   );
   assert.ok(
-    flashOps.OPS.every((op) => /^(DME|GS20)$/.test(flashOps.module(op)))
+    flashOps.OPS.every((op) =>
+      /^(DME|GS20|GS8\.60\.4)$/.test(flashOps.module(op))
+    )
   );
   assert.strictEqual(flashOps.module('toString'), '');
   const again = await flashOperations['tcu-cal'].run(
