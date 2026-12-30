@@ -25,6 +25,10 @@ tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "i
 tokio-tungstenite = "0.30.0"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+socket2 = { version = "0.6", features = ["all"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.5.2"
 objc2-app-kit = { version = "0.2.2", default-features = false, features = ["std", "NSApplication", "NSBitmapImageRep", "NSGraphics", "NSImage", "NSImageRep", "NSResponder"] }

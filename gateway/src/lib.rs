@@ -11,6 +11,7 @@
 //! - It also hosts the programming engine ([`psdz`]); see that module for
 //!   what it refuses.
 
+pub mod net;
 pub mod psdz;
 pub mod psdzdata;
 pub mod setup;
@@ -24,7 +25,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{future::join_all, SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -94,6 +95,8 @@ pub struct Status {
     pub clients: usize,
     /// open connections to the car, by client
     pub connections: BTreeMap<u64, String>,
+    /// the network connection each car last answered on
+    pub cars: BTreeMap<IpAddr, net::Interface>,
     /// the programming engine's state
     pub psdz: psdz::State,
     /// recent events, oldest first
@@ -199,21 +202,64 @@ pub fn identity(answer: &[u8]) -> Option<(String, String, String)> {
     ))
 }
 
-/// Broadcast the identification request and collect the answers by address.
-pub async fn discover(port: u16, to: &[String], ms: u64) -> io::Result<Vec<(IpAddr, Vec<u8>)>> {
-    let udp = UdpSocket::bind("0.0.0.0:0").await?;
+/// A car that answered the search.
+pub struct Found {
+    pub address: IpAddr,
+    pub answer: Vec<u8>,
+    /// the network connection it answered on, None if the system chose it
+    pub via: Option<net::Interface>,
+}
+
+/// Send the identification request from one socket and collect the answers.
+async fn ask(
+    udp: io::Result<UdpSocket>,
+    port: u16,
+    to: &[String],
+    ms: u64,
+) -> io::Result<Vec<(IpAddr, Vec<u8>)>> {
+    let udp = udp?;
     udp.set_broadcast(true)?;
     // a network without that broadcast address refuses the send: the others still go
     for host in to {
         let _ = udp.send_to(&IDENT, (host.as_str(), port)).await;
     }
-    let mut found: BTreeMap<IpAddr, Vec<u8>> = BTreeMap::new();
+    let mut found = Vec::new();
     let end = tokio::time::Instant::now() + Duration::from_millis(ms);
     let mut buf = [0u8; 2048];
     while let Ok(Ok((n, from))) = tokio::time::timeout_at(end, udp.recv_from(&mut buf)).await {
-        found.insert(from.ip(), buf[..n].to_vec());
+        found.push((from.ip(), buf[..n].to_vec()));
     }
-    Ok(found.into_iter().collect())
+    Ok(found)
+}
+
+/// Search for cars on every network connection at once, and on the one the
+/// system chooses; each car is listed once, by address.
+pub async fn discover(port: u16, to: &[String], ms: u64) -> io::Result<Vec<Found>> {
+    let interfaces = net::interfaces().await;
+    // this machine itself is not behind any of them
+    let is_loopback = |h: &String| h.parse().is_ok_and(|ip: IpAddr| ip.is_loopback());
+    let outside: Vec<String> = to.iter().filter(|h| !is_loopback(h)).cloned().collect();
+    let each = join_all(interfaces.iter().map(|i| ask(i.udp(), port, &outside, ms)));
+    let (each, chosen) = tokio::join!(each, async {
+        ask(UdpSocket::bind("0.0.0.0:0").await, port, to, ms).await
+    });
+    let mut found: BTreeMap<IpAddr, Found> = BTreeMap::new();
+    let answers = interfaces
+        .iter()
+        .zip(each)
+        // a connection that cannot be searched does not stop the others
+        .filter_map(|(i, cars)| Some((Some(*i), cars.ok()?)))
+        .chain([(None, chosen?)]);
+    for (via, cars) in answers {
+        for (address, answer) in cars {
+            found.entry(address).or_insert(Found {
+                address,
+                answer,
+                via,
+            });
+        }
+    }
+    Ok(found.into_values().collect())
 }
 
 /// Bind the listening socket and record its address.
@@ -458,12 +504,19 @@ async fn handle(
             let found = discover(opts.control_port, &opts.broadcasts, ms)
                 .await
                 .map_err(|e| e.to_string())?;
-            note(status, format!("search: {} car(s) answered", found.len()));
+            if let Ok(mut s) = status.lock() {
+                s.note(format!("search: {} car(s) answered", found.len()));
+                s.cars = found
+                    .iter()
+                    .filter_map(|f| Some((f.address, f.via?)))
+                    .collect();
+            }
             let cars: Vec<Value> = found
                 .iter()
-                .map(|(ip, data)| {
+                .map(|f| {
+                    let data = &f.answer;
                     let mut car = json!({
-                        "address": ip.to_string(),
+                        "address": f.address.to_string(),
                         "data": data.iter().map(|b| format!("{b:02x}")).collect::<String>(),
                     });
                     if let Some((diag, mac, vin)) = identity(data) {
@@ -493,10 +546,14 @@ async fn handle(
             }
             *car = None;
             status.lock().map(|mut s| s.connections.remove(&id)).ok();
-            let stream = tokio::time::timeout(
-                Duration::from_millis(CONNECT_MS),
-                TcpStream::connect((ip, port)),
-            )
+            let answered = status.lock().ok().and_then(|s| s.cars.get(&ip).copied());
+            let via = net::way_to(ip, answered, &net::interfaces().await);
+            let stream = tokio::time::timeout(Duration::from_millis(CONNECT_MS), async {
+                match via {
+                    Some(i) => i.connect((ip, port).into()).await,
+                    None => TcpStream::connect((ip, port)).await,
+                }
+            })
             .await
             .map_err(|_| format!("{ip}:{port} did not answer"))?
             .map_err(|e| format!("{ip}:{port}: {e}"))?;

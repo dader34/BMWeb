@@ -441,6 +441,18 @@ pub struct Setup {
     pub logs: PathBuf,
 }
 
+/// The library that keeps the engine's car connections on the cable
+/// (macos/keep-on-cable.c), in the app beside the program.
+#[cfg(target_os = "macos")]
+fn cable_library() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let library = program
+        .parent()?
+        .parent()?
+        .join("Frameworks/libkeep-on-cable.dylib");
+    library.is_file().then_some(library)
+}
+
 /// The java arguments that start the service on a loopback port.
 pub fn java_args(setup: &Setup, port: u16) -> Vec<OsString> {
     let log = |name: &str| setup.logs.join(name).into_os_string();
@@ -1000,6 +1012,16 @@ impl Engine {
         // no console window for the service
         #[cfg(windows)]
         java.creation_flags(CREATE_NO_WINDOW);
+        #[cfg(target_os = "macos")]
+        match cable_library() {
+            Some(library) => {
+                java.env("DYLD_INSERT_LIBRARIES", library);
+            }
+            None => note(
+                &self.status,
+                "programming engine: the part that keeps it on the cable is missing",
+            ),
+        }
         let mut child = java
             .args(java_args(setup, port))
             .current_dir(&setup.logs)

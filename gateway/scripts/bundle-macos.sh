@@ -24,10 +24,15 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
 done
 
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
 lipo -create -output "$app/Contents/MacOS/bmweb-gateway" \
   target/aarch64-apple-darwin/release/bmweb-gateway \
   target/x86_64-apple-darwin/release/bmweb-gateway
+
+# loaded into the programming engine, to keep it on the cable
+library="$app/Contents/Frameworks/libkeep-on-cable.dylib"
+cc -dynamiclib -O2 -Wall -Wextra -Werror -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 \
+  -install_name @rpath/libkeep-on-cable.dylib -o "$library" macos/keep-on-cable.c
 
 # the icon file, from the icon the program draws
 cargo run --quiet --example icon -- "$work/icon.png"
@@ -61,12 +66,14 @@ PLIST
 zip="$out/BMWeb-gateway-macos.zip"
 zipped() { rm -f "$zip" && ditto -c -k --keepParent "$app" "$zip"; }
 if [ -n "${SIGN_ID:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$library"
   codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$app"
   zipped
   xcrun notarytool submit "$zip" --keychain-profile "$NOTARY_PROFILE" --wait
   # the app carries Apple's ticket, so it opens offline too
   xcrun stapler staple "$app"
 else
+  codesign --force --sign - "$library"
   codesign --force --sign - "$app"
 fi
 zipped
