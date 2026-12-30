@@ -180,7 +180,12 @@ async function fbDmeFastFlash(spec) {
     await fbDmeFastProbe(client, ui);
     prepared.link = link;
     // Try the fastest line speed each session.
-    if (d.fastFlasher && d.fastFlasher.ready && !spec.noFasterLine) {
+    if (
+      d.fastFlasher &&
+      d.fastFlasher.ready &&
+      !spec.noFasterLine &&
+      fastFlashWire.fasterLineAllowed(d.ident.hwRef)
+    ) {
       ui.stage('Trying a faster line');
       const rate = await fastFlashWire.fasterLine(
         client,
@@ -201,8 +206,19 @@ async function fbDmeFastFlash(spec) {
           `Garbled replies at ${from} baud: stepping the line down to ${lower}`
         );
         await client.setBaud(scbr);
-        await link.rebaud(lower, { patience: 15000 });
-        await client.setBaud(scbr);
+        const reverts = client.bodyVersion >= fastFlashWire.CONFIRM_VERSION;
+        try {
+          await link.rebaud(lower, { patience: reverts ? 4000 : 15000 });
+          await client.setBaud(scbr);
+        } catch (e) {
+          if (!reverts) throw e;
+          // Not confirmed: the flasher is back at the rate it had.
+          flashLog.note(
+            `No answer at ${lower} baud (${e.message}); back to ${from}`
+          );
+          await link.rebaud(from, { patience: 15000 });
+          return;
+        }
         client.baud = lower;
         // Log only; keep the status line.
         flashLog.note(`Line at ${lower} baud`);

@@ -19,7 +19,7 @@ const FAST_FLASHER_HOOK_AT = 0x8; // MPC, the loader's reset word
 const FAST_FLASHER_STOCK_HOOK = 0x4bf717b6; // `ba 0xFFF717B4`
 const FAST_FLASHER_EXT_CPU = 0xfff00000; // where the external chip is mapped
 /** The stamp version this app speaks; any other is left alone. */
-const FAST_FLASHER_VERSION = 29;
+const FAST_FLASHER_VERSION = 30;
 /** Stamp flag: the body can write the boot sector (AIF). */
 const FAST_FLASHER_FLAG_BOOT_WINDOW = 0x02;
 /** The flasher's range on the external chip, blank on a stock image. */

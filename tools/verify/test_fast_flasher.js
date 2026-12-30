@@ -1390,6 +1390,71 @@ const be32 = (b, at) =>
     ok(
       'a line switch the host cannot follow: a v27 body is waited out (it comes back by itself), an older one is pulled back'
     );
+
+    // a v27+ body that kept the failed rate is pulled back too
+    steps.length = 0;
+    ({ client, link } = mk(29));
+    let at = 115200;
+    client.setBaud = async (scbr) => {
+      steps.push(['setBaud', scbr]);
+      at = { 5: 250000, 6: 208333, 8: 156250, 11: 115200 }[scbr];
+    };
+    link.rebaud = async (rate) => {
+      steps.push(['rebaud', rate]);
+      if (rate !== 115200 || at !== 115200) throw new Error('no HELLO');
+    };
+    link.sendBlind = async (rate, frame) => {
+      steps.push(['sendBlind', rate]);
+      assert.deepStrictEqual(Array.from(frame.slice(3, 6)), [7, 0, 11]);
+      if (rate === at) at = 115200;
+    };
+    r = await W.fasterLine(client, link, () => {});
+    assert.strictEqual(r, 115200);
+    assert.deepStrictEqual(
+      steps.filter((x) => x[0] === 'sendBlind').map((x) => x[1]),
+      [250000, 208333, 156250]
+    );
+    ok('a v27+ body still at the failed rate is told there to come back');
+
+    assert.strictEqual(W.fasterLineAllowed('0044560'), false);
+    assert.strictEqual(W.fasterLineAllowed('0044570'), true);
+    ok('the MS45.0 stays at 115200, the MS45.1 may go faster');
+  }
+
+  // ---- 4g2. a read error that leaves the port deaf ----
+  {
+    for (const name of ['FramingError', 'BreakError', 'ParityError']) {
+      let rx = [];
+      let dead = null;
+      let faults = 1;
+      const opened = [];
+      const bus = {
+        port: { device: 'usb', setSignals: async () => {} },
+        config: null,
+        writer: {
+          async write(f) {
+            if (faults-- > 0) dead = Object.assign(new Error('line'), { name });
+            else rx.push(...f, ...W.frame(0x40, new Array(16).fill(7)));
+          },
+        },
+        async reopen(c) {
+          opened.push(c.baudRate);
+          bus.config = c;
+          dead = null;
+        },
+        async readSome() {
+          if (dead) throw dead;
+          return { value: rx.splice(0), done: false };
+        },
+      };
+      const link = W.webLink(bus);
+      const stamp = await link.rebaud(115200);
+      assert.strictEqual(stamp.length, 16);
+      assert.deepStrictEqual(opened, [115200, 115200]);
+      await link.exchange(W.frame(W.SVC.HELLO, []), 500);
+      assert.strictEqual(opened.length, 2, 'reopened once, not every time');
+    }
+    ok('after a framing, break or parity error the port is reopened once');
   }
 
   // ---- 4h. external chunks during pageset pulses ----

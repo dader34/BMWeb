@@ -69,6 +69,10 @@ function _ffEraseMs(size) {
 /** First version that reverts a failed SET_BAUD rate by itself. */
 const FF_PROBATION_VERSION = 27;
 const FF_PROBATION_WAIT_MS = 3500;
+/** First version that keeps a new rate only after a second SET_BAUD. */
+const FF_CONFIRM_VERSION = 30;
+/** Hardware that stays at 115200: the MS45.0. */
+const FF_BASE_LINE_HW = ['0044560'];
 /** Reply pause (loop passes) and padding to a full FTDI packet. */
 const FF_REPLY_GAP_PASSES = 2000;
 const FF_REPLY_PAD = 62;
@@ -136,6 +140,8 @@ const FF_GARBLE_TRIES = 3;
 
 /** Serial read errors treated as a damaged reply. */
 const FF_SERIAL_LINE_ERRORS = new Set(['BufferOverrunError']);
+/** Read errors after which nothing more is heard until the port is reopened. */
+const FF_DEAF_ERRORS = new Set(['BreakError', 'FramingError', 'ParityError']);
 
 /** Quiet time before resending after a serial line error. */
 const FF_SETTLE_QUIET_MS = 400;
@@ -983,6 +989,15 @@ async function ffReadImage(client, cb = {}) {
 }
 
 /**
+ * Whether a faster line may be tried on this DME.
+ * @param {string} hwRef - Hardware reference.
+ * @returns {boolean}
+ */
+function ffFasterLineAllowed(hwRef) {
+  return !FF_BASE_LINE_HW.includes(hwRef);
+}
+
+/**
  * Move a session to the fastest working rate, or stay at 115200.
  * @param {FastFlashClient} client
  * @param {{rebaud?: (baudRate: number) => Promise<Uint8Array>}} link
@@ -1012,16 +1027,20 @@ async function ffFasterLine(client, link, note = () => {}, preferred = 0) {
       return rate;
     } catch (e) {
       note(`No HELLO at ${rate} baud (${e.message}); back to ${FF_BAUD}`);
-      // Newer flashers revert by themselves; older ones must be told at the failed rate.
+      const goBack = ffFrame(FF_SVC.SET_BAUD, _ffU16(11));
+      let back = false;
+      // Newer flashers revert by themselves.
       if (client.bodyVersion >= FF_PROBATION_VERSION) {
         note(`Waiting for the flasher to return to ${FF_BAUD} baud by itself`);
         await new Promise((r) => setTimeout(r, FF_PROBATION_WAIT_MS));
-        await link.rebaud(FF_BAUD, { patience: 4000 });
-        await client.setBaud(11);
-        continue;
+        try {
+          await link.rebaud(FF_BAUD);
+          back = true;
+        } catch (e2) {
+          note(`No HELLO at ${FF_BAUD} baud either (${e2.message})`);
+        }
       }
-      const goBack = ffFrame(FF_SVC.SET_BAUD, _ffU16(11));
-      let back = false;
+      // One still at the failed rate is told there to come back.
       for (let round = 0; round < 6 && !back; round++) {
         if (link.sendBlind) await link.sendBlind(rate, goBack, 3, 220);
         else if (link.exchange)
@@ -1946,13 +1965,25 @@ function ffWebLink(bus, opts = {}) {
           .join(' ')}${heard.length > 32 ? ' …' : ''}`
       : 'nothing heard';
   const scale = bus.port.device === 'ms45-emu' ? FF_EMULATOR_SCALE : 1;
+  // Set by a read error that only reopening the port clears.
+  let deaf = false;
   /** Reopen the port at a rate, 8E1, clearing buffers. */
   const reopen = async (baudRate) => {
     await bus.reopen({ baudRate, dataBits: 8, stopBits: 1, parity: 'even' });
     rx = [];
     heard = [];
+    deaf = false;
   };
   const isHello = (f) => !!f && f.svc === FF_HELLO_ACK;
+  /** bus.readSome, noting an error that leaves the port deaf. */
+  const readSome = async (deadline) => {
+    try {
+      return await bus.readSome(deadline);
+    } catch (e) {
+      if (e && FF_DEAF_ERRORS.has(e.name)) deaf = true;
+      throw e;
+    }
+  };
 
   /** Read one whole frame after the echo; firstByteMs fails a reply that hasn't started. */
   async function readFrame(timeoutMs, echo, firstByteMs = 0) {
@@ -1993,7 +2024,7 @@ function ffWebLink(bus, opts = {}) {
                   : 'nothing after the echo'
               })`
         );
-      const { value, done } = await bus.readSome(
+      const { value, done } = await readSome(
         !echo && replyBy && !rx.length ? Math.min(deadline, replyBy) : deadline
       );
       if (done) throw new Error('fast flasher: the port closed');
@@ -2051,7 +2082,7 @@ function ffWebLink(bus, opts = {}) {
     let error = null;
     while (!over && !error) {
       try {
-        const { value, done } = await bus.readSome(Date.now() + 50);
+        const { value, done } = await readSome(Date.now() + 50);
         if (done) break;
         if (value && value.length) {
           bytes += value.length;
@@ -2179,7 +2210,7 @@ function ffWebLink(bus, opts = {}) {
         let got = 0;
         let hello = null;
         while (!hello && Date.now() < deadline) {
-          const { value, done } = await bus.readSome(deadline);
+          const { value, done } = await readSome(deadline);
           if (done) throw new Error('fast flasher: the port closed');
           if (value && value.length) {
             got += value.length;
@@ -2243,6 +2274,12 @@ function ffWebLink(bus, opts = {}) {
       // Keep DTR low; toggling it per write loses replies.
       const wait = quietAt - Date.now();
       if (wait > 0) await sleep(wait);
+      if (deaf) {
+        // Same rate; what was heard stays for the error text.
+        await bus.reopen({ ...bus.config });
+        rx = [];
+        deaf = false;
+      }
       await bus.writer.write(frame);
       const reply = await readFrame(
         timeoutMs,
@@ -2276,7 +2313,7 @@ function ffWebLink(bus, opts = {}) {
       while (Date.now() < until && Date.now() - since < quiet) {
         let r;
         try {
-          r = await bus.readSome(Math.min(until, since + quiet));
+          r = await readSome(Math.min(until, since + quiet));
         } catch (e) {
           since = Date.now();
           await sleep(5);
@@ -2355,6 +2392,8 @@ const fastFlashWire = {
   REPLY_PAD: FF_REPLY_PAD,
   RESULT_NONE: FF_RESULT_NONE,
   fasterLine: ffFasterLine,
+  fasterLineAllowed: ffFasterLineAllowed,
+  CONFIRM_VERSION: FF_CONFIRM_VERSION,
   FAST_LINES: FF_FAST_LINES,
   webLink: ffWebLink,
   rewriteOpen: ffRewriteOpen,
