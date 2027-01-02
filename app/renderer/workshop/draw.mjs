@@ -1,6 +1,8 @@
 // Draws a screen ISTA built, from the JSON the page's .NET side writes:
 // {t: class, a: attributes, x: text, c: children, "Owner.Property": [nodes]}.
 
+import { gatewayDownloadLink } from '../core/gateway-download.mjs';
+
 const num = (v) =>
   v === undefined || v === 'Auto' || v === 'NaN' ? null : parseFloat(v);
 
@@ -301,10 +303,12 @@ function gatewayNotice() {
     '<div style="padding:16px 14px 6px;line-height:1.45">' +
     '<p style="margin:0 0 10px">Programming and coding run in the <b>BMWeb gateway</b> program on this computer, over the car\u2019s Ethernet (ENET) cable.</p>' +
     '<p style="margin:0 0 10px">Start the gateway program, keep its window open, then connect to it here.</p>' +
+    '<p style="margin:0 0 10px"><a data-gateway-download>Download the BMWeb gateway</a></p>' +
     '<p data-gateway-said style="margin:0;min-height:18px;color:#a00"></p></div>' +
     '<div style="display:flex;justify-content:flex-end;gap:1px;padding:8px">' +
     '<button data-gateway-use style="min-width:141px;height:45px;border:0;background:#ccc;font:inherit;cursor:pointer">Connect to the gateway</button>' +
     '<button data-gateway-close style="min-width:141px;height:45px;border:0;background:#ccc;font:inherit;cursor:pointer">Close</button></div>';
+  gatewayDownloadLink(box.querySelector('[data-gateway-download]'));
   box.querySelector('[data-gateway-close]').onclick = () => box.remove();
   box.querySelector('[data-gateway-use]').onclick = async () => {
     const said = box.querySelector('[data-gateway-said]');
@@ -359,7 +363,11 @@ function gatewayChoice(ediabas) {
   ediabas.addEventListener('click', () => chooseCable(false).then(show));
   gateway.addEventListener('click', () => chooseCable(true).then(show));
   show();
-  box.append(ediabas, gateway, gatewayPortField());
+  const download = document.createElement('a');
+  download.textContent = 'Download the BMWeb gateway';
+  download.style.cssText = 'margin:0 0 6px 24px;font:13px Arial,sans-serif';
+  gatewayDownloadLink(download);
+  box.append(ediabas, gateway, gatewayPortField(), download);
   return box;
 }
 
