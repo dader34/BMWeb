@@ -4,6 +4,8 @@
  * binary frames.
  */
 
+import { gatewayDownloadLink } from '../core/gateway-download.mjs';
+
 /** The gateway program's port unless set otherwise, and where another choice is kept. */
 const GATEWAY_PORT = 6802;
 const GATEWAY_PORT_KEY = 'bmweb-workshop-gateway-port';
@@ -191,6 +193,7 @@ function gatewayPrompt() {
     shade.innerHTML =
       '<div role="dialog" aria-modal="true" style="width:360px;background:#f3f3f3;border:1px solid #bcbcbc;border-radius:8px;box-shadow:0 8px 28px rgba(0,0,0,.45);font:13px system-ui,sans-serif;color:#1a1a1a">' +
       '<div style="padding:16px 16px 6px">BMWeb gateway must be running, continue?</div>' +
+      '<div style="padding:0 16px 6px"><a data-download>Download the BMWeb gateway</a></div>' +
       '<label style="display:flex;gap:6px;align-items:center;padding:6px 16px 12px"><input type="checkbox" data-off>Do not show this again</label>' +
       '<div style="display:flex;justify-content:flex-end;gap:8px;padding:0 12px 12px">' +
       '<button data-go style="min-width:84px;padding:5px 10px">Continue</button>' +
@@ -201,6 +204,7 @@ function gatewayPrompt() {
       shade.remove();
       answered(go);
     };
+    gatewayDownloadLink(shade.querySelector('[data-download]'));
     shade.querySelector('[data-go]').onclick = () => done(true);
     shade.querySelector('[data-stop]').onclick = () => done(false);
     document.body.append(shade);
