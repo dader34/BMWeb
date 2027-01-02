@@ -12,8 +12,8 @@
 /** Mirrors holding the data packs, tried in order. */
 const MIRRORS = [
   'https://huggingface.co/datasets/CraigFG/istr/resolve/main/',
-  'https://huggingface.co/datasets/HarryG8/istr/resolve/main/',
-  'https://huggingface.co/datasets/VerilP0/istr/resolve/main/',
+  'https://huggingface.co/datasets/HollyRf/istr/resolve/main/',
+  'https://huggingface.co/datasets/PrattC/istr/resolve/main/',
 ];
 /** The browser storage fetched files are kept in. */
 const KEPT = 'bmweb-bsys-data-v1';

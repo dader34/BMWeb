@@ -27,8 +27,8 @@ pub const MANIFEST_SHA256: &str =
 /// Mirrors holding the packs, tried in order.
 pub const MIRRORS: [&str; 3] = [
     "https://huggingface.co/datasets/CraigFG/istr/resolve/main/",
-    "https://huggingface.co/datasets/HarryG8/istr/resolve/main/",
-    "https://huggingface.co/datasets/VerilP0/istr/resolve/main/",
+    "https://huggingface.co/datasets/HollyRf/istr/resolve/main/",
+    "https://huggingface.co/datasets/PrattC/istr/resolve/main/",
 ];
 
 /// The mirrors to try, in order; `BMWEB_PSDZ_MIRROR` names one to try first.
