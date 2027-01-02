@@ -912,6 +912,8 @@ class ScannerProgram {
     this.host = null;
     this.display = null;
     this.canvas = null;
+    /** whether a mouse button is down on the program */
+    this.held = false;
     this.run = { slice: SCANNER_PROGRAM_SLICE.background };
     this.started = null;
     /** called when `state` changes */
@@ -1321,6 +1323,8 @@ class ScannerProgram {
    * @private
    */
   reach() {
+    // not while a mouse button is down: the page moving under a dragged window moves the window
+    if (this.held) return;
     const box = this.canvas.parentElement;
     const wrap = box && box.closest('.scn-program');
     if (!wrap) return;
@@ -1331,8 +1335,11 @@ class ScannerProgram {
     const below = Math.max(0, bottom - this.display.oy - box.offsetHeight);
     // room on both sides keeps the main window centred
     const h = below ? `${box.offsetHeight + 2 * below}px` : '';
-    if (wrap.style.getPropertyValue('--scn-program-reach') !== h)
-      wrap.style.setProperty('--scn-program-reach', h);
+    if (wrap.style.getPropertyValue('--scn-program-reach') === h) return;
+    // the page scrolls by as much as the main window moved, so it stays where it was on screen
+    const was = box.getBoundingClientRect().top;
+    wrap.style.setProperty('--scn-program-reach', h);
+    view.scrollTop += box.getBoundingClientRect().top - was;
   }
 
   /**
@@ -1409,6 +1416,14 @@ class ScannerProgram {
       };
       for (const type of ['keydown', 'keyup'])
         this.canvas.addEventListener(type, (e) => e.stopPropagation());
+      this.canvas.addEventListener('pointerdown', () => {
+        this.held = true;
+      });
+      for (const type of ['pointerup', 'pointercancel'])
+        this.canvas.addEventListener(type, () => {
+          this.held = false;
+          this.reach();
+        });
     }
     // the element takes the main window's size, so centring it centres the window
     const main = this.host.wm.desktop.children.find(
